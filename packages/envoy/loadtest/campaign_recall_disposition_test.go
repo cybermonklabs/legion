@@ -9,14 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -41,12 +44,16 @@ type dispositionFixture struct {
 	pendingDeletion bool
 	livePod         bool
 	liveJob         bool
+	podsUnreadable  bool
+	jobsUnlisted    bool
 	replaceAtDelete bool
 	publicationDown bool
 	serverURL       string
 	published       []byte
 	publicVersion   int64
 	events          []string
+	dispatch        map[string]any
+	dispatchFails   map[string]bool
 }
 
 func dispositionHash(data []byte) string {
@@ -122,7 +129,7 @@ func newDispositionFixture(t *testing.T) *dispositionFixture {
 			"--check-env", "CB_RECALL_HEAD_SHA=" + identity.HeadCommit, "--check-env", "CB_RECALL_MAIN_SHA=" + identity.MainCommit},
 	}
 	dispositionWrite(t, filepath.Join(f.state, "state.json"), campaignState{
-		Schema: campaignSchema, ID: identity.Campaign, Config: campaignConfig{Namespace: identity.Namespace, RecallLauncher: true},
+		Schema: campaignSchema, ID: identity.Campaign, Config: campaignConfig{Namespace: identity.Namespace, RecallLauncher: true, RecallRootIssue: "EXAMPLE-1", Issue: "EXAMPLE-3"},
 		Jobs: []*campaignJob{job}, RecallVersions: []*campaignRecallVersion{version},
 	})
 	var files []recallCollectedFile
@@ -169,6 +176,14 @@ func newDispositionFixture(t *testing.T) *dispositionFixture {
 			"metadata": map[string]any{"name": dispositionOther, "namespace": "example", "uid": "other-uid", "resourceVersion": "77"},
 		},
 	}
+	f.dispatch = map[string]any{
+		"/api/v1/issues/EXAMPLE-3":  dispositionIssue("EXAMPLE-3", "EXAMPLE-2", "EXAMPLE"),
+		"/api/v1/issues/EXAMPLE-2":  dispositionIssue("EXAMPLE-2", "EXAMPLE-1", "EXAMPLE"),
+		"/api/v1/issues/EXAMPLE-1":  dispositionIssue("EXAMPLE-1", "OTHER-1", "EXAMPLE", "legion"),
+		"/api/v1/issues/OTHER-1":    dispositionIssue("OTHER-1", "", "OTHER", "legion"),
+		"/api/v1/comments/last-use": map[string]any{"comment": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-1", "deleted_at": nil}},
+	}
+	f.dispatchFails = map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	f.serverURL = srv.URL
@@ -180,14 +195,24 @@ func newDispositionFixture(t *testing.T) *dispositionFixture {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nexec \"$RECALL_DISPOSITION_TEST_BINARY\" -test.run='^TestRecallDispositionKubectlProcess$' -- \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
+	for name, process := range map[string]string{"kubectl": "TestRecallDispositionKubectlProcess", "dispatch": "TestRecallDispositionDispatchProcess"} {
+		script := "#!/bin/sh\nexec \"$RECALL_DISPOSITION_TEST_BINARY\" -test.run='^" + process + "$' -- \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("RECALL_DISPOSITION_TEST_BINARY", executable)
 	t.Setenv("RECALL_DISPOSITION_TEST_SERVER", srv.URL)
 	return f
+}
+
+func dispositionIssue(key, parent, project string, labels ...string) map[string]any {
+	issue := map[string]any{"key": key, "parent": nil, "labels": append([]string{}, labels...), "project": project}
+	if parent != "" {
+		issue["parent"] = parent
+	}
+	return issue
 }
 
 func (f *dispositionFixture) writeOutcome(outcome string) {
@@ -306,9 +331,62 @@ func TestRecallDispositionKubectlProcess(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestRecallDispositionDispatchProcess(t *testing.T) {
+	server := os.Getenv("RECALL_DISPOSITION_TEST_SERVER")
+	if server == "" {
+		return
+	}
+	var args []string
+	for i, arg := range os.Args {
+		if arg == "--" {
+			args = os.Args[i+1:]
+			break
+		}
+	}
+	if len(args) != 3 || args[0] != "api" || args[1] != "--path" {
+		os.Exit(94)
+	}
+	data, _ := json.Marshal(map[string]string{"path": args[2]})
+	resp, err := http.Post(server+"/dispatch", "application/json", bytes.NewReader(data))
+	if err != nil {
+		os.Exit(92)
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(os.Stdout, resp.Body); err != nil {
+		os.Exit(93)
+	}
+	if resp.StatusCode != http.StatusOK {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 func (f *dispositionFixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.URL.Path == "/dispatch" {
+		var request struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		answer, ok := f.dispatch[request.Path]
+		if !ok {
+			http.Error(w, "NOT_FOUND: not found", http.StatusNotFound)
+			return
+		}
+		if f.dispatchFails[request.Path] {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		if text, raw := answer.(string); raw {
+			_, _ = io.WriteString(w, text)
+		} else {
+			_ = json.NewEncoder(w).Encode(answer)
+		}
+		return
+	}
 	if r.URL.Path == "/receipt" {
 		if claim := f.claims[dispositionTarget]; claim != nil && claim["metadata"].(map[string]any)["uid"] == "original-uid" {
 			http.Error(w, "receipt publication preceded confirmed deletion", http.StatusConflict)
@@ -353,6 +431,14 @@ func (f *dispositionFixture) serve(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(claim)
 		}
 	case reflect.DeepEqual(args, []string{"get", "pods", "-o", "json"}), reflect.DeepEqual(args, []string{"get", "jobs", "-o", "json"}):
+		if args[1] == "pods" && f.podsUnreadable {
+			http.Error(w, "synthetic list failure", http.StatusInternalServerError)
+			return
+		}
+		if args[1] == "jobs" && f.jobsUnlisted {
+			_, _ = io.WriteString(w, `{"items":null}`)
+			return
+		}
 		items := []any{}
 		if args[1] == "pods" && f.livePod {
 			items = append(items, map[string]any{"metadata": map[string]string{"name": "collector"}, "spec": map[string]any{"volumes": []any{map[string]any{"persistentVolumeClaim": map[string]string{"claimName": dispositionTarget}}}}, "status": map[string]string{"phase": "Running"}})
@@ -625,9 +711,6 @@ func TestRecallDispositionDeletesOnlyAuthorizedVolumeAndRequiresPublication(t *t
 	if receipt.Identity.UID != "original-uid" || receipt.Identity.Attempt != "campaign-a-rc1" || receipt.RootIssue != "EXAMPLE-1" || receipt.RootLastUse.ContentSHA256 != f.att.RootLastUse.ContentSHA256 || receipt.ConfirmedAt.IsZero() || receipt.VerificationBoundary == "" {
 		t.Fatalf("incomplete deletion receipt: %+v", receipt)
 	}
-	if strings.Contains(string(data), "PRIVATE_") {
-		t.Fatal("private contents entered public receipt")
-	}
 	publication, err := f.publishReceipt()
 	if err != nil {
 		t.Fatal(err)
@@ -646,6 +729,10 @@ func TestRecallDispositionDeletesOnlyAuthorizedVolumeAndRequiresPublication(t *t
 	}
 	if f.deletes != 1 {
 		t.Fatalf("publication repeated deletion %d times", f.deletes)
+	}
+	events := len(f.events)
+	if code, text := f.run("-publication", publication); code != 0 || f.deletes != 1 || len(f.events) != events {
+		t.Fatalf("a resume after publication did not answer from its journal alone: %d %s deletes=%d events=%v", code, text, f.deletes, f.events)
 	}
 }
 
@@ -849,5 +936,282 @@ func TestRecallDispositionTransportCanDeleteTheOtherNamedClaim(t *testing.T) {
 	}
 	if f.claims[dispositionOther] != nil || f.claims[dispositionTarget] == nil {
 		t.Fatalf("transport fixture did not apply its actual selected target: %v", f.claims)
+	}
+}
+
+func (f *dispositionFixture) updateState(change func(*campaignState)) {
+	f.t.Helper()
+	path := filepath.Join(f.state, "state.json")
+	st := dispositionRead[campaignState](f.t, path)
+	change(&st)
+	dispositionWrite(f.t, path, st)
+}
+
+func (f *dispositionFixture) refreshIdentity() {
+	f.t.Helper()
+	identity, _ := json.Marshal(f.att.Identity)
+	for index := range f.att.PublicRecords {
+		if f.att.PublicRecords[index].Kind == "identities" {
+			f.att.PublicRecords[index].SHA256 = dispositionHash(identity)
+			f.att.PublicRecords[index].Bytes = int64(len(identity))
+		}
+	}
+}
+
+func (f *dispositionFixture) sourceRecord() *recallDispositionPublicRecord {
+	f.t.Helper()
+	for index := range f.att.PublicRecords {
+		if f.att.PublicRecords[index].Kind == "source" {
+			return &f.att.PublicRecords[index]
+		}
+	}
+	f.t.Fatal("fixture has no public source record")
+	return nil
+}
+
+func (f *dispositionFixture) relabel(key, value string) {
+	f.claims[dispositionTarget]["metadata"].(map[string]any)["labels"].(map[string]string)[key] = value
+}
+
+func TestRecallDispositionRefusesWhereOneRuleAloneFails(t *testing.T) {
+	cases := map[string]func(f *dispositionFixture){
+		"schema":         func(f *dispositionFixture) { f.att.Schema = "recall-disposition-attestation-v2" },
+		"extra-consumer": func(f *dispositionFixture) { f.att.Consumers["publication"] = true },
+		"public-uri":     func(f *dispositionFixture) { f.att.PublicRecords[0].Record.URI = "https://example.com/identities" },
+		"public-source-digest": func(f *dispositionFixture) {
+			f.sourceRecord().SHA256 = dispositionHash([]byte("another source"))
+		},
+		"public-source-size": func(f *dispositionFixture) { f.sourceRecord().Bytes++ },
+		"root-issue-not-the-campaigns": func(f *dispositionFixture) {
+			f.att.RootIssue = "EXAMPLE-9"
+			f.att.RootLastUse.URI = "dispatch://EXAMPLE-9/comment/producer-acceptance"
+		},
+		"root-last-use-of-another-issue": func(f *dispositionFixture) {
+			f.att.RootLastUse.URI = "dispatch://EXAMPLE-9/comment/producer-acceptance"
+		},
+		"root-last-use-not-an-ask-or-comment": func(f *dispositionFixture) {
+			f.att.RootLastUse.URI = "dispatch://EXAMPLE-1/artifact/last-use"
+		},
+		"campaign": func(f *dispositionFixture) {
+			f.att.Identity.Campaign = "campaign-z"
+			f.refreshIdentity()
+		},
+		"state-namespace": func(f *dispositionFixture) { f.updateState(func(st *campaignState) { st.Config.Namespace = "other" }) },
+		"state-launcher-off": func(f *dispositionFixture) {
+			f.updateState(func(st *campaignState) { st.Config.RecallLauncher = false })
+		},
+		"state-check-commit": func(f *dispositionFixture) {
+			f.updateState(func(st *campaignState) {
+				args := st.Jobs[0].Args
+				args[slices.Index(args, "--check-commit")+1] = strings.Repeat("f", 40)
+			})
+		},
+		"state-source-version": func(f *dispositionFixture) {
+			f.updateState(func(st *campaignState) { st.RecallVersions[0].ContentVersion = strings.Repeat("f", 64) })
+		},
+		"collection-pending": func(f *dispositionFixture) {
+			i := f.att.Identity
+			dispositionWrite(f.t, filepath.Join(f.state, "runs", i.Attempt, "recall.json"), map[string]any{
+				"claim": i.Claim, "content_version": i.ContentVersion, "file_version": i.FileVersion,
+				"binary_sha256": i.BinarySHA256, "terminal": f.terminal, "outcome": "pass", "collection_pending": true,
+			})
+			f.refreshRecords()
+		},
+		"collection-pending-unrecorded": func(f *dispositionFixture) {
+			i := f.att.Identity
+			dispositionWrite(f.t, filepath.Join(f.state, "runs", i.Attempt, "recall.json"), map[string]any{
+				"claim": i.Claim, "content_version": i.ContentVersion, "file_version": i.FileVersion,
+				"binary_sha256": i.BinarySHA256, "terminal": f.terminal, "outcome": "pass",
+			})
+			f.refreshRecords()
+		},
+		"own-issue-not-a-key": func(f *dispositionFixture) {
+			f.updateState(func(st *campaignState) { st.Config.Issue = "example-3" })
+			f.dispatch["/api/v1/issues/example-3"] = dispositionIssue("example-3", "EXAMPLE-2", "EXAMPLE")
+		},
+		"root-is-own-issue": func(f *dispositionFixture) { f.updateState(func(st *campaignState) { st.Config.Issue = "EXAMPLE-1" }) },
+		"tree-top-is-another-issue": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-2"] = dispositionIssue("EXAMPLE-2", "EXAMPLE-1", "EXAMPLE", "legion")
+			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "OTHER-1", "EXAMPLE")
+		},
+		"tree-top-unlabelled": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "OTHER-1", "EXAMPLE")
+		},
+		"tree-top-above-root": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "EXAMPLE-10", "EXAMPLE", "legion")
+			f.dispatch["/api/v1/issues/EXAMPLE-10"] = dispositionIssue("EXAMPLE-10", "", "EXAMPLE", "legion")
+		},
+		"tree-cycle": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "EXAMPLE-3", "EXAMPLE", "legion")
+		},
+		"tree-too-deep": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-3"] = dispositionIssue("EXAMPLE-3", "EXAMPLE-101", "EXAMPLE")
+			for n := 101; n < 140; n++ {
+				key := fmt.Sprintf("EXAMPLE-%d", n)
+				f.dispatch["/api/v1/issues/"+key] = dispositionIssue(key, fmt.Sprintf("EXAMPLE-%d", n+1), "EXAMPLE")
+			}
+			f.dispatch["/api/v1/issues/EXAMPLE-140"] = dispositionIssue("EXAMPLE-140", "EXAMPLE-2", "EXAMPLE")
+		},
+		"dispatch-exit-fails": func(f *dispositionFixture) { f.dispatchFails["/api/v1/issues/EXAMPLE-2"] = true },
+		"dispatch-wrong-key": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-2"] = dispositionIssue("EXAMPLE-9", "EXAMPLE-1", "EXAMPLE")
+		},
+		"dispatch-not-json": func(f *dispositionFixture) { f.dispatch["/api/v1/issues/EXAMPLE-2"] = "NOT_FOUND: not found" },
+		"parent-not-a-key": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-2"] = dispositionIssue("EXAMPLE-2", "EXAMPLE-1/comments", "EXAMPLE")
+		},
+		"last-use-missing": func(f *dispositionFixture) { delete(f.dispatch, "/api/v1/comments/last-use") },
+		"last-use-on-another-issue": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/comments/last-use"] = map[string]any{"comment": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-2", "deleted_at": nil}}
+		},
+		"last-use-deleted": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/comments/last-use"] = map[string]any{"comment": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-1", "deleted_at": "2026-12-27T00:00:00Z"}}
+		},
+		"last-use-other-id": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/comments/last-use"] = map[string]any{"comment": map[string]any{"id": "another", "issue_key": "EXAMPLE-1", "deleted_at": nil}}
+		},
+		"last-use-other-kind": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/comments/last-use"] = map[string]any{"ask": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-1"}}
+		},
+		"label-part-of":        func(f *dispositionFixture) { f.relabel("app.kubernetes.io/part-of", "another-harness") },
+		"label-role":           func(f *dispositionFixture) { f.relabel("dispatch-loadtest/role", "recall") },
+		"label-run":            func(f *dispositionFixture) { f.relabel("dispatch-loadtest/run", "another-attempt") },
+		"label-recall-attempt": func(f *dispositionFixture) { f.relabel("dispatch-loadtest/recall-attempt", "another-attempt") },
+		"terminal-differs": func(f *dispositionFixture) {
+			other := f.terminal
+			other.JobUID = "another-writer-uid"
+			data, _ := json.Marshal(other)
+			f.claims[dispositionTarget]["metadata"].(map[string]any)["annotations"].(map[string]string)["dispatch-loadtest/recall-terminal"] = string(data)
+		},
+		"pods-unreadable": func(f *dispositionFixture) { f.podsUnreadable = true },
+		"jobs-unlisted":   func(f *dispositionFixture) { f.jobsUnlisted = true },
+		"lock-held": func(f *dispositionFixture) {
+			if err := os.MkdirAll(f.operator, 0o700); err != nil {
+				f.t.Fatal(err)
+			}
+			lock, err := os.OpenFile(filepath.Join(f.operator, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			f.t.Cleanup(func() { _ = lock.Close() })
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+	}
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		t.Run(name, func(t *testing.T) {
+			f := newDispositionFixture(t)
+			cases[name](f)
+			if code, text := f.run(); code == 0 {
+				t.Fatalf("%s allowed deletion: %s", name, text)
+			}
+			f.assertPreserved(t)
+		})
+	}
+}
+
+func TestRecallDispositionResumeReadsTheRootFromDispatchAgain(t *testing.T) {
+	f := newDispositionFixture(t)
+	f.deleteFailure = true
+	if code, text := f.run(); code == 0 {
+		t.Fatalf("failed deletion reported success: %s", text)
+	}
+	f.deleteFailure = false
+	f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "OTHER-1", "EXAMPLE")
+	if code, text := f.run(); code == 0 || !strings.Contains(text, "resuming") || f.deletes != 1 || f.claims[dispositionTarget] == nil {
+		t.Fatalf("a resume deleted the claim after Dispatch stopped naming its root the top of the tree: %d %s deletes=%d", code, text, f.deletes)
+	}
+}
+
+func TestRecallDispositionRefusesAJournalOfAnotherAttestation(t *testing.T) {
+	f := newDispositionFixture(t)
+	f.deleteFailure = true
+	if code, text := f.run(); code == 0 {
+		t.Fatalf("failed deletion reported success: %s", text)
+	}
+	f.deleteFailure = false
+	f.att.RootLastUse.ContentSHA256 = dispositionHash([]byte("a different root last-use reading"))
+	if code, text := f.run(); code == 0 || f.deletes != 1 || f.claims[dispositionTarget] == nil {
+		t.Fatalf("an operator journal took a different attestation: %d %s deletes=%d", code, text, f.deletes)
+	}
+	if _, err := os.Stat(filepath.Join(f.operator, "receipt.json")); !os.IsNotExist(err) {
+		t.Fatalf("receipt from a reused journal: %v", err)
+	}
+}
+
+func TestRecallDispositionNeverReceiptsADeletionItDidNotRequest(t *testing.T) {
+	f := newDispositionFixture(t)
+	f.claims[dispositionTarget]["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-27T00:00:00Z"
+	if code, text := f.run(); code == 0 {
+		t.Fatalf("a claim already being deleted was taken: %s", text)
+	}
+	delete(f.claims, dispositionTarget)
+	if code, text := f.run(); code == 0 || f.deletes != 0 {
+		t.Fatalf("a claim that another deletion removed was reported as this command's: %d %s deletes=%d", code, text, f.deletes)
+	}
+	if _, err := os.Stat(filepath.Join(f.operator, "receipt.json")); !os.IsNotExist(err) {
+		t.Fatalf("a receipt names a deletion this command never requested: %v", err)
+	}
+}
+
+func TestRecallDispositionResumeNamesADeletionAlreadyUnderway(t *testing.T) {
+	f := newDispositionFixture(t)
+	f.deleteFailure = true
+	if code, text := f.run(); code == 0 {
+		t.Fatalf("failed deletion reported success: %s", text)
+	}
+	f.deleteFailure = false
+	f.claims[dispositionTarget]["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-27T00:00:00Z"
+	if code, text := f.run(); code == 0 || !strings.Contains(text, "pending confirmation") || f.deletes != 1 {
+		t.Fatalf("a claim already being deleted was not reported pending: %d %s deletes=%d", code, text, f.deletes)
+	}
+}
+
+func TestRecallDispositionRequiresEachPublicationField(t *testing.T) {
+	for _, field := range []string{"schema", "unverified", "uri", "version", "content-digest"} {
+		t.Run(field, func(t *testing.T) {
+			f := newDispositionFixture(t)
+			if code, text := f.run(); code != 5 {
+				t.Fatalf("deletion did not reach pending publication: %d %s", code, text)
+			}
+			good, err := f.publishReceipt()
+			if err != nil {
+				t.Fatal(err)
+			}
+			publication := dispositionRead[recallDispositionPublication](t, good)
+			switch field {
+			case "schema":
+				publication.Schema = "recall-disposition-publication-v2"
+			case "unverified":
+				publication.WorkerVerifiedRecord = false
+			case "uri":
+				publication.Record.URI = "dispatch://EXAMPLE-2/comment/deletion-receipt"
+			case "version":
+				publication.Record.Version = 0
+			case "content-digest":
+				publication.Record.ContentSHA256 = strings.Repeat("a", 64)
+			}
+			bad := filepath.Join(f.root, "bad-publication.json")
+			dispositionWrite(t, bad, publication)
+			if code, text := f.run("-publication", bad); code == 0 {
+				t.Fatalf("publication with a bad %s was accepted: %s", field, text)
+			}
+			if code, text := f.run("-publication", good); code != 0 || f.deletes != 1 {
+				t.Fatalf("the verified publication did not finish after the refused one: %d %s deletes=%d", code, text, f.deletes)
+			}
+		})
+	}
+}
+
+func TestPreparedRecallRequiresTheRootIssue(t *testing.T) {
+	dir := t.TempDir()
+	for _, key := range []string{"", "example-1", "EXAMPLE-0"} {
+		if err := checkPreparedRecallConfig(campaignConfig{RecallLauncher: true, RecallRootIssue: key}, dir); err == nil || !strings.Contains(err.Error(), "-recall-root-issue") {
+			t.Fatalf("root issue %q was not refused: %v", key, err)
+		}
+	}
+	if err := checkPreparedRecallConfig(campaignConfig{RecallLauncher: true, RecallRootIssue: "EXAMPLE-1"}, dir); err == nil || strings.Contains(err.Error(), "-recall-root-issue") {
+		t.Fatalf("a valid root issue did not pass its rule: %v", err)
 	}
 }

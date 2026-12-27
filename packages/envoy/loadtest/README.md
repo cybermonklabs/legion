@@ -250,7 +250,7 @@ On an unrestored database outside the pod, `--recovery-point` and `--build-start
 See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h`.
 
 **Where each run goes.** Runs execute as Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity; only the restore Job reads the dump bucket.
-The deployment's controller submits manifests from `cluster.sh run-job`, never in a developer's or issue's pod.
+`cluster.sh run-job` submits each manifest as the account that runs it; the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
 
 1. Fetch the day's mix with read-only telemetry access, not the workload API. Use a worker with metadata-server Google credentials; the stack wrapper clears credential environment variables.

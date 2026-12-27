@@ -69,6 +69,12 @@ func checkPreparedRecallConfig(cfg campaignConfig, state string) error {
 	if !cfg.RecallLauncher {
 		return nil
 	}
+	if !recallDispositionIssue.MatchString(cfg.RecallRootIssue) {
+		return errors.New("-recall-launcher requires -recall-root-issue, the key of the root issue whose architect records each retained attempt's last use")
+	}
+	if !recallDispositionIssue.MatchString(cfg.Issue) || cfg.Issue == cfg.RecallRootIssue {
+		return errors.New("-recall-launcher requires -issue, the campaign's own issue key, which is not its root issue")
+	}
 	if cfg.RecallCommand == "" || cfg.RecallTestPackage != "" || cfg.RecallGOARCH == "" || cfg.RecallBuildLock == "" {
 		return errors.New("-recall-launcher requires -recall-command, its three -recall-input files, -recall-goarch and -recall-build-lock, and takes no -recall-test-package")
 	}
@@ -290,6 +296,9 @@ func (c *campaign) preparedRecallArgs(ctx context.Context, args []string, d *cam
 	args = append(args, "--check-commit", d.ServerCommit, "--command-file", v.Command, "--check-stage", stage, "--check-dsn-env", "CB_RECALL_COPY_DSN",
 		"--check-claim", name+"-evidence", "--check-claim-bytes", strconv.FormatInt(c.recallClaimBytes(), 10), "--check-version", v.ContentVersion,
 		"--check-file-version", v.Hash, "--check-binary-sha", binary, "--check-evidence-bytes", strconv.FormatInt(cfg.RecallEvidenceGiB<<30, 10))
+	if stop := c.recallStop(); stop > 0 {
+		args = append(args, "--check-limit", clusterSeconds(v.Time), "--check-stop", clusterSeconds(campaignDuration(stop)))
+	}
 	for _, in := range v.Inputs {
 		args = append(args, "--check-input", in)
 	}

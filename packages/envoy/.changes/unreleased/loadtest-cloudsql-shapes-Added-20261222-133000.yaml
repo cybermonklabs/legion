@@ -155,6 +155,11 @@ body: |-
   checks the attempt and claim identities, refuses remaining claim users, fences deletion by UID
   and resourceVersion, and journals confirmation and pending receipt publication separately.
   It neither runs from ordinary cleanup nor removes the prepared-execution custody refusal.
+  `campaign -recall-launcher` requires `-recall-root-issue`, which the campaign state keeps, and
+  `recall-dispose` refuses an attestation whose root issue is not that one.
+  A dry run's prepared recall check is cancelled with SIGINT at its `-recall-time` from its
+  start, given a 10-minute stop reserve that its Job, schedule and fit hold, and recorded as
+  `incomplete_at_limit` with its elapsed time and completed units; no rerun starts for it.
   `loadgen recall-observe` adds a separately typed measurement-only path on an existing frozen
   ten-times n4-48 shape-A copy, with finite interval records, same-attempt recovery and O-only
   public protocol. Only the existing writer confirms exact backend identities with its scratch

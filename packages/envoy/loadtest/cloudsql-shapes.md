@@ -119,6 +119,7 @@ It copies each run's summary.json `mix.schedule` (each source minute's factor, o
 ## Prepared recall binding and retained claims
 
 `campaign -recall-launcher` explicitly selects the unchanged four-file launcher's `stage`, `build` and `run` operations through the existing command/input and version-fix routes.
+It requires `-recall-root-issue`, the key of the root issue whose architect records each retained attempt's last use, and `-issue`, the campaign's own issue, which must differ; the campaign state keeps both, and `recall-dispose` refuses an attestation that names another root.
 Legacy command and test-package clients keep their existing forms.
 The ordered raw-content version and the campaign's sorted basename/SHA-256 map are separate identities.
 Both measure-tagged Go files keep their runtime names, and the static Linux build takes the target `-recall-goarch` under `-recall-build-lock`.
@@ -144,6 +145,15 @@ A full claim, an exceeded allowance, missing required evidence or an integrity m
 The claim survives every Job exit and ordinary `down` deletion and wait/list selectors; admission counts its requested bytes and claim count against both quota and the campaign cap after its Job ends.
 An explicit claim or namespace deletion can still reach the storage class's reclaim policy; no automatic claim deletion or upload is implemented.
 The explicit `loadgen recall-dispose` command below is separate from campaign execution, collection and ordinary teardown.
+
+A dry run's prepared attempt takes its `-recall-time` as the check's limit from the check's start (`cluster.sh recall --check-limit`) and a 10-minute stop reserve after it (`--check-stop`); a counted attempt takes neither.
+The Job's deadline and the instance-life fit hold the stop reserve beside the recall time and its 30-minute margin, and `campaign-plan` holds the recall time and the stop reserve for the check.
+The writer reads both values from its ConfigMap's `recall.limit` key, outside the check's environment.
+At the limit it sends the check's process group `SIGINT`, the check's own cancellation path, and waits at most the stop reserve for no process of that group to remain.
+A group still running then is recorded as not stopped and sent `SIGTERM`, and the writer waits for the check's process to end; the Job's deadline bounds a check that ignores both.
+The writer keeps the raw output and receipts as for any attempt, appends `LIMIT|seconds|<limit>|elapsed|<check seconds>|stop_seconds|<reserve>|stop_elapsed|<seconds after SIGINT>|stopped|<1 or 0>|units|<completed U lines>` to `outcome/signal`, and prints that line to the public log; a check that ends before its limit is unchanged and has no such line.
+Its outcome is `incomplete_at_limit` with a `limit` object of those numbers, ahead of any exit or verdict reason, and local reconstruction reads the line from the collected `outcome/signal`.
+The dry run records that check as incomplete, neither a pass nor a failure: its recall record keeps the outcome, `dry-run-check.json` holds `incomplete_at_limit`, which no campaign starts from, no rerun starts, and the dry run stops with the record posted for the check's owner as a finding.
 
 The default unmeasured allowance is 20 GiB for evidence and 1 GiB for source, executable and outcome bytes, with 30% free, rounded up to a 30 GiB claim.
 Storage cost for the claim comes from the campaign's supplied pricing or the issue's evidence, not from this harness.
@@ -183,9 +193,11 @@ The strict attestation object has these fields:
 - `identity`: `campaign`, `attempt`, `namespace`, `claim`, `uid`, `resource_version`, `content_version`, `file_version`, `binary_sha256`, `head_commit`, `main_commit`, and `source_files`.
   `source_files` maps the four original basenames to SHA-256 values; head/main use full commits.
   The claim UID and resourceVersion come from a fresh exact claim read.
-- `root_issue`: the root issue key the existing worker verified.
+- `root_issue`: the campaign's `-recall-root-issue`, which the existing worker verified; any other key is refused.
 - `root_last_use`: `{"uri":"dispatch://<ROOT-ISSUE>/comment/<record>","content_sha256":"<64 lowercase hex>"}` or an exact root ask reference.
   The URI must belong to `root_issue`; the digest binds the content the worker read back.
+  Before any deletion intent, and again on each resume, `recall-dispose` reads Dispatch through `dispatch api`: the top of `-issue`'s tree, its project's highest issue with the `legion` label on its chain of parents, must be `root_issue`, and the URI must name a live ask or comment on it.
+  A root that is the campaign's own issue, and any failed or unexpected read, refuse.
   Comments and asks do not have artifact version numbers, so a root `version` is refused.
 - `last_use`: `recorded-all-consumers`.
 - `consumers`: an object with exactly `testing`, `review`, `diagnosis`, `comparison`, `collection_retry` and `acceptance`, all `true`.

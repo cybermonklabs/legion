@@ -149,6 +149,8 @@ type campaignConfig struct {
 	RecallCommand       string            `json:"recall_command,omitempty"`
 	RecallLauncher      bool              `json:"recall_launcher,omitempty"`
 	RecallEvidenceGiB   int64             `json:"recall_evidence_gib,omitempty"`
+	RecallRootIssue     string            `json:"recall_root_issue,omitempty"`
+	Issue               string            `json:"issue,omitempty"`
 	RecallInputs        []string          `json:"recall_inputs,omitempty"`
 	RecallSource        string            `json:"recall_source,omitempty"`
 	RecallCommit        string            `json:"recall_commit,omitempty"`
@@ -2977,10 +2979,11 @@ func (c *campaign) checkValues(d *campaignDump) map[string]int64 {
 const (
 	campaignRecallMargin = 30 * time.Minute
 	campaignRecallStart  = 15 * time.Minute
+	campaignRecallStop   = 10 * time.Minute
 )
 
 func (c *campaign) recallBound() time.Duration {
-	return time.Duration(c.version().Time) + campaignRecallMargin
+	return time.Duration(c.version().Time) + campaignRecallMargin + c.recallStop()
 }
 
 func (c *campaign) readyMax() time.Duration {
@@ -2990,12 +2993,19 @@ func (c *campaign) readyMax() time.Duration {
 	return time.Duration(c.st.Config.ReadyMax)
 }
 
+func (c *campaign) recallStop() time.Duration {
+	if c.st.Config.DryRun && c.st.Config.RecallLauncher {
+		return campaignRecallStop
+	}
+	return 0
+}
+
 func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
-	need := 2*(time.Duration(t)+campaignRecallMargin+c.readyMax()) + campaignRecallStart
+	need := 2*(time.Duration(t)+campaignRecallMargin+c.readyMax()+c.recallStop()) + campaignRecallStart
 	for _, s := range c.table.Shapes {
 		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
-			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s and the %s wait for the copy to be ready, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
-				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
+			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready and the %s stop after its limit, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
+				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
 		}
 	}
 	return nil
@@ -3147,6 +3157,8 @@ func checkProof(proof campaignCheckProof, goTest bool, v *campaignRecallVersion)
 	switch {
 	case proof.SetupStop != "":
 		return fmt.Errorf("the dry run's check stopped at setup, not ready (%s), on a head without the pass indexes: no dry run ran this check version there; run one on a head that carries them", proof.SetupStop)
+	case proof.IncompleteAtLimit != "":
+		return fmt.Errorf("the dry run's check was cancelled at its limit, incomplete (%s): no dry run completed this check version within its time", proof.IncompleteAtLimit)
 	case proof.Failure != "":
 		return fmt.Errorf("the dry run's check did not pass: %s", proof.Failure)
 	case v.ContentVersion != "" && proof.ContentVersion != v.ContentVersion:
@@ -3453,6 +3465,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 	}
 	held := (shapeRecall{Outcome: outcome}).held()
 	setup := c.st.Config.DryRun && outcome == shapeRecallSetupStop
+	incomplete := c.st.Config.DryRun && outcome == campaignRecallIncompleteAtLimit
 	record := ""
 	v := c.versionOf(a.Version)
 	if found {
@@ -3470,7 +3483,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		if a.Fix != "" {
 			fields["fix"] = a.Fix
 		}
-		if outcome != shapeRecallPass && outcome != shapeRecallMiss && !held && !setup {
+		if outcome != shapeRecallPass && outcome != shapeRecallMiss && !held && !setup && !incomplete {
 			fields["outcome"] = shapeRecallNoResult
 		}
 		for field, v := range fields {
@@ -3485,7 +3498,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 	}
 	if c.st.Config.DryRun {
 		why := ""
-		if !setup {
+		if !setup && !incomplete {
 			why = dryRunCheckFault(rec, found)
 		}
 		proof := campaignCheckProof{Version: v.Files, Inputs: checkInputNames(j.Args), RecallTime: v.Time, Record: record, RecallOnly: c.st.Config.RecallOnly,
@@ -3493,6 +3506,11 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		proof.ContentVersion = v.ContentVersion
 		if setup {
 			proof.SetupStop = cmp.Or(notReady, "a setup stop with no not_ready")
+		}
+		if incomplete {
+			var reason string
+			_ = json.Unmarshal(rec["reason"], &reason)
+			proof.IncompleteAtLimit = cmp.Or(reason, "incomplete at its limit with no reason")
 		}
 		if why == "" || c.st.Config.RecallOnly {
 			if err := writeIndentedJSON(c.path(campaignDryRunCheckFile), proof); err != nil {
@@ -3503,6 +3521,11 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 			c.say("dump %d: the dry run's recall check of the copy %s stopped at setup, not ready (%s), on a head without the pass indexes: neither a pass nor a failure; post its E line (post in %s) for the check's owner; the version waits for a dry run on a head that carries them",
 				j.Dump, cp.Key, proof.SetupStop, record)
 			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) stopped at setup, not ready (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.SetupStop)
+		}
+		if incomplete {
+			c.say("dump %d: the dry run's recall check of the copy %s was cancelled at its limit, incomplete (%s): neither a pass nor a failure, and it runs no rerun; post its LIMIT line and record (post in %s) for the check's owner as a finding",
+				j.Dump, cp.Key, proof.IncompleteAtLimit, record)
+			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) was incomplete at its limit (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.IncompleteAtLimit)
 		}
 		if why != "" {
 			if proof.InputFault != "" {
@@ -3834,7 +3857,10 @@ func (c *campaign) cutForFixes(ctx context.Context) error {
 	return nil
 }
 
-const campaignRecallInputFault = "campaign_input"
+const (
+	campaignRecallInputFault        = "campaign_input"
+	campaignRecallIncompleteAtLimit = "incomplete_at_limit"
+)
 
 func waitsForFix(rc *campaignCopyRecall) bool {
 	return slices.Contains([]string{shapeRecallInvalid, shapeRecallNoResult, shapeRecallControlNeverFalls, campaignRecallInputFault}, rc.Held)
@@ -5880,7 +5906,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 	places := c.places(runs)
 	args = append(args, "-wave", strings.Join(names, ","))
 	if len(copies) > 0 {
-		args = append(args, "-recall-time", time.Duration(cfg.RecallTime).String())
+		args = append(args, "-recall-time", (time.Duration(cfg.RecallTime) + c.recallStop()).String())
 		for _, key := range copies {
 			args = append(args, "-recall-copy", key+"="+strings.Join(recalls[key], ","))
 		}
@@ -6928,6 +6954,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 	storageCapSource := fs.String("campaign-storage-cap-source", "", "where the wait that caps the runs' storage is posted (required with -campaign-storage-cap)")
 	recallLauncher := fs.Bool("recall-launcher", false, "use -recall-command's unchanged stage/build/run launcher with its four original -recall-input files, instead of the legacy psql command; requires -recall-goarch and -recall-build-lock")
 	recallEvidenceGiB := fs.Int64("recall-evidence-gib", 20, "unmeasured private evidence allowance in GiB per prepared recall attempt; its PVC adds 30% free space, rounded up to GiB")
+	recallRootIssue := fs.String("recall-root-issue", "", "the root issue whose architect records each retained recall attempt's last use across every consumer; recall-dispose refuses an attestation that names another, and a root that Dispatch does not name the top of -issue's tree (required with -recall-launcher)")
+	issue := fs.String("issue", "", "the campaign's own Dispatch issue: recall-dispose reads the top of its tree from Dispatch and refuses a -recall-root-issue that is not that top or is this issue (required with -recall-launcher)")
 	hubGrowth := fs.String("hub-growth", "", "the dry run's hub-growth.json, or a hub-store.json of its measured step: each stream's growth_bytes_per_hour at the ten-times rate, its max_bytes and discard, and the hub's max_file_store, from which each run's hub claims are sized (required but with -dry-run)")
 	degradedCauses := fs.String("degraded-causes", "", "the dry run's degraded-causes.json: each search route's answers marked degraded, by class and meaning_partial cause, over the answers its p99 counted; a cause outside the shape that alone spends a route's p99 budget holds every run until -degraded-ruling (required but with -dry-run)")
 	degradedRuling := fs.String("degraded-ruling", "", "with -resume, the reference of the database owner's ruling on the dry run's degraded causes outside the shape that alone spend a search route's p99 budget, without which no run starts")
@@ -6999,7 +7027,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	recallBuildLock := fs.String("recall-build-lock", "", "the lock file every build in the issue pod takes, so the check's test build runs alone (required with -recall-test-package)")
 	recallTestSwitch := fs.String("recall-test-switch", "", "where INFRA-7302 posted that its Go test replaces the command, printing the command's lines, running the same guard on the same inputs and taking frozen_at (required with -recall-test-package)")
 	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version, hold every input it passes and record no failure; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
-	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check)")
+	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check); a dry run's prepared check (-recall-launcher) is cancelled at it, and its schedule, Job and fit hold a 10 minute stop reserve after it")
 	readyMax := fs.Duration("ready-max", 30*time.Minute, "how long a counted copy's recall Job waits for the copy's search_items fill and pass indexes before its check (cluster.sh recall --ready-max): each attempt's Job and the host's pause for it hold it beside the attempt's bound, and the instance's life is read for the sum; a dry run's check waits for none (--dry-run)")
 	afterHourBound := fs.Duration("after-hour-bound", 20*time.Minute, "item 2's bound after a run's measured step at INFRA-7302's head's build: how long the two queue counts may run from the first restarted Dispatch pod's readiness, which each such run takes as cluster.sh shape --after-hour-bound and the state records (INFRA-7302's architect may lower it from the dry run's drain and pass times; a higher one needs INFRA-7170's architect)")
 	afterHourCollection := fs.Duration("after-hour-collection", 0, "the dry run's time of a measured step's collection, from its servers' stop to item 2's start, which campaign-plan adds before each such run's step 3 beside -after-hour-bound and -after-hour-restart (required but with -dry-run)")
@@ -7418,7 +7446,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
 				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
-				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB,
+				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,
 				RecallTestPackage: *recallTestPackage, RecallTestRun: *recallTestRun, RecallTestFiles: recallTestFiles, RecallGOARCH: *recallGOARCH,
 				RecallBuildLock: *recallBuildLock, RecallTestSwitch: *recallTestSwitch, RecallDryRun: *recallDryRun,
 				RecallTime: campaignDuration(*recallTime), ReadyMax: campaignDuration(*readyMax), DepthConstants: depthConstants, StandIns: standIns, NeighbourPrefix: *neighbourPrefix,
@@ -7867,15 +7895,16 @@ func checkRecallInputs(cfg campaignConfig) error {
 const campaignDryRunCheckFile = "dry-run-check.json"
 
 type campaignCheckProof struct {
-	Version        map[string]string `json:"version"`
-	ContentVersion string            `json:"content_version,omitempty"`
-	Inputs         []string          `json:"inputs"`
-	RecallTime     campaignDuration  `json:"recall_time"`
-	Record         string            `json:"record"`
-	RecallOnly     bool              `json:"recall_only,omitempty"`
-	Failure        string            `json:"failure,omitempty"`
-	InputFault     string            `json:"input_fault,omitempty"`
-	SetupStop      string            `json:"setup_stop,omitempty"`
+	Version           map[string]string `json:"version"`
+	ContentVersion    string            `json:"content_version,omitempty"`
+	Inputs            []string          `json:"inputs"`
+	RecallTime        campaignDuration  `json:"recall_time"`
+	Record            string            `json:"record"`
+	RecallOnly        bool              `json:"recall_only,omitempty"`
+	Failure           string            `json:"failure,omitempty"`
+	InputFault        string            `json:"input_fault,omitempty"`
+	SetupStop         string            `json:"setup_stop,omitempty"`
+	IncompleteAtLimit string            `json:"incomplete_at_limit,omitempty"`
 }
 
 func refuseUnprovenCheck(cfg campaignConfig, v *campaignRecallVersion) error {
