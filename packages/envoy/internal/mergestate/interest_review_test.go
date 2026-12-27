@@ -54,30 +54,36 @@ func observeReviewJSON(listener *Listener, kind, body string) error {
 }
 
 type writeCountingBucket struct {
-	*memBucket
+	mem    *memBucket
 	now    func() time.Time
 	writes map[string][]time.Time
 }
 
 func countWrites(l *Listener, mem *memBucket) *writeCountingBucket {
-	b := &writeCountingBucket{memBucket: mem, now: l.now, writes: map[string][]time.Time{}}
+	b := &writeCountingBucket{mem: mem, now: l.now, writes: map[string][]time.Time{}}
 	l.Bucket = b
 	return b
 }
 
+func (b *writeCountingBucket) Get(key string) ([]byte, uint64, error) { return b.mem.Get(key) }
+
+func (b *writeCountingBucket) Scan(ctx context.Context, filter string, visit func(string, []byte) error) error {
+	return b.mem.Scan(ctx, filter, visit)
+}
+
 func (b *writeCountingBucket) Create(key string, value []byte) (uint64, error) {
 	b.writes[key] = append(b.writes[key], b.now())
-	return b.memBucket.Create(key, value)
+	return b.mem.Create(key, value)
 }
 
 func (b *writeCountingBucket) Update(key string, value []byte, last uint64) (uint64, error) {
 	b.writes[key] = append(b.writes[key], b.now())
-	return b.memBucket.Update(key, value, last)
+	return b.mem.Update(key, value, last)
 }
 
 func (b *writeCountingBucket) Delete(key string, revision uint64) error {
 	b.writes[key] = append(b.writes[key], b.now())
-	return b.memBucket.Delete(key, revision)
+	return b.mem.Delete(key, revision)
 }
 
 func TestAQuietSubscribedRecordIsWrittenAtMostOncePerFiveMinutes(t *testing.T) {
@@ -109,7 +115,7 @@ func TestAQuietSubscribedRecordIsWrittenAtMostOncePerFiveMinutes(t *testing.T) {
 	t.Logf("%d writes in an hour of scans, at %v", len(writes), at)
 }
 
-func TestAnUnsubscribedRecordStopsBeingDueWithinTenMinutesOfItsLastWrite(t *testing.T) {
+func TestADepartedSubscribersReadStopsAtTheNextScan(t *testing.T) {
 	for _, p := range []PullRequest{testPR, {Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}} {
 		t.Run(Key(p), func(t *testing.T) {
 			now := time.Unix(100, 0)
@@ -122,33 +128,53 @@ func TestAnUnsubscribedRecordStopsBeingDueWithinTenMinutesOfItsLastWrite(t *test
 					t.Fatal(err)
 				}
 			}
-			delete(subs, p)
-			writes := bucket.writes[Key(p)]
-			if len(writes) == 0 {
-				t.Fatal("no scan wrote the record: the count saw nothing")
-			}
-			last := writes[len(writes)-1]
 			if r, _ := readRecord(t, mem, p); !r.Due(now) {
 				t.Fatalf("control: the read is not due as its last subscriber leaves: %+v", r)
 			}
-			bound := last.Add(10 * time.Minute)
-			for ; now.Before(bound); now = now.Add(ScanInterval) {
+			delete(subs, p)
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			if r, kept := readRecord(t, mem, p); !kept || r.Due(now) {
+				t.Fatalf("the read is still due, or the record is gone, at the first scan after its last subscriber left (kept %v): %+v", kept, r)
+			}
+			departed := len(bucket.writes[Key(p)])
+			for end := now.Add(time.Hour); now.Before(end); {
+				now = now.Add(ScanInterval)
 				if err := listener.Scan(); err != nil {
 					t.Fatal(err)
 				}
 			}
-			now = bound
-			if err := listener.Scan(); err != nil {
-				t.Fatal(err)
-			}
+			later := len(bucket.writes[Key(p)]) - departed
 			r, kept := readRecord(t, mem, p)
-			if p.TopicOnly && kept {
-				t.Fatalf("the topic record is kept 10 minutes after its last write, at %s: %+v", now.Sub(last), r)
+			if p.TopicOnly && (kept || later != 1) {
+				t.Fatalf("an hour after departure the topic record is kept %v after %d more writes, want it deleted by one: %+v", kept, later, r)
 			}
-			if !p.TopicOnly && r.Due(now) {
-				t.Fatalf("the read is still due 10 minutes after the record's last write: %+v", r)
+			if !p.TopicOnly && (!kept || later != 0) {
+				t.Fatalf("an hour after departure the record is kept %v after %d more writes, want it kept with none: %+v", kept, later, r)
 			}
 		})
+	}
+}
+
+func TestAScanCutsBackADeadlineMoreThanTenMinutesAhead(t *testing.T) {
+	now := time.Unix(1000, 0)
+	listener, mem, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+	listener.Now = func() time.Time { return now }
+	bucket := countWrites(listener, mem)
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(-time.Minute)
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := readRecord(t, mem, testPR)
+	if n := len(bucket.writes[Key(testPR)]); n != 2 {
+		t.Fatalf("after the clock moved back a minute the scans wrote %d times, want 2: %+v", n, r)
+	}
+	if ahead := time.UnixMilli(r.InterestUntil).Sub(now); ahead > 10*time.Minute {
+		t.Fatalf("the stored deadline is %s ahead of the clock, more than 10 minutes", ahead)
 	}
 }
 

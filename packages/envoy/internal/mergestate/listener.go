@@ -202,18 +202,40 @@ func (l *Listener) Scan() error {
 		}
 	}
 	var errs []error
+	targeted := map[PullRequest]bool{}
 	for _, s := range subscriptions {
 		targets := byTopic[Topic(s.PullRequest)]
 		if s.TopicOnly {
+			targeted[s.PullRequest] = true
 			errs = append(errs, l.scanOne(s.PullRequest))
 		} else {
 			targets = []PullRequest{s.PullRequest}
 		}
 		for _, p := range targets {
+			targeted[p] = true
 			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
 		}
 	}
-	errs = append(errs, l.pruneRecords(recs))
+	errs = append(errs, l.endInterest(recs, targeted), l.pruneRecords(recs))
+	return errors.Join(errs...)
+}
+
+func (l *Listener) endInterest(recs []Record, targeted map[PullRequest]bool) error {
+	now := ms(l.now())
+	var errs []error
+	for _, r := range recs {
+		if targeted[r.PullRequest] || r.MovedTo != nil || r.InterestUntil <= now {
+			continue
+		}
+		_, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
+			if r.InterestUntil <= now {
+				return ErrUnchanged
+			}
+			r.InterestUntil = now
+			return nil
+		})
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -307,17 +329,18 @@ func (l *Listener) scanOne(p PullRequest) error {
 	}
 	now := l.now()
 	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
-		fresh, observed := !l.scanned[p], false
+		joined := false
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
-				fresh, observed = true, true
+				joined = true
 				r.Observed = append(r.Observed, session)
 			}
 		}
+		fresh := joined || !l.scanned[p]
 		owes := r.OwedSeq == 0 || (fresh && r.Standing == nil)
-		// Every subscribed record is scanned each ScanInterval; renewing only past half its life
-		// keeps the scan from writing each of them every time (INFRA-7052).
-		if !observed && !owes && r.InterestUntil-ms(now) >= (InterestLife/2).Milliseconds() {
+		left := r.InterestUntil - ms(now)
+		renews := left < (InterestLife/2).Milliseconds() || left > InterestLife.Milliseconds()
+		if !joined && !owes && !renews {
 			return ErrUnchanged
 		}
 		r.InterestUntil = interestUntil(true, now)

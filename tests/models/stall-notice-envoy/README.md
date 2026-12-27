@@ -82,8 +82,9 @@ phase's owner. Neither model's notice credits the other's.
   runs (`stall_notice_envoy_conformance`, the four scripted replays, the claim-clock replay and
   `namespace_replay.qnt`) take the code's lease: `mergestate.InterestLife`, 10 minutes, is 20
   ticks, renewed once fewer than 10 are left (5 minutes). Go's `Record.Due` is compared with the
-  model's at every replayed step, so the replay checks the code's lease, and the scan's skipped
-  writes, step for step.
+  model's at every replayed step, so the replay checks the code's lease length. It does not check
+  bucket writes: a scan that skips its write leaves the model's state as it was, and the Go tests
+  that count bucket writes (`interest_review_test.go`) check that the scan skips it.
 - Batching of five pull requests to a query is a scheduler detail the claim-clock projection and
   its replay check, not the delivery scenarios.
 - Repository moves keep the model's pull-request identity; the move regressions check that
