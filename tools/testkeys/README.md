@@ -201,7 +201,8 @@ A pass the store already holds under the same key is written again unless the ru
 So a second run of a pull request, and another pull request whose test has the same key, write nothing, while a merge bot's staging push writes over a pull request's record and a pull request's job writes over the staging push's.
 A record stored before the event and the ref were written names no run; it counts as unknown, no rule may trust it, and the next run of any kind writes over it, once.
 A record under a pass's key is read as a pass only where it names this format, this target, this test, this key and the `candidate` state; one that names another target, or no state, is a read that went wrong rather than a pass, so it covers nothing and the next run writes its own over it.
-The table counts both, as "Candidate passes written" and "Already stored, not written again"; their sum is every pass the run would store.
+The table counts both, as "Candidate passes written" and "Already stored, not written again"; their sum is every pass the run stored or found already stored, and a write that failed is in neither, since it counts under "Store calls that failed".
 `ci` reads and writes the passes twelve at a time, since each call can wait on the network.
 The event, the ref and the tree are what the writing job said: the store checks none of them.
+The tree is read from the checkout that the run keyed, whatever repository `GIT_DIR` or `GIT_WORK_TREE` names. Where it cannot be read, the passes are stored with no tree, and the table's row "Tree of the checkout the job tested" says `unknown` and why.
 Any job that writes the store can write a pass, so none counts as a skip until a pull request cannot have written it.

@@ -1189,9 +1189,9 @@ func TestAPassNamesTheTreeOfTheCommitTheJobTested(t *testing.T) {
 	}
 	git("add", "a.txt")
 	git("commit", "-qm", "one")
-	tree := treeOf(context.Background(), dir)
-	if want := git("rev-parse", "HEAD^{tree}"); tree != want {
-		t.Fatalf("the tree is %q, want %q", tree, want)
+	tree, err := treeOf(context.Background(), dir)
+	if want := git("rev-parse", "HEAD^{tree}"); err != nil || tree != want {
+		t.Fatalf("the tree is %q (%v), want %q", tree, err, want)
 	}
 	tests, out := manyTests(1)
 	st := store.NewMemory()
@@ -1201,27 +1201,67 @@ func TestAPassNamesTheTreeOfTheCommitTheJobTested(t *testing.T) {
 		t.Fatalf("the stored pass names the tree %q, want %q", got.Tree, tree)
 	}
 	git("commit", "-qm", "two", "--allow-empty")
-	if again := treeOf(context.Background(), dir); again != tree {
-		t.Fatalf("a commit that changes no file has the tree %q, want the same %q", again, tree)
+	if again, err := treeOf(context.Background(), dir); err != nil || again != tree {
+		t.Fatalf("a commit that changes no file has the tree %q (%v), want the same %q", again, err, tree)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	git("commit", "-qam", "three")
-	if edited := treeOf(context.Background(), dir); edited == tree {
-		t.Fatalf("an edited file left the tree at %q", edited)
+	if edited, err := treeOf(context.Background(), dir); err != nil || edited == tree {
+		t.Fatalf("an edited file left the tree at %q (%v)", edited, err)
 	}
 	empty := t.TempDir()
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(empty))
-	if none := treeOf(context.Background(), empty); none != "" {
-		t.Fatalf("a directory that is no repository has the tree %q, want none", none)
+	if none, err := treeOf(context.Background(), empty); err == nil || none != "" {
+		t.Fatalf("a directory that is no repository has the tree %q and the error %v, want none and a failure", none, err)
 	}
-	if none := treeOf(context.Background(), filepath.Join(dir, "no-such-directory")); none != "" {
-		t.Fatalf("a directory that is not there has the tree %q, want none", none)
+	if none, err := treeOf(context.Background(), filepath.Join(dir, "no-such-directory")); err == nil || none != "" {
+		t.Fatalf("a directory that is not there has the tree %q and the error %v, want none and a failure", none, err)
 	}
 }
 
-// The tree reaches the record through report.run, which reads it from the checkout it keyed.
+// The tree is of the checkout the job tested and of no other repository: a directory inside a
+// checkout has none, and a repository that the environment names is not asked.
+func TestTheTreeIsOfTheCheckoutItself(t *testing.T) {
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "a.txt")
+	gitIn(t, dir, "commit", "-qm", "one")
+	tree := gitIn(t, dir, "rev-parse", "HEAD^{tree}")
+
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := treeOf(context.Background(), sub); err == nil || got != "" {
+		t.Fatalf("a directory inside the checkout gave the tree %q and the error %v, want none and a failure", got, err)
+	}
+
+	other := t.TempDir()
+	gitIn(t, other, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(other, "b.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, other, "add", "b.txt")
+	gitIn(t, other, "commit", "-qm", "two")
+	otherTree := gitIn(t, other, "rev-parse", "HEAD^{tree}")
+	if otherTree == tree {
+		t.Fatal("the two checkouts have one tree, so this test could not tell them apart")
+	}
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	if got, err := treeOf(context.Background(), dir); err != nil || got != tree {
+		t.Fatalf("with GIT_DIR of another repository the tree is %q (%v), want this checkout's %q", got, err, tree)
+	}
+}
+
+// The tree reaches the record through report.run, which reads it from the checkout it keyed. A
+// checkout whose tree cannot be read, here for want of a commit, says so in the table: its passes
+// are stored with no tree, and the failed read is no store call.
 func TestCiStoresTheTreeOfTheCheckoutItTested(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
 	for name, value := range map[string]string{
@@ -1251,15 +1291,36 @@ func TestCiStoresTheTreeOfTheCheckoutItTested(t *testing.T) {
 	said.bep = bep
 	gitIn(t, dir, "init", "-q", "-b", "main")
 	gitIn(t, dir, "add", "-A")
-	gitIn(t, dir, "commit", "-qm", "the checkout the job tested")
-	st := store.NewMemory()
-	r := &report{target: target}
-	if err := r.run(context.Background(), &common{}, st, dir, said, reports, "abc"); err != nil {
-		t.Fatal(err)
+	run := func() (*report, store.Store) {
+		t.Helper()
+		st := store.NewMemory()
+		r := &report{target: target}
+		if err := r.run(context.Background(), &common{}, st, dir, said, reports, "abc"); err != nil {
+			t.Fatal(err)
+		}
+		return r, st
 	}
+	r, st := run()
+	if r.tree != "" || r.treeErr == nil || r.written != 1 {
+		t.Fatalf("with no commit the run read the tree %q (%v) and wrote %d passes, want no tree, an error and 1", r.tree, r.treeErr, r.written)
+	}
+	if got := storedPass(t, st, r.keys.Tests[0]); got.Tree != "" {
+		t.Fatalf("with no commit the stored pass names the tree %q, want none", got.Tree)
+	}
+	text := r.markdown()
+	for _, want := range []string{"| Tree of the checkout the job tested | unknown: git rev-parse HEAD^{tree}: ", "| Store calls that failed | 0 |"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("with no commit the table lacks %q:\n%s", want, text)
+		}
+	}
+	gitIn(t, dir, "commit", "-qm", "the checkout the job tested")
 	tree := gitIn(t, dir, "rev-parse", "HEAD^{tree}")
-	if r.tree != tree || r.written != 1 {
-		t.Fatalf("the run read the tree %q and wrote %d passes, want %q and 1", r.tree, r.written, tree)
+	r, st = run()
+	if r.tree != tree || r.treeErr != nil || r.written != 1 {
+		t.Fatalf("the run read the tree %q (%v) and wrote %d passes, want %q and 1", r.tree, r.treeErr, r.written, tree)
+	}
+	if text, want := r.markdown(), "| Tree of the checkout the job tested | "+tree+" |"; !strings.Contains(text, want) {
+		t.Fatalf("the table lacks %q:\n%s", want, text)
 	}
 	for _, k := range r.keys.Tests {
 		if got := storedPass(t, st, k); got.Tree != tree || got.Event != "push" {
@@ -1269,11 +1330,17 @@ func TestCiStoresTheTreeOfTheCheckoutItTested(t *testing.T) {
 }
 
 // gitIn runs git in dir, a repository of its own even where the temporary directory lies inside
-// another checkout.
+// another checkout, and reads no configuration of the person or the machine running the test: a
+// global commit.gpgsign, core.hooksPath or init.templateDir would otherwise fail these commits.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
+	cmd.Env = append(os.Environ(),
+		"GIT_CEILING_DIRECTORIES="+filepath.Dir(dir),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"HOME="+t.TempDir(),
+	)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("git %v: %v", args, err)

@@ -82,14 +82,41 @@ func sameKind(stored, mine runOf) bool {
 
 // treeOf is the tree of the commit the job tested, as git writes it: the content the tests ran
 // on. The merge bot squashes a staging group again when it lands it, so the commit on main is
-// never the commit a job tested, while the tree can be the same tree. The record keeps it as git
-// gives it, and an empty one, where the checkout is no repository or git cannot be run, is unknown.
-func treeOf(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "HEAD^{tree}").Output()
-	if err != nil {
-		return ""
+// never the commit a job tested, while the tree can be the same tree.
+//
+// It answers for the checkout whose root is root and for no other: git would take the repository
+// that GIT_DIR or GIT_WORK_TREE names in place of root's, and from a directory inside a checkout
+// it would answer for that whole checkout.
+func treeOf(ctx context.Context, root string) (string, error) {
+	revParse := func(arg string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", arg)
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+			return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_WORK_TREE=")
+		})
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("git rev-parse %s: %w: %s", arg, err, strings.TrimSpace(stderr.String()))
+		}
+		return strings.TrimSpace(string(out)), nil
 	}
-	return strings.TrimSpace(string(out))
+	inside, err := revParse("--show-prefix")
+	if err != nil {
+		return "", err
+	}
+	if inside != "" {
+		return "", fmt.Errorf("%s is the directory %s of a checkout and not its root", root, inside)
+	}
+	return revParse("HEAD^{tree}")
+}
+
+// treeCell is the tree of the checkout as one cell of the table, or why it is unknown.
+func (r *report) treeCell() string {
+	if r.treeErr != nil {
+		return "unknown: " + strings.NewReplacer("|", "\\|", "\n", " ").Replace(r.treeErr.Error())
+	}
+	return r.tree
 }
 
 func passKey(target, test, key string) string {
@@ -225,7 +252,7 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root string
 	if err := r.outcomes(b.run.attempts, reports, r.target); err != nil {
 		return err
 	}
-	r.tree = treeOf(ctx, root)
+	r.tree, r.treeErr = treeOf(ctx, root)
 	r.compare(ctx, st, r.target, commit)
 	return nil
 }
@@ -249,6 +276,7 @@ func labelPackage(label string) (string, error) {
 type report struct {
 	target   string
 	tree     string
+	treeErr  error
 	store    string
 	keys     *keys.Result
 	differ   map[string]string
@@ -516,13 +544,9 @@ func readJUnit(path string) (map[string]string, error) {
 // storeWorkers is how many store calls compare makes at once. A job's store is the bazel-remote
 // cache on the job's own loopback, which reads from the R2 bucket whatever its disk lacks, and
 // its disk is empty when the job starts; so a call waits on the network far longer than it
-// computes, and the count is not bounded by the processors. Measured over cistore_test's 371
-// tests, through a bazel-remote of the job's own whose bucket answered in 42 ms, where the code
-// that made the calls one at a time took 52.3 s: 4.8 s with twelve workers, and for six jobs
-// sharing one bucket 53.6 s against 8.9 s. With the wait in front of the job's own cache
-// instead, so that a write waits as a read does, one worker took 50.8 s, four 12.8 s, twelve
-// 4.4 s and twenty-four 2.3 s. Twelve takes the gain that counts for a step whose limit is five
-// minutes, and six jobs then ask the bucket for 72 requests at once rather than 144.
+// computes, and the count is not bounded by the processors. Twelve takes the gain that counts for
+// a step whose limit is five minutes, and six jobs then ask the bucket for 72 requests at once,
+// where twenty-four workers would ask for 144. Pull request #14525 has the measurements.
 const storeWorkers = 12
 
 // compared is what the store said about one test, as the table counts it. Each worker fills its
@@ -712,6 +736,7 @@ func (r *report) markdown() string {
 	}
 	fmt.Fprintf(&b, "| Test keys | %s |\n", keysFrom)
 	fmt.Fprintf(&b, "| Store | %s |\n", r.storeKind())
+	fmt.Fprintf(&b, "| Tree of the checkout the job tested | %s |\n", r.treeCell())
 	fmt.Fprintf(&b, "| Store calls that failed | %d |\n", s.StoreErrors+r.failures)
 	fmt.Fprintf(&b, "| Seconds of analysis | %.1f |\n\n", s.Seconds)
 	fmt.Fprintf(&b, "Bazel ran %d shard attempts of the target, %d of them copied from its cache.\n\n", r.shards, r.cached)
