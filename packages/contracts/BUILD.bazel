@@ -490,6 +490,7 @@ exports_files(
         "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/sender-budget.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
         "fixtures/envoy-native/transfer.json",
