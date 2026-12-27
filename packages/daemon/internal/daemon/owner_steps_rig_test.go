@@ -75,7 +75,7 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 			createdIssue
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": ownerStepsTitle(t, place),
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": walkTitles[place],
 			"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &spec)
 		if spec.PrimaryArtifactID == "" {
 			t.Fatalf("Dispatch created %s with no primary document", spec.Key)
@@ -83,25 +83,11 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 		created := spec.createdIssue
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
 		r.specs[created.Key] = spec.PrimaryArtifactID
-		r.issues = append(r.issues, walkIssue{key: created.Key, title: ownerStepsTitle(t, place), number: int(number) + 1 + place})
+		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
 		r.on(created.Key)
 		r.seedAdmitted(created.Rank, created.LastSeq)
 	}
 	return r
-}
-
-var ownerStepsTitles = []string{"Sixth ticket completes with its report", "Seventh entry idles until CI settles", "Eighth change retests a moved head"}
-
-func ownerStepsTitle(t *testing.T, place int) string {
-	t.Helper()
-	if place < len(walkTitles) {
-		return walkTitles[place]
-	}
-	if beyond := place - len(walkTitles); beyond < len(ownerStepsTitles) {
-		return ownerStepsTitles[beyond]
-	}
-	t.Fatalf("the rig has no title for the issue at place %d: walkTitles holds %d and ownerStepsTitles %d", place, len(walkTitles), len(ownerStepsTitles))
-	return ""
 }
 
 func (r *ownerStepsRig) registerArchitects() {
