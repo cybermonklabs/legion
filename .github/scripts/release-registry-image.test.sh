@@ -14,16 +14,17 @@ esac
 SH
 cat > "$work/gh" <<'SH'
 #!/usr/bin/env bash
-[ "$*" = "attestation verify oci://${REF%:*}@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --source-ref refs/heads/main --source-digest $GITHUB_SHA --deny-self-hosted-runners" ] || exit 2
+[ "$*" = "attestation verify oci://${REF%:*}@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com --source-ref refs/heads/main --source-digest $GITHUB_SHA --deny-self-hosted-runners" ] || exit 2
 [ "$STATE" = signed ] || exit 1
 printf called > "$VERIFIED"
 SH
 chmod +x "$work/"{gh,docker}
 run() {
+  local ref=${TEST_REF:-ghcr.io/example/worker:1.2.3}
   env PATH="$work:$PATH" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/project \
-    GITHUB_SHA=8888888888888888888888888888888888888888 REF=ghcr.io/example/worker:1.2.3 \
+    GITHUB_SHA=8888888888888888888888888888888888888888 REF="$ref" \
     DIGEST=sha256:4444444444444444444444444444444444444444444444444444444444444444 \
-    STATE="$1" VERIFIED="$work/verified" "$root/release-registry-image.sh" ghcr.io/example/worker:1.2.3 worker-image.yaml "${@:2}"
+    STATE="$1" VERIFIED="$work/verified" "$root/release-registry-image.sh" "$ref" "${TEST_SIGNER:-worker-image.yaml}" "${@:2}"
 }
 [ -z "$(run missing)" ]
 [ ! -e "$work/verified" ]
@@ -44,6 +45,12 @@ grep -qx 'signed=true' <<< "$result"
 grep -qx 'digest=sha256:4444444444444444444444444444444444444444444444444444444444444444' <<< "$result"
 [ -e "$work/verified" ]
 echo 'PASS: a retagged or unreadable image is not reused'
+
+dist=ghcr.io/example/project-dist:1.2.3
+result=$(TEST_REF="$dist" run signed "$actual")
+grep -qx 'signed=true' <<< "$result"
+if TEST_REF="$dist" TEST_SIGNER=release.yaml run signed "$actual"; then exit 1; fi
+echo 'PASS: a distribution retry requires the worker-image signer and GitHub Actions issuer'
 
 image=ghcr.io/example/envoy
 sha=8888888888888888888888888888888888888888

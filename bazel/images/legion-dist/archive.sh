@@ -7,7 +7,9 @@ version=${3:?release version required}
 : "${GITHUB_SHA:?the source commit is required}" "${GITHUB_REPOSITORY:?the source repository is required}"
 
 pkg=bazel/images/legion-dist
-cat "$input/plugin-inventory" "$input/omp-inventory" > "$out/generated-inventory.txt"
+inventory=$(mktemp)
+trap 'rm -f -- "$inventory"' EXIT
+cat "$input/plugin-inventory" "$input/omp-inventory" "$input/codex-inventory" > "$inventory"
 # Only the files and links are required. The unpacker creates their parent directories.
 (
   cd "$input/rootfs"
@@ -25,4 +27,4 @@ bazel build --config=ci "//$pkg:index"
 layout="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files "//$pkg:index")"
 # skopeo creates children after applying the directory mode from the archive.
 tar -C "$layout" --dereference --mode=u+w -cf "$out/dist.oci.tar" .
-python3 -B "$pkg/inventory.py" "$out/dist.oci.tar" "$out/generated-inventory.txt" "$out/dist-files.txt"
+python3 -B "$pkg/inventory.py" "$out/dist.oci.tar" "$inventory" "$out/dist-files.txt"

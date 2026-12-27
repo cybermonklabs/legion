@@ -1,7 +1,7 @@
 # Worker image
 
-Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, and each role an issue's plan defines
-— runs from one image, `ghcr.io/cybermonklabs/legion-worker` (public), on Oh My Pi or, for a phase worker `worker_backends` puts on `claude`, on Claude Code.
+Every Legion agent process under `runtime: kubernetes` runs from the public `ghcr.io/cybermonklabs/legion-worker` image.
+The image supports Oh My Pi, phase workers on Claude Code and the Codex implementer on a microVM with a kept issue volume.
 It carries:
 
 - the Oh My Pi fork build `.omp-pin` names
@@ -44,16 +44,19 @@ It carries:
   claude-envoy ships as a build of that commit's source, which the image's `plugin` stage makes (`scripts/build.ts --out` on the Bun `.bun-version` pins).
   No commit holds its `dist/` and `legion/`, which the repository ignores (`.gitignore`), so a checkout has them only once it is built there, and the image installs no npm release of it.
   The image is where a Kubernetes deployment gets it.
-  The pin and the plugin are in every image, whatever a deployment's `worker_backends` names
-  — one image serves both harnesses — and the image build's probe checks both, in `legion probe-image`'s Claude lane ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)) and its `claude-code` row.
+  The image build's probe checks the Claude Code pin and plugin in `legion probe-image`'s Claude lane ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)) and its `claude-code` row.
   The daemon's boot probe checks them in the `claude-code` row alone, which reads the pin and the root's files, `dist/envoy-channel.js` and each role's generated plugins, `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json` for `legion`, `superpowers` and `compound-engineering`, but not the daemon API contract the root's manifest declares.
   No build and no probe fetches Claude Code;
+
+- Codex CLI at `/opt/legion/codex/bin/codex`, installed from the npm archive named by `.codex-pin` and verified against its integrity.
+  The image carries the Codex Envoy and Dispatch plugin under `/opt/legion/codex-envoy` and the separate Legion role server under `/opt/legion/claude-envoy/legion/codex-role-server.js`.
+  A derived image that serves Codex workers needs these paths and Bun.
+  [Native Codex worker replacement](../../scripts/e2e/docs/codex-worker-release.md) checks the packages and the retained native thread on a replacement pod.
 
 - `@bopstack/pi-codegraph`, installed at `/opt/omp-plugins` from the committed lockfile at `packages/daemon/docker/omp-plugins` (its `package.json` is the pin;
   the build resolves nothing from npm) with the patch in that directory's `patches/`, which the frozen install applies, the one plugin linked into the OMP profile `legion` (`OMP_PROFILE=legion`;
   plugins resolve to `/home/legion/.omp/profiles/legion/plugins/node_modules`), backed by the CodeGraph CLI (`@colbymchenry/codegraph`, installed at `/opt/codegraph` from the committed lockfile at `packages/daemon/docker/codegraph`) at `/opt/codegraph/bin` (`PATH`)
-  — the `codegraph` tool each role's prompt says when to query.
-  The part every role gets (`packages/daemon/internal/prompts/roles/core/common.md`) says what to do if the tool cannot answer.
+  — the `codegraph` tool that issue roles use to read code.
   After the patch, no line the tool gives a session, a task subagent's included, which gets no role prompt, tells it to run `init`, `index`, `sync` or `unlock` or to build, sync or repair the index, and each line that speaks of the index says that only the launcher's warm-up builds it ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) says why).
   Beyond the tool's own text, the patch filters the CLI's advice out of each answer, puts a CLI warning that a build runs before the output, and changes the runner, which spills each stream to a raw file, writes the filtered saved output after the CLI exits and saves none for a call that timed out or was aborted; that directory's `package.json` states the whole scope.
   A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report));
@@ -439,13 +442,21 @@ FROM <your-linux-amd64-worker-base>
 COPY --from=legion-dist / /
 ```
 
-Use the digest in the summary of the release workflow's `dist_publish` job for `legion-v<version>`.
+Use the distribution digest in the `Publish Legion packages and worker` job summary for `legion-v<version>`.
 The registry tags that same index with `<version>`.
-The distribution index's attestation uses `.github/workflows/release.yaml@refs/heads/main` as its signer.
-To recover a release after an infrastructure failure in a distribution job, re-run the failed jobs of that run.
-Re-running all jobs can skip the distribution if the Legion release already exists.
-GitHub creates the package as private on the first upload.
-After the release confirms the tag names the index that passed the private-name scan, a package administrator can make it public.
+Verify the index digest against the source commit of `legion-v<version>`:
+
+```sh
+gh attestation verify "oci://ghcr.io/cybermonklabs/legion-dist@$DIST_DIGEST" \
+  --repo cybermonklabs/legion \
+  --cert-identity 'https://github.com/cybermonklabs/legion/.github/workflows/worker-image.yaml@refs/heads/main' \
+  --cert-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  --source-ref refs/heads/main --source-digest "$RELEASE_COMMIT" \
+  --deny-self-hosted-runners
+```
+If an infrastructure failure interrupts publication, re-run the failed jobs from that release so they use the same reservation.
+A new plan can skip the distribution if the Legion version is already public.
+GitHub creates the package as private on the first upload. Package visibility is separate from publication.
 The distribution image has no operating system or entry point and cannot run by itself.
 
 Use a Linux amd64 base with glibc 2.41 or newer, the supported baseline from Debian 13.
@@ -453,11 +464,12 @@ The base provides the Legion user and writable home, the launcher mount points, 
 Install Git at `/usr/bin/git`, Jujutsu at `/usr/local/bin/jj`, GitHub CLI at `/usr/local/libexec/gh-real`, and kubectl at `/usr/local/bin/kubectl` for the copied wrappers.
 Put `/opt/legion/bin` and `/opt/omp/bin` first on `PATH`.
 Legion's bundled plugins run on Oh My Pi or Bun, both included.
+The distribution includes the checksum-pinned Codex runtime and its notices, the Codex Envoy plugin and the Codex role server.
 Supply Node.js and npm in the base if it installs or uses Claude Code or runs CodeGraph.
 Set the final image's `LEGION_LEAK_CHECK_TAG` to the value in the distribution image's configuration.
 Install the matching Gitleaks tool separately and set `PUBLIC_LEAK_CHECK_GITLEAKS` to its path.
 
-The `legion-dist` download on the release workflow run lists every packaged file and link in `dist-files.txt`.
+The `legion-dist-inventory` artifact on the release run lists every packaged file and link in `dist-files.txt`.
 The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGraph, or a home directory.
 Run the worker probe as the Legion user on the completed image, with the base tools installed:
 

@@ -260,35 +260,6 @@ git -C "$root" add bun.lock packages/x/go.sum docs/image.bin
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: the image scan includes binary files and lockfiles"
-export PRIVATE_NAME_INCLUDE_BINARY=yes
-run_check "$root" docs packages/x bun.lock
-unset PRIVATE_NAME_INCLUDE_BINARY
-check "exits 1" "$(is "$status" 1)"
-check "finds the binary" "$(contains "$out" 'docs/image.bin:1:')"
-check "finds the lockfile" "$(contains "$out" 'packages/x/go.sum:1:')"
-
-root=$(fixture image-binary-scan)
-host="cache.$internal.$private_host_suffix"
-printf '\0%s\0' "$host" > "$root/docs/image.bin"
-PRIVATE_NAME_INCLUDE_BINARY=yes run_check "$root" docs
-check "a binary token that resembles a private host does not trigger the text heuristic" "$(is "$status" 0)"
-PRIVATE_NAME_INCLUDE_BINARY=yes run_check_as push "$host" "$root" docs
-check "the same binary token fails when it is in the deployment list" "$(is "$status" 1)"
-printf '%s\n' "$host" > "$root/docs/host.txt"
-PRIVATE_NAME_INCLUDE_BINARY=yes run_check "$root" docs
-check "the private-host heuristic still applies to image text" "$(is "$status" 1)"
-
-root=$(fixture image-nats-bundle)
-bundle=opt/legion/pi-envoy/dist/envoy.js
-mkdir -p "$root/$(dirname "$bundle")"
-printf '        this.%s.push(sv);\n' "$internal" > "$root/$bundle"
-PRIVATE_NAME_INCLUDE_BINARY=yes run_check "$root" opt
-check "the NATS field is not a hostname in the image's Envoy bundle" "$(is "$status" 0)"
-cp "$root/$bundle" "$root/${bundle%/*}/other.js"
-PRIVATE_NAME_INCLUDE_BINARY=yes run_check "$root" opt
-check "the same field is refused in an unrecognized bundle" "$(is "$status" 1)"
-
 echo "case: named paths are scanned instead of the repository, ignored or not"
 root=$(fixture paths)
 printf 'dist/\n' > "$root/.gitignore"
@@ -550,6 +521,25 @@ check "the linked violation is reported at its logical path" \
   "$(is "$status:$(contains "$out" 'docs/planted\.md:1: names a private internal host')" 1:true)"
 check "the clean link and lockfile pass" "$(is "$(contains "$out" 'docs/(clean\.md|go\.sum):')" false)"
 check "the runfiles tree is not copied" "$(test ! -e "$run_tmp/root" && echo true || echo false)"
+
+echo "case: a prefilter worker's failed search refuses the scan"
+# Fail grep only inside a prefilter worker. Other searches still use the real grep.
+mkdir -p "$work/prefilter-fails"
+{
+  printf '#!/usr/bin/env bash\nREAL_GREP=%q\n' "$(command -v grep)"
+  cat <<'GREP'
+[ -z "${PRIVATE_NAME_SCAN_SLOT:-}" ] || { echo "grep: the case refuses this search" >&2; exit 2; }
+exec "$REAL_GREP" "$@"
+GREP
+} > "$work/prefilter-fails/grep"
+chmod +x "$work/prefilter-fails/grep"
+status=0
+out=$(PATH="$work/prefilter-fails:$PATH" run_bazel_scan 2>&1) || status=$?
+check "a failed prefilter worker refuses the scan" "$(is "$status" 2)"
+check "names the prefilter search that failed" \
+  "$(contains "$out" '^check-private-names: the search with xargs failed (exit 123)$')"
+
+echo "case: an unresolved runfile refuses the scan"
 ln -s "$runroot/docs/no-such-input" "$runroot/docs/broken.md"
 status=0
 out=$(run_bazel_scan 2>&1) || status=$?

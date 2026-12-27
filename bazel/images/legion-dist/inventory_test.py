@@ -12,11 +12,18 @@ class InventoryTest(unittest.TestCase):
         root = "opt/legion/pi-envoy/"
         hook = "opt/legion/githooks/pre-push"
         bunx = "usr/local/bin/bunx"
-        expected = {hook, root + "dist/envoy.js", "usr/local/bin/bun", bunx}
+        codex = "opt/legion/codex/bin/codex"
+        host = "opt/legion/codex/bin/codex-code-mode-host"
+        dispatch = "opt/legion/codex-envoy/bin/dispatch"
+        executable = {hook, "usr/local/bin/bun", codex, host, dispatch}
+        expected = executable | {root + "dist/envoy.js", bunx}
         cases = (
             ("missing", expected - {root + "dist/envoy.js"}, "missing: .*envoy.js"),
             ("stray", expected | {root + "extra.js"}, "unexpected: .*extra.js"),
             ("inert hook", expected, "not executable: .*pre-push"),
+            ("inert Codex", expected, "not executable: .*codex/bin/codex"),
+            ("inert code mode host", expected, "not executable: .*codex-code-mode-host"),
+            ("inert Codex Dispatch", expected, "not executable: .*codex-envoy/bin/dispatch"),
             ("dangling bunx", expected, "must link to bun"),
             ("exact", expected, None),
         )
@@ -26,8 +33,13 @@ class InventoryTest(unittest.TestCase):
                 with tarfile.open(layer, "w:gz") as archive:
                     for path in paths:
                         member = tarfile.TarInfo("./" + path)
-                        member.mode = 0o755 if path in {hook, "usr/local/bin/bun"} else 0o644
-                        if path == hook and name == "inert hook":
+                        member.mode = 0o755 if path in executable else 0o644
+                        if (name, path) in {
+                            ("inert hook", hook),
+                            ("inert Codex", codex),
+                            ("inert code mode host", host),
+                            ("inert Codex Dispatch", dispatch),
+                        }:
                             member.mode = 0o644
                         if path == bunx:
                             member.type = tarfile.SYMTYPE

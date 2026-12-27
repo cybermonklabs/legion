@@ -34,7 +34,8 @@ import (
 
 func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	client, url := recordSizeBus(t, 0, answeredRequests(t))
+	rig := newKnownSessionRigOn(t, client, url)
 	relay := startUnownedRelayRig(t, rig.sessionConsumerRig, rig.url, nil)
 	relay.relays.clock = clocktest.New(time.Unix(0, 0))
 	relay.relays.setOwned(true)

@@ -23,8 +23,12 @@ def check_layer(stream, expected):
                 if not member.issym() or member.linkname != "bun":
                     raise ValueError(f"{name} must link to bun")
             elif (
-                name.startswith(("opt/legion/bin/", "opt/legion/githooks/", "usr/local/bin/"))
-                or name in {"opt/omp/bin/omp", "opt/legion/pi-envoy/bin/dispatch"}
+                name.startswith(("opt/legion/bin/", "opt/legion/githooks/", "opt/legion/codex/bin/", "usr/local/bin/"))
+                or name in {
+                    "opt/omp/bin/omp",
+                    "opt/legion/pi-envoy/bin/dispatch",
+                    "opt/legion/codex-envoy/bin/dispatch",
+                }
             ) and not member.isdir() and (not member.isreg() or member.mode & 0o111 != 0o111):
                 raise ValueError(f"not executable: {name}")
             if member.isdir():
