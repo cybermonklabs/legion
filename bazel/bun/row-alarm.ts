@@ -37,8 +37,7 @@ function holdRowsTo(end: number): void {
   });
 
   afterRealTime(Math.max(0, end - realNow()) + SECOND_MS, () => {
-    const isParallelWorker = process.env.BUN_TEST_WORKER_ID !== undefined;
-    if (isParallelWorker) afterRealTime(SECOND_MS, () => process.exit(1));
+    afterRealTime(SECOND_MS, () => process.exit(1));
     throw new Error(
       runningRows.size === 0
         ? "no row's body was running 1 s after the target's end: a hook or the clean-up still runs"

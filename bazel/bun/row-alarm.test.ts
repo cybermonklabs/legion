@@ -128,11 +128,14 @@ row("a second row", hang, test.concurrent);`,
 });
 
 test.concurrent.each(["beforeAll", "beforeEach", "afterEach", "afterAll"])(
-  "while a hung %s keeps the run going, the alarm says that no body runs",
+  "while a hung %s keeps the run going, the alarm says that no body runs, then ends the run",
   async (hook) => {
-    const { output } = await run(secondsFromNow(3), [`${hook}(hang);\nrow("a row", () => {});`]);
+    const { exitCode, output } = await run(secondsFromNow(3), [
+      `${hook}(hang);\nrow("a row", () => {});`,
+    ]);
     expect(output).toContain(NONE_RUNNING);
     expect(output).not.toContain(RUNNING);
+    expect(exitCode).toBe(1);
   }
 );
 
