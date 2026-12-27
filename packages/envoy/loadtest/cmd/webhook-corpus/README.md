@@ -49,8 +49,7 @@ The committed provisional mix produces 10,301 files: 10,291 bodies, eight derive
   `SlackSignature`, the listener's own (`internal/verify`), the forms `webhooksig.Github` and
   `webhooksig.Slack` check. The secret is a test value, no secret: a replay that gives each send a
   new delivery id, and every Slack replay, whose signature holds the time, signs again with it.
-- The same mix, seed, payloads and schemas give the same bytes.
-  One goroutine makes every draw of the seed, in delivery order: a draw made by a writer would let the scheduler change the output.
+- One goroutine makes every draw of the seed, in delivery order: a draw made by a writer would let the scheduler change the output.
   At most `GOMAXPROCS` bodies are written, hashed and signed at once, each writer with one of that many padding buffers.
 - Sizes: each route with at least 100 mixed deliveries samples its histogram at evenly spaced
   quantile midpoints, the smallest given to the delivery of the smallest payload. A route with
@@ -585,7 +584,7 @@ GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLarge
 
 Use the same flags with each name below.
 The tests generate large corpora in temporary directories and remove them through `TestMain` or `t.TempDir`.
-`TestTheCorpusHoldsItsLargeBodies` writes one full corpus, 822 MB, and `TestAMixFileIsBuiltFromAReading` writes a smaller one without the large bodies, so allow 2 GB of scratch space.
+`TestTheCorpusHoldsItsLargeBodies` writes one full corpus, 824 MB, and `TestAMixFileIsBuiltFromAReading` writes a smaller one without the large bodies, so allow 2 GB of scratch space.
 Whole-package suites run in CI, not an issue pod.
 
 | Test | Behavior |

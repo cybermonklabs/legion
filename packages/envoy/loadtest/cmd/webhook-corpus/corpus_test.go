@@ -52,7 +52,7 @@ func generateArgs(args ...string) []string {
 
 func generate(args ...string) (int, string) {
 	var stdout, stderr bytes.Buffer
-	code := run(generateArgs(args...), &stdout, &stderr)
+	code := run(generateArgs(args...), false, &stdout, &stderr)
 	return code, stderr.String()
 }
 
@@ -87,11 +87,11 @@ func sharedReadCorpus(t *testing.T) (mixPath, dir string) {
 		sharedRead.mix = filepath.Join(shared.root, "read-mix.json")
 		sharedRead.dir = filepath.Join(shared.root, "read-mix-seed-1")
 		var stdout, stderr bytes.Buffer
-		if code := run([]string{"mix", "-read", withActionRead, "-reading", builtReading, "-out", sharedRead.mix}, &stdout, &stderr); code != 0 {
+		if code := run([]string{"mix", "-read", withActionRead, "-reading", builtReading, "-out", sharedRead.mix}, false, &stdout, &stderr); code != 0 {
 			sharedRead.err = fmt.Sprintf("the mix builder: exit %d: %s", code, stderr.String())
 			return
 		}
-		if code := runGenerate(generateConfig{withoutLargeBodies: true}, generateArgs("-mix", sharedRead.mix, "-seed", "1", "-out", sharedRead.dir), &stdout, &stderr); code != 0 {
+		if code := run(generateArgs("-mix", sharedRead.mix, "-seed", "1", "-out", sharedRead.dir), true, &stdout, &stderr); code != 0 {
 			sharedRead.err = fmt.Sprintf("the corpus of the built mix: exit %d: %s", code, stderr.String())
 		}
 	})
@@ -330,6 +330,11 @@ func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 		len(lines) != m.Deliveries+len(m.LargeBodies) {
 		t.Fatalf("manifest/index counts: %d mixed + %d large, %d lines, want 10,000 + 291", m.Deliveries, len(m.LargeBodies), len(lines))
 	}
+	mix, err := readMix(provisionalMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireFollows(t, dir, mix)
 	source, err := os.ReadFile(filepath.Join(recordedDir, "check_run-completed.json"))
 	if err != nil {
 		t.Fatal(err)

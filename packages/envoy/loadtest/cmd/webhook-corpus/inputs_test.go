@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,7 @@ import (
 type plant struct {
 	name     string
 	slack    bool
+	wholeMix bool
 	file     string
 	old, new string
 	names    []string
@@ -91,6 +93,13 @@ func mixLoading(t *testing.T, file string, slack bool) string {
 	return path
 }
 
+func requireNoManifest(t *testing.T, out string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(out, manifestName)); !os.IsNotExist(err) {
+		t.Errorf("a refused run wrote %s (stat: %v)", manifestName, err)
+	}
+}
+
 func refuses(t *testing.T, rows []plant) {
 	t.Helper()
 	for _, row := range rows {
@@ -98,8 +107,12 @@ func refuses(t *testing.T, rows []plant) {
 			t.Parallel()
 			github, slack := copyDir(t, recordedDir), copyDir(t, slackDir)
 			row.in(t, github, slack)
+			mix := provisionalMix
+			if !row.wholeMix {
+				mix = mixLoading(t, row.file, row.slack)
+			}
 			out := filepath.Join(t.TempDir(), "corpus")
-			code, stderr := generate("-mix", mixLoading(t, row.file, row.slack), "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
+			code, stderr := generate("-mix", mix, "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
 			if code != 1 {
 				t.Fatalf("exit %d, want 1; stderr:\n%s", code, stderr)
 			}
@@ -113,9 +126,7 @@ func refuses(t *testing.T, rows []plant) {
 					t.Errorf("the refusal prints %q:\n%s", never, stderr)
 				}
 			}
-			if _, err := os.Stat(filepath.Join(out, manifestName)); !os.IsNotExist(err) {
-				t.Errorf("a refused run wrote %s (stat: %v)", manifestName, err)
-			}
+			requireNoManifest(t, out)
 		})
 	}
 }
@@ -123,26 +134,29 @@ func refuses(t *testing.T, rows []plant) {
 func TestTheGeneratorNamesEveryRefusedPayloadOfTheMix(t *testing.T) {
 	t.Parallel()
 	github, slack := copyDir(t, recordedDir), copyDir(t, slackDir)
-	rows := []plant{
-		{file: "check_run-created.json", old: "https://example.invalid/", new: "https://check-run.example.com/"},
+	for _, row := range []plant{
+		{file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "octocat"`},
 		{file: "workflow_run-requested.json", old: "scrubbed-login-3@example.invalid", new: "scrubbed-login-3@workflow-run.example.com"},
-		{file: "issue_comment-created.json", old: "You are totally right!", new: "See issue-comment.example.com."},
+		{file: "issue_comment-created.json", old: "You are totally right!", new: "https://not-a-real-" + "user@example.invalid/x"},
 		{slack: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"https://slack.example.com"`},
-	}
-	for _, row := range rows {
+	} {
 		row.in(t, github, slack)
 	}
-	code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", filepath.Join(t.TempDir(), "corpus"), "-payloads", github, "-slack", slack)
+	out := filepath.Join(t.TempDir(), "corpus")
+	code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
 	if code != 1 {
 		t.Fatalf("exit %d, want 1; stderr:\n%s", code, stderr)
 	}
-	payloads := []string{"the derived payload workflow_run-in_progress.json (from workflow_run-requested.json)"}
-	for _, row := range rows {
-		payloads = append(payloads, row.file)
-	}
-	for _, payload := range payloads {
-		if !strings.Contains(stderr, "refused: "+payload+": ") {
-			t.Errorf("the refusal has no finding of %s:\n%s", payload, stderr)
+	requireNoManifest(t, out)
+	for payload, finding := range map[string]string{
+		"check_run-created.json":      "a login the scrub did not write",
+		"workflow_run-requested.json": "a host other than example.invalid (workflow-run.example.com)",
+		"the derived payload workflow_run-in_progress.json (from workflow_run-requested.json)": "a host other than example.invalid (workflow-run.example.com)",
+		"issue_comment-created.json": "a URL that carries userinfo",
+		"event_callback.json":        "a host other than example.invalid (slack.example.com)",
+	} {
+		if !regexp.MustCompile("refused: " + regexp.QuoteMeta(payload) + `: \S+: ` + regexp.QuoteMeta(finding)).MatchString(stderr) {
+			t.Errorf("the refusal has no finding %q of %s:\n%s", finding, payload, stderr)
 		}
 	}
 }
@@ -202,7 +216,7 @@ func TestTheGeneratorRefusesATokenShapedString(t *testing.T) {
 	slackToken := "xoxb-" + "0000000000-0000000000-plantedplantedplanted"
 	githubToken := "ghp_" + strings.Repeat("Pl4nted", 6)
 	refuses(t, []plant{
-		{name: "a Slack token in a Slack body", slack: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"` + slackToken + `"`, names: []string{".event_context", "a Slack token"}, never: []string{slackToken}},
+		{name: "a Slack token in a Slack body", slack: true, wholeMix: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"` + slackToken + `"`, names: []string{".event_context", "a Slack token"}, never: []string{slackToken}},
 		{name: "a GitHub token in a comment", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right! " + githubToken, names: []string{".comment.body", "a GitHub token"}, never: []string{githubToken}},
 		{name: "a GitHub token as an email's local part", file: "issue_comment-created.json", old: "You are totally right!", new: githubToken + "@example.invalid", names: []string{".comment.body", "a GitHub token"}, never: []string{githubToken}},
 		{name: "a GitHub token as a URL's userinfo", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + githubToken + "@example.invalid/x", names: []string{".comment.body", "a GitHub token", "a URL that carries userinfo"}, never: []string{githubToken}},
@@ -268,7 +282,7 @@ func TestTheScanCommandPrintsTheFindingsOfOneBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
-			if code := run([]string{"scan", path}, &stdout, &stderr); code != row.code || stdout.String() != row.stdout {
+			if code := run([]string{"scan", path}, false, &stdout, &stderr); code != row.code || stdout.String() != row.stdout {
 				t.Errorf("exit %d, stdout %q, want exit %d, stdout %q; stderr:\n%s", code, stdout.String(), row.code, row.stdout, stderr.String())
 			}
 		})
