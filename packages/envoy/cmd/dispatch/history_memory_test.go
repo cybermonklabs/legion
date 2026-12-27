@@ -12,6 +12,14 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+const (
+	historyVersions     = 64
+	historyVersionBytes = 1_000_000
 )
 
 func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
@@ -25,6 +33,7 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	histories := []struct {
 		name  string
 		write func(t *testing.T, server *memoryServer) createdIssue
+		rest  func(t *testing.T, memory *memoryHarness, issue createdIssue)
 		holds func(t *testing.T, marks map[string]any)
 		live  bool
 	}{
@@ -56,17 +65,20 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			name: "sixty-four 1 MB versions of one document",
 			write: func(t *testing.T, server *memoryServer) createdIssue {
 				issue := server.createIssue(t, "History of versions", "Before sentinel.\n")
-				for index := range 64 {
-					markdown := "Before sentinel.\n\n" + strings.Repeat(fmt.Sprintf("v%03d ", index), 1_000_000/5)
-					upload, err := server.tryUploadNamed("json", issue.Key, "spec.md", markdown[:1_000_000])
-					if err != nil {
-						t.Fatal(err)
-					}
-					if upload.status != http.StatusCreated {
-						t.Fatalf("upload %d: status %d body %.300s", index, upload.status, upload.body)
-					}
-				}
+				server.uploadHistoryVersion(t, issue, 0)
 				return issue
+			},
+			rest: func(t *testing.T, memory *memoryHarness, issue createdIssue) {
+				artifactID := issue.PrimaryArtifactID
+				memory.appendHistoryVersions(t, artifactID, 1, historyVersions-1)
+				writer := memory.startWriter(t, "GOGC=200")
+				writer.uploadHistoryVersion(t, issue, historyVersions-1)
+				memory.waitForSettled(t, artifactID)
+				writer.kill(t)
+				updates, stored := memory.storedUpdates(t, artifactID), memory.storedUpdateBytes(t, artifactID)
+				if updates < historyVersions || stored < historyVersions*historyVersionBytes {
+					t.Fatalf("the log holds %d updates of %d bytes, want at least the %d versions of %d bytes each", updates, stored, historyVersions, historyVersionBytes)
+				}
 			},
 			holds: func(*testing.T, map[string]any) {},
 		},
@@ -109,6 +121,9 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 				artifactID := issue.PrimaryArtifactID
 				memory.waitForSettled(t, artifactID)
 				writer.kill(t)
+				if history.rest != nil {
+					history.rest(t, memory, issue)
+				}
 				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
 				return issue
 			})
@@ -182,6 +197,60 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	}
 }
 
+func historyVersion(index int) string {
+	markdown := "Before sentinel.\n\n" + strings.Repeat(fmt.Sprintf("v%03d ", index), historyVersionBytes/5)
+	return markdown[:historyVersionBytes]
+}
+
+func (p *memoryServer) uploadHistoryVersion(t *testing.T, issue createdIssue, index int) {
+	t.Helper()
+	upload, err := p.tryUploadNamed("json", issue.Key, "spec.md", historyVersion(index))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upload.status != http.StatusCreated {
+		t.Fatalf("upload %d: status %d body %.300s", index, upload.status, upload.body)
+	}
+}
+
+// appendHistoryVersions stores the versions from first up to end as uploads store them in the log
+// and among the saved versions, without the search data that an upload spends most of its time on
+// and no cold read loads. No server may hold the document open.
+func (h *memoryHarness) appendHistoryVersions(t *testing.T, artifactID string, first, end int) {
+	t.Helper()
+	ctx := t.Context()
+	versioned := docs.NewPgVersioned(h.database)
+	loaded, err := versioned.Load(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("load the document before its versions: %v", err)
+	}
+	document := crdt.New()
+	if err := crdt.ApplyUpdateV1(document, loaded.Update, nil); err != nil {
+		t.Fatalf("decode the document before its versions: %v", err)
+	}
+	fragment := document.GetXmlFragment("prosemirror")
+	for index := first; index < end; index++ {
+		markdown := historyVersion(index)
+		tree, err := pmdoc.Parse(markdown)
+		if err != nil {
+			t.Fatalf("parse version %d: %v", index, err)
+		}
+		before := document.StateVector()
+		if err := document.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
+			t.Fatalf("write version %d: %v", index, err)
+		}
+		if _, err := versioned.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(document, before)); err != nil {
+			t.Fatalf("append version %d: %v", index, err)
+		}
+		if _, err := h.database.Pool.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown)
+			select $1, max(number) + 1, $2 from artifact_versions where artifact_id = $1
+		`, artifactID, markdown); err != nil {
+			t.Fatalf("save version %d: %v", index, err)
+		}
+	}
+}
+
 func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) response {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -200,6 +269,15 @@ func (p *memoryServer) kill(t *testing.T) {
 	if err := p.tryEnd(t, true); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (h *memoryHarness) storedUpdates(t *testing.T, artifactID string) int {
+	t.Helper()
+	var updates int
+	if err := h.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
+		t.Fatalf("count the stored updates: %v", err)
+	}
+	return updates
 }
 
 func (h *memoryHarness) storedUpdateBytes(t *testing.T, artifactID string) int {
