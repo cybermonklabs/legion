@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -143,23 +144,28 @@ func (d ReceiptDecision) Landed(err error) (ReceiptDecision, error) {
 	return ReceiptDecision{}, err
 }
 
-// PrefixScan is the private read-only continuation of a stored-prefix scan: the stream identity,
-// role and project it scans, that project's handled position, expiry floor, descriptor and
-// pending state when it began, its target, the next sequence it inspects, and the first data copy
-// below the target that it found, which blocks the target. A scan commits no progress and grants
-// no receipt authority. It applies only while its stream identity and its project's state stay
-// as it recorded them, so another project's write leaves it in force.
+// PrefixScan is the private read-only continuation of a stored-prefix scan: the lease generation,
+// the pending import and the stream identity it scans under, the role and project it scans, that
+// project's handled position, expiry floor, descriptor and pending state when it began, its target,
+// the next sequence it inspects, and the first data copy below the target that it found, which
+// blocks the target. A scan commits no progress and grants no receipt authority. It applies only
+// while its stream identity and its project's state stay as it recorded them, so another project's
+// write leaves it in force. It also starts again under another generation or another pending import:
+// it passed the copies of an import that nothing had committed, and only a commit that sets a new
+// pending import, or a new generation, can give those copies a record that counts.
 type PrefixScan struct {
-	StreamID  string
-	Role      string
-	Project   string
-	Handled   uint64
-	Floor     uint64
-	Retention *RetentionDescriptor
-	Pending   *PendingSlot
-	Target    uint64
-	Next      uint64
-	Blocker   *MailboxCopy
+	Generation uint64
+	Import     string
+	StreamID   string
+	Role       string
+	Project    string
+	Handled    uint64
+	Floor      uint64
+	Retention  *RetentionDescriptor
+	Pending    *PendingSlot
+	Target     uint64
+	Next       uint64
+	Blocker    *MailboxCopy
 }
 
 // NewPrefixScan starts the scan of project's stored prefix of lease's role mailbox from above its
@@ -172,18 +178,30 @@ func NewPrefixScan(lease Lease, project string, target uint64) (PrefixScan, erro
 	if !ok {
 		return PrefixScan{}, fmt.Errorf("%w: the lease holds no project %s", ErrInvalidRequest, project)
 	}
-	return newPrefixScan(lease.Role, project, state, target), nil
+	return newPrefixScan(lease, project, state, target), nil
 }
 
-func newPrefixScan(role, project string, state ProjectState, target uint64) PrefixScan {
+func newPrefixScan(lease Lease, project string, state ProjectState, target uint64) PrefixScan {
 	return PrefixScan{
-		StreamID: state.StreamID, Role: role, Project: project, Handled: state.Handled, Floor: state.Floor,
-		Retention: state.Retention, Pending: state.Pending, Target: target, Next: min(state.SettledThrough()+1, target),
+		Generation: lease.Generation, Import: pendingImportOf(lease), StreamID: state.StreamID, Role: lease.Role, Project: project,
+		Handled: state.Handled, Floor: state.Floor, Retention: state.Retention, Pending: state.Pending,
+		Target: target, Next: min(state.SettledThrough()+1, target),
 	}
 }
 
-func (s PrefixScan) appliesTo(role, project string, state ProjectState, target uint64) bool {
-	return s.StreamID == state.StreamID && s.Role == role && s.Project == project && s.Handled == state.Handled &&
+func pendingImportOf(lease Lease) string {
+	if a := lease.Active; a != nil && a.PendingImport != nil {
+		return a.PendingImport.ActivationID
+	}
+	return ""
+}
+
+func (s PrefixScan) under(lease Lease) bool {
+	return s.Generation == lease.Generation && s.Role == lease.Role && s.Import == pendingImportOf(lease)
+}
+
+func (s PrefixScan) appliesTo(lease Lease, project string, state ProjectState, target uint64) bool {
+	return s.under(lease) && s.StreamID == state.StreamID && s.Project == project && s.Handled == state.Handled &&
 		s.Floor == state.Floor && ptrEqual(s.Retention, state.Retention) && samePending(s.Pending, state.Pending) && s.Target == target
 }
 
@@ -195,12 +213,22 @@ func (s PrefixScan) Complete() bool { return s.Blocker == nil && s.Next >= s.Tar
 // role mailbox subject, read through mailbox from scan.Next. It skips markers and stops at the
 // first data copy below the target, the scan's blocker. The sequence index plays no part: only
 // the copies that the stream leader holds are evidence.
-func ScanPrefix(ctx context.Context, mailbox Mailbox, scan PrefixScan, limit int) (PrefixScan, error) {
+//
+// It passes an imported copy that no import committed, which a move or a recovery published before it
+// stopped: the copy is delivered to nobody, so nothing would ever decide it. bucket shows that by the
+// imported key of the copy's publication id, which holds no record that counts under lease
+// (FindAdmission), or a record of another copy. A copy whose import is committed and not complete
+// still blocks. lease is the read that the decision which returned scan took, and another one refuses
+// with ErrInvalidRequest. ErrReadBehind asks the caller for the same page again.
+func ScanPrefix(ctx context.Context, bucket Bucket, lease RoleRecord, mailbox Mailbox, scan PrefixScan, limit int) (PrefixScan, error) {
 	if scan.Blocker != nil || scan.Next >= scan.Target {
 		return scan, nil
 	}
 	if limit < 1 {
 		return scan, fmt.Errorf("%w: a scan page holds at least one copy", ErrInvalidRequest)
+	}
+	if !scan.under(lease.Lease) {
+		return scan, fmt.Errorf("%w: the scan of %s in generation %d under import %q is not of %s", ErrInvalidRequest, scan.Role, scan.Generation, scan.Import, lease.Key)
 	}
 	subject, err := roleMailbox(scan.Role, scan.Project)
 	if err != nil {
@@ -215,7 +243,13 @@ func ScanPrefix(ctx context.Context, mailbox Mailbox, scan PrefixScan, limit int
 			scan.Next = scan.Target
 			return scan, nil
 		}
-		if !isMarker(c) || c.StreamID != scan.StreamID {
+		passes := c.StreamID == scan.StreamID
+		if passes && !isMarker(c) {
+			if passes, err = abandonedImport(ctx, bucket, lease, c); err != nil {
+				return scan, err
+			}
+		}
+		if !passes {
 			blocker := c
 			scan.Blocker, scan.Next = &blocker, c.Sequence
 			return scan, nil
@@ -226,6 +260,18 @@ func ScanPrefix(ctx context.Context, mailbox Mailbox, scan PrefixScan, limit int
 		scan.Next = scan.Target
 	}
 	return scan, nil
+}
+
+func abandonedImport(ctx context.Context, bucket Bucket, lease RoleRecord, c MailboxCopy) (bool, error) {
+	if _, wrapper, err := DecodeStoredRoleCopy(c.Body); err == nil && wrapper.Anchor != nil {
+		found, held, err := findRecord(ctx, bucket, lease, ImportedKeyHash(wrapper.PublicationID), time.Time{})
+		return err == nil && (!held || found.Record.Send == nil || !found.Record.Send.ownsCopy(c)), err
+	}
+	return false, nil
+}
+
+func (r SendRecord) ownsCopy(c MailboxCopy) bool {
+	return r.State == SendAccepting || r.Copy != nil && r.Copy.Sequence == c.Sequence && r.Copy.StreamID == storedStreamID(c)
 }
 
 type receiptCase struct {
@@ -331,8 +377,8 @@ func (c receiptCase) prefix(req ReceiptRequest, evidence CopyEvidence, scan Pref
 	if evidence.Record != nil && evidence.Record.State == SendAccepting {
 		return &ReceiptDecision{Outcome: ReceiptRetry, Help: HelpComplete, Scan: scan}
 	}
-	if !scan.appliesTo(c.r.Lease.Role, c.project, c.state, req.Sequence) {
-		scan = newPrefixScan(c.r.Lease.Role, c.project, c.state, req.Sequence)
+	if !scan.appliesTo(c.r.Lease, c.project, c.state, req.Sequence) {
+		scan = newPrefixScan(c.r.Lease, c.project, c.state, req.Sequence)
 	}
 	switch {
 	case scan.Blocker != nil:

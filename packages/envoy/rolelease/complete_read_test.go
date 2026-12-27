@@ -30,7 +30,7 @@ func TestAnOldRecordEndsOnlyOnACompleteReadWithoutItsCopy(t *testing.T) {
 			w.n++
 			send := s3Send(fmt.Sprintf("pub-%d", w.n))
 			key := s3Key(w.n)
-			record, batch, err := rolelease.AdmitSend(send, s3NewAt(key, send), rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
+			record, batch, err := rolelease.AdmitSend(send, s3NewIn(w.leases, key, send), rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
 			if err != nil {
 				return err
 			}

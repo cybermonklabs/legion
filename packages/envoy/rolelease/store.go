@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -41,11 +43,43 @@ type Entry struct {
 	UpTo     uint64
 }
 
-// Listing is one last-per-subject answer: the last version of every key that its filters match,
-// delete markers included, and the stream's last sequence that the answer reports.
+// Listing is one last-per-subject answer: the last version of every key that Filters match, or of
+// every key where Filters is empty, delete markers included, and the stream's last sequence that the
+// answer reflects. Tail is the stream's last sequence that its leader answered after this listing was
+// asked for. A replica can answer from before Tail, and a listing can be as new as another read that
+// is itself old, so only Tail shows that a key which the listing omits is absent. Every entry is as
+// the bucket held it at LastSequence: a later version beside a key set from before it would show a
+// state that the bucket never had.
 type Listing struct {
 	Entries      []Entry
+	Filters      []string
 	LastSequence uint64
+	Tail         uint64
+}
+
+func (l Listing) whole(filters ...string) error {
+	if l.LastSequence < l.Tail || l.Tail == 0 && (l.LastSequence != 0 || len(l.Filters) == 0) {
+		return fmt.Errorf("%w: the listing ends at %d, and the leader's tail is %d", ErrReadBehind, l.LastSequence, l.Tail)
+	}
+	for _, e := range l.Entries {
+		if e.Revision > l.LastSequence {
+			return fmt.Errorf("%w: %s is at %d in a listing of the bucket at %d", ErrReadBehind, e.Key, e.Revision, l.LastSequence)
+		}
+	}
+	for _, f := range filters {
+		if len(l.Filters) > 0 && !slices.Contains(l.Filters, f) {
+			return fmt.Errorf("%w: the listing was not asked for %s", ErrIncompleteEvidence, f)
+		}
+	}
+	return nil
+}
+
+// RoleFilters are the filters of a listing that holds every key of role in generation: its lease, its
+// index entries, its import groups, coverage and staged decisions, and the admission records of the
+// generation, whose keys name no role.
+func RoleFilters(generation uint64, role string) []string {
+	g := strconv.FormatUint(generation, 10)
+	return []string{"lease." + g + "." + role, "adm." + g + ".*", "seq." + g + "." + role + ".>", "kimp." + g + "." + role + ".*", "kcov." + g + "." + role, "kdec." + g + "." + role + ".*"}
 }
 
 // Bucket is a key-value bucket. Get answers a key's last version, a delete marker as an Entry with
@@ -443,6 +477,21 @@ func NewSendCopy(subject, msgID string, headers native.Headers, body []byte, cre
 	return p
 }
 
+// Stopped reports whether a store at at would come at or after p's stop time, which every mailbox
+// refuses with ErrCopyStopped. Only a send's copy has a stop time, and one described without it is
+// always stopped, but for an imported copy, whose wrapper names its original: an original past its
+// deadline is imported too, and ends only after that.
+func (p Publish) Stopped(at time.Time) bool {
+	if p.Kind != WriteSendCopy {
+		return false
+	}
+	if p.StopAt.IsZero() {
+		_, wrapper, err := DecodeStoredRoleCopy(p.Body)
+		return err != nil || wrapper.Anchor == nil
+	}
+	return !at.Before(p.StopAt)
+}
+
 // WithExpectedLastSubjectSequence returns p conditioned on its subject's last sequence being seq,
 // 0 for a subject that holds no message.
 func (p Publish) WithExpectedLastSubjectSequence(seq uint64) Publish {
@@ -507,11 +556,14 @@ const (
 // ExecutionResult is an execution's answer: its outcome and, for a stored one, the copy, or for a
 // bound one, the binding. DigestOK reports whether the executor's leader read verified a stored
 // forward's forward digest, the same fact as EvidenceCopy.DigestOK; its publication stamp is separate.
+// DuplicateAt is the time at which the server answered a stored execution as a duplicate of the
+// action's own copy, nil for a first store.
 type ExecutionResult struct {
-	Outcome  ExecutionOutcome
-	Copy     *MailboxCopy
-	Binding  *FenceBinding
-	DigestOK bool
+	Outcome     ExecutionOutcome
+	Copy        *MailboxCopy
+	Binding     *FenceBinding
+	DigestOK    bool
+	DuplicateAt *time.Time
 }
 
 // Executor runs listener actions. An execution whose answer is lost returns ErrAnswerLost: its

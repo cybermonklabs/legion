@@ -1,0 +1,8 @@
+# recovery-repins-keeps-ready: a fresh pin for the next role keeps obsolete readiness of the first.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -457,3 +457,3 @@
+       ...imports,
+-      job: recoveryRun(imports, imports.job.id, imports.stamp.rev),
++      job: { ...recoveryRun(imports, imports.job.id, imports.stamp.rev), ready: imports.job.ready },
+     }, "importRepin", "pinned", 0),

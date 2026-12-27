@@ -1,0 +1,8 @@
+# import-disposes-uncertain-debt: a disposal that removes the debt of a stage whose past nobody can tell with the stage violates importedMessagesAccounted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -287,4 +287,4 @@
+     val r = s.bucket.records.get(id)
+-    abortedStage(s, r.staged) and not(takenTarget(s, id)) and not(r.debt) and r.decision == ""
++    (abortedStage(s, r.staged) or r.debt) and not(takenTarget(s, id)) and r.decision == ""
+   })

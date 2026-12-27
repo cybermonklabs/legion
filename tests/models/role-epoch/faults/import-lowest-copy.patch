@@ -1,0 +1,10 @@
+# import-lowest-copy: choosing the lowest abandoned import loses the highest live copy.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -112,5 +112,5 @@
+     })
+     if (effectiveRecord(s, publication)) named
+     else candidates.fold(0, (best, k) =>
+-      if (best == 0 or s.copies.get(k).seq > s.copies.get(best).seq) k else best)
++      if (best == 0 or s.copies.get(k).seq < s.copies.get(best).seq) k else best)
+   }

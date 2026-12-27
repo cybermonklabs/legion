@@ -20,7 +20,8 @@ type SendState string
 // legacy action; a stored or settled record holds its copy's stream identity, sequence and stored
 // time instead. An uncertain record is a legacy action whose execution may have stored a copy. A
 // refused record holds its refusal. An ended record is the old-record end, answered refused with
-// the reason lost.
+// the reason lost. A bound record is a keep-again send that joined an import group: it owns no copy,
+// no decision and no effect, and answers from the record that owns the group's copy (ReadOwner).
 const (
 	SendAccepting SendState = "accepting"
 	SendStored    SendState = "stored"
@@ -28,6 +29,7 @@ const (
 	SendUncertain SendState = "uncertain"
 	SendRefused   SendState = "refused"
 	SendEnded     SendState = "ended"
+	SendBound     SendState = "bound"
 )
 
 // AdmissionPath is a SEND record's immutable admission path.
@@ -237,6 +239,9 @@ type LegacyAction struct {
 // recovery decides for such a copy keeps them, so no later move revives it.
 // AnsweredAt is the timestamp of the first committed conditional decision to return this outcome
 // to an authorized caller, not completion or physical reply time. Missing evidence prevents purge.
+// Binding is a bound record's alone. Rebuilt marks a record that a recovery made again from its
+// mailbox copy, until the end of that recovery gives it AnsweredAt: the sender was answered before the
+// loss, so its answer window runs from there, asked for or not. No served generation holds the mark.
 type SendRecord struct {
 	State         SendState
 	PublicationID string
@@ -267,6 +272,8 @@ type SendRecord struct {
 	Decision      *SendDecision
 	StagedBy      string
 	StageDebt     bool
+	Binding       *SendBinding
+	Rebuilt       bool
 }
 
 // AdmissionRecord is the strict SEND/CONTROL union stored at adm.<generation>.<id-hash>: exactly
@@ -311,6 +318,8 @@ type sendWire struct {
 	Decision   *decisionWire     `json:"decision,omitzero"`
 	StagedBy   *string           `json:"staged_by,omitzero"`
 	StageDebt  *bool             `json:"stage_debt,omitzero"`
+	Binding    *bindingWire      `json:"binding,omitzero"`
+	Rebuilt    *bool             `json:"rebuilt,omitzero"`
 }
 
 type senderWire struct {
@@ -554,8 +563,12 @@ func sendToWire(r SendRecord) *sendWire {
 		Decision:      decisionToWire(r.Decision),
 		StagedBy:      stageToWire(r.StagedBy),
 	}
+	wire.Binding = bindingToWire(r.Binding)
 	if r.StageDebt {
 		wire.StageDebt = new(true)
+	}
+	if r.Rebuilt {
+		wire.Rebuilt = new(true)
 	}
 	if r.MarkerOnly {
 		wire.MarkerOnly = new(true)
@@ -631,6 +644,7 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 	if w.AnsweredAt != nil {
 		r.AnsweredAt = c.time("answered_at", w.AnsweredAt)
 	}
+	r.Binding = bindingFromWire(c, w.Binding)
 	if w.Notice != nil {
 		r.Notice = &DaemonNotice{
 			Topic:     c.text("daemon_notice.topic", w.Notice.Topic),
@@ -672,6 +686,7 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 			c.fail("member \"stage_debt\" is false; a record that owes none omits it")
 		}
 	}
+	r.Rebuilt = c.flag("rebuilt", w.Rebuilt)
 	r.Converted = positiveAction(r)
 	if w.Converted != nil {
 		if !*w.Converted && !r.Converted {
@@ -690,7 +705,7 @@ func checkSend(c *recordCheck, r SendRecord) {
 	if c.err != nil {
 		return
 	}
-	if !slices.Contains([]SendState{SendAccepting, SendStored, SendSettled, SendUncertain, SendRefused, SendEnded}, r.State) {
+	if !slices.Contains([]SendState{SendAccepting, SendStored, SendSettled, SendUncertain, SendRefused, SendEnded, SendBound}, r.State) {
 		c.fail("member \"state\" is %q, no SEND state", r.State)
 	}
 	if !isRecordText(r.PublicationID) {
@@ -752,6 +767,12 @@ func checkSend(c *recordCheck, r SendRecord) {
 	if r.Copy != nil && !r.Copy.KeepUntil.IsZero() && r.Path != PathAction {
 		c.fail("member \"copy.keep_until\" is set on a record of the %s path, and only a legacy action's settlement names a keep deadline", r.Path)
 	}
+	if (r.Binding != nil) != (r.State == SendBound) {
+		c.fail("member \"binding\" is set %t on a %s record, and a bound record alone has it", r.Binding != nil, r.State)
+	}
+	if r.Rebuilt && (r.State == SendAccepting || r.State == SendUncertain || !r.AnsweredAt.IsZero()) {
+		c.fail("member \"rebuilt\" is set on a %s record that is open or has its first-answer time", r.State)
+	}
 }
 
 func checkSendState(c *recordCheck, r SendRecord) {
@@ -785,6 +806,13 @@ func checkSendState(c *recordCheck, r SendRecord) {
 			c.fail("a %s record holds a refused answer", r.State)
 		case (r.State == SendEnded) != (r.Answer.Reason == ReasonLost):
 			c.fail("the old-record end, and only it, is refused with the reason lost")
+		}
+	case SendBound:
+		if r.Path != PathCanonical || r.SenderKind != CallerDispatch || r.AnsweredAt.IsZero() {
+			c.fail("a bound record is a canonical send of Dispatch with its first-answer time")
+		}
+		if r.Copy != nil || r.Message != "" || r.Answer != nil || r.ReadUnknown || r.Anchor != nil {
+			c.fail("a bound record holds a copy, a message, an answer, a read state or an import anchor of its own")
 		}
 	}
 }

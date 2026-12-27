@@ -71,24 +71,43 @@ const (
 type ActivationPhase string
 
 // The phases of an Activating lease. Prepared holds no quiescence fact; Quiesced holds the
-// boundary, the legacy-base reference and one kind of quiesced evidence. Guard is no move's: a
-// recovery holds it on a role with no lease, so that no old-path turn is admitted while it reads
-// what the role had.
+// boundary, the legacy-base reference and one kind of quiesced evidence. The other two are no move's: a
+// recovery holds Guard on a role with no lease, so that no old-path turn is admitted while it reads
+// what the role had, and Unleased on the same role once it has decided that the role keeps no lease.
 const (
 	PhasePrepared ActivationPhase = "prepared"
 	PhaseQuiesced ActivationPhase = "quiesced"
 	PhaseGuard    ActivationPhase = "guard"
+	PhaseUnleased ActivationPhase = "unleased"
 )
 
+// MaxRecoveryIDBytes is the longest recovery id that a lease names. The longest that a start's raise
+// writes is lease-bucket:<serving stamp>:<token>, 266 bytes. The generation object accepts longer ones, so
+// CaptureRecovery refuses such an id before the recovery writes anything.
+const MaxRecoveryIDBytes = 320
+
+// RecoveryRef names one recovery: the generation that it recovers into, and the recovery id of that
+// generation's object, byte for byte. Two recoveries are the same only where both members are equal,
+// since a later generation can be given the id of an earlier one again. Kept is the recovery's own
+// result on what its cause kept (RecoveryEvidence): false where it can have lost records. It is no part
+// of the name.
+type RecoveryRef struct {
+	Generation uint64 `json:"generation"`
+	RecoveryID string `json:"recovery_id"`
+	Kept       bool   `json:"kept"`
+}
+
 // Activating is a lease that a move prepared: its activation id, the absolute deadline after
-// which it cannot commit, its mover and its phase. A recovery's guard has no mover and no deadline,
-// and names the time that it was stored in GuardedAt.
+// which it cannot commit, its mover and its phase. A recovery's guard has no mover and no deadline.
+// It names the time that it was stored in GuardedAt and its recovery in Recovery, and the activation id
+// is one that the guard's create drew: every helper of the recovery imports the role under it.
 type Activating struct {
 	ActivationID string          `json:"activation_id"`
 	Deadline     RecordTime      `json:"deadline,omitzero"`
 	Mover        Mover           `json:"mover,omitzero"`
 	Phase        ActivationPhase `json:"phase"`
 	GuardedAt    RecordTime      `json:"guarded_at,omitzero"`
+	Recovery     *RecoveryRef    `json:"recovery,omitzero"`
 	Quiesced     *Quiesced       `json:"quiesced,omitzero"`
 }
 
@@ -145,7 +164,9 @@ const (
 // generation: an activation, a claim and a generation copy each write it so. A vacant lease has no
 // Holder and keeps the count that its release set. SideSeq counts adapter cuts, and AdapterCut is
 // the typed canonical-mailbox barrier of the latest one: present exactly when SideSeq is above 0.
-// The barrier supplies no receipt and no read floor.
+// The barrier supplies no receipt and no read floor. Recovered names the last recovery whose import of
+// the role is complete: the write that clears a recovery's pending import sets it, and a helper leaves
+// out the scan of the old path only where it names that helper's own recovery.
 type Active struct {
 	Holder             *Holder                 `json:"holder,omitzero"`
 	Pair               Pair                    `json:",embed"`
@@ -155,19 +176,31 @@ type Active struct {
 	LegacyConservative bool                    `json:"legacy_conservative"`
 	PendingBoundary    *PendingBoundary        `json:"pending_boundary,omitzero"`
 	PendingImport      *ImportDescriptor       `json:"pending_import,omitzero"`
+	Recovered          *RecoveryRef            `json:"recovered,omitzero"`
 	SweepWatermark     *StreamPosition         `json:"sweep_watermark,omitzero"`
 	Projects           map[string]ProjectState `json:"projects"`
 }
 
+// UnknownContext is what a lease states for the live-push context of a holder that a first move took
+// from the old claim, which names none. Only DecideCommit writes it, and the holder's next claim
+// replaces it with that claim's context and keeps the pair.
+const UnknownContext = "unknown"
+
 // Holder is the holder of an Active lease: its session, its stable process identity (empty for
-// an empty-id process of the session), the live-push context of its latest claim, the time of its
-// last granted claim, and its hand-back mark.
+// an empty-id process of the session), the live-push context of its latest claim or UnknownContext,
+// the time of its last granted claim, and its hand-back mark.
 type Holder struct {
 	Session          string     `json:"session"`
 	ClientInstanceID string     `json:"client_instance_id"`
 	LivePushContext  string     `json:"live_push_context"`
 	ClaimedAt        RecordTime `json:"claimed_at"`
 	HandBack         *HandBack  `json:"hand_back,omitzero"`
+}
+
+// PushContext returns the context whose live subject gets the holder's live push, and false while the
+// lease does not know it: then nothing is pushed to a native subject for this lease.
+func (h Holder) PushContext() (string, bool) {
+	return h.LivePushContext, h.LivePushContext != UnknownContext
 }
 
 // HandBack is a hand-back mark with its frozen HandBackAgeBase: the last canonical server-stored
@@ -202,12 +235,15 @@ type PendingBoundary struct {
 }
 
 // ImportDescriptor is the pending import descriptor of a committed move: its activation id,
-// boundary B, legacy-base reference and the id of the role's scan.
+// boundary B, legacy-base reference and the id of the role's scan. Recovery names the recovery that
+// committed the import, and is nil for a move's. It alone tells the two apart: both have a fence and a
+// mark of their activation, and an activation id says nothing of who drew it.
 type ImportDescriptor struct {
 	ActivationID string         `json:"activation_id"`
 	Boundary     StreamPosition `json:"boundary"`
 	LegacyBase   LegacyBase     `json:"legacy_base"`
 	ScanID       string         `json:"scan_id"`
+	Recovery     *RecoveryRef   `json:"recovery,omitzero"`
 }
 
 // ProjectState is one project's evidence on an Active lease: its handled position, its expiry
@@ -424,14 +460,22 @@ func (c leaseCheck) activating(a *Activating) error {
 	if !isNonce(a.ActivationID) {
 		return c.refuse("the activation id %q is not 32 lowercase hex characters", a.ActivationID)
 	}
-	if a.Phase == PhaseGuard {
-		if a.Mover != "" || !time.Time(a.Deadline).IsZero() || a.Quiesced != nil {
+	if a.Phase == PhaseGuard || a.Phase == PhaseUnleased {
+		switch {
+		case a.Mover != "" || !time.Time(a.Deadline).IsZero() || a.Quiesced != nil:
 			return c.refuse("a recovery's guard names a mover, a deadline or quiescence facts")
+		case a.Recovery == nil:
+			return c.refuse("a recovery's guard names no recovery")
+		case a.Recovery.Generation != c.lease.Generation:
+			return c.refuse("the guard is of a recovery into generation %d", a.Recovery.Generation)
+		}
+		if err := c.recovery("activating/recovery", a.Recovery); err != nil {
+			return err
 		}
 		return c.time("activating/guarded_at", a.GuardedAt)
 	}
-	if !time.Time(a.GuardedAt).IsZero() {
-		return c.refuse("a move's lease holds a guard's time")
+	if !time.Time(a.GuardedAt).IsZero() || a.Recovery != nil {
+		return c.refuse("a move's lease holds a guard's time or recovery")
 	}
 	if err := c.time("activating/deadline", a.Deadline); err != nil {
 		return err
@@ -451,8 +495,20 @@ func (c leaseCheck) activating(a *Activating) error {
 		}
 		return c.quiesced(a.Quiesced)
 	default:
-		return c.refuse("the phase %q is neither %q nor %q", a.Phase, PhasePrepared, PhaseQuiesced)
+		return c.refuse("the phase %q is none of %q, %q, %q and %q", a.Phase, PhasePrepared, PhaseQuiesced, PhaseGuard, PhaseUnleased)
 	}
+}
+
+func (c leaseCheck) recovery(member string, r *RecoveryRef) error {
+	switch {
+	case r == nil:
+		return nil
+	case r.Generation == 0 || r.Generation > c.lease.Generation:
+		return c.refuse("member %q names generation %d in a lease of generation %d", member, r.Generation, c.lease.Generation)
+	case !isRecoveryID(r.RecoveryID):
+		return c.refuse("member %q names no recovery id of 1 to %d bytes of plain text", member, MaxRecoveryIDBytes)
+	}
+	return nil
 }
 
 func (c leaseCheck) quiesced(q *Quiesced) error {
@@ -523,6 +579,12 @@ func (c leaseCheck) active(a *Active) error {
 		if err := c.counter("active/pending_import/legacy_base/revision", d.LegacyBase.Revision); err != nil {
 			return err
 		}
+		if err := c.recovery("active/pending_import/recovery", d.Recovery); err != nil {
+			return err
+		}
+	}
+	if err := c.recovery("active/recovered", a.Recovered); err != nil {
+		return err
 	}
 	if a.SweepWatermark != nil {
 		if err := c.position("active/sweep_watermark", *a.SweepWatermark); err != nil {
@@ -544,7 +606,7 @@ func (c leaseCheck) holder(h *Holder) error {
 	if !isClientInstanceID(h.ClientInstanceID) {
 		return c.refuse("the holder's client_instance_id %q is not a process identity", h.ClientInstanceID)
 	}
-	if !native.ValidContextID(h.LivePushContext) {
+	if _, known := h.PushContext(); known && !native.ValidContextID(h.LivePushContext) {
 		return c.refuse("the live-push context %q is not a context id", h.LivePushContext)
 	}
 	if err := c.time("active/holder/claimed_at", h.ClaimedAt); err != nil {
@@ -757,6 +819,8 @@ func isClientInstanceID(id string) bool {
 }
 
 func isRecordText(s string) bool { return s != "" && isPlainText(s) }
+
+func isRecoveryID(s string) bool { return isRecordText(s) && len(s) <= MaxRecoveryIDBytes }
 
 func isPlainText(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)

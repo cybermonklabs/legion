@@ -1,0 +1,9 @@
+# recovery-without-fence: a recovery that stores no fence of its own before its scan violates importedMessagesAccounted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -543,4 +543,5 @@
+       if (own > 0) imported({ ...imports, job: { ...imports.job, fence: own } }, "importFence", "found", 0)
+       else if (refused) imported(imports, "importFence", "refused", 0)
++      else if (imports.job.kind == "recovery") imported({ ...imports, job: { ...imports.job, fence: max2(1, lastTurn(imports).seq) } }, "importFence", "stored", 0)
+       else imported({ ...withTurn(imports, fenceAt(imports.job.id, 0)), live: false, job: { ...imports.job, fence: imports.tail + 1 } }, "importFence", "stored", 0),
+     }

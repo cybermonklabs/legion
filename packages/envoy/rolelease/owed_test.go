@@ -97,7 +97,7 @@ func rcFinish(ctx context.Context, w *rcWorld, m s2Msg, reason rolelease.NoticeR
 func rcForget(m *leasetest.Mailbox, lost func(c rolelease.MailboxCopy) bool) error {
 	for _, c := range m.Stored() {
 		if lost(c) {
-			if err := m.Delete(c.Sequence); err != nil {
+			if err := m.Lose(c.Sequence); err != nil {
 				return err
 			}
 		}
@@ -718,7 +718,7 @@ func rcResendAfterPurge(impl rcImpl) error {
 				if err := rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
 					return rcResendRun(ctx, w, reason, kept, after)
 				}); err != nil {
-					errs = append(errs, fmt.Errorf("a resend %s after its earlier send ended %s, its copy kept %t: %w", after, reason, kept, err))
+					errs = append(errs, fmt.Errorf("a resend %s after the purge of its earlier send, which ended %s, its copy kept %t: %w", after, reason, kept, err))
 				}
 			}
 		}
@@ -737,6 +737,10 @@ func rcResendRun(ctx context.Context, w *rcWorld, reason rolelease.NoticeReason,
 	if err != nil {
 		return err
 	}
+	if _, err := w.retrySend(ctx, first); err != nil {
+		return err
+	}
+	synctest.Sleep(rolelease.AnswerWindow)
 	o, err := rcFinish(ctx, w, first, reason)
 	if err != nil {
 		return err
@@ -745,7 +749,15 @@ func rcResendRun(ctx context.Context, w *rcWorld, reason rolelease.NoticeReason,
 	if err != nil {
 		return err
 	}
-	purge := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteAdmissionPurge}, rolelease.DeleteOp(first.key, read.Revision))
+	var index *rolelease.Entry
+	if first.seq > 0 {
+		entry := w.entry(rolelease.IndexKey(w.gen, recRole, recProject, first.seq))
+		index = &entry
+	}
+	purge, err := rolelease.PurgeSendRecord(first.key, read, index, nil, w.read(), time.Now())
+	if err != nil {
+		return err
+	}
 	if err := w.apply(ctx, &purge); err != nil {
 		return err
 	}

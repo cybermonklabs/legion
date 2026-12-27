@@ -239,6 +239,38 @@ type RoleCopy struct {
 	MailboxSubject  string
 	MailboxStreamID string
 	Predecessor     uint64
+	// ActivationID is the activation that first stores an imported copy, empty for a send's own copy.
+	ActivationID string
+}
+
+// RoleCopyMsgID is the message id of a role copy: role-copy:<digest>, and for an imported copy
+// role-copy:<digest>:<activation id> with the activation that first stored it, so another activation
+// can store the message again within the stream's duplicate window.
+func RoleCopyMsgID(digest PublicationDigest, activationID string) (string, error) {
+	id := RoleCopyMsgIDPrefix + digest.String()
+	if activationID == "" {
+		return id, nil
+	}
+	if !isRandomID(activationID) {
+		return "", errors.New("native: an activation id is 32 lowercase hex characters")
+	}
+	return id + ":" + activationID, nil
+}
+
+// ParseRoleCopyMsgID reads the message id of a role copy: its digest, and the activation id of an
+// imported copy, empty for a send's own. That activation proves no commit: it stored the copy first,
+// and another one can have committed it.
+func ParseRoleCopyMsgID(id string) (digest PublicationDigest, activationID string, ok bool) {
+	text, found := strings.CutPrefix(id, RoleCopyMsgIDPrefix)
+	if !found {
+		return PublicationDigest{}, "", false
+	}
+	hex, activationID, imported := strings.Cut(text, ":")
+	digest, err := ParsePublicationDigest(hex)
+	if err != nil || imported && !isRandomID(activationID) {
+		return PublicationDigest{}, "", false
+	}
+	return digest, activationID, true
 }
 
 func checkCopyCommon(originSubject, originProject, mailboxStreamID string) error {
@@ -437,11 +469,15 @@ func BuildRoleCopyHeader(in RoleCopy) (Headers, error) {
 	if err != nil {
 		return nil, err
 	}
+	msgID, err := RoleCopyMsgID(digest, in.ActivationID)
+	if err != nil {
+		return nil, err
+	}
 	digestHex := digest.String()
 	predecessor := FormatSequence(in.Predecessor)
 	return Headers{
 		{HeaderNatsTTL, RoleCopyTTL},
-		{HeaderNatsMsgID, RoleCopyMsgIDPrefix + digestHex},
+		{HeaderNatsMsgID, msgID},
 		{HeaderNatsExpectedLastSubjectSequence, predecessor},
 		{HeaderPublicationDigest, digestHex},
 		{HeaderOriginSubject, in.OriginSubject},

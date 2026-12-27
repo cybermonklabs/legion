@@ -26,15 +26,16 @@ type s3Ctl struct {
 	onUnknown   func(*ctlWorld, context.Context, int) error
 	result      func(rolelease.ControlResultInput) (rolelease.ControlResultDecision, error)
 	replay      func(rolelease.ControlRecord) rolelease.ControlReplay
-	drain       func(uint64, string, string, uint64, rolelease.DrainAnswer, map[string]bool) (rolelease.DrainState, error)
-	drainDelete func(uint64, string, string, rolelease.DrainState, rolelease.LegacyBase) (rolelease.Batch, error)
+	drain       func(uint64, string, string, uint64, rolelease.DrainAnswer, map[string]bool, rolelease.DrainState) (rolelease.DrainState, error)
+	withReset   func(rolelease.DrainState, rolelease.LegacyBase) (rolelease.DrainState, error)
+	drainDelete func(uint64, string, string, rolelease.DrainState) (rolelease.Batch, error)
 	gate        func(uint64, string, []byte, bool) error
 	moveApply   func(string, rolelease.Entry, rolelease.MoveApply) (*rolelease.Batch, error)
 	moveCopy    func(rolelease.GenerationCopy, uint64, rolelease.Listing, time.Time) (rolelease.CopyPlan, error)
 	purge       purgeFunc
 }
 
-type purgeFunc func(string, rolelease.Entry, *rolelease.Entry, rolelease.LeaseRead, time.Time) (rolelease.Batch, error)
+type purgeFunc func(string, rolelease.Entry, *rolelease.Entry, *rolelease.KeyRead, rolelease.LeaseRead, time.Time) (rolelease.Batch, error)
 
 func purgeAdmissions(ctx context.Context, b *leasetest.Bucket, generation uint64, role string, purge purgeFunc) (int, error) {
 	leaseKey, err := rolelease.LeaseKey(generation, role)
@@ -62,12 +63,18 @@ func purgeAdmissions(ctx context.Context, b *leasetest.Bucket, generation uint64
 			continue
 		}
 		var index *rolelease.Entry
-		if r, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value); err == nil && r.Send != nil && r.Send.Copy != nil {
-			if found, ok := b.Peek(rolelease.IndexKey(generation, r.Send.Role, r.Send.Project, r.Send.Copy.Sequence)); ok {
-				index = &found
+		var group *rolelease.KeyRead
+		if r, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value); err == nil && r.Send != nil {
+			if r.Send.Copy != nil {
+				if found, ok := b.Peek(rolelease.IndexKey(generation, r.Send.Role, r.Send.Project, r.Send.Copy.Sequence)); ok {
+					index = &found
+				}
+			}
+			if group, err = rolelease.ReadTargetGroup(ctx, b, lease, e.Key, e); err != nil {
+				return purged, err
 			}
 		}
-		batch, err := purge(e.Key, e, index, lease, time.Now())
+		batch, err := purge(e.Key, e, index, group, lease, time.Now())
 		switch {
 		case errors.Is(err, rolelease.ErrRecordState):
 			continue
@@ -92,6 +99,7 @@ func realCtl() s3Ctl {
 		result:      rolelease.DecideControlResult,
 		replay:      rolelease.ReplayControl,
 		drain:       rolelease.DecideDrain,
+		withReset:   rolelease.DrainState.WithReset,
 		drainDelete: rolelease.DrainDelete,
 		gate:        rolelease.CheckRebuildGate,
 		moveApply:   rolelease.ApplyMoveControl,
@@ -509,7 +517,7 @@ func (w *ctlWorld) generationMove(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: s3Gen, From: s3Gen - 1})
+	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: s3Gen, From: s3Gen - 1, StreamID: leaseStream, MailboxStreamID: s3MailboxStream})
 	if err != nil {
 		return err
 	}
@@ -1025,14 +1033,14 @@ func ctlDrainAndClose(ctx context.Context, w *ctlWorld) error {
 	if err != nil {
 		return err
 	}
-	drained, err := w.impl.drain(s3Gen, recRole, recActivation, ack, ctlAnswer(listing), w.ended)
+	drained, err := ctlReset(w.impl.drain(s3Gen, recRole, recActivation, ack, ctlAnswer(listing), w.ended, rolelease.DrainState{}))
 	if err != nil {
 		return err
 	}
 	if !drained.Complete {
 		return errors.New("the drain did not complete over the ended key")
 	}
-	batch, err := w.impl.drainDelete(s3Gen, recRole, recActivation, drained, ctlClaimReset)
+	batch, err := w.impl.drainDelete(s3Gen, recRole, recActivation, drained)
 	if err != nil {
 		return err
 	}
@@ -1051,6 +1059,13 @@ func ctlDrainAndClose(ctx context.Context, w *ctlWorld) error {
 }
 
 var ctlClaimReset = rolelease.LegacyBase{Revision: 812}
+
+func ctlReset(drain rolelease.DrainState, err error) (rolelease.DrainState, error) {
+	if err != nil {
+		return drain, err
+	}
+	return drain.WithReset(ctlClaimReset)
+}
 
 func TestControlIdsFreezeAcrossActivationAndGeneration(t *testing.T) {
 	real := realCtl()
@@ -1294,11 +1309,11 @@ func TestControlIdsFreezeAcrossActivationAndGeneration(t *testing.T) {
 			})
 		})},
 		{"purge-an-id-with-the-sends", "send-purge", ctlWith(real, func(c *s3Ctl) {
-			c.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
+			c.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
 				if r, err := rolelease.DecodeAdmissionRecord(key, read.Value); err == nil && r.Control != nil {
 					return rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteAdmissionPurge}, rolelease.DeleteOp(key, read.Revision)), nil
 				}
-				return rolelease.PurgeSendRecord(key, read, index, lease, now)
+				return rolelease.PurgeSendRecord(key, read, index, group, lease, now)
 			}
 		})},
 		{"close-effect-unknown-over-a-recorded-result", "result-before-close", ctlWith(real, func(c *s3Ctl) {
@@ -1701,6 +1716,14 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 				}
 				later := keys().LastSequence + 1
 				again.Revision = later
+				const most = 1024
+				markers := func(n int) []rolelease.Entry {
+					entries := make([]rolelease.Entry, n)
+					for i := range entries {
+						entries[i] = rolelease.Entry{Key: ctlOpKey(s3Hex(0xd000 + i)), Revision: later + 1 + uint64(i), Deleted: true}
+					}
+					return entries
+				}
 				var errs []error
 				for name, a := range map[string]rolelease.DrainAnswer{
 					"predating": ctlAnswer(before), "headless": ctlAnswer(withoutHead),
@@ -1717,17 +1740,27 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 					"one-key-twice-in-place-of-another":  without(second, again),
 					"short-of-the-clearing-resets-key":   without(ctlOpKey(reset)),
 					"beside-a-reset-that-clearing-omits": without(ctlHeadKey(), rolelease.Entry{Key: ctlHeadKey(), Value: unnamedValue, Revision: later}),
+					"past-the-servers-limit":             without("", markers(most-last)...),
 				} {
-					_, err := w.impl.drain(s3Gen, recRole, recActivation, ack, a, w.ended)
+					_, err := w.impl.drain(s3Gen, recRole, recActivation, ack, a, w.ended, rolelease.DrainState{})
 					errs = append(errs, s3Expect(errors.Is(err, rolelease.ErrDrainAnswer), "the %s answer counted: %v", name, err))
 				}
-				_, other := w.impl.drain(s3Gen, recRole, recOtherMove, ack, answer(), w.ended)
-				open, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(), w.ended)
+				_, other := w.impl.drain(s3Gen, recRole, recOtherMove, ack, answer(), w.ended, rolelease.DrainState{})
+				open, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(), w.ended, rolelease.DrainState{})
 				if err != nil {
 					return err
 				}
 				w.ended[ctlOpKey(reset)] = true
-				done, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(), w.ended)
+				full, err := w.impl.drain(s3Gen, recRole, recActivation, ack, without("", markers(most-last-1)...), w.ended, rolelease.DrainState{})
+				if err != nil || !full.Complete {
+					return fmt.Errorf("an answer of %d messages is complete %t, %v", most, full.Complete, err)
+				}
+				unreset, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(), w.ended, rolelease.DrainState{})
+				if err != nil {
+					return err
+				}
+				_, noRead := w.impl.withReset(unreset, rolelease.LegacyBase{})
+				done, err := w.impl.withReset(unreset, ctlClaimReset)
 				if err != nil {
 					return err
 				}
@@ -1735,7 +1768,6 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 					generation       uint64
 					role, activation string
 					drain            rolelease.DrainState
-					reset            rolelease.LegacyBase
 				}
 				for name, c := range map[string]struct {
 					change func(d *deletion)
@@ -1744,7 +1776,7 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 					"another move's activation":           {func(d *deletion) { d.activation = recOtherMove }, rolelease.ErrControlHead},
 					"another role":                        {func(d *deletion) { d.role = "INFRA.tester" }, rolelease.ErrInvalidRequest},
 					"another generation":                  {func(d *deletion) { d.generation-- }, rolelease.ErrInvalidRequest},
-					"no claim reset":                      {func(d *deletion) { d.reset = rolelease.LegacyBase{} }, rolelease.ErrIncompleteEvidence},
+					"no claim reset":                      {func(d *deletion) { d.drain.Reset = rolelease.LegacyBase{} }, rolelease.ErrIncompleteEvidence},
 					"a drain that is not complete":        {func(d *deletion) { d.drain = open }, rolelease.ErrIncompleteEvidence},
 					"no head":                             {func(d *deletion) { d.drain.Head = rolelease.HeadRead{} }, rolelease.ErrControlHead},
 					"a key whose attempt is live":         {func(d *deletion) { d.drain.Remaining[0].Ended = false }, rolelease.ErrIncompleteEvidence},
@@ -1754,19 +1786,33 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 					"the keys of the slice before it":     {func(d *deletion) { d.drain.Head.Head.Open-- }, rolelease.ErrInvalidRequest},
 					"a reset that the head no longer has": {func(d *deletion) { d.drain.Head.Head.Clearing = "" }, rolelease.ErrInvalidRequest},
 				} {
-					d := deletion{s3Gen, recRole, recActivation, done, ctlClaimReset}
+					d := deletion{s3Gen, recRole, recActivation, done}
 					d.drain.Remaining = slices.Clone(done.Remaining)
 					c.change(&d)
-					refused, err := w.impl.drainDelete(d.generation, d.role, d.activation, d.drain, d.reset)
+					refused, err := w.impl.drainDelete(d.generation, d.role, d.activation, d.drain)
 					errs = append(errs, s3Expect(errors.Is(err, c.want) && len(refused.Ops) == 0, "the drain's delete with %s answered %v with %d writes, want %v", name, err, len(refused.Ops), c.want))
 				}
-				batch, err := w.impl.drainDelete(s3Gen, recRole, recActivation, done, ctlClaimReset)
+				batch, err := w.impl.drainDelete(s3Gen, recRole, recActivation, done)
 				if err != nil {
 					return s3Check(append(errs, err)...)
 				}
 				if err := w.apply(ctx, batch); err != nil {
 					return err
 				}
+				next, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(), w.ended, done)
+				if err != nil {
+					return err
+				}
+				replaced, reread := w.impl.withReset(next, rolelease.LegacyBase{Revision: ctlClaimReset.Revision + 1})
+				_, repeated := w.impl.withReset(next, ctlClaimReset)
+				foreign := done
+				foreign.Head.Head.Closed = recOtherMove
+				_, carried := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(), w.ended, foreign)
+				errs = append(errs,
+					s3Expect(errors.Is(noRead, rolelease.ErrIncompleteEvidence), "a claim reset with no leader revision answers %v", noRead),
+					s3Expect(next.Complete && next.Reset == ctlClaimReset && repeated == nil, "the drain after the slice is complete %t on the claim reset %+v, and its repeat answers %v", next.Complete, next.Reset, repeated),
+					s3Expect(errors.Is(reread, rolelease.ErrIncompleteEvidence), "a second claim reset of the activation became %+v, %v", replaced.Reset, reread),
+					s3Expect(errors.Is(carried, rolelease.ErrInvalidRequest), "the drain of another activation carried its claim reset: %v", carried))
 				deleted, revision, _ := w.head()
 				aborted, _ := rolelease.AbortControlHead(*deleted, recActivation, time.Now().UTC())
 				value, _ := rolelease.EncodeControlHead(ctlHeadKey(), aborted)
@@ -1963,8 +2009,8 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 			})
 		})},
 		{"leave-clearing-set-after-the-drain", "drain", ctlWith(real, func(c *s3Ctl) {
-			c.drainDelete = func(g uint64, role, activation string, drain rolelease.DrainState, reset rolelease.LegacyBase) (rolelease.Batch, error) {
-				batch, err := rolelease.DrainDelete(g, role, activation, drain, reset)
+			c.drainDelete = func(g uint64, role, activation string, drain rolelease.DrainState) (rolelease.Batch, error) {
+				batch, err := rolelease.DrainDelete(g, role, activation, drain)
 				if err == nil {
 					ctlEditHead(&batch, func(h *rolelease.ControlHead) { h.Clearing = drain.Head.Head.Clearing })
 				}
@@ -2061,21 +2107,21 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 			})
 		})},
 		{"count-an-incomplete-answer", "drain", ctlWith(real, func(c *s3Ctl) {
-			c.drain = func(g uint64, role, activation string, ack uint64, a rolelease.DrainAnswer, ended map[string]bool) (rolelease.DrainState, error) {
+			c.drain = func(g uint64, role, activation string, ack uint64, a rolelease.DrainAnswer, ended map[string]bool, before rolelease.DrainState) (rolelease.DrainState, error) {
 				listing := rolelease.Listing{}
 				for _, m := range a.Messages {
 					listing.Entries = append(listing.Entries, m.Entry)
 				}
-				return rolelease.DecideDrain(g, role, activation, 0, ctlAnswer(listing), ended)
+				return rolelease.DecideDrain(g, role, activation, 0, ctlAnswer(listing), ended, before)
 			}
 		})},
 		{"take-an-answer-that-its-head-does-not-account-for", "drain", ctlWith(real, func(c *s3Ctl) {
-			c.drain = func(g uint64, role, activation string, ack uint64, a rolelease.DrainAnswer, ended map[string]bool) (rolelease.DrainState, error) {
-				return rolelease.DecideDrain(g, role, activation, ack, ctlAccounted(a), ended)
+			c.drain = func(g uint64, role, activation string, ack uint64, a rolelease.DrainAnswer, ended map[string]bool, before rolelease.DrainState) (rolelease.DrainState, error) {
+				return rolelease.DecideDrain(g, role, activation, ack, ctlAccounted(a), ended, before)
 			}
 		})},
 		{"delete-whatever-the-drain-names", "drain", ctlWith(real, func(c *s3Ctl) {
-			c.drainDelete = func(g uint64, role, activation string, drain rolelease.DrainState, reset rolelease.LegacyBase) (rolelease.Batch, error) {
+			c.drainDelete = func(g uint64, role, activation string, drain rolelease.DrainState) (rolelease.Batch, error) {
 				drain.Head.Head.Open, drain.Head.Head.Clearing = 0, ""
 				drain.Remaining = slices.CompactFunc(slices.Clone(drain.Remaining), func(a, b rolelease.LiveOperation) bool { return a.Key == b.Key })
 				for n, op := range drain.Remaining {
@@ -2086,20 +2132,53 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 						drain.Head.Head.Open++
 					}
 				}
-				return rolelease.DrainDelete(g, role, activation, drain, reset)
+				return rolelease.DrainDelete(g, role, activation, drain)
 			}
 		})},
 		{"delete-under-another-moves-head", "drain", ctlWith(real, func(c *s3Ctl) {
-			c.drainDelete = func(g uint64, role, activation string, drain rolelease.DrainState, reset rolelease.LegacyBase) (rolelease.Batch, error) {
+			c.drainDelete = func(g uint64, role, activation string, drain rolelease.DrainState) (rolelease.Batch, error) {
 				if drain.Head.Found {
 					drain.Head.Head.Closed = activation
 				}
-				return rolelease.DrainDelete(g, role, activation, drain, reset)
+				return rolelease.DrainDelete(g, role, activation, drain)
 			}
 		})},
 		{"delete-without-the-claim-reset", "drain", ctlWith(real, func(c *s3Ctl) {
-			c.drainDelete = func(g uint64, role, activation string, drain rolelease.DrainState, _ rolelease.LegacyBase) (rolelease.Batch, error) {
-				return rolelease.DrainDelete(g, role, activation, drain, ctlClaimReset)
+			c.drainDelete = func(g uint64, role, activation string, drain rolelease.DrainState) (rolelease.Batch, error) {
+				drain.Reset = ctlClaimReset
+				return rolelease.DrainDelete(g, role, activation, drain)
+			}
+		})},
+		{"take-an-answer-past-the-servers-limit", "drain", ctlWith(real, func(c *s3Ctl) {
+			c.drain = func(g uint64, role, activation string, ack uint64, a rolelease.DrainAnswer, ended map[string]bool, before rolelease.DrainState) (rolelease.DrainState, error) {
+				if len(a.Messages) > 1024 {
+					listing := rolelease.Listing{}
+					for _, m := range a.Messages {
+						if !m.Entry.Deleted {
+							listing.Entries = append(listing.Entries, m.Entry)
+						}
+					}
+					a = ctlAnswer(listing)
+				}
+				return rolelease.DecideDrain(g, role, activation, ack, a, ended, before)
+			}
+		})},
+		{"forget-the-claim-reset-after-a-slice", "drain", ctlWith(real, func(c *s3Ctl) {
+			c.drain = func(g uint64, role, activation string, ack uint64, a rolelease.DrainAnswer, ended map[string]bool, before rolelease.DrainState) (rolelease.DrainState, error) {
+				before.Reset = rolelease.LegacyBase{}
+				return rolelease.DecideDrain(g, role, activation, ack, a, ended, before)
+			}
+		})},
+		{"carry-another-activations-claim-reset", "drain", ctlWith(real, func(c *s3Ctl) {
+			c.drain = func(g uint64, role, activation string, ack uint64, a rolelease.DrainAnswer, ended map[string]bool, before rolelease.DrainState) (rolelease.DrainState, error) {
+				before.Head.Head.Closed = activation
+				return rolelease.DecideDrain(g, role, activation, ack, a, ended, before)
+			}
+		})},
+		{"replace-the-claim-reset-between-slices", "drain", ctlWith(real, func(c *s3Ctl) {
+			c.withReset = func(drain rolelease.DrainState, reset rolelease.LegacyBase) (rolelease.DrainState, error) {
+				drain.Reset = rolelease.LegacyBase{}
+				return drain.WithReset(reset)
 			}
 		})},
 		{"gate-on-existence", "generation", ctlWith(real, func(c *s3Ctl) {

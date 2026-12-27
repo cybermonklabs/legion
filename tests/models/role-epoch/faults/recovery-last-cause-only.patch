@@ -1,0 +1,8 @@
+# recovery-last-cause-only: a recovery after an unfinished one judges the loss by its own cause alone.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -43,4 +43,2 @@
+   pure def recoveryMayHaveLost(s: ImportState, mailbox: int, recorded: bool): bool = any {
+-    s.bucket.complete != s.generation,
+-    s.bucket.completeStream != s.leaseStream,
+     mailbox == s.mailStream,

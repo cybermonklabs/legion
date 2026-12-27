@@ -1,0 +1,8 @@
+# recovery-foreign-import-completes-it: finishing a restored move's import counts as this recovery's own.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -761,3 +761,3 @@
+         ...imports.bucket, pending: 0, recovery: 0,
+-        completed: if (imports.job.kind == "recovery" and imports.bucket.recovery == imports.generation)
++        completed: if (imports.job.kind == "recovery")
+           imports.generation else imports.bucket.completed,

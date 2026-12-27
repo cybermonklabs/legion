@@ -1,0 +1,7 @@
+# recovery-completes-before-ready: the complete key is written before every role was found ready under the pin.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -814,3 +814,2 @@
+     imports.bucket.complete != imports.generation,
+-    imports.job.ready == Set(1, 2) or (roleReadyNow(imports) and not(imports.peerWork) and imports.other.kind == ""),
+     imported(bumpPin({ ...imports, bucket: { ...imports.bucket, complete: imports.generation, completeStream: imports.leaseStream } }),

@@ -1,0 +1,9 @@
+# recovery-appends-without-join: a surviving message gets another publication instead of a join.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -153,4 +153,4 @@
+     val used = s.bucket.records.keys().union(s.copies.keys().map(k => s.copies.get(k).publication)).contains(key)
+     val earlier = scannedMessages(s).exists(n => n != m and targetsOf(s, n) == Set() and s.frames.get(firstOriginal(s, n)).key == key and firstOriginal(s, n) < first)
+-    if (targetsOf(s, m) != Set()) least(targetsOf(s, m)) else if (used or earlier) 100 + first else key
++    if (used or earlier) 100 + first else key
+   }

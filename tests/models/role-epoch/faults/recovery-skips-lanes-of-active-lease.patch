@@ -1,0 +1,8 @@
+# recovery-skips-lanes-of-active-lease: a recovery of a restored Active lease that does not scan the old lanes violates importedMessagesAccounted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -569,4 +569,4 @@
+         seen: imports.frames.keys().filter(o => imports.frames.get(o).present and genuineFrame(imports, o)),
+-        eligible: imports.frames.keys().filter(o => eligibleFrame(imports, o)),
++        eligible: if (imports.bucket.lease == "active") Set() else imports.frames.keys().filter(o => eligibleFrame(imports, o)),
+       } }

@@ -1,0 +1,7 @@
+# recovery-drops-uncertain-debt: the decision for no lease leaves an uncertain stage without its report.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -854,3 +854,2 @@
+     not(leaseProved(imports)),
+-    toOwe(imports) == Set(),
+     imported(bumpPin({ ...imports, bucket: { ...imports.bucket, decided: true } }),

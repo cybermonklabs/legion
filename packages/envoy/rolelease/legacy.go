@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -226,13 +227,18 @@ type EvidenceCopy struct {
 // ExecutionEvidence is what an execution found after its turn: the action's binding, the copies
 // that the evidence read or, once Published, the act's publish met, the holder facts that it
 // observed (nil for no holder), and whether the message that it would publish, with every header
-// that the act writes, passes a limit of the stream or the server.
+// that the act writes, passes a limit of the stream or the server. Turn is the position of the
+// execution's own acknowledged turn, and Read the last position that the read of the binding and the
+// copies reached. The turn lies on the stream of both, so a read that ends before it can miss what an
+// earlier execution stored.
 type ExecutionEvidence struct {
 	Binding   *FenceBinding
 	Copies    []EvidenceCopy
 	Published bool
 	Holder    *HolderSnapshot
 	TooLarge  bool
+	Turn      StreamPosition
+	Read      StreamPosition
 }
 
 // ActStep is what an execution does after its turn.
@@ -267,7 +273,10 @@ type ActDecision struct {
 // the observed holder, with no mode input: with no live holder, a connected_only or daemon send
 // makes a refused binding, session_stopped, unclaimed or holder_lapsed, and so does an operator's
 // send that names no source session, no_source_session; a message too large to publish makes one
-// too, too_large; otherwise the act publishes.
+// too, too_large; otherwise the act publishes. Both rest on what the evidence does not hold, so they
+// need its read to reach the turn on the turn's stream, and answer ErrReadBehind otherwise: a copy or a
+// binding that an earlier execution stored would make them a second delivery, or a refusal of a message
+// that was delivered. A step from a binding or a copy that was found needs no more of the read.
 func DecideAct(record SendRecord, ev ExecutionEvidence) (ActDecision, error) {
 	digest, err := actionDigest(record, ev.Binding)
 	if err != nil {
@@ -290,6 +299,9 @@ func DecideAct(record SendRecord, ev ExecutionEvidence) (ActDecision, error) {
 	}
 	if ev.Published {
 		return ActDecision{}, fmt.Errorf("%w: the publish met no copy that settles or pre-empts the action", ErrRecordState)
+	}
+	if ev.Turn.Sequence == 0 || !isStreamID(ev.Turn.StreamID) || ev.Read.StreamID != ev.Turn.StreamID || ev.Read.Sequence < ev.Turn.Sequence {
+		return ActDecision{}, fmt.Errorf("%w: the evidence was read up to %+v, and the act's turn is at %+v", ErrReadBehind, ev.Read, ev.Turn)
 	}
 	refusal := holderRefusal(record.SenderKind, record.Unaddressed(), record.Action.Mode, ev.Holder)
 	if refusal == nil && ev.TooLarge {
@@ -408,7 +420,8 @@ func SettleBinding(key string, read Entry, binding FenceBinding, s ActionSettlem
 
 // ApplyExecutionResult is what one execution's result does to its action. A stored result settles
 // it on its own copy by the rule of SettleOwnCopy, once the copy names the action's target and
-// message id: its publication digest is the stamp, and a forward needs DigestOK. A bound result
+// message id: its publication digest is the stamp, and a forward needs DigestOK. The time of the
+// forward's own duplicate raises the barrier as another writer's does. A bound result
 // settles it from the binding that the execution met or wrote, so a refusal that the
 // execution selected, too_large among them, is recorded with its answer and no copy. Not sent, a
 // refusal at the server, an uncaptured subject, no responders and a write refused for its turn
@@ -419,6 +432,9 @@ func ApplyExecutionResult(key string, read Entry, result ExecutionResult, s Acti
 		return SettleBinding(key, read, *result.Binding, s)
 	case result.Outcome == ExecutionStored && result.Copy != nil:
 		c := *result.Copy
+		if result.DuplicateAt != nil {
+			s.DuplicateAt = result.DuplicateAt
+		}
 		return settleAction(key, read, s, func(r *SendRecord) error {
 			if c.Subject != r.Action.Target || c.MsgID != actionMsgID(*r.Action) {
 				return fmt.Errorf("%w: the copy at %d has another target or id than the action", ErrCopyUnverified, c.Sequence)
@@ -476,9 +492,18 @@ type TurnDecision struct {
 	ExpectLastSequence uint64
 }
 
+// admits applies the rules for the message on the fence: the turn is refused over a live turn, one not
+// released whose stored time plus its duration is after now, and over a commit mark, which shows that
+// a lease was lost.
+func (r FenceRead) admits(now time.Time) TurnDecision {
+	if m := r.Message; m != nil && (m.Kind == TurnCommit || m.Kind == TurnTake && now.Before(m.EndsAt(r.StoredAt))) {
+		return TurnDecision{}
+	}
+	return TurnDecision{Admit: true, ExpectLastSequence: r.Sequence}
+}
+
 // DecideTurn admits an old-path writer's turn at the fence sequence read only when the message there
-// is neither a live turn, one not released whose stored time plus its duration is after now, nor a
-// commit mark, which shows that a lease was lost, and when the lease of the fence's role, read after
+// is neither a live turn nor a commit mark, and when the lease of the fence's role, read after
 // the fence, is confirmed absent. A lease that was not read, or that is another role's, admits
 // nothing, like an Activating or an Active one. The rule is a progress rule: the stream's sequence
 // condition keeps a stale write out.
@@ -487,14 +512,29 @@ func DecideTurn(read FenceRead, lease LeaseRead, now time.Time) TurnDecision {
 	if err != nil || read.Subject != roleFenceSubject+key.Role {
 		return TurnDecision{}
 	}
-	held, err := lease.Record()
-	switch {
-	case err != nil || held.State != RecordAbsent,
-		read.Message != nil && read.Message.Kind == TurnCommit,
-		read.Message != nil && read.Message.Kind == TurnTake && now.Before(read.Message.EndsAt(read.StoredAt)):
+	if held, err := lease.Record(); err != nil || held.State != RecordAbsent {
 		return TurnDecision{}
 	}
-	return TurnDecision{Admit: true, ExpectLastSequence: read.Sequence}
+	return read.admits(now)
+}
+
+// BeforeStampFilters are the filters of the listing that DecideTurnBeforeStamp takes: the generation
+// stamp, and the lease of role in every generation.
+func BeforeStampFilters(role string) []string {
+	return []string{StampKey, "lease.*." + role}
+}
+
+// DecideTurnBeforeStamp is DecideTurn for a lease bucket that no generation has stamped, where a writer
+// knows no generation to read the lease of. keys, listed after the fence was read, takes the place of
+// that lease: it must be whole for BeforeStampFilters of the fence's role and hold no entry. A stamp, a
+// lease or the delete marker of either shows that a generation existed, so it admits nothing, and the
+// writer goes by DecideTurn.
+func DecideTurnBeforeStamp(read FenceRead, keys Listing, now time.Time) TurnDecision {
+	role, ok := strings.CutPrefix(read.Subject, roleFenceSubject)
+	if !ok || keys.whole(BeforeStampFilters(role)...) != nil || len(keys.Entries) > 0 {
+		return TurnDecision{}
+	}
+	return read.admits(now)
 }
 
 // FenceWriter is who writes a fence.
@@ -534,13 +574,25 @@ func DecideFence(read FenceRead, lease *Lease, activationID string, by FenceWrit
 
 // MoveScan is a move's import scan as its decisions take it: whether its coverage of the role's kept
 // lanes and both agent-subject forms is complete through Upper, the captured upper position, and its
-// capture time, without which every decision refuses. A quiesced move's Upper lies on the stream of
-// its own acknowledged fence, at or above it, since a scan of an earlier attempt misses what the old
-// path wrote in between. A recovery states its position as the Boundary of its lanes.
+// capture time, without which every decision refuses. A move's Upper lies on the stream of its own
+// acknowledged fence, at or above it, since a scan of an earlier attempt misses what the old path
+// wrote in between. A recovery states its position as the Boundary of its lanes.
 type MoveScan struct {
 	Complete   bool
 	CapturedAt time.Time
 	Upper      StreamPosition
+}
+
+func (s MoveScan) covers(q *Quiesced) error {
+	switch fence := q.FenceAck; {
+	case s.CapturedAt.IsZero():
+		return fmt.Errorf("%w: the scan has no capture time", ErrIncompleteEvidence)
+	case !s.Complete:
+		return fmt.Errorf("%w: the scan's coverage is not complete", ErrIncompleteEvidence)
+	case s.Upper.StreamID != fence.StreamID || s.Upper.Sequence < fence.Sequence:
+		return fmt.Errorf("%w: the scan up to %d of stream %q does not reach the move's own fence at %d of %s", ErrIncompleteEvidence, s.Upper.Sequence, s.Upper.StreamID, fence.Sequence, fence.StreamID)
+	}
+	return nil
 }
 
 // MoveInput carries a move's quiesced Activating lease and complete scan, or qualified recovery
@@ -564,14 +616,12 @@ func checkMove(in MoveInput) error {
 		return fmt.Errorf("%w: it lacks the move's own activation id", ErrMoveRefused)
 	case in.Activating.Phase != PhaseQuiesced:
 		return fmt.Errorf("%w: it lacks a quiesced move", ErrMoveRefused)
-	case !in.Scan.Complete:
-		return fmt.Errorf("%w: it lacks the scan's complete coverage", ErrMoveRefused)
 	}
 	if err := checkQuiesced(in.Activating.Quiesced); err != nil {
 		return fmt.Errorf("%w: %w", ErrMoveRefused, err)
 	}
-	if fence := in.Activating.Quiesced.FenceAck; in.Scan.Upper.StreamID != fence.StreamID || in.Scan.Upper.Sequence < fence.Sequence {
-		return fmt.Errorf("%w: the scan up to %d of stream %q does not reach the move's own fence at %d of %s", ErrMoveRefused, in.Scan.Upper.Sequence, in.Scan.Upper.StreamID, fence.Sequence, fence.StreamID)
+	if err := in.Scan.covers(in.Activating.Quiesced); err != nil {
+		return fmt.Errorf("%w: %w", ErrMoveRefused, err)
 	}
 	return nil
 }
@@ -689,14 +739,19 @@ func checkDecisionOf(record AdmissionRecord, d MoveDecision) error {
 		}
 		return nil
 	}
-	digest, err := RecordDigest(*record.Send)
+	send := *record.Send
+	digest, err := RecordDigest(send)
 	switch {
 	case err != nil:
 		return err
+	case send.Action == nil:
+		return fmt.Errorf("%w: the send %s is no legacy action", ErrInvalidRequest, send.PublicationID)
 	case d.Digest != digest.String():
 		return fmt.Errorf("%w: the decision is of the action %s, not of %s", ErrInvalidRequest, d.Digest, digest)
-	case d.Canonical != "" && d.Canonical != record.Send.Action.Mode:
-		return fmt.Errorf("%w: the decision states the delivery mode %s, and the action records %s", ErrInvalidRequest, d.Canonical, record.Send.Action.Mode)
+	case d.Canonical != "" && d.Canonical != send.Action.Mode:
+		return fmt.Errorf("%w: the decision states the delivery mode %s, and the action records %s", ErrInvalidRequest, d.Canonical, send.Action.Mode)
+	case send.Action.Kind == ActionForward && send.Action.IDForm == ForwardIDLegacy && d.Stored != nil && !d.Stored.KeepUntil.IsZero() && d.DuplicateAt.IsZero():
+		return fmt.Errorf("%w: the counted forward settles on another writer's copy at %d with no time of that observation", ErrInvalidRequest, d.Stored.Sequence)
 	}
 	return nil
 }
@@ -713,11 +768,13 @@ type MoveStage struct {
 // StageMoveDecision stores a move's decision for one open legacy action before the commit, at
 // kdec.<generation>.<role>.<id-hash> with the id-hash of the action's own key. The batch writes the
 // move's quiesced lease again at the revision read, so no stage lands under another move or after an
-// abort. The first decision that an activation stages stands: a later one writes nothing (nil),
-// whatever it says, so that a crash between the stage and the application cannot change the outcome.
-// The stage of an activation that never committed is replaced at its revision. It refuses an action
-// that is not open or not of the lease's role and generation, and a decision of another activation or
-// action.
+// abort, and the action's record at its revision, so a decision of an earlier action under a purged and
+// reused id never lands. The first decision that an activation stages stands: a later one writes
+// nothing (nil), whatever it says, so that a crash between the stage and the application cannot change
+// the outcome. The stage of an activation that never committed is replaced at its revision. It refuses
+// an action that is not open or not of the lease's role and generation, a decision of another
+// activation or action, and one that settles a counted forward on another writer's copy without the
+// time of that observation.
 func StageMoveDecision(in MoveStage, decision MoveDecision) (*Batch, error) {
 	switch in.Lease.State {
 	case RecordQuiesced:
@@ -768,12 +825,12 @@ func StageMoveDecision(in MoveStage, decision MoveDecision) (*Batch, error) {
 	if staged {
 		op = UpdateOp(key, value, in.Stage.Entry.Revision)
 	}
-	batch := NewBatch(LeaseBucket, []WriteKind{WriteMoveImport}, op, guard)
+	batch := NewBatch(LeaseBucket, []WriteKind{WriteMoveImport}, op, guard, UpdateOp(in.Action.Key, in.Action.Value, in.Action.Revision))
 	return &batch, nil
 }
 
 // MoveApply is one application of a staged decision: the read of the role's lease, the action's stage
-// key, the new lease's holder at this application, on which case 4's first application selects, and
+// key, the SnapshotHolder of that lease, on which case 4's first application selects, and
 // for a counted legacy-form forward the leader read of fwd.<generation>.
 type MoveApply struct {
 	Lease   RoleRecord
@@ -821,8 +878,9 @@ func consumeStage(applied *Batch, consumed []KeyOp) *Batch {
 // for the delivery mode that the action records and converting a positive selection to a canonical
 // accepting record with its selected answer and holder; a counted legacy-form forward goes through its
 // forward batch, which raises the barrier to the decision's duplicate observation. For a record that
-// is no longer open, converted or settled, the batch deletes the stage alone. With no stage, or one
-// whose activation the lease does not commit, it writes nothing (nil).
+// is no longer open, converted or settled, the batch deletes the stage and writes that record again as
+// read, so a read from before the id was reused takes no stage from the open action. With no stage, or
+// one whose activation the lease does not commit, it writes nothing (nil).
 func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
@@ -832,14 +890,27 @@ func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 	if err != nil || decision == nil {
 		return nil, err
 	}
+	if err := checkDecisionOf(AdmissionRecord{Send: &record}, *decision); err != nil {
+		return nil, err
+	}
 	if !openAction(record) {
-		return consumeStage(nil, consumed), nil
+		return consumeStage(nil, append(consumed, UpdateOp(key, read.Value, read.Revision))), nil
+	}
+	if active := apply.Lease.Lease.Active; decision.Canonical != "" && !holds(*active, apply.Holder) {
+		return nil, fmt.Errorf("%w: the application names the holder %+v, and the committed lease holds %+v at %+v", ErrInvalidRequest, apply.Holder, active.Holder, active.Pair)
 	}
 	applied, err := applyMoveSend(key, read.Revision, record, *decision, apply.Holder, apply.Forward)
 	if err != nil {
 		return nil, err
 	}
 	return consumeStage(applied, consumed), nil
+}
+
+func holds(a Active, holder *HolderSnapshot) bool {
+	if a.Holder == nil || holder == nil {
+		return a.Holder == nil && holder == nil
+	}
+	return *holder == *SnapshotHolder(a, holder.State)
 }
 
 func applyMoveSend(key string, revision uint64, record SendRecord, d MoveDecision, holder *HolderSnapshot, forward *ForwardRead) (*Batch, error) {
@@ -876,8 +947,8 @@ func applyMoveSend(key string, revision uint64, record SendRecord, d MoveDecisio
 // ApplyMoveControl applies the staged close of a CONTROL after the commit, by the rule of
 // ApplyMoveSend: the compare-and-set at the record's revision read to failed, never executed with no
 // won start claim, and to effect-unknown when a start claim won, with the move's activation id. For a
-// record that is closed, done or effect-unknown already, the batch deletes the stage alone. A same-id
-// retry that superseded the close has no stage, so no repeat closes it.
+// record that is closed, done or effect-unknown already, the batch deletes the stage and writes the
+// record again as read. A same-id retry that superseded the close has no stage, so no repeat closes it.
 func ApplyMoveControl(key string, read Entry, apply MoveApply) (*Batch, error) {
 	record, err := readControl(key, read)
 	if err != nil {
@@ -888,11 +959,11 @@ func ApplyMoveControl(key string, read Entry, apply MoveApply) (*Batch, error) {
 		return nil, err
 	}
 	action := AdmissionRecord{Control: &record}
-	if !openLegacyAction(action) {
-		return consumeStage(nil, consumed), nil
-	}
 	if err := checkDecisionOf(action, *decision); err != nil {
 		return nil, err
+	}
+	if !openLegacyAction(action) {
+		return consumeStage(nil, append(consumed, UpdateOp(key, read.Value, read.Revision))), nil
 	}
 	record.State, record.ClosedBy = controlClose(record), decision.ActivationID
 	applied, err := controlUpdate(key, read.Revision, record, WriteControlClose)

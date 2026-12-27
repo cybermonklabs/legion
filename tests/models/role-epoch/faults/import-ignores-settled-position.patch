@@ -1,0 +1,8 @@
+# import-ignores-settled-position: an import takes a copy that the position passed, which nobody then gets.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -138,3 +138,3 @@
+       val original = s.job.eligible.exists(o => s.frames.get(o).message == c.message)
+-      unsettledCopy(s, k) and not(s.bucket.claimed.contains(c.seq)) and (
++      not(s.bucket.claimed.contains(c.seq)) and (
+         if (c.anchor == 0) true

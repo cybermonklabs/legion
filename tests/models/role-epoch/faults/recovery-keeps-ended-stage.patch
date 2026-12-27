@@ -1,0 +1,8 @@
+# recovery-keeps-ended-stage: a recovery with proof of a lease that keeps a copy whose anchor the old path ended after every commit violates importedEndIsFinal.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -279,4 +279,4 @@
+           r.decision == "" and (r.debt or abortedStage(s, r.staged))
+-        } else c.anchor > 0 and (not(leaseProved(s)) or endedStage(s, k))
++        } else c.anchor > 0 and not(leaseProved(s))
+       )

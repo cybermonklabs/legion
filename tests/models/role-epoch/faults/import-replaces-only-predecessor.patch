@@ -1,0 +1,8 @@
+# import-replaces-only-predecessor: a refused publish keeps a plan that missed a newer copy.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -626,3 +626,3 @@
+     val refused = imports.job.predecessor != lastMail(imports)
+-    val reset = { ...imports, job: { ...imports.job, planned: false, plans: Map() } }
++    val reset = { ...imports, job: { ...imports.job, predecessor: lastMail(imports) } }
+     all {

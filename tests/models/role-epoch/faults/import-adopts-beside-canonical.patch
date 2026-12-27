@@ -1,0 +1,9 @@
+# import-adopts-beside-canonical: a recovery adopts an abandoned import copy even when a canonical copy of the same message exists.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -140,4 +140,4 @@
+         if (c.anchor == 0) true
+         else if (original) reusableOriginalCopy(s, k)
+-        else canHaveLost(s) and s.job.lanes and not(authoritativeMessage(s, k))
++        else canHaveLost(s) and s.job.lanes
+       )

@@ -1,0 +1,8 @@
+# recovery-deletes-committed-copy: a disposal that removes a copy without a record though a commit mark follows its anchor's end notice violates importedMessagesAccounted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -261,4 +261,3 @@
+     val c = s.copies.get(id)
+     not(scannedMessages(s).contains(c.message)) and s.ends.keys().contains(c.anchor)
+-      and not(s.log.indices().exists(i => s.log[i].kind == "commit" and s.log[i].seq > s.ends.get(c.anchor)))
+   }

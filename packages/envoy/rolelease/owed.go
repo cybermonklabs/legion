@@ -75,8 +75,8 @@ func DecideOwed(read LeaseRead, key string, entry Entry, scan PrefixScan, stream
 	}
 	undecided := record.Copy != nil && !CopyDecided(state, record.Copy.Sequence)
 	if undecided {
-		if !scan.appliesTo(r.Lease.Role, record.Project, state, record.Copy.Sequence) {
-			scan = newPrefixScan(r.Lease.Role, record.Project, state, record.Copy.Sequence)
+		if !scan.appliesTo(r.Lease, record.Project, state, record.Copy.Sequence) {
+			scan = newPrefixScan(r.Lease, record.Project, state, record.Copy.Sequence)
 		}
 		switch {
 		case scan.Blocker != nil:

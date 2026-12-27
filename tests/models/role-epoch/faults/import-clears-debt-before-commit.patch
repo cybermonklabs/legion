@@ -1,0 +1,8 @@
+# import-clears-debt-before-commit: a stage that clears the debt of its target before the commit violates importedMessagesAccounted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -630,4 +630,4 @@
+     val copySeq = if (k != 0) imports.copies.get(k).seq else 0
+-    val record = if (known) { ...imports.bucket.records.get(id), seq: copySeq, staged: imports.job.id }
++    val record = if (known) { ...imports.bucket.records.get(id), seq: copySeq, staged: imports.job.id, debt: false }
+       else { message: m, anchor: imports.copies.get(k).anchor, seq: copySeq, staged: imports.job.id, debt: false, decision: "", owed: false }

@@ -15,9 +15,26 @@ import (
 // recorded. Any other error makes the decision that asked unavailable.
 type PrincipalOf func(session string) (string, error)
 
-// SessionMail answers the leader-stored copies of a session's mailboxes that the stream still
-// holds.
-type SessionMail func(session string) ([]MailboxCopy, error)
+// SessionMail answers one read of a session's mailboxes. Any error makes the decision that asked
+// unavailable.
+type SessionMail func(session string) (SessionCopies, error)
+
+// SessionCopies is one read of a session's mailboxes: the leader-stored copies that the stream still
+// holds, the last stream sequence that the read reached, and Tail, the last position that the stream's
+// leader answered after the read was asked for. A copy between the two is missing from Copies, so a
+// read that ends before Tail shows no session without later mail.
+type SessionCopies struct {
+	Copies  []MailboxCopy
+	Through uint64
+	Tail    StreamPosition
+}
+
+func (c SessionCopies) whole(session string) error {
+	if !isStreamID(c.Tail.StreamID) || c.Through < c.Tail.Sequence {
+		return fmt.Errorf("%w: the mail of session %s was read up to %d, and its stream's tail is %+v", ErrReadBehind, session, c.Through, c.Tail)
+	}
+	return nil
+}
 
 // PresenceStateOf answers a session's state as presence decides it: live, unresponsive or gone,
 // or stopped for a session that ended.
@@ -87,11 +104,13 @@ func ReadSuccessionCoverage(value []byte, found bool, now time.Time) SuccessionC
 	return coverage
 }
 
-// SuccessionRead is one read that the succession decisions take: the listing of the links of
-// envoy_role_succession, delete markers included; the coverage that the checkpoint's read selects;
-// each session's current principal and retained mail; and the read's instant.
+// SuccessionRead is one read that the succession decisions take: the whole listing of the links of
+// envoy_role_succession; the coverage that the checkpoint's read selects; each session's current
+// principal and retained mail; and the read's instant. Every decision refuses a listing that is not
+// whole and a session's mail that ends before its stream's tail: a missing link hides a live session,
+// and missing mail ends a link early.
 type SuccessionRead struct {
-	Links     []Entry
+	Links     Listing
 	Coverage  SuccessionCoverage
 	Principal PrincipalOf
 	Mail      SessionMail
@@ -324,23 +343,26 @@ type PredecessorMail struct {
 // token currently sees, never the predecessor's. Each copy keeps its original subject, sequence and
 // identity, and the read makes no copy.
 func ReadSuccessionMail(delivery []ChainDelivery, scope ReadScope, mail SessionMail) ([]PredecessorMail, error) {
-	var read []PredecessorMail
+	var predecessors []PredecessorMail
 	for _, d := range delivery {
 		if d.Waits {
 			continue
 		}
-		copies, err := mail(d.Link.Predecessor)
+		read, err := mail(d.Link.Predecessor)
 		if err != nil {
 			return nil, err
 		}
-		eligible := slices.DeleteFunc(slices.Clone(copies), func(c MailboxCopy) bool { return !successionMail(d.Link.Predecessor, c) })
+		if err := read.whole(d.Link.Predecessor); err != nil {
+			return nil, err
+		}
+		eligible := slices.DeleteFunc(slices.Clone(read.Copies), func(c MailboxCopy) bool { return !successionMail(d.Link.Predecessor, c) })
 		filtered, err := FilterRead(ReadPathSuccession, scope, Read{Copies: eligible})
 		if err != nil {
 			return nil, err
 		}
-		read = append(read, PredecessorMail{Predecessor: d.Link.Predecessor, Copies: filtered.Copies, Withheld: filtered.Withheld})
+		predecessors = append(predecessors, PredecessorMail{Predecessor: d.Link.Predecessor, Copies: filtered.Copies, Withheld: filtered.Withheld})
 	}
-	return read, nil
+	return predecessors, nil
 }
 
 // SessionPositionRetained reports whether a session's position record, last written at
@@ -370,9 +392,14 @@ type sessionTime struct {
 	at      time.Time
 }
 
+const successionLinks = "link.>"
+
 func newSuccessionGraph(read SuccessionRead) (*successionGraph, error) {
+	if err := read.Links.whole(successionLinks); err != nil {
+		return nil, err
+	}
 	g := &successionGraph{read: read, links: map[string][]LinkEnd{}, joined: map[string][]*LinkEnd{}, joining: map[string][]*LinkEnd{}, broken: map[string]error{}, principals: map[string]string{}}
-	for _, e := range read.Links {
+	for _, e := range read.Links.Entries {
 		info, err := ParseKey(e.Key)
 		if err != nil {
 			return nil, err
@@ -408,12 +435,15 @@ func (g *successionGraph) principal(session string) (string, bool, error) {
 }
 
 func (g *successionGraph) eligibleTimes(session string) ([]sessionTime, error) {
-	copies, err := g.read.Mail(session)
+	mail, err := g.read.Mail(session)
 	if err != nil {
 		return nil, err
 	}
+	if err := mail.whole(session); err != nil {
+		return nil, err
+	}
 	var times []sessionTime
-	for _, c := range copies {
+	for _, c := range mail.Copies {
 		if successionMail(session, c) {
 			times = append(times, sessionTime{session: session, at: c.StoredAt})
 		}

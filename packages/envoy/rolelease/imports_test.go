@@ -76,12 +76,14 @@ func TestKeepAgainImportCodecsAreStrict(t *testing.T) {
 	outcome := group.Outcome
 	answers := map[string]rolelease.PairLookupAnswer{
 		"carried-group":    {Result: rolelease.LookupCarried, Basis: rolelease.BasisGroup, Outcome: &outcome},
+		"carried-lost":     {Result: rolelease.LookupCarried, Basis: rolelease.BasisGroup, Outcome: &rolelease.ImportOutcome{Answer: rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}}},
 		"carried-coverage": {Result: rolelease.LookupCarried, Basis: rolelease.BasisCoverage},
 		"not-seen":         {Result: rolelease.LookupNotSeen},
 		"unavailable":      {Result: rolelease.LookupUnavailable},
 	}
 	answerVectors := map[string]string{
 		"carried-group":    `{"answer":"carried","basis":"group","outcome":{"answer":{"outcome":"stored"}}}`,
+		"carried-lost":     `{"answer":"carried","basis":"group","outcome":{"answer":{"outcome":"refused","reason":"lost"}}}`,
 		"carried-coverage": `{"answer":"carried","basis":"coverage"}`,
 		"not-seen":         `{"answer":"not_seen"}`,
 		"unavailable":      `{"answer":"unavailable"}`,
@@ -94,6 +96,8 @@ func TestKeepAgainImportCodecsAreStrict(t *testing.T) {
 		`{"answer":"carried","basis":"group"}`,
 		`{"answer":"not_seen","basis":"coverage"}`,
 		`{"answer":"unavailable","outcome":{"answer":{"outcome":"stored"}}}`,
+		`{"answer":"carried","basis":"group","outcome":{"answer":{"outcome":"refused","reason":"unclaimed"}}}`,
+		`{"answer":"carried","basis":"group","outcome":{"answer":{"outcome":"refused","reason":"lost"},"final":"lost"}}`,
 	}
 	badRequests := map[string][]byte{
 		"event-id-fraction-text": recSet(t, requestValue, "event_id", "1.5"),
@@ -343,6 +347,14 @@ func TestKeepAgainImportCodecsAreStrict(t *testing.T) {
 		settledKey := importGroupKey(rolelease.MaxCounter, settled)
 		settledValue, err := rolelease.EncodeImportGroup(settledKey, settled)
 		groups.valid("sixty-four-occurrences-settled", settledKey, settledValue, err)
+		lost := importGroup()
+		lost.Outcome = rolelease.ImportOutcome{Answer: rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}, Final: rolelease.ImportLost}
+		lostValue, err := rolelease.EncodeImportGroup(groupKey, lost)
+		groups.valid("lost", groupKey, lostValue, err)
+		groups.malformed("lost-beside-a-stored-answer", groupKey, string(recSet(t, groupValue, "outcome.final", "lost")))
+		groups.malformed("settled-beside-a-lost-answer", groupKey, string(recSet(t, lostValue, "outcome.final", "settled")))
+		groups.malformed("lost-with-no-final-state", groupKey, string(recSet(t, lostValue, "outcome.final", recDelete)))
+		groups.malformed("refused-for-another-reason", groupKey, string(recSet(t, recSet(t, groupValue, "outcome.final", "settled"), "outcome.answer", map[string]any{"outcome": "refused", "reason": "unclaimed"})))
 		groups.malformed("no-target", groupKey, string(recSet(t, groupValue, "target", recDelete)))
 		groups.malformed("no-deadline", groupKey, string(recSet(t, groupValue, "deadline", recDelete)))
 		groups.malformed("no-outcome", groupKey, string(recSet(t, groupValue, "outcome", recDelete)))
@@ -429,9 +441,54 @@ func TestKeepAgainLookupAndRebuildGateDecisions(t *testing.T) {
 		gate:           rolelease.CheckRebuildGate,
 	}
 
+	forms := map[string]rolelease.SendRecord{}
+	for _, form := range sendForms() {
+		forms[form.name] = form.record
+	}
+	told, decision := forms["loss-owed-after-its-marker"], *forms["loss-owed-after-its-marker"].Decision
+	decision.Owed = false
+	told.Decision = &decision
+	ended := func(outcome rolelease.ImportOutcome) rolelease.OwnerRead {
+		final := importGroup()
+		final.Outcome = outcome
+		return rolelease.OwnerRead{Group: &final}
+	}
+	owners := map[string]rolelease.OwnerRead{
+		"stored":                {Send: new(forms["stored-wake-pending"])},
+		"settled":               {Send: new(forms["settled"])},
+		"lost and told":         {Send: &told},
+		"lost, owing its word":  {Send: new(forms["loss-owed-after-its-marker"])},
+		"gone, group settled":   ended(rolelease.ImportOutcome{Answer: rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}, Final: rolelease.ImportSettled}),
+		"gone, group lost":      ended(rolelease.ImportOutcome{Answer: rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}, Final: rolelease.ImportLost}),
+		"gone, group left open": {},
+	}
+
 	rows := []recRow[lookupAndGate]{
 		{"group-carried", func(d lookupAndGate) error {
-			return answer(d.lookup(row(recStream, 12), rolelease.GroupRead{Group: &group}, coverage), rolelease.LookupCarried, rolelease.BasisGroup)
+			return answer(d.lookup(row(recStream, 12), rolelease.GroupRead{Group: &group, Owner: owners["stored"]}, coverage), rolelease.LookupCarried, rolelease.BasisGroup)
+		}},
+		{"group-answers-by-its-owner", func(d lookupAndGate) error {
+			stored := rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}
+			lost := rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
+			var errs []error
+			for name, want := range map[string]*rolelease.ImportOutcome{
+				"stored":                {Answer: stored},
+				"settled":               {Answer: stored, Final: rolelease.ImportSettled},
+				"lost and told":         {Answer: lost},
+				"lost, owing its word":  nil,
+				"gone, group settled":   {Answer: stored, Final: rolelease.ImportSettled},
+				"gone, group lost":      {Answer: lost},
+				"gone, group left open": nil,
+			} {
+				got := d.lookup(row(recStream, 12), rolelease.GroupRead{Group: &group, Owner: owners[name]}, coverage)
+				if want == nil {
+					errs = append(errs, s2Expect(reflect.DeepEqual(got, rolelease.PairLookupAnswer{Result: rolelease.LookupUnavailable}), "the lookup over an owner %s answers %+v, want unavailable", name, got))
+					continue
+				}
+				_, err := rolelease.EncodePairLookupAnswer(got)
+				errs = append(errs, s2Expect(err == nil && got.Result == rolelease.LookupCarried && reflect.DeepEqual(got.Outcome, want), "the lookup over an owner %s answers %+v, which encodes with %v; want %+v", name, got.Outcome, err, *want))
+			}
+			return errors.Join(errs...)
 		}},
 		{"inside-coverage", func(d lookupAndGate) error {
 			for _, sequence := range []uint64{coverage.First, coverage.Upper} {
@@ -499,6 +556,14 @@ func TestKeepAgainLookupAndRebuildGateDecisions(t *testing.T) {
 		}},
 	}
 	faults := []recFault[lookupAndGate]{
+		{"answer-the-groups-outcome-at-the-import", "group-answers-by-its-owner", lookupAndGate{streamIdentity: real.streamIdentity, gate: real.gate,
+			lookup: func(r rolelease.PairLookupRequest, read rolelease.GroupRead, c *rolelease.ImportCoverage) rolelease.PairLookupAnswer {
+				got := rolelease.DecidePairLookup(r, read, c)
+				if read.Group != nil {
+					got = rolelease.PairLookupAnswer{Result: rolelease.LookupCarried, Basis: rolelease.BasisGroup, Outcome: &read.Group.Outcome}
+				}
+				return got
+			}}},
 		{"require-dedupe-match", "group-carried", lookupAndGate{streamIdentity: real.streamIdentity, gate: real.gate,
 			lookup: func(r rolelease.PairLookupRequest, read rolelease.GroupRead, c *rolelease.ImportCoverage) rolelease.PairLookupAnswer {
 				if read.Group != nil && !slices.ContainsFunc(read.Group.Occurrences, func(o rolelease.ImportOccurrence) bool { return slices.Contains(o.Identities, r.DedupeKey) }) {
@@ -574,8 +639,8 @@ func TestKeepAgainSendJoinDecision(t *testing.T) {
 		}
 	}
 	bound := func(j rolelease.KeepAgainJoin, g rolelease.ImportGroup) error {
-		if j.Case != rolelease.JoinBound || j.Copy != g.Target || !j.Deadline.Equal(g.Deadline) || !reflect.DeepEqual(j.Outcome, g.Outcome) {
-			return fmt.Errorf("the join gives %+v, want the group's canonical copy %+v, original deadline %s and recorded outcome %+v", j, g.Target, g.Deadline, g.Outcome)
+		if j.Case != rolelease.JoinBound || j.Copy != g.Target || !j.Deadline.Equal(g.Deadline) {
+			return fmt.Errorf("the join gives %+v, want the group's canonical copy %+v and original deadline %s", j, g.Target, g.Deadline)
 		}
 		return nil
 	}
