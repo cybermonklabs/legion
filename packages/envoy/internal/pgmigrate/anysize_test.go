@@ -718,7 +718,7 @@ func TestReadStatementsReadsWritesAndParents(t *testing.T) {
 		{"do $$ begin execute format('insert into %I values (1) on conflict (%I) do nothing', 't', 'k'); end $$", []Statement{
 			DML{Writes: []RelationName{{Placeholder: "%I"}}, Conflicts: []Conflict{{Table: RelationName{Placeholder: "%I"}, Target: "(" + templatePlaceholder("%I") + ")"}}}}},
 		{"create function f() returns trigger language plpgsql as $f$ begin insert into t values (new.k) on conflict (k) do nothing; return new; end $f$", []Statement{
-			CreateFunction{Name: name("f"), Language: "plpgsql", Body: " begin insert into t values (new.k) on conflict (k) do nothing; return new; end "},
+			CreateFunction{Name: name("f"), Language: "plpgsql", Body: " begin insert into t values (new.k) on conflict (k) do nothing; return new; end ", trigger: true},
 			DML{Writes: []RelationName{name("t")}, Conflicts: []Conflict{{Table: name("t"), Target: "(k)"}}}}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {

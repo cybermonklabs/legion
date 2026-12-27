@@ -269,11 +269,12 @@
 // option tails. A partial template name keeps a literal schema qualifier or an unknown schema
 // placeholder, which cannot prove public confinement. Unqualified and literal-public object
 // placeholders remain supported. Complete-query parentheses retain SELECT INTO creation identity;
-// subqueries and PL/pgSQL variable INTO do not become creations. Before classification, a
-// PL/pgSQL SQL statement loses its procedural INTO target as PostgreSQL removes it, preserving
-// surviving token locations; duplicate or malformed targets are Unclassified. Calls exclude
-// placeholders only in object-name slots proved by statement classification, not by a preceding
-// keyword. Referenced tables remain structured targets of CREATE TABLE and ALTER TABLE column or
+// subqueries and PL/pgSQL variable INTO do not become creations. A PL/pgSQL statement's
+// classification, calls and setting arguments consume one canonical SQL view after procedural
+// INTO removal. Original token identities keep declaration and object marks valid across that
+// preparation; duplicate or malformed targets are Unclassified. Calls exclude placeholders only
+// in object-name slots proved by statement classification, not by a preceding keyword.
+// Referenced tables remain structured targets of CREATE TABLE and ALTER TABLE column or
 // constraint additions.
 // Clause recognition distinguishes qualified identifiers, aliases and nested expressions from
 // syntax keywords. Routine headers establish the body boundary before delimiter matching, so
@@ -282,12 +283,12 @@
 // body values yield a refusal, not a definition with missing decoded facts. SELECT and RETURNING
 // output items prove a continuation's grammatical role before consuming it: a legal
 // keyword-shaped label stays a label, a started mandatory production must complete, and completed
-// forms share bounded postfix syntax, preserving conflict and creation targets. An INSERT's
-// source joins do not open its ON CONFLICT tail, and a qualified DO within its predicate does not
-// end the conflict target. A template placeholder in a data statement's keyword slot is refused,
-// since format's %I can write an unreserved keyword unquoted. Expression and SQL BEGIN ATOMIC
-// scopes share one bounded reader: a complete scope ends after its matching closer within the
-// caller's interval; an unfinished scope never becomes a successful overrun.
+// forms share bounded postfix syntax, preserving conflict and creation targets. An INSERT's source
+// ends before its separate conflict tail; joins and qualified names keep their roles there.
+// Template placeholder origins stay unknown in keyword, conflict-table and arbiter positions,
+// including an integer %s whose nullable rendering may remove a boundary.
+// Expression and SQL BEGIN ATOMIC scopes share one bounded reader: a complete scope ends after
+// its matching closer within the caller's interval; an unfinished scope never becomes a successful overrun.
 // Partial expression classification preserves mandatory relation, schema and partition facts;
 // an unread mandatory fact makes the statement Unclassified at every table size. The generated
 // oracle compares mandatory facts even where size classification remains partial. A named type
@@ -296,6 +297,8 @@
 // possible executable-body candidates and type-name moves as an unordered set for each executing
 // piece. A later deterministic definition replaces a candidate only while its argument-type
 // bindings are unchanged; dormant declarations contribute none until called.
+// [FunctionBodies] keys each cached body reading by the routine scope that the reading consumes,
+// including parameter bindings and the routine name used to qualify them.
 // [FunctionBodies.FollowedRetainedCalls] exposes roots a trigger registration retains, allowing
 // the guard to refresh their future effects after later definitions in the run.
 // [Touches] keeps storage effects separate from changes of relation identity, kind or topology, so

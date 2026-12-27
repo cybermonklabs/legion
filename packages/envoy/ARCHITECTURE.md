@@ -52,9 +52,10 @@ The three share one module, which pins their dependency versions, and one image;
   Expression and SQL `BEGIN ATOMIC` scopes use one bounded reader, whose success ends inside its caller's interval.
   Routine headers establish the SQL body's boundary before delimiter matching; argument names, option values and query output labels cannot open a body or expression.
   SELECT and RETURNING output lists prove each continuation's grammatical role before consuming it, so a legal keyword-shaped label cannot hide a write or creation target.
-  PL/pgSQL statements are classified after removing their procedural INTO targets, with source locations preserved, so PostgreSQL's SQL rewrite cannot hide a conflict or a call.
-  Template placeholders cannot fill data-statement keyword slots whose rendered words would change judged facts.
+  PL/pgSQL statement classification, calls and setting arguments share the SQL that PostgreSQL executes after removing procedural INTO targets.
+  Template origins remain unknown in keyword and conflict-target positions even when a representative value parses there.
   A routine literal's complete syntax does not establish decoded meaning; undecoded languages and bodies refuse before entering definition caches.
+  A cached body reading belongs to its language, text and routine scope, including parameters, trigger records and the routine name used to qualify them.
   Possible function definitions and type-name moves within one executing piece are unordered, since source order does not establish branch or loop execution order.
   Database-backed later-index trials resolve named bodies from their own applied catalog, retaining entry definitions only for calls within the same uncertain piece; offline release ordering remains text-only.
   They judge entry-reachable conflict targets before the piece can rebind them and refuse an unresolved intermediate target.
@@ -225,6 +226,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
+  The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
+  The public package defines its own input type and converts it by value at the parser boundary.
+  The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.

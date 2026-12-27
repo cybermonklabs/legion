@@ -1034,6 +1034,39 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 		}
 		w.sqlBodies[len(w.statements)] = true
 	}
+	if f.Language == "plpgsql" {
+		if result := s.ReturnType; result != nil && !result.Setof && !result.PctType && len(result.ArrayBounds) == 0 && len(result.Typmods) == 0 {
+			names := stringParts(result.Names)
+			f.trigger = len(names) == 1 && names[0] == "trigger" ||
+				len(names) == 2 && names[0] == "pg_catalog" && names[1] == "trigger"
+		}
+		var parameters strings.Builder
+		for _, node := range s.Parameters {
+			p := node.GetFunctionParameter()
+			var mode string
+			switch p.Mode {
+			case pg_query.FunctionParameterMode_FUNC_PARAM_IN, pg_query.FunctionParameterMode_FUNC_PARAM_DEFAULT:
+				mode = "i"
+			case pg_query.FunctionParameterMode_FUNC_PARAM_OUT:
+				mode = "o"
+			case pg_query.FunctionParameterMode_FUNC_PARAM_INOUT:
+				mode = "b"
+			case pg_query.FunctionParameterMode_FUNC_PARAM_VARIADIC:
+				mode = "v"
+			case pg_query.FunctionParameterMode_FUNC_PARAM_TABLE:
+				mode = "t"
+			default:
+				return fmt.Errorf("libpg_query parameter %q has unsupported mode %v", p.Name, p.Mode)
+			}
+			parameters.WriteString(mode)
+			parameters.WriteByte(0)
+			parameters.WriteString(p.Name)
+			parameters.WriteByte(0)
+			parameters.WriteString(typeIdentity(p.ArgType))
+			parameters.WriteByte(0)
+		}
+		f.parameters = parameters.String()
+	}
 	w.emit(f, whole)
 	if body := s.SqlBody; body != nil {
 		if body.GetReturnStmt() != nil {

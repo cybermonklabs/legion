@@ -11,9 +11,10 @@ type statementReader struct {
 	calls         []RelationName
 	executedCalls []RelationName
 	retainedCalls []RelationName
-	retained      []statementRange
-	declarations  map[*sqlToken]int
-	objects       map[*sqlToken]bool
+	retained      map[uint64]bool
+	declarations  map[uint64]bool
+	objects       map[uint64]bool
+	nextToken     uint64
 	functionDepth int
 	dormant       []statementRange
 	template      bool
@@ -51,11 +52,23 @@ func (r *statementReader) body(function bool, offset int, read func() error) err
 	return err
 }
 
+func (r *statementReader) identify(tokens []sqlToken) {
+	for i := range tokens {
+		if tokens[i].id == 0 {
+			r.nextToken++
+			tokens[i].id = r.nextToken
+			tokens[i].sourceStart, tokens[i].sourceEnd = tokens[i].start, tokens[i].end
+		}
+	}
+}
+
 func (r *statementReader) declaration(tokens []sqlToken) (done func()) {
 	if r.declarations == nil {
-		r.declarations = make(map[*sqlToken]int)
+		r.declarations = make(map[uint64]bool)
 	}
-	r.declarations[&tokens[0]] = len(tokens)
+	for _, token := range tokens {
+		r.declarations[token.id] = true
+	}
 	from := len(r.statements)
 	r.functionDepth++
 	return func() {
@@ -96,7 +109,7 @@ func (r *statementReader) bodyOffset(sql string, token sqlToken) int {
 	if r.template || r.offset < 0 || token.kind != sqlDollarString {
 		return -1
 	}
-	return r.offset + token.start + strings.IndexByte(sql[token.start+1:token.end], '$') + 2
+	return r.offset + token.sourceStart + strings.IndexByte(sql[token.start+1:token.end], '$') + 2
 }
 
 func significantTokens(text string) ([]sqlToken, error) {
@@ -137,11 +150,12 @@ func (r *statementReader) callScope() (done func()) {
 
 func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 	defer r.callScope()()
-	skip := map[int]bool{}
+	r.identify(tokens)
+	skip := map[uint64]bool{}
 	for from := 0; from < len(tokens); {
 		to, complete := statementEnd(text, tokens, from)
 		if to > from {
-			s := &stmt{r: r, sql: text, toks: tokens[from:to], base: from}
+			s := &stmt{r: r, sql: text, toks: tokens[from:to]}
 			s.headerSkips(skip)
 			done := r.reading(r.statementAt(tokens[from].start))
 			var err error
@@ -157,18 +171,18 @@ func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 		}
 		from = to + 1
 	}
-	r.collectCalls(text, tokens, skip, nil)
-	r.settingCalls(text, tokens, skip, nil)
+	r.collectCalls(text, tokens, skip)
+	r.settingCalls(text, tokens, skip)
 	r.settle(-1)
 	return nil
 }
 
-func (r *statementReader) readTemplate(text string, values, using bool) error {
+func (r *statementReader) readTemplate(text string, origins []templateOrigin, values, using bool) error {
 	from := len(r.statements)
 	defer func() {
 		held := statementRange{from: from, to: len(r.statements)}
 		r.templates = append(r.templates, held)
-		if strings.Contains(text, templatePlaceholder("%I")) {
+		if slices.ContainsFunc(origins, func(origin templateOrigin) bool { return origin.kind == 'I' }) {
 			r.nameTemplates = append(r.nameTemplates, held)
 		}
 		if values {
@@ -182,6 +196,17 @@ func (r *statementReader) readTemplate(text string, values, using bool) error {
 	if err != nil {
 		r.statements = append(r.statements, DynamicSQL{why: dynamicUnlexed})
 		return nil
+	}
+	for i, origin := 0, 0; i < len(tokens) && origin < len(origins); {
+		switch {
+		case tokens[i].end <= origins[origin].start:
+			i++
+		case origins[origin].end <= tokens[i].start:
+			origin++
+		default:
+			tokens[i].origin = &origins[origin]
+			i++
+		}
 	}
 	outer := r.template
 	r.template = true
@@ -213,8 +238,8 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(n
 			_, integer := variable(identifierAt(sql, tokens, a.from))
 			return integer
 		}
-		if text, ok := formatTemplate(value, templatePlaceholder, integerArgument); ok {
-			return r.readTemplate(text, valueArguments(sql, tokens, arguments, variable), using)
+		if text, origins, ok := renderTemplate(value, templatePlaceholder, integerArgument, true); ok {
+			return r.readTemplate(text, origins, valueArguments(sql, tokens, arguments, variable), using)
 		}
 		if st, ok := placeholderConstraint(value); ok {
 			r.statements = append(r.statements, st)
@@ -251,12 +276,12 @@ func valueArguments(sql string, tokens []sqlToken, arguments []span, variable fu
 }
 
 func placeholderConstraint(format string) (PlaceholderConstraint, bool) {
-	text, ok := formatTemplate(format, templatePlaceholder, nil)
+	text, origins, ok := renderTemplate(format, templatePlaceholder, nil, true)
 	if !ok {
 		return PlaceholderConstraint{}, false
 	}
-	r := statementReader{template: true}
-	if err := r.readSQL(text); err != nil || len(r.statements) != 1 {
+	r := statementReader{}
+	if err := r.readTemplate(text, origins, false, false); err != nil || len(r.statements) != 1 {
 		return PlaceholderConstraint{}, false
 	}
 	st, ok := r.statements[0].(PlaceholderConstraint)
@@ -264,11 +289,17 @@ func placeholderConstraint(format string) (PlaceholderConstraint, bool) {
 }
 
 func formatTemplate(format string, name func(placeholder string) string, integer func(argument int) bool) (string, bool) {
+	text, _, ok := renderTemplate(format, name, integer, false)
+	return text, ok
+}
+
+func renderTemplate(format string, name func(placeholder string) string, integer func(argument int) bool, track bool) (string, []templateOrigin, bool) {
 	if strings.ContainsAny(format, `'"\`) {
-		return "", false
+		return "", nil, false
 	}
 	space := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 	var b strings.Builder
+	var origins []templateOrigin
 	argument := 0
 	for i := 0; i < len(format); i++ {
 		if format[i] != '%' {
@@ -276,7 +307,7 @@ func formatTemplate(format string, name func(placeholder string) string, integer
 			continue
 		}
 		if i+1 == len(format) {
-			return "", false
+			return "", nil, false
 		}
 		c := format[i+1]
 		if c == '%' {
@@ -287,15 +318,21 @@ func formatTemplate(format string, name func(placeholder string) string, integer
 		if c != 'I' && c != 'L' && c != 's' || i == 0 ||
 			!space(format[i-1]) && strings.IndexByte("(,.", format[i-1]) < 0 ||
 			i+2 < len(format) && !space(format[i+2]) && strings.IndexByte("),.", format[i+2]) < 0 {
-			return "", false
+			return "", nil, false
 		}
+		origin := templateOrigin{kind: c, formatAt: i, argument: argument, start: b.Len(), empty: c == 's'}
 		switch {
 		case c != 's' || integer == nil:
 			b.WriteString(name(format[i : i+2]))
 		case integer(argument):
+			origin.integer = true
 			b.WriteByte('0')
 		default:
-			return "", false
+			return "", nil, false
+		}
+		origin.end = b.Len()
+		if track {
+			origins = append(origins, origin)
 		}
 		argument++
 		i++
@@ -303,10 +340,10 @@ func formatTemplate(format string, name func(placeholder string) string, integer
 	text := b.String()
 	for _, token := range readingOf(text, true).tokens {
 		if token.kind == sqlComment || token.kind == sqlDollarString {
-			return "", false
+			return "", nil, false
 		}
 	}
-	return text, true
+	return text, origins, true
 }
 
 func backslashBeforeQuote(text string) bool {
@@ -468,18 +505,10 @@ type nameRef struct {
 }
 
 func (r *statementReader) placeholderAt(tokens []sqlToken, i int) string {
-	if !r.template || i < 0 || i >= len(tokens) || tokens[i].kind != sqlQuotedIdentifier {
+	if !r.template || i < 0 || i >= len(tokens) || tokens[i].origin == nil {
 		return ""
 	}
-	switch tokens[i].identifier {
-	case "\x01I":
-		return "%I"
-	case "\x01L":
-		return "%L"
-	case "\x01s":
-		return "%s"
-	}
-	return ""
+	return "%" + string(tokens[i].origin.kind)
 }
 
 func (r *statementReader) nameAt(sql string, tokens []sqlToken, i int) nameRef {
@@ -552,35 +581,20 @@ func init() {
 	}
 }
 
-func skipExcised(excised map[int]int, i int) int {
-	if end, ok := excised[i]; ok {
-		return end
-	}
-	return i
-}
-
-func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[int]bool, excised map[int]int) {
-	dormantUntil := 0
+func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[uint64]bool) {
 	for i := 0; i < len(tokens); {
-		if end := skipExcised(excised, i); end != i {
-			i = end
-			continue
-		}
-		if length := r.declarations[&tokens[i]]; length > 0 {
-			dormantUntil = max(dormantUntil, i+length)
-		}
 		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
 			i++
 			continue
 		}
 		n := r.nameAt(sql, tokens, i)
-		if punctAt(sql, tokens, skipExcised(excised, n.to), "(") && !skip[i] {
-			ignored := n.name.Placeholder != "" && r.objects[&tokens[i]] ||
-				len(n.parts) == 1 && tokens[i].kind == sqlWord && reservedKeywords[n.parts[0]]
+		if punctAt(sql, tokens, n.to, "(") && !skip[tokens[i].id] && !tokens[i].syntax {
+			ignored := n.name.Placeholder != "" && r.objects[tokens[i].id] ||
+				len(n.parts) == 1 && reservedName(sql, tokens, i)
 			if !ignored {
 				r.calls = append(r.calls, n.name)
-				if r.functionDepth == 0 && i >= dormantUntil {
-					if within(r.retained, i) {
+				if r.functionDepth == 0 && !r.declarations[tokens[i].id] {
+					if r.retained[tokens[i].id] {
 						r.retainedCalls = append(r.retainedCalls, n.name)
 					} else {
 						r.executedCalls = append(r.executedCalls, n.name)
@@ -592,19 +606,15 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 	}
 }
 
-func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[int]bool, excised map[int]int) {
+func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[uint64]bool) {
 	for i := 0; i < len(tokens); {
-		if end := skipExcised(excised, i); end != i {
-			i = end
-			continue
-		}
 		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
 			i++
 			continue
 		}
 		n := r.nameAt(sql, tokens, i)
-		open := skipExcised(excised, n.to)
-		if n.name.Name == "set_config" && punctAt(sql, tokens, open, "(") && !skip[i] {
+		open := n.to
+		if n.name.Name == "set_config" && punctAt(sql, tokens, open, "(") && !skip[tokens[i].id] {
 			first, setting := open+1, eitherSetting
 			if first+1 < len(tokens) && (punctAt(sql, tokens, first+1, ",") || punctAt(sql, tokens, first+1, ")")) {
 				if value, ok := plainStringValue(sql[tokens[first].start:tokens[first].end]); ok && tokens[first].kind == sqlString {

@@ -45,8 +45,7 @@ type DML struct {
 
 // Conflict is an insert … on conflict: the insert's table as written, and its conflict target
 // from the token after conflict up to the clause's unqualified do, "" where it names none.
-// PL/pgSQL procedural INTO targets are replaced with spaces, preserving source locations;
-// template placeholders are written as templatePlaceholder writes them.
+// Target preserves the surviving SQL's literal tokens; its whitespace is not significant.
 type Conflict struct {
 	Table  RelationName
 	Target string
@@ -279,6 +278,8 @@ type CreateFunction struct {
 	Args          string
 	Language      string
 	Body          string
+	parameters    string
+	trigger       bool
 	refusal       anySize
 	copiesType    bool
 	underscoreArg bool
@@ -556,12 +557,11 @@ func NoBuildAlterSubcommands() []string { return slices.Clone(noBuildSubcommands
 // quote, backslashBeforeQuote), and the SQL of each execute in such a body that it can read: a
 // string literal, or format's literal template of the one shape formatTemplate reads, whose %I and
 // %L placeholders read as names it does not know (RelationName's Placeholder), and whose %s reads
-// as the number 0 where its argument is one name that the innermost enclosing block or for loop
-// declaring it declares in its declare section as smallint, integer, int or bigint, sqlstate and
-// sqlerrm never. A placeholder of a statement of a judged kind (any kind but DML,
-// TableStatement, Truncate, NoTable and CreateType) anywhere but its own table's name or a
-// build's, a reindex's or a drop's index name makes that statement DynamicSQL, and so does any
-// other execute: the reader fails closed on a place it does not know. An alter table's add
+// as a representative number where its argument is a known integer variable, while retaining
+// the placeholder's origin and possible empty rendering. A name or literal placeholder in a
+// judged statement (any kind but DML, TableStatement, Truncate, NoTable and CreateType) outside
+// its proved object-name slots makes that statement DynamicSQL. An unsupported execute also
+// gives DynamicSQL: the reader refuses a position it cannot prove. An alter table's add
 // constraint n whose whole constraint a %I or %L stands for reads as PlaceholderConstraint, and so
 // does a template whose one statement is such a subcommand with a %s there, whatever the %s's
 // argument, so the refusal names the statement. A name written U&"…" reads as the name
@@ -580,13 +580,14 @@ func ReadStatements(sql string) ([]Statement, error) {
 // name a create [or replace] function|procedure header defines and the name of each function,
 // procedure or routine a drop, alter, comment on, grant, revoke or security label … on
 // function|procedure|routine names, and of an alter extension … add|drop function, outside a
-// string or a comment, and leaving out each unquoted word PostgreSQL reserves that does not follow
-// "." (pg_get_keywords() catcode R on 18.7: `when (`, `or (`, `and (`, `in (`, `any (`, which a
-// stored body's deparse writes and its source may not). They may name more than PostgreSQL calls
-// (a column list's table, a type's modifier, a default a signature declares), never fewer; the
-// guard and the store's tests follow only the names an earlier migration defines with CREATE
-// FUNCTION or CREATE PROCEDURE. The SQL of an EXECUTE that the reader reads (a string literal, or
-// format's literal template) is read for its calls too. A placeholder followed by "(" is no call
+// string or a comment, and leaving out a VALUES query head and each unquoted word PostgreSQL
+// reserves that does not follow "." (pg_get_keywords() catcode R on 18.7: `when (`, `or (`,
+// `and (`, `in (`, `any (`, which a stored body's deparse writes and its source may not).
+// They may name more than PostgreSQL calls (a column list's table, a type's modifier, a default
+// a signature declares), never fewer; the guard and the store's tests follow only the names an
+// earlier migration defines with CREATE FUNCTION or CREATE PROCEDURE. The SQL of an EXECUTE that
+// the reader reads (a string literal, or format's literal template) is read for its calls too.
+// A placeholder followed by "(" is no call
 // only where statement classification proved its object-name slot. FROM and JOIN function calls
 // and calls in a JOIN's ON expression remain calls, even when a placeholder names them.
 func ReadStatementsAndCalls(sql string) ([]Statement, []RelationName, error) {
@@ -597,10 +598,10 @@ func ReadStatementsAndCalls(sql string) ([]Statement, []RelationName, error) {
 	return r.statements, r.calls, nil
 }
 
-// ReadFunctionBody reads a CreateFunction's body: a plpgsql body as the reader reads a do body, a
-// sql body (begin atomic included) as SQL; a body of another language, and one a plain string of
-// which holds a backslash right before a quote (backslashBeforeQuote), gives DynamicSQL, as a do
-// block of either does. It returns the body's statements and the names it calls.
+// ReadFunctionBody reads a CreateFunction's body with its parameter, routine qualifier and trigger context:
+// a plpgsql body as the reader reads a do body, a sql body (begin atomic included) as SQL.
+// A body of another language, or a plain string holding a backslash right before a quote
+// (backslashBeforeQuote), gives DynamicSQL. It returns the body's statements and called names.
 func ReadFunctionBody(f CreateFunction) ([]Statement, []RelationName, error) {
 	r, err := readFunctionBody(f)
 	if err != nil {
@@ -618,7 +619,8 @@ func readFunctionBody(f CreateFunction) (statementReader, error) {
 		case backslashBeforeQuote(f.Body):
 			r.statements = append(r.statements, DynamicSQL{why: dynamicBackslash})
 		case f.Language == "plpgsql":
-			return r.readPlpgsql(f.Body)
+			_, err := r.readPlpgsqlContext(f.Body, f)
+			return err
 		default:
 			return r.readSQL(f.Body)
 		}
@@ -643,11 +645,14 @@ func FollowCalls(calls []RelationName, define func(RelationName) []CreateFunctio
 
 // FunctionBodies keeps ReadFunctionBody's reading of each body it has read, for a caller that
 // follows the calls of many texts calling the same functions, as the guard follows each piece of a
-// run: a body's reading is its language's and its text's alone. The zero value is empty; it is not
-// safe for concurrent use.
+// run: a PL/pgSQL reading also depends on its parameters, qualifying routine name and trigger context.
+// The zero value is empty; it is not safe for concurrent use.
 type FunctionBodies struct{ readings map[functionBody]bodyReading }
 
-type functionBody struct{ language, body string }
+type functionBody struct {
+	language, body, parameters, qualifier string
+	trigger                               bool
+}
 
 type bodyReading struct {
 	statements    []Statement
@@ -660,7 +665,11 @@ type bodyReading struct {
 }
 
 func (b *FunctionBodies) read(f CreateFunction) bodyReading {
-	key := functionBody{f.Language, f.Body}
+	key := functionBody{language: f.Language, body: f.Body}
+	if f.Language == "plpgsql" {
+		key.parameters, key.qualifier = f.parameters, f.Name.Name
+		key.trigger = f.trigger
+	}
 	if r, ok := b.readings[key]; ok {
 		return r
 	}

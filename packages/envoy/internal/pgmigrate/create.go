@@ -124,7 +124,12 @@ func (s *stmt) onTable(kind TableKind, i int) {
 		return
 	}
 	if kind == TableCreateTrigger {
-		s.r.retained = append(s.r.retained, statementRange{from: s.base, to: s.base + len(s.toks)})
+		if s.r.retained == nil {
+			s.r.retained = make(map[uint64]bool)
+		}
+		for _, token := range s.toks {
+			s.r.retained[token.id] = true
+		}
 	}
 	s.emit(TableStatement{Kind: kind, Table: s.object(on + 1).name}, s.all())
 }
@@ -421,6 +426,7 @@ type routineHeader struct {
 	bodyEnd              int
 	language             string
 	unreadLanguage       bool
+	trigger              bool
 	refusal              anySize
 	parsedBody, returned bool
 }
@@ -456,9 +462,13 @@ func (s *stmt) functionHeader(i int) (routineHeader, bool) {
 			if header.is(next, "setof") {
 				next++
 			}
-			if _, next, complete = header.typeAt(next); !complete {
+			var result pgType
+			if result, next, complete = header.typeAt(next); !complete {
 				return h, false
 			}
+			h.trigger = !header.is(j+1, "setof") && len(result.parts) > 0 && len(result.parts) <= 2 &&
+				result.name() == "trigger" && (result.schema() == "" || result.schema() == "pg_catalog") &&
+				!result.pct && result.dimensions == 0 && len(result.mods) == 0
 		case header.is(j, "language"):
 			if j+1 >= h.end {
 				return h, false
@@ -681,6 +691,7 @@ func (s *stmt) createFunction(i int) error {
 		return nil
 	}
 	f := CreateFunction{Name: header.name.name, Language: header.language, refusal: header.refusal}
+	f.trigger = f.Language == "plpgsql" && header.trigger
 	body, parsedBody := header.body, header.parsedBody
 	if parsedBody {
 		if header.returned {
@@ -704,7 +715,16 @@ func (s *stmt) createFunction(i int) error {
 			return nil
 		}
 	}
-	f.Args, f.copiesType, f.underscoreArg = s.functionArgs(header.name.to+1, header.closeArgs)
+	var parameters strings.Builder
+	var metadata *strings.Builder
+	if f.Language == "plpgsql" {
+		metadata = &parameters
+	}
+	f.Args, f.copiesType, f.underscoreArg = s.functionArgs(header.name.to+1, header.closeArgs, false, metadata)
+	if metadata != nil && s.is(header.closeArgs+1, "returns", "table") && s.punct(header.closeArgs+3, "(") {
+		s.functionArgs(header.closeArgs+4, s.closing(header.closeArgs+3), true, metadata)
+	}
+	f.parameters = parameters.String()
 	s.emit(f, s.all())
 	defer s.r.declaration(s.toks)()
 	if parsedBody {
@@ -720,7 +740,8 @@ func (s *stmt) createFunction(i int) error {
 		case backslashBeforeQuote(f.Body):
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicBackslash})
 		case f.Language == "plpgsql":
-			return s.r.readPlpgsql(f.Body)
+			_, err := s.r.readPlpgsqlContext(f.Body, f)
+			return err
 		default:
 			return s.r.readSQL(f.Body)
 		}
@@ -728,8 +749,8 @@ func (s *stmt) createFunction(i int) error {
 	})
 }
 
-func (s *stmt) functionArgs(from, to int) (args string, copiesType, underscoreArg bool) {
-	modes := map[string]bool{"in": true, "out": true, "inout": true, "variadic": true}
+func (s *stmt) functionArgs(from, to int, output bool, metadata *strings.Builder) (args string, copiesType, underscoreArg bool) {
+	modes := map[string]string{"in": "i", "out": "o", "inout": "b", "variadic": "v"}
 	var types []string
 	for _, item := range s.items(from, to) {
 		end := item.to
@@ -743,24 +764,36 @@ func (s *stmt) functionArgs(from, to int) (args string, copiesType, underscoreAr
 				break
 			}
 		}
-		i, mode := item.from, ""
-		if modes[s.word(i)] && i+1 < end {
-			mode = s.word(i)
+		i, mode, name := item.from, "i", ""
+		if output {
+			mode = "t"
+		} else if found := modes[s.word(i)]; found != "" && i+1 < end {
+			mode = found
 			i++
 		}
 		t, next, ok := s.typeAt(i)
-		if !ok || next != end {
+		if output || !ok || next != end {
+			name = s.single(i)
 			i++
-			if modes[s.word(i)] && i+1 < end {
-				mode = s.word(i)
+			if found := modes[s.word(i)]; found != "" && i+1 < end {
+				mode = found
 				i++
 			}
 			t, _, _ = s.typeAt(i)
 		}
-		if mode == "out" {
+		identity := t.identity()
+		if metadata != nil {
+			metadata.WriteString(mode)
+			metadata.WriteByte(0)
+			metadata.WriteString(name)
+			metadata.WriteByte(0)
+			metadata.WriteString(identity)
+			metadata.WriteByte(0)
+		}
+		if mode == "o" || mode == "t" {
 			continue
 		}
-		types = append(types, t.identity())
+		types = append(types, identity)
 		copiesType = copiesType || t.pct
 		underscoreArg = underscoreArg || len(t.parts) > 0 && strings.HasPrefix(t.name(), "_")
 	}
@@ -852,8 +885,9 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 		}
 	}
 	word := s.word(i)
-	if word == "national" && !s.is(i+1, "char") && !s.is(i+1, "character") {
-		word = ""
+	if word == "national" && (s.is(i+1, "char") || s.is(i+1, "character")) {
+		i++
+		word = s.word(i)
 	}
 	switch word {
 	case "int", "integer":
@@ -879,12 +913,8 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 	case "decimal", "dec", "numeric":
 		system("numeric", i+1)
 		modifiers()
-	case "national", "character", "char", "nchar":
-		j := i
-		if s.is(j, "national") {
-			j++
-		}
-		j++
+	case "character", "char", "nchar":
+		j := i + 1
 		if s.is(j, "varying") {
 			system("varchar", j+1)
 			modifiers()
@@ -934,7 +964,7 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 		fallthrough
 	default:
 		n := s.name(i)
-		if !n.ok || s.toks[i].kind == sqlWord && reservedKeywords[s.word(i)] {
+		if !n.ok || reservedName(s.sql, s.toks, i) {
 			return t, i, false
 		}
 		t.parts, i = n.parts, n.to

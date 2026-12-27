@@ -3,6 +3,7 @@ package pgmigrate
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -11,13 +12,39 @@ type plBody struct {
 	sql        string
 	toks       []sqlToken
 	at         int
-	skip       map[int]bool
+	skip       map[uint64]bool
 	cursors    map[string]bool
 	executes   map[int]bool
-	excised    map[int]int
-	scopes     []map[string]bool
+	prepared   []plPrepared
+	scopes     []plScope
+	label      string
 	controls   bool
 	nonControl bool
+}
+
+type plDatumKind uint8
+
+const (
+	plMissing plDatumKind = iota
+	plUnknown
+	plScalar
+	plRecord
+)
+
+type plDatum struct {
+	kind     plDatumKind
+	integer  bool
+	constant bool
+}
+
+type plScope struct {
+	label string
+	names map[string]plDatum
+}
+
+type plPrepared struct {
+	from, to int
+	sql      *stmt
 }
 
 var plTerminators = map[string]bool{"end": true, "elsif": true, "elseif": true, "else": true, "when": true, "exception": true}
@@ -31,18 +58,19 @@ var integerTypes = map[string]bool{"smallint": true, "integer": true, "int": tru
 var plReserved = wordSet(`all begin by case declare else end execute for foreach from if in into loop not null or
 	strict then to using when while`)
 
-func (r *statementReader) readPlpgsql(body string) error {
-	_, err := r.readPlpgsqlBody(body)
-	return err
+func (r *statementReader) readPlpgsqlBody(body string) (bool, error) {
+	return r.readPlpgsqlContext(body, CreateFunction{})
 }
 
-func (r *statementReader) readPlpgsqlBody(body string) (bool, error) {
+func (r *statementReader) readPlpgsqlContext(body string, routine CreateFunction) (bool, error) {
 	defer r.callScope()()
 	tokens, err := significantTokens(body)
 	if err != nil {
 		return false, err
 	}
-	p := &plBody{r: r, sql: body, toks: tokens, skip: map[int]bool{}, cursors: map[string]bool{}, executes: map[int]bool{}}
+	r.identify(tokens)
+	p := &plBody{r: r, sql: body, toks: tokens, skip: map[uint64]bool{}, cursors: map[string]bool{}, executes: map[int]bool{}}
+	p.scopes = append(p.scopes, routine.plScope())
 	p.directives()
 	if err := p.statements(); err != nil {
 		return false, err
@@ -56,8 +84,7 @@ func (r *statementReader) readPlpgsqlBody(body string) (bool, error) {
 			r.statements = append(r.statements, DynamicSQL{})
 		}
 	}
-	r.collectCalls(body, tokens, p.skip, p.excised)
-	r.settingCalls(body, tokens, p.skip, p.excised)
+	p.calls()
 	r.settle(-1)
 	return p.controls && !p.nonControl, nil
 }
@@ -70,7 +97,7 @@ func (p *plBody) directives() {
 
 func (p *plBody) query(from, to int) {
 	p.nonControl = true
-	(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from, pl: true}).dml()
+	(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], pl: true}).dml()
 }
 
 func (p *plBody) word(i int) string             { return wordAt(p.sql, p.toks, i) }
@@ -147,11 +174,15 @@ func (p *plBody) statements() error {
 }
 
 func (p *plBody) statement() error {
+	outerLabel := p.label
+	p.label = ""
+	defer func() { p.label = outerLabel }()
 	defer p.r.reading(p.r.statementAt(p.toks[p.at].start))()
 	if p.punct(p.at, "<<") {
 		if p.at+2 >= len(p.toks) || !isNamePart(p.toks[p.at+1].kind) || !p.punct(p.at+2, ">>") {
 			return p.refusal("a block label")
 		}
+		p.label = identifierAt(p.sql, p.toks, p.at+1)
 		p.at += 3
 		if p.at >= len(p.toks) || plTerminators[p.word(p.at)] {
 			return p.refusal("a labelled statement")
@@ -249,15 +280,17 @@ func (p *plBody) simpleControl() {
 	}
 	if i != end || !p.punct(end, ";") {
 		p.nonControl = true
-		(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:end], base: from, pl: true}).unclassified()
+		(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:end], pl: true}).unclassified()
 	} else {
 		p.controls = true
 	}
 	p.at = end + 1
 }
 
-func (p *plBody) declarations() map[string]bool {
-	declared := map[string]bool{}
+func (p *plBody) declarations() map[string]plDatum {
+	declared := map[string]plDatum{}
+	leave := p.enter(p.label, declared)
+	defer leave()
 	for p.at < len(p.toks) && !p.is(p.at, "begin") {
 		switch {
 		case p.is(p.at, "declare"), p.punct(p.at, ";"):
@@ -271,29 +304,43 @@ func (p *plBody) declarations() map[string]bool {
 			continue
 		}
 		end := p.endOf(p.at)
-		for k := p.at + 1; k < end && k < p.at+5; k++ {
-			if w := p.word(k); w == "cursor" || w == "refcursor" {
-				p.cursors[p.r.nameAt(p.sql, p.toks, p.at).name.Name] = true
+		name := identifierAt(p.sql, p.toks, p.at)
+		i := p.at + 1
+		constant := p.is(i, "constant")
+		if constant {
+			i++
+		}
+		datum := plDatum{kind: plUnknown, constant: constant}
+		if p.is(i, "alias", "for") && i+2 < end {
+			stream := plSQLStream{p: p, s: &stmt{r: p.r, sql: p.sql, toks: p.toks[:end]}, at: i + 2}
+			datum = stream.next(true, false).datum
+		} else {
+			s := stmt{r: p.r, sql: p.sql, toks: p.toks[:end]}
+			if typ, next, ok := s.typeAt(i); ok && next <= end {
+				datum.kind = plTypeKind(typ)
+				datum.integer = integerTypes[p.word(i)] && next == i+1
+				if p.punct(next, "%") && p.is(next+1, "rowtype") {
+					datum.kind = plRecord
+				}
+			}
+			if p.is(i, "cursor") || p.is(i, "scroll", "cursor") || p.is(i, "no", "scroll", "cursor") || p.is(i, "refcursor") {
+				p.cursors[name] = true
+				datum.kind = plScalar
 			}
 		}
-		if name := identifierAt(p.sql, p.toks, p.at); name != "" {
-			i := p.at + 1
-			if p.is(i, "constant") {
-				i++
-			}
-			declared[name] = integerTypes[p.word(i)] &&
-				(p.punct(i+1, ";") || p.punct(i+1, ":=") || p.punct(i+1, "=") || p.is(i+1, "default") || p.is(i+1, "not"))
+		if name != "" {
+			declared[name] = datum
 		}
 		p.at = end + 1
 	}
 	return declared
 }
 
-func (p *plBody) block(declared map[string]bool) error {
+func (p *plBody) block(declared map[string]plDatum) error {
 	if err := p.expect("begin"); err != nil {
 		return err
 	}
-	defer p.enter(declared)()
+	defer p.enter(p.label, declared)()
 	from := len(p.r.statements)
 	if err := p.statements(); err != nil {
 		return err
@@ -315,21 +362,115 @@ func (p *plBody) block(declared map[string]bool) error {
 	return p.end()
 }
 
-func (p *plBody) enter(declared map[string]bool) (leave func()) {
-	p.scopes = append(p.scopes, declared)
+func (p *plBody) enter(label string, declared map[string]plDatum) (leave func()) {
+	p.scopes = append(p.scopes, plScope{label: label, names: declared})
 	return func() { p.scopes = p.scopes[:len(p.scopes)-1] }
 }
 
 func (p *plBody) variable(name string) (declared, integer bool) {
-	if name == "sqlstate" || name == "sqlerrm" {
-		return true, false
+	datum := p.resolve([]string{name})
+	return datum.kind != plMissing, datum.integer
+}
+
+func (p *plBody) resolve(parts []string) plDatum {
+	if len(parts) == 0 {
+		return plDatum{}
 	}
+	candidate := plDatum{}
 	for k := len(p.scopes) - 1; k >= 0; k-- {
-		if integer, ok := p.scopes[k][name]; ok {
-			return true, integer
+		scope := p.scopes[k]
+		if datum, ok := scope.names[parts[0]]; ok {
+			if len(parts) == 1 {
+				return datum
+			}
+			if datum.kind == plRecord {
+				if candidate.kind != plMissing {
+					return plDatum{}
+				}
+				return plDatum{kind: plScalar, constant: datum.constant}
+			}
+			if datum.kind == plUnknown {
+				if candidate.kind != plMissing {
+					return plDatum{}
+				}
+				candidate = plDatum{kind: plScalar, constant: datum.constant}
+			}
+		}
+		if len(parts) > 1 && scope.label == parts[0] {
+			if datum, ok := scope.names[parts[1]]; ok {
+				if candidate.kind != plMissing {
+					return plDatum{}
+				}
+				if len(parts) == 2 {
+					return datum
+				}
+				if datum.kind == plRecord {
+					return plDatum{kind: plScalar, constant: datum.constant}
+				}
+				if datum.kind == plUnknown {
+					candidate = plDatum{kind: plScalar, constant: datum.constant}
+				}
+			}
 		}
 	}
-	return name == "found", false
+	if candidate.kind != plMissing {
+		return candidate
+	}
+	if len(parts) == 1 {
+		switch parts[0] {
+		case "found", "sqlstate", "sqlerrm":
+			return plDatum{kind: plScalar}
+		}
+	}
+	return plDatum{}
+}
+
+func plTypeKind(typ pgType) plDatumKind {
+	if typ.dimensions > 0 {
+		return plScalar
+	}
+	if len(typ.parts) == 0 || typ.pct {
+		return plUnknown
+	}
+	if (typ.schema() == "" || typ.schema() == "pg_catalog") && typ.name() == "record" {
+		return plRecord
+	}
+	if (typ.schema() == "" || typ.schema() == "pg_catalog") && strings.HasPrefix(typ.name(), "any") {
+		return plUnknown
+	}
+	if typ.catalog() || typ.schema() == "" && catalogTypeNames[typ.name()] {
+		if strings.HasPrefix(typ.name(), "pg_") {
+			return plUnknown
+		}
+		return plScalar
+	}
+	return plUnknown
+}
+
+func (f CreateFunction) plScope() plScope {
+	scope := plScope{label: f.Name.Name, names: map[string]plDatum{}}
+	if f.trigger {
+		scope.names["new"] = plDatum{kind: plRecord}
+		scope.names["old"] = plDatum{kind: plRecord}
+	}
+	fields := strings.Split(f.parameters, "\x00")
+	for i, ordinal := 0, 1; i+2 < len(fields); i, ordinal = i+3, ordinal+1 {
+		typTokens, err := significantTokens(fields[i+2])
+		datum := plDatum{kind: plUnknown}
+		if err == nil && len(typTokens) > 0 {
+			s := stmt{r: &statementReader{}, sql: fields[i+2], toks: typTokens}
+			if typ, end, ok := s.typeAt(0); ok && end == len(typTokens) {
+				datum.kind = plTypeKind(typ)
+				datum.integer = typ.dimensions == 0 && (typ.schema() == "" || typ.schema() == "pg_catalog") &&
+					(typ.name() == "int2" || typ.name() == "int4" || typ.name() == "int8")
+			}
+		}
+		scope.names["$"+strconv.Itoa(ordinal)] = datum
+		if fields[i+1] != "" {
+			scope.names[fields[i+1]] = datum
+		}
+	}
+	return scope
 }
 
 func (p *plBody) end(words ...string) error {
@@ -431,11 +572,11 @@ func (p *plBody) forStatement() error {
 			p.query(start, p.at)
 		}
 	}
-	var declared map[string]bool
+	var declared map[string]plDatum
 	if declares {
-		declared = map[string]bool{identifierAt(p.sql, p.toks, target): false}
+		declared = map[string]plDatum{identifierAt(p.sql, p.toks, target): {kind: plScalar}}
 	}
-	defer p.enter(declared)()
+	defer p.enter(p.label, declared)()
 	p.at++
 	return p.loopBody()
 }
@@ -503,8 +644,7 @@ func (p *plBody) sqlStatement() error {
 	p.nonControl = true
 	from := p.at
 	to, complete := statementEnd(p.sql, p.toks, from)
-	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from}
-	s.headerSkips(p.skip)
+	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to]}
 	trigger := s.word(0) == "create" && s.find(1, "trigger") >= 0
 	privilege := s.word(0) == "grant" || s.word(0) == "revoke" || s.is(0, "alter", "default")
 	for i := range s.toks {
@@ -517,7 +657,9 @@ func (p *plBody) sqlStatement() error {
 		s.unclassified()
 		return nil
 	}
-	canonical, ok := p.withoutInto(s)
+	canonical, ok := p.prepareSQL(s)
+	p.prepared = append(p.prepared, plPrepared{from: from, to: to, sql: canonical})
+	canonical.headerSkips(p.skip)
 	if !ok {
 		s.unclassified()
 		return nil
@@ -525,53 +667,174 @@ func (p *plBody) sqlStatement() error {
 	return canonical.classify()
 }
 
-func (p *plBody) withoutInto(s *stmt) (*stmt, bool) {
-	if s.is(0, "import") || s.is(0, "call") || s.is(0, "do") {
+var plUnreserved = wordSet(`absolute alias and array assert backward call chain close collate column
+	column_name commit constant constraint constraint_name continue current cursor datatype debug default
+	detail diagnostics do dump elseif elsif errcode error exception exit fetch first forward get hint
+	import info insert is last log merge message message_text move next no notice open option perform
+	pg_context pg_datatype_name pg_exception_context pg_exception_detail pg_exception_hint
+	pg_routine_oid print_strict_params prior query raise relative return returned_sqlstate reverse
+	rollback row_count rowtype schema schema_name scroll slice sqlstate stacked table table_name type
+	use_column use_variable variable_conflict warning`)
+
+type plToken struct {
+	from, to int
+	keyword  string
+	datum    plDatum
+}
+
+type plSQLStream struct {
+	p       *plBody
+	s       *stmt
+	at      int
+	pending *plToken
+}
+
+func (stream *plSQLStream) next(normal, initial bool) plToken {
+	if stream.pending != nil {
+		token := *stream.pending
+		stream.pending = nil
+		return token
+	}
+	i := stream.at
+	token := plToken{from: i, to: min(i+1, len(stream.s.toks))}
+	if i >= len(stream.s.toks) {
+		return token
+	}
+	s := stream.s
+	if isNamePart(s.toks[i].kind) && !plReserved[s.word(i)] || s.toks[i].kind == sqlParam {
+		var parts [3]string
+		count, end := 0, i
+		for {
+			part := s.single(end)
+			if s.toks[end].kind == sqlParam {
+				part = s.sql[s.toks[end].start:s.toks[end].end]
+			}
+			parts[count] = part
+			count++
+			end++
+			if count == len(parts) || !s.punct(end, ".") || end+1 >= len(s.toks) ||
+				!isNamePart(s.toks[end+1].kind) || plReserved[s.word(end+1)] {
+				break
+			}
+			end++
+		}
+		token.to = end
+		if normal && !initial || count > 1 {
+			token.datum = stream.p.resolve(parts[:count])
+		}
+		if count == 1 && token.datum.kind == plMissing && s.toks[i].kind == sqlWord && plUnreserved[s.word(i)] {
+			token.keyword = s.word(i)
+		}
+	} else {
+		token.keyword = s.word(i)
+	}
+	stream.at = token.to
+	return token
+}
+
+func (stream *plSQLStream) target() (int, bool) {
+	token := stream.next(true, false)
+	if token.keyword == "strict" {
+		token = stream.next(true, false)
+	}
+	count := 0
+	for {
+		if token.datum.kind == plMissing || token.datum.constant {
+			return token.to, false
+		}
+		count++
+		end, kind := token.to, token.datum.kind
+		next := stream.next(true, false)
+		if !stream.s.punct(next.from, ",") {
+			stream.pending = &next
+			return end, count == 1 || kind == plScalar
+		}
+		if kind != plScalar || count >= 1024 {
+			return end, false
+		}
+		token = stream.next(true, false)
+		if token.datum.kind != plScalar {
+			return token.to, false
+		}
+	}
+}
+
+func (p *plBody) prepareSQL(s *stmt) (*stmt, bool) {
+	if s.is(0, "call") || s.is(0, "do") {
 		return s, true
 	}
+	stream := plSQLStream{p: p, s: s}
+	first := stream.next(true, true)
+	if first.keyword != "insert" && first.keyword != "merge" && first.keyword != "import" {
+		next := stream.next(true, false)
+		stream.pending = &next
+	}
 	into, end := -1, -1
-	for i := 0; i < len(s.toks); i++ {
-		if !s.clause(i, "into") || (s.is(i-1, "insert") || s.is(i-1, "merge")) && !s.punct(i-2, ".") {
-			continue
+	previous := first
+	for {
+		token := stream.next(false, false)
+		if token.from >= len(s.toks) {
+			break
 		}
-		if into >= 0 {
-			return s, false
+		if token.keyword == "into" && previous.keyword != "insert" && previous.keyword != "merge" && first.keyword != "import" {
+			if into >= 0 {
+				return s, false
+			}
+			var ok bool
+			into = token.from
+			if end, ok = stream.target(); !ok {
+				return s, false
+			}
 		}
-		if into, end = i, s.intoTargets(i+1); end < 0 {
-			return s, false
-		}
-		i = end - 1
+		previous = token
 	}
 	if into < 0 {
 		return s, true
 	}
-	start, stop := s.toks[into].start, s.toks[end-1].end
-	if next := s.base + end; next < len(p.toks) {
-		stop = p.toks[next].start
-	}
-	if p.excised == nil {
-		p.excised = make(map[int]int)
-	}
-	p.excised[s.base+into] = s.base + end
-	sql := p.sql[:start] + strings.Repeat(" ", stop-start) + p.sql[stop:]
-	return &stmt{r: s.r, sql: sql, toks: slices.Concat(s.toks[:into], s.toks[end:]), base: s.base}, true
+	return s.withoutTokens(into, end), true
 }
 
-func (s *stmt) intoTargets(i int) int {
-	if s.is(i, "strict") {
-		i++
+func (s *stmt) withoutTokens(from, to int) *stmt {
+	start, stop := s.toks[0].start, s.toks[len(s.toks)-1].end
+	cut, resume := s.toks[from].start, stop
+	if to < len(s.toks) {
+		resume = s.toks[to].start
 	}
-	for {
-		if i >= len(s.toks) || s.toks[i].kind != sqlParam && (!isNamePart(s.toks[i].kind) || plReserved[s.word(i)]) {
-			return -1
+	text := s.sql[start:cut] + " " + s.sql[resume:stop]
+	tokens := make([]sqlToken, 0, len(s.toks)-(to-from))
+	for i, token := range s.toks {
+		switch {
+		case i < from:
+			token.start -= start
+			token.end -= start
+		case i < to:
+			continue
+		default:
+			token.start += cut - start + 1 - resume
+			token.end += cut - start + 1 - resume
 		}
-		i++
-		for s.punct(i, ".") && i+1 < len(s.toks) && isNamePart(s.toks[i+1].kind) && !plReserved[s.word(i+1)] {
-			i += 2
-		}
-		if !s.punct(i, ",") {
-			return i
-		}
-		i++
+		tokens = append(tokens, token)
 	}
+	return &stmt{r: s.r, sql: text, toks: tokens, pl: s.pl}
+}
+
+func (p *plBody) calls() {
+	read := func(settings bool) {
+		from := 0
+		visit := func(sql string, tokens []sqlToken) {
+			if settings {
+				p.r.settingCalls(sql, tokens, p.skip)
+			} else {
+				p.r.collectCalls(sql, tokens, p.skip)
+			}
+		}
+		for _, prepared := range p.prepared {
+			visit(p.sql, p.toks[from:prepared.from])
+			visit(prepared.sql.sql, prepared.sql.toks)
+			from = prepared.to
+		}
+		visit(p.sql, p.toks[from:])
+	}
+	read(false)
+	read(true)
 }

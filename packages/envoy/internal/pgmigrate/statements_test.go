@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -434,10 +435,15 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 	checked := []Statement{TableStatement{Kind: TableSafeAlter, Table: tbl}}
 	attached := []Statement{AttachPartition{Table: RelationName{Name: "p"}, Partition: RelationName{Name: "c"}}}
 	integerBody := "declare h integer; begin execute format('" + check + "', h); end"
+	keyword := "where the grammar takes a keyword"
+	conflict := "on conflict table, conflict target or constraint is a placeholder"
 	rows := []struct {
-		sql        string
-		want       []Statement
-		readerOnly bool
+		name          string
+		sql           string
+		want          []Statement
+		readerOnly    bool
+		refusal       string
+		unknownTarget bool
 	}{
 		{sql: inDo("begin execute format('%s', 'create index x on big (c)'); end"), want: dynamic},
 		{sql: inDo("begin execute format('create %s index x on big (c)', 'unique'); end"), want: dynamic},
@@ -481,7 +487,7 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: function("begin perform cluster from t; end"), want: []Statement{f("begin perform cluster from t; end"), DML{}}},
 		{sql: inDo(nested), want: []Statement{build}},
 		{sql: function(nested), want: []Statement{f(nested), build}},
-		{sql: "create function f() returns trigger language plpgsql as $f$ " + trigger + " $f$", want: []Statement{f(trigger)}},
+		{sql: "create function f() returns trigger language plpgsql as $f$ " + trigger + " $f$", want: []Statement{CreateFunction{Name: RelationName{Name: "f"}, Language: "plpgsql", Body: " " + trigger + " ", trigger: true}}},
 		{sql: inDo(`begin execute E'\x63reate index x on t (c)'; end`), want: dynamic, readerOnly: true},
 		{sql: inDo(`begin execute format(E'\x63reate index x on %I (c)', 't'); end`), want: dynamic, readerOnly: true},
 		{sql: inDo("begin execute U&'create index x on t (c)'; end"), want: dynamic, readerOnly: true},
@@ -568,9 +574,48 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 			want: []Statement{f(`begin perform 'a\'' ; alter table t add constraint j unique (c); --'; end`), DynamicSQL{}}, readerOnly: true},
 		{sql: inDo(`begin perform set_config('standard_conforming_strings', 'off', true); execute $e$select 'a\'' ; alter table t add constraint j unique (c); --'$e$; end`),
 			want: []Statement{DML{}, DynamicSQL{}, NoTable{Head: "set_config"}}, readerOnly: true},
+		{name: "cte_insert_head_identifier", sql: inDo("begin execute format('with c as (%I into %I values (1) on conflict (id) do nothing returning id) select * from c', 'insert', 't'); end"), refusal: "head", readerOnly: true},
+		{name: "cte_update_head_identifier", sql: inDo("begin execute format('with c as (%I t set id = 1 returning id) select * from c', 'update'); end"), refusal: "head", readerOnly: true},
+		{name: "cte_delete_head_identifier", sql: inDo("begin execute format('with c as (%I from t returning id) select * from c', 'delete'); end"), refusal: "head", readerOnly: true},
+		{name: "cte_merge_head_identifier", sql: inDo("begin execute format('with c as (%I into t using s on t.id = s.id when matched then delete returning t.id) select * from c', 'merge'); end"), refusal: "head", readerOnly: true},
+		{name: "nested_recursive_insert_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I into t values (1) returning id) select * from d) select * from c', 'insert'); end"), refusal: "head", readerOnly: true},
+		{name: "nested_recursive_delete_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I from t returning id) select * from d) select * from c', 'delete'); end"), refusal: "head", readerOnly: true},
+		{name: "nested_recursive_merge_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I into t using s on t.id = s.id when matched then delete returning t.id) select * from d) select * from c', 'merge'); end"), refusal: "head", readerOnly: true},
+		{name: "second_cte_head_identifier", sql: inDo("begin execute format('with a as (select 1), c as (%I into t values (1) returning id) select * from c', 'insert'); end"), refusal: "head", readerOnly: true},
+		{name: "recursive_cte_head_identifier", sql: inDo("begin execute format('with recursive c as (%I into t values (1) returning id) select * from c', 'insert'); end"), refusal: "head", readerOnly: true},
+		{name: "nested_recursive_cte_head_identifier", sql: inDo("begin execute format('with c as (with recursive d as (%I t set id = 1 returning id) select * from d) select * from c', 'update'); end"), refusal: "head", readerOnly: true},
+		{name: "nested_parenthesized_head_identifier", sql: inDo("begin execute format('select * from ((with recursive c as (select 1) %I from t returning id)) q', 'delete'); end"), refusal: "head", readerOnly: true},
+		{name: "insert_source_cte_head_identifier", sql: inDo("begin execute format('insert into t with c as (%I s set id = 1 returning id) select id from c', 'update'); end"), refusal: "head", readerOnly: true},
+		{name: "null_integer_after_on", sql: inDo("declare pad integer; begin execute format('insert into %I values (10) on %s conflict (%I) do nothing', 't', pad, 'id'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "nonnull_integer_after_on", sql: inDo("declare pad integer := 1; begin execute format('insert into %I values (10) on %s conflict (%I) do nothing', 't', pad, 'id'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "null_integer_after_on_literal_facts", sql: inDo("declare pad integer; begin execute format('insert into t values (10) on %s conflict (id) do nothing', pad); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "nonnull_integer_after_on_literal_facts", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on %s conflict (id) do nothing', pad); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "no_from_source_keyword_placeholder", sql: inDo("begin execute format('insert into t select 6 on %I do nothing', 'conflict'); end"), want: dynamic, refusal: keyword, readerOnly: true},
+		{name: "null_integer_arbiter_expression", sql: inDo("declare pad integer; begin execute format('insert into t values (10) on conflict ((id + %s)) do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
+		{name: "nonnull_integer_arbiter_expression", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on conflict ((id + %s)) do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
+		{name: "integer_arbiter_predicate", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on conflict (id) where id > %s do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
+		{name: "conflict_table_identifier", sql: inDo("begin execute format('insert into %I values (10) on conflict (id) do nothing', 't'); end"), want: []Statement{DML{Writes: []RelationName{{Placeholder: "%I"}}, Conflicts: []Conflict{{Table: RelationName{Placeholder: "%I"}, Target: "(id)"}}}}, refusal: conflict},
+		{name: "conflict_constraint_identifier", sql: inDo("begin execute format('insert into t values (10) on conflict on constraint %I do nothing', 't_pkey'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
+		{name: "conflict_target_identifier", sql: inDo("begin execute format('insert into t values (10) on conflict (%I) do nothing', 'id'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl}}}}, refusal: conflict, unknownTarget: true, readerOnly: true},
+		{name: "safe_join_identifier_with_conflict_tail", sql: inDo("begin execute format('insert into t select a.id from a join b on %I = b.id on conflict (id) do nothing', 'id'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
+		{name: "safe_qualified_cross_join_identifier", sql: inDo("begin execute format('insert into t select 9 from public.cross join b on %I on conflict (id) do nothing', 'conflict'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
+		{name: "safe_qualified_natural_join_identifier", sql: inDo("begin execute format('insert into t select 9 from public.natural join b on %I on conflict (id) do nothing', 'conflict'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
+		{name: "safe_conflict_set_literal", sql: inDo("begin execute format('insert into t values (10) on conflict (id) do update set c = %L', 'value'); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
+		{name: "safe_conflict_set_integer", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (10) on conflict (id) do update set c = %s', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
+		{name: "safe_integer_data_expression", sql: inDo("declare pad integer := 1; begin execute format('insert into t values (1 + %s) on conflict (id) do nothing', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}, Conflicts: []Conflict{{Table: tbl, Target: "(id)"}}}}, refusal: "none"},
+		{name: "safe_integer_update_expression", sql: inDo("declare pad integer := 1; begin execute format('update t set c = c + %s where id = 10', pad); end"), want: []Statement{DML{Writes: []RelationName{tbl}}}, refusal: "none"},
+		{name: "safe_literal_cte_insert_head", sql: inDo("begin execute format('with c as (insert into t values (%L) returning id) select * from c', '1'); end"), want: []Statement{DML{Writes: []RelationName{tbl}}}, refusal: "none"},
+		{name: "safe_literal_cte_update_head", sql: inDo("begin execute format('with c as (update t set id = %L returning id) select * from c', '1'); end"), want: []Statement{DML{Writes: []RelationName{tbl}}}, refusal: "none"},
+		{name: "safe_literal_cte_delete_head", sql: inDo("begin execute format('with c as (delete from t where id = %L returning id) select * from c', '1'); end"), want: []Statement{DML{Writes: []RelationName{tbl}}}, refusal: "none"},
+		{name: "safe_literal_cte_merge_head", sql: inDo("begin execute format('with c as (merge into t using s on t.id = s.id when matched then update set id = %L returning t.id) select * from c', '1'); end"), want: []Statement{DML{Writes: []RelationName{tbl}}}, refusal: "none", readerOnly: true},
+		{name: "safe_recursive_select_head", sql: inDo("begin execute format('with recursive c as (select %L) select * from c', '1'); end"), want: []Statement{DML{}}, refusal: "none"},
 	}
 	for _, row := range rows {
-		t.Run(row.sql, func(t *testing.T) {
+		name := row.name
+		if name == "" {
+			name = row.sql
+		}
+		t.Run(name, func(t *testing.T) {
 			var got []Statement
 			if row.readerOnly {
 				var err error
@@ -580,7 +625,60 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 			} else {
 				got = readsAsLibpgQueryDoes(t, row.sql)
 			}
-			requireStatements(t, row.sql, got, row.want)
+			if row.refusal != "" {
+				if len(got) != 1 {
+					t.Fatalf("read %#v, want exactly one template outcome", got)
+				}
+				reading, err := ReadPieces(row.sql)
+				if err != nil || len(reading.Pieces) != 1 {
+					t.Fatalf("ReadPieces = %#v, %v; want one complete DO block", reading, err)
+				}
+				piece := reading.Pieces[0]
+				if piece.Err != nil || len(piece.Placed) != 1 {
+					t.Fatalf("DO block = %#v, want one placed template outcome", piece)
+				}
+				placed := piece.Placed[0]
+				if !placed.InBody || !placed.Template {
+					t.Errorf("template origin lost from placed statement: %#v", placed)
+				}
+				requireStatements(t, row.sql, []Statement{placed.Statement}, got)
+				why, fix := AnySizeRefusal(placed)
+				switch row.refusal {
+				case "none":
+					if why != "" || fix != "" {
+						t.Errorf("safe identifier or data-value slot refused: %q; %q", why, fix)
+					}
+				case "head":
+					switch got[0].(type) {
+					case Unclassified:
+						if why == "" || fix == "" {
+							t.Errorf("unknown mandatory query head has no refusal: %q; %q", why, fix)
+						}
+					case DynamicSQL:
+						if !strings.Contains(why, keyword) || fix == "" {
+							t.Errorf("placeholder query head refusal = %q; %q, want keyword refusal", why, fix)
+						}
+					default:
+						t.Errorf("placeholder query head read as %#v, want keyword or mandatory-classification refusal", got[0])
+					}
+					return
+				default:
+					if !strings.Contains(why, row.refusal) || fix == "" {
+						t.Errorf("template refusal = %q; %q, want independently specified refusal containing %q", why, fix, row.refusal)
+					}
+				}
+			}
+			facts := got
+			if row.unknownTarget && len(got) == 1 {
+				if dml, ok := got[0].(DML); ok {
+					dml.Conflicts = slices.Clone(dml.Conflicts)
+					for i := range dml.Conflicts {
+						dml.Conflicts[i].Target = ""
+					}
+					facts = []Statement{dml}
+				}
+			}
+			requireStatements(t, row.sql, facts, row.want)
 		})
 	}
 }
@@ -901,27 +999,9 @@ func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.
 	})
 }
 
-// TestReadStatementsReservedWordsAreTheServersReservedKeywords holds the words the reader's calls leave
-// out to the words PostgreSQL reserves, read from the test server.
 func TestReadStatementsReservedWordsAreTheServersReservedKeywords(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	conn := connect(t, ctx, testpg.URL(t))
-	rows, err := conn.Query(ctx, "select word from pg_get_keywords() where catcode = 'R' order by word")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var server []string
-	for rows.Next() {
-		var word string
-		if err := rows.Scan(&word); err != nil {
-			t.Fatal(err)
-		}
-		server = append(server, word)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
+	server := serverKeywords(t, "catcode = 'R'")
 	var reader []string
 	for word := range reservedKeywords {
 		reader = append(reader, word)
@@ -929,6 +1009,75 @@ func TestReadStatementsReservedWordsAreTheServersReservedKeywords(t *testing.T) 
 	slices.Sort(reader)
 	if !slices.Equal(reader, server) {
 		t.Fatalf("the reader's reserved words %q, the server's %q", reader, server)
+	}
+}
+
+func serverKeywords(t *testing.T, predicate string) []string {
+	t.Helper()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	rows, err := conn.Query(ctx, "select word from pg_get_keywords() where "+predicate+" order by word")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var words []string
+	for rows.Next() {
+		var word string
+		if err := rows.Scan(&word); err != nil {
+			t.Fatal(err)
+		}
+		words = append(words, word)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return words
+}
+
+func TestReadStatementsPLReservedWordsMatchThePinnedParser(t *testing.T) {
+	t.Parallel()
+	path := os.Getenv("PG_MIGRATE_PL_RESERVED_KEYWORDS")
+	if path == "" {
+		t.Fatal("PG_MIGRATE_PL_RESERVED_KEYWORDS must name the pinned parser's PL reserved-keyword header")
+	}
+	if !filepath.IsAbs(path) {
+		root := os.Getenv("RUNFILES_DIR")
+		if root == "" {
+			root = os.Getenv("TEST_SRCDIR")
+		}
+		if root == "" || !filepath.IsLocal(filepath.FromSlash(path)) {
+			t.Fatalf("relative PG_MIGRATE_PL_RESERVED_KEYWORDS %q needs a runfiles root", path)
+		}
+		path = filepath.Join(root, filepath.FromSlash(path))
+	}
+	header, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, keywords, ok := strings.Cut(string(header), "static const char ReservedPLKeywords_kw_string[] =")
+	if !ok {
+		t.Fatal("the pinned parser header has no PL reserved-keyword string table")
+	}
+	keywords, _, ok = strings.Cut(keywords, ";")
+	if !ok {
+		t.Fatal("the pinned parser's PL reserved-keyword string table is incomplete")
+	}
+	var parserWords []string
+	for _, match := range regexp.MustCompile(`"([a-z]+)(?:\\0)?"`).FindAllStringSubmatch(keywords, -1) {
+		parserWords = append(parserWords, match[1])
+	}
+	if len(parserWords) == 0 {
+		t.Fatal("the pinned parser's PL reserved-keyword string table contains no words")
+	}
+	var readerWords []string
+	for word := range plReserved {
+		readerWords = append(readerWords, word)
+	}
+	slices.Sort(readerWords)
+	slices.Sort(parserWords)
+	if !slices.Equal(readerWords, parserWords) {
+		t.Fatalf("the reader's PL reserved words %q, the pinned parser's %q", readerWords, parserWords)
 	}
 }
 

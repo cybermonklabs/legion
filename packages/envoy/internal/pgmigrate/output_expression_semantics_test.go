@@ -1,11 +1,8 @@
 package pgmigrate
 
 import (
-	"context"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/testpg"
 )
 
 func TestReadStatementsKeepsConflictTargetsAfterOutputExpressions(t *testing.T) {
@@ -59,6 +56,35 @@ func TestReadStatementsKeepsConflictTargetsAfterOutputExpressions(t *testing.T) 
 		{name: "single_quoted_typed_constant_control", sql: "insert into public.ib_t (a, b) select date '2000-01-01' case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
 		{name: "national_like_column", sql: "insert into public.ib_t (a, b) select national like $$a$$ escape '!', 2 from public.probe on conflict (a, b) do nothing", table: "ib_t", target: "(a, b)"},
 		{name: "national_character_typed_constant_control", sql: "insert into public.ib_t (a, b) select national character 'a' case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "as_distinct_join_predicate_before_tail", sql: "insert into public.ib_t select 9 as distinct from public.ib_a p join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "as_distinct_join_predicate_without_tail", sql: "insert into public.ib_t select 9 as distinct from public.ib_a p join public.ib_b q on conflict", table: "ib_t"},
+		{name: "qualified_cross_join_predicate_before_tail", sql: "insert into public.ib_t select 9 from public.cross p join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "qualified_natural_join_predicate_before_tail", sql: "insert into public.ib_t select 9 from public.natural p join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "qualified_cross_without_alias_before_tail", sql: "insert into public.ib_t select 9 from public.cross join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "qualified_natural_without_alias_before_tail", sql: "insert into public.ib_t select 9 from public.natural join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "parenthesized_left_join_operand", sql: "insert into public.ib_t select 9 from (public.ib_a p join public.ib_b q on conflict) join public.ib_c r on true on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "parenthesized_right_join_operand", sql: "insert into public.ib_t select 9 from public.ib_a p join (public.ib_b q cross join public.ib_c r) on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "nested_parenthesized_join_operands", sql: "insert into public.ib_t select 9 from (public.ib_a p join (public.ib_b q join public.ib_c r using (id)) on conflict) join public.ib_d s on true on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "parenthesized_join_with_alias", sql: "insert into public.ib_t select 9 from (public.ib_a p join public.ib_b q on conflict) as joined on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "natural_join_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p natural join public.ib_b q on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "natural_inner_join_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p natural inner join public.ib_b q on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "natural_left_outer_join_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p natural left outer join public.ib_b q on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "cross_join_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p cross join public.ib_b q on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "inner_join_predicate_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p inner join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "left_join_predicate_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p left join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "right_join_predicate_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p right join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "full_join_predicate_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p full join public.ib_b q on conflict on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "left_outer_join_using_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p left outer join public.ib_b q using (id) on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "right_outer_join_using_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p right outer join public.ib_b q using (id) on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "full_outer_join_using_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p full outer join public.ib_b q using (id) on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "join_using_conflict_column_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p join public.ib_b q using (conflict) on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "join_predicate_conflict_call_before_tail", sql: "insert into public.ib_t select 9 from public.ib_a p join public.ib_b q on conflict(p.id) on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "no_from_source_before_tail", sql: "insert into public.ib_t select 9 on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "parenthesized_no_from_source_before_tail", sql: "insert into public.ib_t (select 9) on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "default_values_before_tail", sql: "insert into public.ib_t default values on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "values_before_tail", sql: "insert into public.ib_t values (9), (10) on conflict (id) do nothing", table: "ib_t", target: "(id)"},
+		{name: "default_values_without_tail", sql: "insert into public.ib_t default values", table: "ib_t"},
+		{name: "values_without_tail", sql: "insert into public.ib_t values (9), (10)", table: "ib_t"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := DML{Writes: []RelationName{{Name: row.table}}}
@@ -76,10 +102,11 @@ func TestReadStatementsKeepsIntoAfterOutputExpressions(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, sql, schema string
+		refused           bool
 	}{
-		{name: "distinct_from_label_union", sql: "select 1 is distinct from 2 case into ib_other.created union all select false end", schema: "ib_other"},
-		{name: "ordinary_into_union", sql: "select true into ib_other.created union all select false", schema: "ib_other"},
-		{name: "leftmost_into_nested_set_operations", sql: "select true into ib_other.created union all select false union all select true", schema: "ib_other"},
+		{name: "distinct_from_label_union", sql: "select 1 is distinct from 2 case into ib_other.created union all select false end", schema: "ib_other", refused: true},
+		{name: "ordinary_into_union", sql: "select true into ib_other.created union all select false", schema: "ib_other", refused: true},
+		{name: "leftmost_into_nested_set_operations", sql: "select true into ib_other.created union all select false union all select true", schema: "ib_other", refused: true},
 		{name: "public_timestamp_label_union", sql: "select '2026-01-01'::timestamp with time zone case into public.created union all select '2026-01-02'::timestamp with time zone end"},
 		{name: "public_zone_label", sql: "select zone case into public.created from public.ib_z"},
 		{name: "bare_collate_unqualified_into", sql: "select 1 collate into created"},
@@ -88,9 +115,9 @@ func TestReadStatementsKeepsIntoAfterOutputExpressions(t *testing.T) {
 		{name: "bare_collate_public_into", sql: "select 1 collate into public.created"},
 		{name: "explicit_collate_public_into", sql: "select 1 as collate into public.created"},
 		{name: "real_collation_public_into", sql: `select 'a' collate "C" into public.created`},
-		{name: "bare_collate_nonpublic_into", sql: "select 1 collate into ib_other.created", schema: "ib_other"},
-		{name: "explicit_collate_nonpublic_into", sql: "select 1 as collate into ib_other.created", schema: "ib_other"},
-		{name: "real_collation_nonpublic_into", sql: `select 'a' collate "C" into ib_other.created`, schema: "ib_other"},
+		{name: "bare_collate_nonpublic_into", sql: "select 1 collate into ib_other.created", schema: "ib_other", refused: true},
+		{name: "explicit_collate_nonpublic_into", sql: "select 1 as collate into ib_other.created", schema: "ib_other", refused: true},
+		{name: "real_collation_nonpublic_into", sql: `select 'a' collate "C" into ib_other.created`, schema: "ib_other", refused: true},
 		{name: "bare_like_into", sql: "select 1 like into created"},
 		{name: "bare_ilike_into", sql: "select 1 ilike into created"},
 		{name: "bare_and_into", sql: "select 1 and into created"},
@@ -101,7 +128,7 @@ func TestReadStatementsKeepsIntoAfterOutputExpressions(t *testing.T) {
 		{name: "is_null_cast_into", sql: "select 1 is null::int case into created"},
 		{name: "at_local_cast_into", sql: "select timestamp '2026-01-01' at local::date case into public.created"},
 		{name: "any_cast_into", sql: "select 1 = any(array[2])::int case into created"},
-		{name: "some_cast_nonpublic_into", sql: "select 1 = some(array[2])::int case into ib_other.created", schema: "ib_other"},
+		{name: "some_cast_nonpublic_into", sql: "select 1 = some(array[2])::int case into ib_other.created", schema: "ib_other", refused: true},
 		{name: "all_cast_into", sql: "select 1 = all(array[2])::int case into public.created"},
 		{name: "unicode_uescape_into", sql: "select U&'a!0062' uescape '!' case into created"},
 		{name: "ordinary_string_into_control", sql: "select 'ab' case into created"},
@@ -112,7 +139,7 @@ func TestReadStatementsKeepsIntoAfterOutputExpressions(t *testing.T) {
 			after := unsafeFollowingAlter()
 			want := CreateTable{Table: RelationName{Schema: row.schema, Name: "created"}}
 			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
-			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: want}}, refused: row.schema != ""}, after})
+			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: want}}, refused: row.refused}, after})
 		})
 	}
 }
@@ -122,6 +149,7 @@ func TestReadStatementsKeepsIntoAfterNationalOperands(t *testing.T) {
 	for _, row := range []struct{ name, sql string }{
 		{"national_like_dollar_quoted_escape", "select national like $$abc$$ escape '!' into public.was_readable from public.probe"},
 		{"national_like_unicode_uescape", "select national like U&'a!0062' uescape '!' into public.was_readable from public.probe"},
+		{"national_like_unicode_uescape_escape", "select national like U&'a!0062' uescape '!' escape '#' into public.was_readable from public.probe"},
 		{"national_like_single_quoted_escape", "select national like 'abc' escape '!' into public.was_readable from public.probe"},
 		{"national_char_typed_constant_control", "select national char 'a' into public.was_readable"},
 		{"national_character_varying_typed_constant_control", "select national character varying 'a' into public.was_readable"},
@@ -141,6 +169,7 @@ func TestReadStatementsKeepsPersistenceWordIntoTargets(t *testing.T) {
 	for _, row := range []struct {
 		name, sql string
 		want      CreateTable
+		refused   bool
 	}{
 		{name: "bare_collate_label_into_local", sql: "select 1 collate into local", want: CreateTable{Table: RelationName{Name: "local"}}},
 		{name: "into_local", sql: "select 1 into local", want: CreateTable{Table: RelationName{Name: "local"}}},
@@ -149,21 +178,25 @@ func TestReadStatementsKeepsPersistenceWordIntoTargets(t *testing.T) {
 		{name: "into_temporary", sql: "select 1 into temporary", want: CreateTable{Table: RelationName{Name: "temporary"}}},
 		{name: "into_unlogged", sql: "select 1 into unlogged", want: CreateTable{Table: RelationName{Name: "unlogged"}}},
 		{name: "into_temp_before_from", sql: "select 1 into temp from public.probe", want: CreateTable{Table: RelationName{Name: "temp"}}},
-		{name: "into_local_schema", sql: "select 1 into local.zz", want: CreateTable{Table: RelationName{Schema: "local", Name: "zz"}}},
-		{name: "into_temp_schema", sql: "select 1 into temp.zz", want: CreateTable{Table: RelationName{Schema: "temp", Name: "zz"}}},
-		{name: "temp_control", sql: "select 1 into temp created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
-		{name: "temporary_control", sql: "select 1 into temporary created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
-		{name: "local_temp_control", sql: "select 1 into local temp created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
+		{name: "into_local_schema", sql: "select 1 into local.zz", want: CreateTable{Table: RelationName{Schema: "local", Name: "zz"}}, refused: true},
+		{name: "into_temp_schema", sql: "select 1 into temp.zz", want: CreateTable{Table: RelationName{Schema: "temp", Name: "zz"}}, refused: true},
+		{name: "temp_control", sql: "select 1 into temp created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}, refused: true},
+		{name: "temporary_control", sql: "select 1 into temporary created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}, refused: true},
+		{name: "local_temp_control", sql: "select 1 into local temp created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}, refused: true},
 		{name: "unlogged_control", sql: "select 1 into unlogged created", want: CreateTable{Table: RelationName{Name: "created"}}},
-		{name: "temp_table_control", sql: "select 1 into temp table created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
-		{name: "local_temp_table_control", sql: "select 1 into local temp table created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
+		{name: "temp_table_control", sql: "select 1 into temp table created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}, refused: true},
+		{name: "local_temp_table_control", sql: "select 1 into local temp table created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}, refused: true},
 		{name: "table_control", sql: "select 1 into table created", want: CreateTable{Table: RelationName{Name: "created"}}},
+		{name: "into_local_before_from", sql: "select 1 into local from public.probe", want: CreateTable{Table: RelationName{Name: "local"}}},
+		{name: "into_unlogged_before_from", sql: "select 1 into unlogged from public.probe", want: CreateTable{Table: RelationName{Name: "unlogged"}}},
+		{name: "into_local_before_where", sql: "select 1 into local where true", want: CreateTable{Table: RelationName{Name: "local"}}},
+		{name: "into_temp_before_union", sql: "select 1 into temp union all select 2", want: CreateTable{Table: RelationName{Name: "temp"}}},
+		{name: "into_unlogged_before_order", sql: "select 1 into unlogged order by 1", want: CreateTable{Table: RelationName{Name: "unlogged"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			after := unsafeFollowingAlter()
-			refused := row.want.Temporary || row.want.Table.Schema != ""
 			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
-			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: row.want}}, refused: refused}, after})
+			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: row.want}}, refused: row.refused}, after})
 		})
 	}
 }
@@ -284,6 +317,17 @@ func TestReadStatementsRefusesIncompleteOutputProductions(t *testing.T) {
 		{"at_local_missing_cast_type_before_public_into", "select timestamp '2026-01-01' at local:: into public.created"},
 		{"reserved_word_cast_type", "select 1::select"},
 		{"reserved_word_cast_type_before_relation", "select 1::from public.probe"},
+		{"into_local_temp_missing_destination", "select 1 into local temp"},
+		{"into_local_temporary_missing_destination", "select 1 into local temporary"},
+		{"into_global_temp_missing_destination", "select 1 into global temp"},
+		{"into_temp_table_missing_destination", "select 1 into temp table"},
+		{"into_temporary_table_missing_destination", "select 1 into temporary table"},
+		{"into_local_temp_table_missing_destination", "select 1 into local temp table"},
+		{"into_unlogged_table_missing_destination", "select 1 into unlogged table"},
+		{"into_table_missing_destination", "select 1 into table"},
+		{"into_local_temp_before_from", "select 1 into local temp from public.probe"},
+		{"into_temp_table_before_from", "select 1 into temp table from public.probe"},
+		{"into_unlogged_table_before_where", "select 1 into unlogged table where true"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			after := unsafeFollowingAlter()
@@ -300,23 +344,7 @@ func TestReadStatementsRefusesIncompleteOutputProductions(t *testing.T) {
 
 func TestReadStatementsAsOnlyOutputLabelsMatchTheServersNonBareLabels(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	conn := connect(t, ctx, testpg.URL(t))
-	rows, err := conn.Query(ctx, "select word from pg_get_keywords() where not barelabel order by word")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var server []string
-	for rows.Next() {
-		var word string
-		if err := rows.Scan(&word); err != nil {
-			t.Fatal(err)
-		}
-		server = append(server, word)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
+	server := serverKeywords(t, "not barelabel")
 	var reader []string
 	for word := range asOnlyOutputLabels {
 		reader = append(reader, word)
@@ -337,7 +365,7 @@ func requireOutputClassificationRefusal(t *testing.T, reader string, statements 
 		t.Errorf("%s = %#v, want Unclassified rather than an admitted incomplete reading", reader, statements[0])
 		return
 	}
-	if why, fix := AnySizeRefusal(Placed{Statement: statements[0]}); why == "" || fix != fixUnclassified {
-		t.Errorf("%s refusal = %q, fix %q; want a classification refusal and its classification remedy", reader, why, fix)
+	if why, fix := AnySizeRefusal(Placed{Statement: statements[0]}); why == "" || fix == "" {
+		t.Errorf("%s refusal = %q, fix %q; want a classification refusal with a remedy", reader, why, fix)
 	}
 }

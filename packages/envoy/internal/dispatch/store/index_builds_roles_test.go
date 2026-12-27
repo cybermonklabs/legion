@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -313,41 +314,20 @@ func TestGuardOutputExpressionLabelsKeepSelectIntoConfinement(t *testing.T) {
 				} else if mode.unsafe {
 					input.refused = []string{"things", "label_key"}
 				}
-				outcome := rig.run(t, input)
-				outcome.check(t, input)
-				outcome.requireFilesKept(t)
-				var versions, markers, created, foreignCreated, unsafeColumns, sourceRows int
-				if err := outcome.store.Pool.QueryRow(t.Context(), `select
-					(select count(*) from schema_migrations where version >= 200),
-					(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'marker_output_expression'),
-					(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'created' and relkind = 'r'),
-					(select count(*) from pg_class where relnamespace = 'ib_other'::regnamespace and relname = 'created'),
-					(select count(*) from pg_attribute where attrelid = 'public.things'::regclass and attname = 'label_key' and not attisdropped),
-					(select count(*) from public.things)`).Scan(&versions, &markers, &created, &foreignCreated, &unsafeColumns, &sourceRows); err != nil {
-					t.Fatal(err)
-				}
-				wantVersions, wantCreated := 0, 0
+				wantCreated := 0
 				if input.refused == nil {
-					wantVersions, wantCreated = 2, 1
+					wantCreated = 1
 				}
-				if versions != wantVersions || markers != wantCreated || created != wantCreated || foreignCreated != 0 || unsafeColumns != 0 || sourceRows != 100 {
-					t.Errorf("SELECT INTO run left versions=%d markers=%d public tables=%d foreign tables=%d unsafe columns=%d source rows=%d; want %d, %d, %d, 0, 0, 100",
-						versions, markers, created, foreignCreated, unsafeColumns, sourceRows, wantVersions, wantCreated, wantCreated)
+				holds := fmt.Sprintf(`(select count(*) = %d from pg_class where relnamespace = 'public'::regnamespace and relname = 'created' and relkind = 'r')
+					and not exists (select from pg_class where relnamespace = 'ib_other'::regnamespace and relname = 'created')
+					and not exists (select from pg_attribute where attrelid = 'public.things'::regclass and attname = 'label_key' and not attisdropped)`, wantCreated)
+				if wantCreated == 1 {
+					holds += ` and (select count(*) = 2 and count(*) filter (where "case" = ` + expression.first + `) = 1
+						and count(*) filter (where "case" = ` + expression.second + `) = 1 from public.created)
+						and (select count(*) = 1 from pg_attribute where attrelid = 'public.created'::regclass
+							and attname = 'case' and atttypid = '` + expression.typ + `'::regtype and not attisdropped)`
 				}
-				if input.refused == nil {
-					var rows, first, second, columns int
-					if err := outcome.store.Pool.QueryRow(t.Context(), `select
-						count(*), count(*) filter (where "case" = `+expression.first+`),
-						count(*) filter (where "case" = `+expression.second+`),
-						(select count(*) from pg_attribute where attrelid = 'public.created'::regclass
-							and attname = 'case' and atttypid = $1::regtype and not attisdropped)
-						from public.created`, expression.typ).Scan(&rows, &first, &second, &columns); err != nil {
-						t.Fatal(err)
-					}
-					if rows != 2 || first != 1 || second != 1 || columns != 1 {
-						t.Errorf("public SELECT INTO has rows=%d first=%d second=%d typed output columns=%d; want 2, 1, 1, 1", rows, first, second, columns)
-					}
-				}
+				runGuardRoleRow(t, rig, input, "marker_output_expression", holds)
 			})
 		}
 	}
@@ -383,35 +363,12 @@ func TestGuardOutputExpressionLabelsKeepSelectIntoConfinement(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			input := guardRow{before: row.before, direct: append([]string{"create schema ib_other"}, row.direct...), bound: guardBelowThings,
 				pending: []string{"create table marker_output_expression (v integer)", row.sql}, refused: row.refused}
-			outcome := rig.run(t, input)
-			outcome.check(t, input)
-			outcome.requireFilesKept(t)
-			var versions, markers, created, foreignCreated, sourceRows int
-			if err := outcome.store.Pool.QueryRow(t.Context(), `select
-				(select count(*) from schema_migrations where version >= 200),
-				(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'marker_output_expression'),
-				(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'created' and relkind = 'r'),
-				(select count(*) from pg_class where relnamespace = 'ib_other'::regnamespace and relname = 'created'),
-				(select count(*) from public.things)`).Scan(&versions, &markers, &created, &foreignCreated, &sourceRows); err != nil {
-				t.Fatal(err)
-			}
-			wantVersions, wantMarkers := 0, 0
-			if row.refused == nil {
-				wantVersions, wantMarkers = 2, 1
-			}
-			if versions != wantVersions || markers != wantMarkers || created != row.public || foreignCreated != 0 || sourceRows != 100 {
-				t.Errorf("body SELECT INTO run left versions=%d markers=%d public tables=%d ib_other tables=%d source rows=%d; want %d, %d, %d, 0, 100",
-					versions, markers, created, foreignCreated, sourceRows, wantVersions, wantMarkers, row.public)
-			}
+			holds := fmt.Sprintf(`(select count(*) = %d from pg_class where relnamespace = 'public'::regnamespace and relname = 'created' and relkind = 'r')
+				and not exists (select from pg_class where relnamespace = 'ib_other'::regnamespace and relname = 'created')`, row.public)
 			if row.holds != "" {
-				var holds bool
-				if err := outcome.store.Pool.QueryRow(t.Context(), "select "+row.holds).Scan(&holds); err != nil {
-					t.Fatal(err)
-				}
-				if !holds {
-					t.Errorf("the applied run does not hold: %s", row.holds)
-				}
+				holds += " and (" + row.holds + ")"
 			}
+			runGuardRoleRow(t, rig, input, "marker_output_expression", holds)
 		})
 	}
 }
@@ -448,26 +405,176 @@ func TestGuardTemplateKeywordsAndIntoBoundaries(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			input := guardRow{direct: row.direct, pending: []string{"create table marker_template_keyword (v integer)", row.sql}, refused: row.refused}
-			outcome := rig.run(t, input)
-			outcome.check(t, input)
-			outcome.requireFilesKept(t)
-			var versions, markers, sourceRows int
-			var holds bool
-			if err := outcome.store.Pool.QueryRow(t.Context(), `select
-				(select count(*) from schema_migrations where version >= 200),
-				(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'marker_template_keyword'),
-				(select count(*) from public.things),
-				`+row.holds).Scan(&versions, &markers, &sourceRows, &holds); err != nil {
-				t.Fatal(err)
-			}
-			wantVersions, wantMarkers := 0, 0
-			if row.refused == nil {
-				wantVersions, wantMarkers = 2, 1
-			}
-			if versions != wantVersions || markers != wantMarkers || sourceRows != 100 || !holds {
-				t.Errorf("the run left versions=%d markers=%d source rows=%d and holds=%t for %s; want %d, %d, 100 and true",
-					versions, markers, sourceRows, holds, row.holds, wantVersions, wantMarkers)
-			}
+			runGuardRoleRow(t, rig, input, "marker_template_keyword", row.holds)
+		})
+	}
+}
+
+func runGuardRoleRow(t *testing.T, rig guardRig, input guardRow, marker, holds string) {
+	t.Helper()
+	outcome := rig.run(t, input)
+	outcome.check(t, input)
+	outcome.requireFilesKept(t)
+	var versions, markers, sourceRows int
+	if err := outcome.store.Pool.QueryRow(t.Context(), `select
+		(select count(*) from schema_migrations where version >= 200),
+		(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = $1),
+		(select count(*) from public.things)`, marker).Scan(&versions, &markers, &sourceRows); err != nil {
+		t.Fatal(err)
+	}
+	wantVersions, wantMarkers := 0, 0
+	if input.refused == nil {
+		wantVersions, wantMarkers = len(input.pending), 1
+	}
+	if versions != wantVersions || markers != wantMarkers || sourceRows != 100 {
+		t.Errorf("the run left versions=%d markers=%d source rows=%d; want %d, %d, 100",
+			versions, markers, sourceRows, wantVersions, wantMarkers)
+	}
+	if holds != "" {
+		var held bool
+		if err := outcome.store.Pool.QueryRow(t.Context(), "select "+holds).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			t.Errorf("the catalog after the run does not hold: %s", holds)
+		}
+	}
+}
+
+func TestGuardPLKeywordIdentityKeepsIntoConfinement(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	const setup = `create schema ib_other;
+		create table public.ib_source ("merge" integer, "insert" integer);
+		insert into public.ib_source values (7, 9)`
+	const unchanged = `(select count(*) = 1 and sum("merge") = 7 and sum("insert") = 9 from public.ib_source)`
+	const absent = `to_regclass('public.created') is null
+		and to_regclass('public.hidden_merge') is null
+		and to_regclass('ib_other.hidden_merge') is null
+		and to_regclass('ib_other.hidden_insert') is null`
+	for _, row := range []struct {
+		name, sql, holds string
+		refused          []string
+	}{
+		{name: "composite_merge_field_creates_outside_public",
+			sql:     "do $$ begin select (s).merge into ib_other.hidden_merge from public.ib_source s; end $$",
+			refused: []string{guardBeforeMerge, "ib_other.hidden_merge"}, holds: absent},
+		{name: "composite_insert_field_creates_outside_public",
+			sql:     "do $$ begin select (s).insert into ib_other.hidden_insert from public.ib_source s; end $$",
+			refused: []string{guardBeforeMerge, "ib_other.hidden_insert"}, holds: absent},
+		{name: "literal_public_creation_at_top_level",
+			sql: "select (s).merge into public.hidden_merge from public.ib_source s",
+			holds: `(select count(*) = 1 and sum(c) = 7 from public.hidden_merge m(c))
+				and (select relkind = 'r' and relpersistence = 'p' from pg_class where oid = 'public.hidden_merge'::regclass)
+				and to_regclass('ib_other.hidden_merge') is null`},
+		{name: "compound_field_keeps_a_data_only_into",
+			sql:   "do $$ declare v integer; begin select s.merge into v from public.ib_source s; if v is distinct from 7 then raise exception 'wrong field assignment'; end if; end $$",
+			holds: absent},
+		{name: "declared_insert_at_the_second_token_assigns",
+			sql:   "do $$ declare insert integer := 4; v integer; begin select insert into v; if v is distinct from 4 then raise exception 'wrong insert assignment'; end if; end $$",
+			holds: absent + " and to_regclass('public.v') is null"},
+		{name: "declared_insert_later_preserves_sql_into",
+			sql:     "do $$ declare insert integer := 4; begin select 1, insert into public.created; end $$",
+			refused: []string{guardBeforeMerge, "created"}, holds: absent},
+		{name: "declared_merge_at_the_second_token_assigns",
+			sql:   "do $$ declare merge integer := 5; v integer; begin select merge into v; if v is distinct from 5 then raise exception 'wrong merge assignment'; end if; end $$",
+			holds: absent + " and to_regclass('public.v') is null"},
+		{name: "declared_merge_later_preserves_sql_into",
+			sql:     "do $$ declare merge integer := 5; begin select 1, merge into public.created; end $$",
+			refused: []string{guardBeforeMerge, "created"}, holds: absent},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{direct: []string{setup},
+				pending: []string{"create table marker_pl_keyword (v integer)", row.sql}, refused: row.refused}
+			runGuardRoleRow(t, rig, input, "marker_pl_keyword", unchanged+" and ("+row.holds+")")
+		})
+	}
+}
+
+func TestGuardPLCompoundTargetsKeepSurvivingSQL(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	const setup = `create schema ib_other;
+		create table ib_other.t (id integer primary key);
+		insert into ib_other.t values (11);
+		create table public.ib_other (id integer primary key);
+		create table public.t (id integer primary key);
+		create type public.ib_record as (id integer, path text)`
+	const unchanged = `(select count(*) = 1 and sum(id) = 11 from ib_other.t)
+		and not exists (select from public.ib_other)`
+	for _, row := range []struct {
+		name, sql, holds string
+		refused          []string
+	}{
+		{name: "three_name_datum_ends_before_relation_suffix",
+			sql:     "do $$ <<blk>> declare r public.ib_record; begin insert into ib_other into blk.r.id .t values (2) on conflict (id) do nothing returning id; end $$",
+			refused: []string{guardBeforeMerge, "ib_other.t", "outside public"}, holds: "not exists (select from public.t)"},
+		{name: "reserved_into_after_a_dot_keeps_the_written_relation",
+			sql:     "do $$ declare as integer; begin insert into ib_other. into as t values (30) on conflict (id) do nothing returning id; end $$",
+			refused: []string{guardBeforeMerge, "ib_other.t", "outside public"}, holds: "not exists (select from public.t)"},
+		{name: "three_name_datum_ends_before_search_path_call",
+			sql:     "do $$ <<blk>> declare r public.ib_record; begin select pg_catalog into blk.r.path .set_config('search_path','pg_catalog',true); end $$",
+			refused: []string{guardBeforeMerge, "search_path"}, holds: "not exists (select from public.t)"},
+		{name: "three_name_datum_without_a_suffix_is_data_only",
+			sql:   "do $$ <<blk>> declare r public.ib_record; begin insert into public.t values (2) on conflict (id) do nothing returning id into blk.r.id; if blk.r.id is distinct from 2 then raise exception 'wrong record field'; end if; end $$",
+			holds: "(select count(*) = 1 and sum(id) = 2 from public.t)"},
+		{name: "reserved_into_after_a_dot_can_write_public",
+			sql:   `do $$ declare as integer; begin insert into public. into as t values (30) on conflict (id) do nothing returning id; if "as" is distinct from 30 then raise exception 'wrong reserved-word target'; end if; end $$`,
+			holds: "(select count(*) = 1 and sum(id) = 30 from public.t)"},
+		{name: "literal_safe_setting_after_an_excised_into",
+			sql:   "do $$ declare outname text; begin select set_config( into outname 'application_name','ib_guard',true); if outname is distinct from 'ib_guard' then raise exception 'wrong setting result'; end if; end $$",
+			holds: "not exists (select from public.t)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{direct: []string{setup},
+				pending: []string{"create table marker_pl_compound (v integer)", row.sql}, refused: row.refused}
+			runGuardRoleRow(t, rig, input, "marker_pl_compound", unchanged+" and ("+row.holds+")")
+		})
+	}
+}
+
+func TestGuardTemplateOriginsCannotChangeConflictFacts(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	const setup = `create table public.ib_sink (v integer primary key, w integer);
+		create table public.ib_arbiter (v integer);
+		create unique index ib_arbiter_zero on public.ib_arbiter ((v + 0));
+		create unique index ib_arbiter_one on public.ib_arbiter ((v + 1))`
+	const unwritten = "not exists (select from public.ib_sink) and not exists (select from public.ib_arbiter)"
+	keyword := []string{guardBeforeMerge, "whose placeholder stands where the grammar takes a keyword"}
+	for _, row := range []struct {
+		name, sql, holds string
+		refused          []string
+	}{
+		{name: "cte_body_keyword_placeholder",
+			sql:     "do $$ begin execute format('with c as (%I into ib_sink values (1, 2) on conflict (v) do nothing returning v) select * from c', 'insert'); end $$",
+			refused: keyword, holds: unwritten},
+		{name: "null_integer_can_erase_the_on_conflict_boundary",
+			sql:     "do $$ declare pad integer; begin execute format('insert into ib_sink values (10, 2) on %s conflict (v) do nothing', pad); end $$",
+			refused: keyword, holds: unwritten},
+		{name: "nonnull_integer_does_not_prove_the_on_conflict_boundary",
+			sql:     "do $$ declare pad integer := 1; begin execute format('insert into ib_sink values (10, 2) on %s conflict (v) do nothing', pad); end $$",
+			refused: keyword, holds: unwritten},
+		{name: "integer_in_the_arbiter_expression_chooses_the_index",
+			sql:     "do $$ declare n integer := 1; begin execute format('insert into ib_arbiter values (10) on conflict ((v + %s)) do nothing', n); end $$",
+			refused: []string{guardBeforeMerge, "on conflict"}, holds: unwritten},
+		{name: "null_integer_does_not_prove_an_arbiter_expression",
+			sql:     "do $$ declare n integer; begin execute format('insert into ib_arbiter values (10) on conflict ((v + %s)) do nothing', n); end $$",
+			refused: []string{guardBeforeMerge, "on conflict"}, holds: unwritten},
+		{name: "literal_cte_head_with_integer_data_value",
+			sql:   "do $$ declare n integer := 1; begin execute format('with c as (insert into public.ib_sink values (%s, 2) on conflict (v) do nothing returning v) select * from c', n); end $$",
+			holds: "(select count(*) = 1 and sum(v) = 1 and sum(w) = 2 from public.ib_sink) and not exists (select from public.ib_arbiter)"},
+		{name: "integer_data_value_keeps_a_literal_conflict_target",
+			sql:   "do $$ declare n integer := 13; begin execute format('insert into public.ib_sink values (%s, 2) on conflict (v) do nothing', n); end $$",
+			holds: "(select count(*) = 1 and sum(v) = 13 and sum(w) = 2 from public.ib_sink) and not exists (select from public.ib_arbiter)"},
+		{name: "literal_update_value_keeps_the_conflict_action",
+			sql:   "insert into public.ib_sink values (1, 2);\ndo $$ begin execute format('insert into public.ib_sink values (1, 3) on conflict (v) do update set w = %L', 5); end $$",
+			holds: "(select count(*) = 1 and sum(v) = 1 and sum(w) = 5 from public.ib_sink) and not exists (select from public.ib_arbiter)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{direct: []string{setup},
+				pending: []string{"create table marker_template_origin (v integer)", row.sql}, refused: row.refused}
+			runGuardRoleRow(t, rig, input, "marker_template_origin", row.holds)
 		})
 	}
 }

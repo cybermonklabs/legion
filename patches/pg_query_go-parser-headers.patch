@@ -3,9 +3,15 @@ new file mode 100644
 index 0000000..53a3807
 --- /dev/null
 +++ b/parser/BUILD.bazel
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,56 @@
 +load("@io_bazel_rules_go//go:def.bzl", "go_library")
 +load("@rules_cc//cc:defs.bzl", "cc_library")
++
++filegroup(
++    name = "pl_reserved_keywords",
++    srcs = ["src_pl_plpgsql_src_pl_reserved_kwlist_d.h"],
++    visibility = ["//visibility:public"],
++)
 +
 +# The include tree that parser.go's `#cgo CFLAGS: -Iinclude -Iinclude/postgres` names. A relative
 +# `-I` is relative to the directory a compile runs in, the execution root, so those flags find no

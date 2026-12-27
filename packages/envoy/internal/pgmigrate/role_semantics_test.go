@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
 type rolePieceWant struct {
@@ -13,9 +15,50 @@ type rolePieceWant struct {
 	refused bool
 }
 
+func roleComparableFact(t *testing.T, statement Statement) Statement {
+	t.Helper()
+	dml, ok := statement.(DML)
+	if !ok || len(dml.Conflicts) == 0 {
+		return statement
+	}
+	dml.Conflicts = slices.Clone(dml.Conflicts)
+	for i, conflict := range dml.Conflicts {
+		tree, err := pgparser.ParseToProtobuf("insert into ib_conflict values (1) on conflict " + conflict.Target + " do nothing")
+		if err != nil {
+			t.Errorf("conflict target %q is not parseable: %v", conflict.Target, err)
+			continue
+		}
+		parsed, err := pgparser.DeparseFromProtobuf(tree)
+		if err != nil {
+			t.Errorf("deparse conflict target %q: %v", conflict.Target, err)
+			continue
+		}
+		dml.Conflicts[i].Target = parsed
+	}
+	return dml
+}
+
+func roleComparableFacts(t *testing.T, statements []Statement) []Statement {
+	t.Helper()
+	compared := slices.Clone(statements)
+	for i := range compared {
+		compared[i] = roleComparableFact(t, compared[i])
+	}
+	return compared
+}
+
+func roleComparablePlaces(t *testing.T, placed []Placed) []Placed {
+	t.Helper()
+	compared := slices.Clone(placed)
+	for i := range compared {
+		compared[i].Statement = roleComparableFact(t, compared[i].Statement)
+	}
+	return compared
+}
+
 func requireRoleFacts(t *testing.T, reader string, got, want []Statement) {
 	t.Helper()
-	if !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(roleComparableFacts(t, got), roleComparableFacts(t, want)) {
 		t.Errorf("%s facts = %#v, want independently specified %#v", reader, got, want)
 	}
 	for _, statement := range got {
@@ -37,7 +80,7 @@ func requireRolePieces(t *testing.T, sql string, want []rolePieceWant) Reading {
 	if err != nil {
 		t.Fatalf("libpg_query's walk: %v", err)
 	}
-	if err := sameReadings(statements, oracle.statements, oracle.sqlBodies, true); err != nil {
+	if err := sameReadings(roleComparableFacts(t, statements), roleComparableFacts(t, oracle.statements), oracle.sqlBodies, true); err != nil {
 		t.Errorf("libpg_query differs from independently specified facts: %v", err)
 	}
 	reading := requireRolePiecesFacts(t, sql, want)
@@ -118,7 +161,7 @@ func requireRolePiecesFacts(t *testing.T, sql string, want []rolePieceWant) Read
 		if piece.Start != start || piece.End != end || piece.Text != expected.text {
 			t.Errorf("piece %d = [%d:%d] %q, want fixture's [%d:%d] %q", i, piece.Start, piece.End, piece.Text, start, end, expected.text)
 		}
-		if !reflect.DeepEqual(piece.Placed, expected.placed) {
+		if !reflect.DeepEqual(roleComparablePlaces(t, piece.Placed), roleComparablePlaces(t, expected.placed)) {
 			t.Errorf("piece %d placement = %#v, want %#v", i, piece.Placed, expected.placed)
 		}
 		refused := false
@@ -136,7 +179,7 @@ func requireRolePiecesFacts(t *testing.T, sql string, want []rolePieceWant) Read
 	return reading
 }
 
-func requireRoleRejection(t *testing.T, sql, text string, after rolePieceWant, check func(string, []Statement)) Reading {
+func requireRoleRejection(t *testing.T, sql, text string, after rolePieceWant, check func(string, []Statement), placement ...Placed) Reading {
 	t.Helper()
 	var following []Statement
 	for _, placed := range after.placed {
@@ -184,11 +227,20 @@ func requireRoleRejection(t *testing.T, sql, text string, after rolePieceWant, c
 			t.Errorf("piece %d = %#v, want [%d:%d] %q", i, piece, start, start+len(text), text)
 		}
 	}
+	placed := reading.Pieces[0].Placed
+	if len(placement) != 0 && len(placed) != len(placement) {
+		t.Errorf("refused piece placement = %#v, want %d facts", placed, len(placement))
+	}
 	var facts []Statement
-	for _, placed := range reading.Pieces[0].Placed {
-		facts = append(facts, placed.Statement)
-		if !reflect.DeepEqual(placed, Placed{Statement: placed.Statement}) {
-			t.Errorf("refused statement placement = %#v, want a top-level fact", placed)
+	for i, p := range placed {
+		facts = append(facts, p.Statement)
+		want := Placed{Statement: p.Statement}
+		if i < len(placement) {
+			want = placement[i]
+			want.Statement = p.Statement
+		}
+		if !reflect.DeepEqual(p, want) {
+			t.Errorf("statement placement = %#v, want %#v", p, want)
 		}
 	}
 	check("ReadPieces", facts)
@@ -213,6 +265,21 @@ func unsafeFollowingAlter() rolePieceWant {
 		placed: []Placed{{
 			Statement: AddColumn{Table: RelationName{Name: "ib_after"}, Column: AddedColumn{Name: "after_key", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Unique: true}},
 		}},
+	}
+}
+
+func forEachFollowingAlter(t *testing.T, check func(*testing.T, rolePieceWant)) {
+	t.Helper()
+	for _, following := range []struct {
+		name  string
+		alter rolePieceWant
+	}{
+		{"unsafe_following_alter", unsafeFollowingAlter()},
+		{"safe_following_alter", safeFollowingAlter()},
+	} {
+		t.Run(following.name, func(t *testing.T) {
+			check(t, following.alter)
+		})
 	}
 }
 
@@ -445,33 +512,24 @@ func TestReadStatementsKeepsUnicodeRoutineSettingBoundaries(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, following := range []struct {
-				name  string
-				alter rolePieceWant
-			}{
-				{"unsafe_following_alter", unsafeFollowingAlter()},
-				{"safe_following_alter", safeFollowingAlter()},
-			} {
-				t.Run(following.name, func(t *testing.T) {
-					function := CreateFunction{Name: RelationName{Name: "ib_f"}, Language: "sql", Body: row.body, refusal: row.refusal}
-					placed := []Placed{{Statement: function}, {Statement: DML{}, InBody: true, Function: true, At: -1}}
-					after := following.alter
-					sql := " \n\t" + row.definition + ";\n\t" + after.text + ";"
-					reading := requireRolePieces(t, sql, []rolePieceWant{{text: row.definition, placed: placed, refused: row.refusal.why != ""}, after})
-					if len(reading.Pieces[0].Placed) == 0 {
-						t.Fatal("the routine setting consumed the definition and its SQL body")
-					}
-					gotFunction, ok := reading.Pieces[0].Placed[0].Statement.(CreateFunction)
-					if !ok {
-						t.Fatalf("definition = %#v, want its ordinary SQL function", reading.Pieces[0].Placed[0].Statement)
-					}
-					body, _, err := ReadFunctionBody(gotFunction)
-					if err != nil {
-						t.Fatalf("ReadFunctionBody: %v", err)
-					}
-					requireRoleFacts(t, "ReadFunctionBody", body, []Statement{DML{}})
-				})
-			}
+			forEachFollowingAlter(t, func(t *testing.T, after rolePieceWant) {
+				function := CreateFunction{Name: RelationName{Name: "ib_f"}, Language: "sql", Body: row.body, refusal: row.refusal}
+				placed := []Placed{{Statement: function}, {Statement: DML{}, InBody: true, Function: true, At: -1}}
+				sql := " \n\t" + row.definition + ";\n\t" + after.text + ";"
+				reading := requireRolePieces(t, sql, []rolePieceWant{{text: row.definition, placed: placed, refused: row.refusal.why != ""}, after})
+				if len(reading.Pieces[0].Placed) == 0 {
+					t.Fatal("the routine setting consumed the definition and its SQL body")
+				}
+				gotFunction, ok := reading.Pieces[0].Placed[0].Statement.(CreateFunction)
+				if !ok {
+					t.Fatalf("definition = %#v, want its ordinary SQL function", reading.Pieces[0].Placed[0].Statement)
+				}
+				body, _, err := ReadFunctionBody(gotFunction)
+				if err != nil {
+					t.Fatalf("ReadFunctionBody: %v", err)
+				}
+				requireRoleFacts(t, "ReadFunctionBody", body, []Statement{DML{}})
+			})
 		})
 	}
 }
@@ -492,48 +550,415 @@ func TestReadStatementsRefusesUndecodedRoutineLiterals(t *testing.T) {
 		{"escaped_literal_language", `create function public.ib_f() returns int language E'\x73ql' as 'select 1'`, dynamicLanguage},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, following := range []struct {
-				name  string
-				alter rolePieceWant
-			}{
-				{"unsafe_following_alter", unsafeFollowingAlter()},
-				{"safe_following_alter", safeFollowingAlter()},
-			} {
-				t.Run(following.name, func(t *testing.T) {
-					after := following.alter
-					sql := " \n\t" + row.definition + ";\n\t" + after.text + ";"
-					if _, err := parseTree(sql); err != nil {
-						t.Fatalf("libpg_query refuses the Unicode routine boundary fixture: %v", err)
+			forEachFollowingAlter(t, func(t *testing.T, after rolePieceWant) {
+				sql := " \n\t" + row.definition + ";\n\t" + after.text + ";"
+				if _, err := parseTree(sql); err != nil {
+					t.Fatalf("libpg_query refuses the Unicode routine boundary fixture: %v", err)
+				}
+				requireRoleRejection(t, sql, row.definition, after, func(reader string, statements []Statement) {
+					t.Helper()
+					refused := false
+					for _, statement := range statements {
+						switch statement := statement.(type) {
+						case Unclassified:
+						case DynamicSQL:
+							if statement.why != row.refusal {
+								t.Errorf("%s refusal = %#v, want the undecoded literal's refusal %q", reader, statement, row.refusal)
+							} else {
+								refused = true
+							}
+							if why, fix := AnySizeRefusal(Placed{Statement: statement}); why != row.refusal || fix == "" {
+								t.Errorf("%s refusal = %q, fix %q; want %q and a remedy", reader, why, fix, row.refusal)
+							}
+						case CreateFunction:
+							t.Errorf("%s invents a definition from an undecoded routine literal: %#v", reader, statement)
+						default:
+							t.Errorf("%s derives a body fact from an undecoded routine literal: %#v", reader, statement)
+						}
+						if why, fix := AnySizeRefusal(Placed{Statement: statement}); why != "" && fix == "" {
+							t.Errorf("%s refusal has no remedy: %q", reader, why)
+						}
 					}
-					requireRoleRejection(t, sql, row.definition, after, func(reader string, statements []Statement) {
-						t.Helper()
-						refused := false
-						for _, statement := range statements {
-							switch statement := statement.(type) {
-							case Unclassified:
-							case DynamicSQL:
-								if statement.why != row.refusal {
-									t.Errorf("%s refusal = %#v, want the undecoded literal's refusal %q", reader, statement, row.refusal)
-								} else {
-									refused = true
-								}
-								if why, fix := AnySizeRefusal(Placed{Statement: statement}); why != row.refusal || fix == "" {
-									t.Errorf("%s refusal = %q, fix %q; want %q and a remedy", reader, why, fix, row.refusal)
-								}
-							case CreateFunction:
-								t.Errorf("%s invents a definition from an undecoded routine literal: %#v", reader, statement)
-							default:
-								t.Errorf("%s derives a body fact from an undecoded routine literal: %#v", reader, statement)
-							}
-							if why, fix := AnySizeRefusal(Placed{Statement: statement}); why != "" && fix == "" {
-								t.Errorf("%s refusal has no remedy: %q", reader, why)
-							}
-						}
-						if !refused {
-							t.Errorf("%s has no DynamicSQL with the undecoded literal's refusal %q: %#v", reader, row.refusal, statements)
-						}
-					})
+					if !refused {
+						t.Errorf("%s has no DynamicSQL with the undecoded literal's refusal %q: %#v", reader, row.refusal, statements)
+					}
 				})
+			})
+		})
+	}
+}
+
+func TestFunctionBodiesKeepsRoutineContextInBothCacheOrders(t *testing.T) {
+	t.Parallel()
+	templateRefusal := DynamicSQL{why: "an execute of a format template other than in the plain shape, whose placeholders can add a subcommand, a statement or a comment"}
+	for _, row := range []struct {
+		name, body       string
+		names, arguments [2]string
+		returns          [2]string
+		triggers         [2]bool
+		want             [2]Statement
+		calls            []RelationName
+		templates        [2]bool
+	}{
+		{
+			name:      "parameter_name",
+			body:      " begin select 1 into v; end ",
+			names:     [2]string{"ib_ctx", "ib_ctx"},
+			arguments: [2]string{"v int", "w int"},
+			want:      [2]Statement{DML{}, nil},
+		},
+		{
+			name:      "scalar_and_record_parameter",
+			body:      " begin select 1, 2 into r, v; end ",
+			names:     [2]string{"ib_ctx", "ib_ctx"},
+			arguments: [2]string{"r int, v int", "r record, v int"},
+			want:      [2]Statement{DML{}, nil},
+		},
+		{
+			name:      "routine_qualifier",
+			body:      " begin select 1 into ib_ctx_a.v; end ",
+			names:     [2]string{"ib_ctx_a", "ib_ctx_b"},
+			arguments: [2]string{"v int", "v int"},
+			want:      [2]Statement{DML{}, nil},
+		},
+		{
+			name:      "integer_and_text_template_parameter",
+			body:      " begin execute format('insert into ib_sink values (%s)', n); end ",
+			names:     [2]string{"ib_ctx", "ib_ctx"},
+			arguments: [2]string{"n int", "n text"},
+			want:      [2]Statement{DML{Writes: []RelationName{{Name: "ib_sink"}}}, templateRefusal},
+			calls:     []RelationName{{Name: "format"}},
+			templates: [2]bool{true, false},
+		},
+		{
+			name:      "integer_and_unknown_template_parameter",
+			body:      " begin execute format('insert into ib_sink values (%s)', n); end ",
+			names:     [2]string{"ib_ctx", "ib_ctx"},
+			arguments: [2]string{"n int", "w int"},
+			want:      [2]Statement{DML{Writes: []RelationName{{Name: "ib_sink"}}}, templateRefusal},
+			calls:     []RelationName{{Name: "format"}},
+			templates: [2]bool{true, false},
+		},
+		{
+			name:     "trigger_new_field",
+			body:     " begin select 1 into new.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_old_field",
+			body:     " begin select 1 into old.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_folded_new_and_old_fields",
+			body:     " begin select 1, 2 into NEW.written_version, OLD.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"TRIGGER", "event_trigger"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_quoted_record_and_field_names",
+			body:     ` begin select 1, 2 into "new"."WrittenVersion", "old"."WrittenVersion"; end `,
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{`"trigger"`, `"TRIGGER"`},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_routine_qualified_new_field",
+			body:     " begin select 1 into ib_ctx.new.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"pg_catalog.trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_quoted_routine_qualified_old_field",
+			body:     ` begin select 1 into "ib_ctx"."old"."written_version"; end `,
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{`"pg_catalog"."trigger"`, "public.trigger"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_return_schema_case_is_significant",
+			body:     " begin select 1 into new.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{`pg_catalog."trigger"`, `"PG_CATALOG".trigger`},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_whole_record_target",
+			body:     " begin select 1 as written_version into new; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_record_cannot_be_a_scalar_list_item",
+			body:     " declare v integer; begin select 1, 2 into new, v; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+		},
+		{
+			name:     "trigger_uppercase_quoted_new_is_not_implicit",
+			body:     ` begin select 1 into "NEW".written_version; end `,
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+		},
+		{
+			name:     "trigger_wrong_routine_qualifier_is_not_implicit",
+			body:     " begin select 1 into ib_other.old.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+		},
+		{
+			name:     "declared_new_scalar_shadows_trigger_record",
+			body:     " declare new integer; v integer; begin select 1, 2 into new, v; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, DML{}},
+		},
+		{
+			name:     "declared_old_scalar_shadows_trigger_record",
+			body:     " declare old integer; v integer; begin select 1, 2 into v, old; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, DML{}},
+		},
+		{
+			name:     "dotted_new_ignores_inner_scalar_declaration",
+			body:     " declare new integer; begin select 1 into new.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "dotted_old_ignores_inner_scalar_declaration",
+			body:     " declare old integer; begin select 1 into old.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "routine_qualifier_bypasses_shadowing_scalar",
+			body:     " declare new integer; begin select 1 into ib_ctx.new.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "quoted_uppercase_declaration_does_not_shadow_new",
+			body:     ` declare "NEW" integer; begin select 1 into new.written_version; end `,
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "block_qualified_scalar_declaration_shadows_new",
+			body:     " <<blk>> declare new integer; v integer; begin select 1, 2 into blk.new, v; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, DML{}},
+		},
+		{
+			name:     "declared_new_record_is_valid_without_trigger_context",
+			body:     " declare new record; begin select 1 into new.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, DML{}},
+		},
+		{
+			name:     "declared_old_record_is_valid_without_trigger_context",
+			body:     " declare old record; begin select 1 into old.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "void"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, DML{}},
+		},
+		{
+			name:     "setof_trigger_does_not_supply_trigger_records",
+			body:     " begin select 1 into new.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "setof trigger"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "trigger_array_does_not_supply_trigger_records",
+			body:     " begin select 1 into old.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "trigger[]"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "modified_trigger_type_does_not_supply_trigger_records",
+			body:     " begin select 1 into new.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "trigger(1)"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+		{
+			name:     "copied_trigger_type_does_not_supply_trigger_records",
+			body:     " begin select 1 into old.written_version; end ",
+			names:    [2]string{"ib_ctx", "ib_ctx"},
+			returns:  [2]string{"trigger", "ib_source.trigger%type"},
+			triggers: [2]bool{true, false},
+			want:     [2]Statement{DML{}, nil},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			check := func(t *testing.T, reader string, got []Statement, want Statement) {
+				t.Helper()
+				if want == nil {
+					requireOutputClassificationRefusal(t, reader, got)
+					return
+				}
+				requireRoleFacts(t, reader, got, []Statement{want})
+				_, refused := want.(DynamicSQL)
+				for _, statement := range got {
+					why, fix := AnySizeRefusal(Placed{Statement: statement, InBody: true, Function: true, At: -1})
+					if (why != "") != refused || (fix != "") != refused {
+						t.Errorf("%s refusal = (%q, %q), want refused=%t", reader, why, fix, refused)
+					}
+				}
+			}
+			var definitions [2]CreateFunction
+			for i := range definitions {
+				result := row.returns[i]
+				if result == "" {
+					result = "void"
+				}
+				header := "create function public." + row.names[i] + "(" + row.arguments[i] + ") returns " + result + " language plpgsql as $$"
+				text := header + row.body + "$$"
+				statements, err := ReadStatements(text)
+				if err != nil || len(statements) < 1 {
+					t.Fatalf("ReadStatements definition %d = %#v, %v", i, statements, err)
+				}
+				definition, ok := statements[0].(CreateFunction)
+				if !ok || definition.Name != (RelationName{Name: row.names[i]}) || definition.Language != "plpgsql" || definition.Body != row.body {
+					t.Fatalf("ReadStatements definition %d = %#v, want %s's PL/pgSQL body %q", i, statements[0], row.names[i], row.body)
+				}
+				if definition.trigger != row.triggers[i] {
+					t.Errorf("ReadStatements definition %d trigger context = %t, want independently specified %t", i, definition.trigger, row.triggers[i])
+				}
+				if row.returns[i] != "" {
+					oracle, err := libpgQueryRead(header + " begin null; end $$")
+					if err != nil || len(oracle.statements) != 1 {
+						t.Fatalf("libpg_query return-context fixture %d = %#v, %v; want one definition", i, oracle.statements, err)
+					}
+					got, ok := oracle.statements[0].(CreateFunction)
+					if !ok || got.trigger != row.triggers[i] {
+						t.Errorf("libpg_query definition %d = %#v, want trigger context %t", i, oracle.statements[0], row.triggers[i])
+					}
+				}
+				definitions[i] = definition
+				check(t, "ReadStatements body", statements[1:], row.want[i])
+				body, calls, err := ReadFunctionBody(definition)
+				if err != nil {
+					t.Fatalf("ReadFunctionBody definition %d: %v", i, err)
+				}
+				check(t, "ReadFunctionBody", body, row.want[i])
+				if !slices.Equal(calls, row.calls) {
+					t.Errorf("ReadFunctionBody definition %d calls = %#v, want %#v", i, calls, row.calls)
+				}
+			}
+			for _, order := range []struct {
+				name    string
+				indices [2]int
+			}{
+				{name: "admitted_first", indices: [2]int{0, 1}},
+				{name: "refused_first", indices: [2]int{1, 0}},
+			} {
+				t.Run(order.name, func(t *testing.T) {
+					var bodies FunctionBodies
+					for _, i := range order.indices {
+						definition := definitions[i]
+						followed, err := bodies.FollowCalls([]RelationName{definition.Name}, func(call RelationName) []CreateFunction {
+							if call == definition.Name {
+								return []CreateFunction{definition}
+							}
+							return nil
+						})
+						if err != nil {
+							t.Fatalf("FollowCalls definition %d: %v", i, err)
+						}
+						var facts []Statement
+						for _, fact := range followed {
+							facts = append(facts, fact.Statement)
+							if fact.Function != definition.Name || fact.Template != row.templates[i] || fact.Retained {
+								t.Errorf("FollowCalls definition %d placement = %#v, want %s's template=%t immediate body", i, fact, definition.Name.Name, row.templates[i])
+							}
+						}
+						check(t, "FollowCalls", facts, row.want[i])
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDefinedBelowReplacesARoutineOfTheSameArgsWithItsParameterContext(t *testing.T) {
+	t.Parallel()
+	const body = " begin select 1 into v; end "
+	define := func(parameter string) string {
+		return "create function public.ib_ctx(" + parameter + " int) returns void language plpgsql as $$" + body + "$$"
+	}
+	for _, row := range []struct {
+		name, first, last string
+		want              Statement
+	}{
+		{name: "declared_target_last", first: "w", last: "v", want: DML{}},
+		{name: "undeclared_target_last", first: "v", last: "w"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			set := []Migration{
+				{Version: 10, Name: "0010_m.up.sql", SQL: define(row.first)},
+				{Version: 20, Name: "0020_m.up.sql", SQL: "select 1"},
+				{Version: 30, Name: "0030_m.up.sql", SQL: define(row.last)},
+			}
+			name := RelationName{Name: "ib_ctx"}
+			lookup := DefinedBelow(set, 1000)
+			definitions := lookup(name)
+			if len(definitions) != 1 || definitions[0].Name != name || definitions[0].Body != body {
+				t.Fatalf("DefinedBelow = %#v, want the one definition of ib_ctx(int) with body %q", definitions, body)
+			}
+			followed, err := FollowCalls([]RelationName{name}, lookup)
+			if err != nil {
+				t.Fatalf("FollowCalls: %v", err)
+			}
+			var facts []Statement
+			for _, fact := range followed {
+				facts = append(facts, fact.Statement)
+			}
+			if row.want == nil {
+				requireOutputClassificationRefusal(t, "FollowCalls", facts)
+			} else {
+				requireRoleFacts(t, "FollowCalls", facts, []Statement{row.want})
 			}
 		})
 	}

@@ -9,7 +9,6 @@ type stmt struct {
 	r    *statementReader
 	sql  string
 	toks []sqlToken
-	base int
 	pl   bool
 }
 
@@ -22,13 +21,23 @@ func (s *stmt) name(i int) nameRef            { return s.r.nameAt(s.sql, s.toks,
 func (s *stmt) all() []span                   { return []span{{0, len(s.toks)}} }
 func (r nameRef) span() span                  { return span{r.from, r.to} }
 
+func (s *stmt) bounded(b int) *stmt {
+	bounded := *s
+	bounded.toks = s.toks[:b]
+	return &bounded
+}
+
+func reservedName(sql string, tokens []sqlToken, i int) bool {
+	return i >= 0 && i < len(tokens) && tokens[i].kind == sqlWord && reservedKeywords[wordAt(sql, tokens, i)]
+}
+
 func (s *stmt) object(i int) nameRef {
 	n := s.name(i)
 	if n.ok && s.r.template && n.name.Placeholder != "" {
 		if s.r.objects == nil {
-			s.r.objects = make(map[*sqlToken]bool)
+			s.r.objects = make(map[uint64]bool)
 		}
-		s.r.objects[&s.toks[i]] = true
+		s.r.objects[s.toks[i].id] = true
 	}
 	return n
 }
@@ -175,7 +184,7 @@ func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
 	if s.r.template && judged(st) {
 		for _, sp := range scope {
 			for i := sp.from; i < sp.to; i++ {
-				if s.r.placeholderAt(s.toks, i) != "" && !slices.ContainsFunc(allowed, func(a span) bool { return a.from <= i && i < a.to }) {
+				if origin := s.toks[i].origin; origin != nil && !origin.integer && !slices.ContainsFunc(allowed, func(a span) bool { return a.from <= i && i < a.to }) {
 					st = DynamicSQL{}
 				}
 			}
@@ -203,15 +212,15 @@ func (s *stmt) juxtaposed(i int) bool {
 func (s *stmt) unclassified() { s.emit(Unclassified{Head: s.head()}, s.all()) }
 func (s *stmt) noTable()      { s.emit(NoTable{Head: s.head()}, s.all()) }
 
-func (s *stmt) headerSkips(skip map[int]bool) {
+func (s *stmt) headerSkips(skip map[uint64]bool) {
 	switch s.word(0) {
 	case "create":
 		i := 1
 		if s.is(i, "or", "replace") {
 			i += 2
 		}
-		if s.is(i, "function") || s.is(i, "procedure") {
-			skip[s.base+i+1] = true
+		if (s.is(i, "function") || s.is(i, "procedure")) && i+1 < len(s.toks) {
+			skip[s.toks[i+1].id] = true
 		}
 	case "drop", "alter", "comment", "grant", "revoke", "security":
 		for i := range s.toks {
@@ -227,7 +236,7 @@ func (s *stmt) headerSkips(skip map[int]bool) {
 				if !s.punct(n.to, "(") {
 					break
 				}
-				skip[s.base+j] = true
+				skip[s.toks[j].id] = true
 				j = s.closing(n.to) + 1
 				if !s.punct(j, ",") {
 					break
@@ -245,6 +254,10 @@ func (s *stmt) classify() error {
 			s.unclassified()
 		}
 	}()
+	if s.r.placeholderAt(s.toks, 0) != "" {
+		s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicKeyword})
+		return nil
+	}
 	if s.r.template && slices.Contains([]string{"create", "alter", "drop", "reindex"}, s.word(0)) && s.r.placeholderAt(s.toks, 1) != "" {
 		s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicKeyword})
 		return nil

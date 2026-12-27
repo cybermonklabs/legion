@@ -13,14 +13,21 @@ func TestReadStatementsExcisesPLpgSQLIntoAroundAndInsideOnConflict(t *testing.T)
 	withConflict := func(target string) DML {
 		return DML{Writes: []RelationName{table}, Conflicts: []Conflict{{Table: table, Target: target}}}
 	}
+	other := RelationName{Schema: "ib_other", Name: "ib_t"}
+	searchPath := NoTable{Head: "set_config", refusal: anySize{
+		why: "a set_config of search_path, which changes the relation, type or function a later name resolves to",
+		fix: "use an object of public and names that need no path",
+	}}
 
 	for _, row := range []struct {
-		name    string
-		decl    string
-		stmt    string
-		want    Statement
-		refused bool
-		calls   []RelationName
+		name     string
+		decl     string
+		stmt     string
+		runs     string
+		want     Statement
+		settings []Statement
+		refused  bool
+		calls    []RelationName
 	}{
 		{
 			name: "into_splits_on_and_conflict",
@@ -56,7 +63,13 @@ func TestReadStatementsExcisesPLpgSQLIntoAroundAndInsideOnConflict(t *testing.T)
 			name: "into_strictly_inside_conflict_target",
 			decl: "declare v int;",
 			stmt: "insert into public.ib_pl values (1) on conflict (id) into v where id > 0 do nothing returning id",
-			want: withConflict("(id)        where id > 0"),
+			want: withConflict("(id) where id > 0"),
+		},
+		{
+			name: "into_inside_conflict_target_before_spaced_literal",
+			decl: "declare v int;",
+			stmt: "insert into public.ib_pl values (1) on conflict (id) into v where note = 'a  b' do nothing returning id",
+			want: withConflict("(id) where note = 'a  b'"),
 		},
 		{
 			name: "into_splits_targetless_on_conflict",
@@ -129,6 +142,167 @@ func TestReadStatementsExcisesPLpgSQLIntoAroundAndInsideOnConflict(t *testing.T)
 			want:  DML{},
 			calls: []RelationName{{Name: "ib_f"}},
 		},
+		{
+			name:    "retained_sql_into_after_merge_field_of_composite",
+			stmt:    "select (s).merge into ib_other.hidden_merge from public.ib_source s",
+			want:    CreateTable{Table: RelationName{Schema: "ib_other", Name: "hidden_merge"}},
+			refused: true,
+		},
+		{
+			name:    "retained_sql_into_after_insert_field_of_composite",
+			stmt:    "select (s).insert into ib_other.hidden_insert from public.ib_source s",
+			want:    CreateTable{Table: RelationName{Schema: "ib_other", Name: "hidden_insert"}},
+			refused: true,
+		},
+		{
+			name: "qualified_merge_column_procedural_into_control",
+			decl: "declare v int;",
+			stmt: "select s.merge into v from public.ib_source s",
+			want: DML{},
+		},
+		{
+			name: "quoted_merge_field_procedural_into_control",
+			decl: "declare v int;",
+			stmt: `select (s)."merge" into v from public.ib_source s`,
+			want: DML{},
+		},
+		{
+			name: "declared_insert_second_token_procedural_into",
+			decl: "declare insert int; v int;",
+			stmt: "select insert into v from public.ib_source",
+			want: DML{},
+		},
+		{
+			name: "declared_merge_second_token_procedural_into",
+			decl: "declare merge int; v int;",
+			stmt: "select merge into v from public.ib_source",
+			want: DML{},
+		},
+		{
+			name:    "declared_insert_later_token_retains_sql_into",
+			decl:    "declare insert int;",
+			stmt:    "select 1, insert into created from public.ib_source",
+			want:    CreateTable{Table: RelationName{Name: "created"}},
+			refused: true,
+		},
+		{
+			name:    "declared_merge_later_token_retains_sql_into",
+			decl:    "declare merge int;",
+			stmt:    "select 1, merge into created from public.ib_source",
+			want:    CreateTable{Table: RelationName{Name: "created"}},
+			refused: true,
+		},
+		{
+			name: "declared_insert_statement_head_control",
+			decl: "declare insert int;",
+			stmt: "insert into public.ib_pl values (1)",
+			want: DML{Writes: []RelationName{table}},
+		},
+		{
+			name: "declared_merge_statement_head_control",
+			decl: "declare merge int;",
+			stmt: "merge into public.ib_pl t using (select 1 as id) s on t.id = s.id when matched then do nothing",
+			want: DML{Writes: []RelationName{table}},
+		},
+		{
+			name: "unquoted_into_after_dot_ends_the_relation_name",
+			decl: "declare as int;",
+			stmt: "insert into public. into as ib_t values (30) on conflict (id) do nothing returning id",
+			want: DML{Writes: []RelationName{{Name: "ib_t"}}, Conflicts: []Conflict{{Table: RelationName{Name: "ib_t"}, Target: "(id)"}}},
+		},
+		{
+			name: "quoted_into_after_dot_names_the_relation_control",
+			stmt: `insert into public."into" values (30)`,
+			want: DML{Writes: []RelationName{{Name: "into"}}},
+		},
+		{
+			name:     "three_name_datum_then_qualified_set_config",
+			decl:     "<<blk>> declare r public.ib_source%rowtype;",
+			stmt:     "select pg_catalog into blk.r.path .set_config('search_path', 'pg_catalog', true)",
+			want:     DML{},
+			settings: []Statement{searchPath},
+			refused:  true,
+			calls:    []RelationName{{Schema: "pg_catalog", Name: "set_config"}},
+		},
+		{
+			name:     "strict_three_name_datum_then_qualified_set_config",
+			decl:     "<<blk>> declare r public.ib_source%rowtype;",
+			stmt:     "select pg_catalog into strict blk.r.path .set_config('search_path', 'pg_catalog', true)",
+			want:     DML{},
+			settings: []Statement{searchPath},
+			refused:  true,
+			calls:    []RelationName{{Schema: "pg_catalog", Name: "set_config"}},
+		},
+		{
+			name:  "three_name_datum_then_qualified_function",
+			decl:  "<<blk>> declare r public.ib_source%rowtype;",
+			stmt:  "select public into blk.r.path .ib_f(1)",
+			want:  DML{},
+			calls: []RelationName{{Name: "ib_f"}},
+		},
+		{
+			name:    "three_name_datum_then_qualified_relation",
+			decl:    "<<blk>> declare r public.ib_source%rowtype;",
+			stmt:    "insert into ib_other into blk.r.id .ib_t values (2) on conflict (id) do nothing returning id",
+			want:    DML{Writes: []RelationName{other}, Conflicts: []Conflict{{Table: other, Target: "(id)"}}},
+			refused: true,
+		},
+		{
+			name: "three_name_datum_into_target_control",
+			decl: "<<blk>> declare r public.ib_source%rowtype;",
+			stmt: "insert into public.ib_pl values (1) on into blk.r.id conflict (id) do nothing returning id",
+			want: withConflict("(id)"),
+		},
+		{
+			name: "quoted_into_target_control",
+			decl: `declare "V" int;`,
+			stmt: `insert into public.ib_pl values (1) on into "V" conflict (id) do nothing returning id`,
+			want: withConflict("(id)"),
+		},
+		{
+			name: "block_qualified_into_target_control",
+			decl: "<<blk>> declare v int;",
+			stmt: "insert into public.ib_pl values (1) on into blk.v conflict (id) do nothing returning id",
+			want: withConflict("(id)"),
+		},
+		{
+			name: "scalar_list_into_control",
+			decl: "declare a int; b int;",
+			stmt: "select 1, 2 into a, b",
+			want: DML{},
+		},
+		{
+			name: "whole_record_into_strict_control",
+			decl: "declare r record;",
+			stmt: "select * into strict r from public.ib_source",
+			want: DML{},
+		},
+		{
+			name: "set_config_literal_after_procedural_into",
+			decl: "declare outname text;",
+			stmt: "select set_config( into outname 'application_name', 'ib', true)",
+			want: DML{},
+		},
+		{
+			name:     "set_config_guarded_literal_after_procedural_into",
+			decl:     "declare outname text;",
+			stmt:     "select set_config( into outname 'search_path', 'pg_catalog', true)",
+			want:     DML{},
+			settings: []Statement{searchPath},
+			refused:  true,
+		},
+		{
+			name:  "call_statement_control",
+			stmt:  "call public.ib_p(1)",
+			want:  DML{},
+			calls: []RelationName{{Name: "ib_p"}},
+		},
+		{
+			name: "nested_do_statement_control",
+			stmt: "do $i$ declare v int; begin insert into public.ib_pl values (1) on into v conflict (id) do nothing returning id; end $i$",
+			runs: "insert into public.ib_pl values (1) on into v conflict (id) do nothing returning id",
+			want: withConflict("(id)"),
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -136,83 +310,29 @@ func TestReadStatementsExcisesPLpgSQLIntoAroundAndInsideOnConflict(t *testing.T)
 			if row.decl != "" {
 				body = " " + row.decl + body
 			}
-			after := unsafeFollowingAlter()
-			checkCalls := func(t *testing.T, sql string) {
-				t.Helper()
-				if row.calls == nil {
-					return
-				}
-				_, calls, err := ReadStatementsAndCalls(sql)
-				if err != nil {
-					t.Fatalf("ReadStatementsAndCalls: %v", err)
-				}
-				if !slices.Equal(calls, row.calls) {
-					t.Errorf("ReadStatementsAndCalls calls = %#v, want %#v without an INTO-target call", calls, row.calls)
-				}
+			runs := row.stmt
+			if row.runs != "" {
+				runs = row.runs
 			}
-
-			t.Run("do_block", func(t *testing.T) {
-				doText := "do $$" + body + "$$"
-				sql := " \n\t" + doText + ";\n\t" + after.text + ";"
-				placed := []Placed{{Statement: row.want, InBody: true, At: strings.Index(doText, row.stmt)}}
-				reading := requireRolePieces(t, sql, []rolePieceWant{{text: doText, placed: placed, refused: row.refused}, after})
-				checkCalls(t, sql)
-				if row.calls != nil && !slices.Equal(reading.Pieces[0].Calls, row.calls) {
-					t.Errorf("ReadPieces calls = %#v, want %#v without an INTO-target call", reading.Pieces[0].Calls, row.calls)
-				}
-			})
-
-			t.Run("dormant_function", func(t *testing.T) {
-				fnName := RelationName{Name: "ib_pl_fn"}
-				definition := CreateFunction{Name: fnName, Language: "plpgsql", Body: body}
-				fnText := "create function public.ib_pl_fn() returns void language plpgsql as $$" + body + "$$"
-				sql := " \n\t" + fnText + ";\n\t" + after.text + ";"
-				placed := []Placed{
-					{Statement: definition},
-					{Statement: row.want, InBody: true, Function: true, At: -1},
-				}
-				reading := requireRolePieces(t, sql, []rolePieceWant{{text: fnText, placed: placed, refused: row.refused}, after})
-				checkCalls(t, sql)
-				if row.calls != nil && !slices.Equal(reading.Pieces[0].Calls, row.calls) {
-					t.Errorf("ReadPieces calls = %#v, want %#v without an INTO-target call", reading.Pieces[0].Calls, row.calls)
-				}
-
-				gotBody, bodyCalls, err := ReadFunctionBody(definition)
-				if err != nil {
-					t.Fatalf("ReadFunctionBody: %v", err)
-				}
-				requireRoleFacts(t, "ReadFunctionBody", gotBody, []Statement{row.want})
-				if row.calls != nil && !slices.Equal(bodyCalls, row.calls) {
-					t.Errorf("ReadFunctionBody calls = %#v, want %#v without an INTO-target call", bodyCalls, row.calls)
-				}
-
-				followed, err := FollowCalls([]RelationName{fnName}, func(call RelationName) []CreateFunction {
-					if call.Same(fnName) {
-						return []CreateFunction{definition}
-					}
-					if row.calls != nil && call.Same(RelationName{Name: "ib_f"}) {
-						return []CreateFunction{{Name: RelationName{Name: "ib_f"}, Args: "int4", Language: "sql", Body: "select 1"}}
-					}
-					return nil
-				})
-				if err != nil {
-					t.Fatalf("FollowCalls: %v", err)
-				}
-				wantFollowed := []FollowedStatement{{Function: fnName, Statement: row.want}}
-				if row.calls != nil {
-					wantFollowed = append(wantFollowed, FollowedStatement{Function: RelationName{Name: "ib_f"}, Statement: DML{}})
-				}
-				if !reflect.DeepEqual(followed, wantFollowed) {
-					t.Errorf("FollowCalls = %#v, want %#v", followed, wantFollowed)
-				}
-			})
+			function := RelationName{Name: "ib_pl_fn"}
+			facts := []Placed{{Statement: row.want, At: strings.Index(body, runs)}}
+			followed := []FollowedStatement{{Function: function, Statement: row.want}}
+			for _, setting := range row.settings {
+				facts = append(facts, Placed{Statement: setting, At: -1})
+				followed = append(followed, FollowedStatement{Function: function, Statement: setting})
+			}
+			if slices.ContainsFunc(row.calls, plCallee.Name.Same) {
+				followed = append(followed, FollowedStatement{Function: plCallee.Name, Statement: DML{}})
+			}
+			requirePLBody(t, function.Name, body, plBodyWant{facts: facts, refused: row.refused, calls: row.calls, followed: followed})
 		})
 	}
 
 	for _, row := range []struct {
-		name string
-		decl string
-		stmt string
+		name  string
+		decl  string
+		stmt  string
+		valid bool
 	}{
 		{
 			name: "duplicate_procedural_into",
@@ -239,133 +359,245 @@ func TestReadStatementsExcisesPLpgSQLIntoAroundAndInsideOnConflict(t *testing.T)
 			decl: "declare a int;",
 			stmt: "insert into public.ib_pl values (1) on conflict (id) do nothing returning id into a,",
 		},
+		{
+			name: "record_first_in_into_target_list",
+			decl: "declare r record; v int;",
+			stmt: "select 1, 2 into r, v",
+		},
+		{
+			name: "record_later_in_into_target_list",
+			decl: "declare r record; v int;",
+			stmt: "select 1, 2 into v, r",
+		},
+		{
+			name:  "import_foreign_schema_into_control",
+			stmt:  "import foreign schema ib_remote from server ib_server into public",
+			valid: true,
+		},
 	} {
 		t.Run("refuses_"+row.name, func(t *testing.T) {
 			t.Parallel()
 			body := " " + row.decl + " begin " + row.stmt + "; end "
-			after := unsafeFollowingAlter()
+			requirePLBodyRejected(t, "ib_pl_bad", body, row.stmt, row.valid)
+		})
+	}
+}
 
-			t.Run("do_block", func(t *testing.T) {
-				doText := "do $$" + body + "$$"
-				sql := " \n\t" + doText + ";\n\t" + after.text + ";"
-				if _, err := libpgQueryRead(sql); err == nil {
-					t.Fatal("libpg_query accepts the malformed PL/pgSQL INTO fixture")
+func TestReadStatementsReadsRoutineParametersAsPLpgSQLIntoTargets(t *testing.T) {
+	t.Parallel()
+	function := RelationName{Name: "ib_pl_fn"}
+	for _, row := range []struct {
+		name, signature, stmt string
+		want                  Statement
+	}{
+		{name: "named_in_parameter", signature: "(v int) returns void", stmt: "select 1 into v", want: DML{}},
+		{name: "named_inout_parameter", signature: "(inout v int)", stmt: "select 1 into v", want: DML{}},
+		{name: "named_out_parameter", signature: "(out v int)", stmt: "select 1 into v", want: DML{}},
+		{name: "positional_parameter", signature: "(int) returns void", stmt: "select 1 into $1", want: DML{}},
+		{name: "positional_name_of_named_parameter", signature: "(v int) returns void", stmt: "select 1 into $1", want: DML{}},
+		{name: "function_qualified_parameter", signature: "(v int) returns void", stmt: "select 1 into ib_pl_fn.v", want: DML{}},
+		{name: "quoted_parameter", signature: `("V" int) returns void`, stmt: `select 1 into "V"`, want: DML{}},
+		{name: "quoted_qualified_parameter", signature: `("V" int) returns void`, stmt: `select 1 into "ib_pl_fn"."V"`, want: DML{}},
+		{name: "variadic_parameter", signature: "(variadic rest int[]) returns void", stmt: "select array[1] into rest", want: DML{}},
+		{name: "strict_scalar_parameter_list", signature: "(a int, b int) returns void", stmt: "select 1, 2 into strict a, $2", want: DML{}},
+		{name: "whole_record_parameter", signature: "(r record) returns void", stmt: "select 1 as id into r", want: DML{}},
+		{name: "whole_row_parameter", signature: "(r public.ib_source) returns void", stmt: "select * into strict r from public.ib_source", want: DML{}},
+		{name: "row_parameter_field_in_scalar_list", signature: "(r public.ib_source, v int) returns void", stmt: "select 1, 2 into v, r.id", want: DML{}},
+		{name: "function_qualified_row_parameter_field", signature: "(r public.ib_source) returns void", stmt: "select 1 into ib_pl_fn.r.id", want: DML{}},
+		{name: "record_parameter_first_in_list", signature: "(r record, v int) returns void", stmt: "select 1, 2 into r, v"},
+		{name: "record_parameter_later_in_list", signature: "(r record, v int) returns void", stmt: "select 1, 2 into v, r"},
+		{name: "positional_row_parameter_in_list", signature: "(r public.ib_source, v int) returns void", stmt: "select 1, 2 into v, $1"},
+		{name: "undeclared_target_beside_parameter", signature: "(v int) returns void", stmt: "select 1 into w"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			body := " begin " + row.stmt + "; end "
+			requireTarget := func(t *testing.T, reader string, statements []Statement) {
+				t.Helper()
+				if row.want == nil {
+					requireOutputClassificationRefusal(t, reader, statements)
+				} else {
+					requireRoleFacts(t, reader, statements, []Statement{row.want})
 				}
-				requirePLBodyUnclassified(t, sql, doText, row.stmt, nil, after)
+			}
+
+			t.Run("without_parameters", func(t *testing.T) {
+				requirePLBodyRejected(t, function.Name, body, row.stmt, false)
 			})
 
-			t.Run("dormant_function", func(t *testing.T) {
-				definition := CreateFunction{Name: RelationName{Name: "ib_pl_bad"}, Language: "plpgsql", Body: body}
-				fnText := "create function public.ib_pl_bad() returns void language plpgsql as $$" + body + "$$"
-				sql := " \n\t" + fnText + ";\n\t" + after.text + ";"
-				if _, err := libpgQueryRead(sql); err == nil {
-					t.Fatal("libpg_query accepts the malformed PL/pgSQL INTO function fixture")
+			t.Run("with_parameters", func(t *testing.T) {
+				text := "create function public." + function.Name + row.signature + " language plpgsql as $$" + body + "$$"
+				after := unsafeFollowingAlter()
+				sql := " \n\t" + text + ";\n\t" + after.text + ";"
+				reading := requireRoleRejection(t, sql, text, after, func(reader string, statements []Statement) {
+					t.Helper()
+					if len(statements) == 0 {
+						t.Errorf("%s = %#v, want %s's definition first", reader, statements, function.Name)
+						return
+					}
+					definition, ok := statements[0].(CreateFunction)
+					if !ok || definition.Name != function || definition.Language != "plpgsql" || definition.Body != body {
+						t.Errorf("%s first statement = %#v, want %s's PL/pgSQL definition of %q", reader, statements[0], function.Name, body)
+						return
+					}
+					if why, _ := AnySizeRefusal(Placed{Statement: definition}); why != "" {
+						t.Errorf("%s refuses %s's definition: %s", reader, function.Name, why)
+					}
+					requireTarget(t, reader, statements[1:])
+				}, Placed{}, Placed{InBody: true, Function: true, At: -1})
+				if len(reading.Pieces[0].Placed) == 0 {
+					return
 				}
-				requirePLBodyUnclassified(t, sql, fnText, row.stmt, &definition, after)
-
-				gotBody, _, err := ReadFunctionBody(definition)
+				definition, ok := reading.Pieces[0].Placed[0].Statement.(CreateFunction)
+				if !ok {
+					return
+				}
+				got, _, err := ReadFunctionBody(definition)
 				if err != nil {
 					t.Fatalf("ReadFunctionBody: %v", err)
 				}
-				requireUnclassifiedRefusal(t, "ReadFunctionBody", gotBody)
+				requireTarget(t, "ReadFunctionBody", got)
 			})
 		})
 	}
 }
 
-func requireUnclassifiedRefusal(t *testing.T, reader string, statements []Statement) {
+var plCallee = CreateFunction{Name: RelationName{Name: "ib_f"}, Args: "int4", Language: "sql", Body: "select 1"}
+
+type plBodyPiece struct {
+	name, text, sql string
+	after           rolePieceWant
+	definition      *CreateFunction
+}
+
+func plBodyPieces(function, body string) []plBodyPiece {
+	after := unsafeFollowingAlter()
+	definition := CreateFunction{Name: RelationName{Name: function}, Language: "plpgsql", Body: body}
+	pieces := []plBodyPiece{
+		{name: "do_block", text: "do $$" + body + "$$"},
+		{name: "dormant_function", text: "create function public." + function + "() returns void language plpgsql as $$" + body + "$$", definition: &definition},
+	}
+	for i := range pieces {
+		pieces[i].after = after
+		pieces[i].sql = " \n\t" + pieces[i].text + ";\n\t" + after.text + ";"
+	}
+	return pieces
+}
+
+func (p plBodyPiece) placed(facts []Placed) []Placed {
+	var placed []Placed
+	if p.definition != nil {
+		placed = append(placed, Placed{Statement: *p.definition})
+	}
+	for _, fact := range facts {
+		fact.InBody, fact.Function = true, p.definition != nil
+		if p.definition != nil || fact.At < 0 {
+			fact.At = -1
+		} else {
+			fact.At += len("do $$")
+		}
+		placed = append(placed, fact)
+	}
+	return placed
+}
+
+type plBodyWant struct {
+	facts    []Placed
+	refused  bool
+	calls    []RelationName
+	followed []FollowedStatement
+}
+
+func requirePLBody(t *testing.T, function, body string, want plBodyWant) {
 	t.Helper()
-	if len(statements) != 1 {
-		t.Errorf("%s = %#v, want one Unclassified refusal", reader, statements)
-		return
+	var facts []Statement
+	for _, fact := range want.facts {
+		facts = append(facts, fact.Statement)
 	}
-	if _, ok := statements[0].(Unclassified); !ok {
-		t.Errorf("%s = %#v, want Unclassified rather than an admitted reading", reader, statements[0])
-		return
-	}
-	why, fix := AnySizeRefusal(Placed{Statement: statements[0]})
-	if why == "" || fix == "" {
-		t.Errorf("%s AnySizeRefusal(%#v) = (%q, %q), want non-empty reason and fix", reader, statements[0], why, fix)
+	for _, piece := range plBodyPieces(function, body) {
+		t.Run(piece.name, func(t *testing.T) {
+			reading := requireRolePieces(t, piece.sql, []rolePieceWant{{text: piece.text, placed: piece.placed(want.facts), refused: want.refused}, piece.after})
+			if want.calls != nil {
+				_, calls, err := ReadStatementsAndCalls(piece.sql)
+				if err != nil {
+					t.Fatalf("ReadStatementsAndCalls: %v", err)
+				}
+				if !slices.Equal(calls, want.calls) {
+					t.Errorf("ReadStatementsAndCalls calls = %#v, want %#v without an INTO-target call", calls, want.calls)
+				}
+				if !slices.Equal(reading.Pieces[0].Calls, want.calls) {
+					t.Errorf("ReadPieces calls = %#v, want %#v without an INTO-target call", reading.Pieces[0].Calls, want.calls)
+				}
+			}
+			if piece.definition == nil {
+				return
+			}
+
+			gotBody, bodyCalls, err := ReadFunctionBody(*piece.definition)
+			if err != nil {
+				t.Fatalf("ReadFunctionBody: %v", err)
+			}
+			requireRoleFacts(t, "ReadFunctionBody", gotBody, facts)
+			if want.calls != nil && !slices.Equal(bodyCalls, want.calls) {
+				t.Errorf("ReadFunctionBody calls = %#v, want %#v without an INTO-target call", bodyCalls, want.calls)
+			}
+			if want.followed == nil {
+				return
+			}
+
+			followed, err := FollowCalls([]RelationName{piece.definition.Name}, func(call RelationName) []CreateFunction {
+				switch {
+				case call.Same(piece.definition.Name):
+					return []CreateFunction{*piece.definition}
+				case call.Same(plCallee.Name):
+					return []CreateFunction{plCallee}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("FollowCalls: %v", err)
+			}
+			parsed := func(followed []FollowedStatement) []FollowedStatement {
+				compared := slices.Clone(followed)
+				for i := range compared {
+					compared[i].Statement = roleComparableFact(t, compared[i].Statement)
+				}
+				return compared
+			}
+			if !reflect.DeepEqual(parsed(followed), parsed(want.followed)) {
+				t.Errorf("FollowCalls = %#v, want %#v", followed, want.followed)
+			}
+		})
 	}
 }
 
-func requirePLBodyUnclassified(t *testing.T, sql, pieceText, innerStmt string, definition *CreateFunction, after rolePieceWant) {
+func requirePLBodyRejected(t *testing.T, function, body, stmt string, valid bool) {
 	t.Helper()
-	function := definition != nil
-	following := []Statement{after.placed[0].Statement}
-	checkStatements := func(reader string, got []Statement) {
-		t.Helper()
-		wantCount := 1 + len(following)
-		if function {
-			wantCount++
-		}
-		if len(got) != wantCount {
-			t.Errorf("%s = %#v, want %d statements preserving the following ALTER", reader, got, wantCount)
-			return
-		}
-		requireRoleFacts(t, reader+" following statement", got[len(got)-len(following):], following)
-		bodyStatements := got[:len(got)-len(following)]
-		if function {
-			if !reflect.DeepEqual(bodyStatements[0], *definition) {
-				t.Errorf("%s first statement = %#v, want %#v", reader, bodyStatements[0], *definition)
+	for _, piece := range plBodyPieces(function, body) {
+		t.Run(piece.name, func(t *testing.T) {
+			if _, err := libpgQueryRead(piece.sql); (err == nil) != valid {
+				t.Fatalf("libpg_query's reading of the PL/pgSQL fixture: %v; want it valid=%t", err, valid)
+			}
+			requireRoleRejection(t, piece.sql, piece.text, piece.after, func(reader string, statements []Statement) {
+				t.Helper()
+				if piece.definition != nil {
+					if len(statements) == 0 || !reflect.DeepEqual(statements[0], *piece.definition) {
+						t.Errorf("%s = %#v, want %#v first", reader, statements, *piece.definition)
+						return
+					}
+					statements = statements[1:]
+				}
+				requireOutputClassificationRefusal(t, reader, statements)
+			}, piece.placed([]Placed{{At: strings.Index(body, stmt)}})...)
+			if piece.definition == nil {
 				return
 			}
-			bodyStatements = bodyStatements[1:]
-		}
-		requireUnclassifiedRefusal(t, reader, bodyStatements)
-	}
-
-	if got, err := ReadStatements(sql); err != nil {
-		t.Errorf("ReadStatements: %v", err)
-	} else {
-		checkStatements("ReadStatements", got)
-	}
-	if got, _, err := ReadStatementsAndCalls(sql); err != nil {
-		t.Errorf("ReadStatementsAndCalls: %v", err)
-	} else {
-		checkStatements("ReadStatementsAndCalls", got)
-	}
-	texts, err := StatementTexts(sql)
-	if err != nil || !slices.Equal(texts, []string{pieceText, after.text}) {
-		t.Errorf("StatementTexts = %q, %v; want [%q %q]", texts, err, pieceText, after.text)
-	}
-	reading, err := ReadPieces(sql)
-	if err != nil || len(reading.Pieces) != 2 {
-		t.Fatalf("ReadPieces = %#v, %v; want the refused body and following ALTER", reading, err)
-	}
-	for i, text := range []string{pieceText, after.text} {
-		piece := reading.Pieces[i]
-		start := strings.Index(sql, text)
-		if piece.Err != nil || piece.Start != start || piece.End != start+len(text) || piece.Text != text {
-			t.Errorf("piece %d = %#v, want [%d:%d] %q", i, piece, start, start+len(text), text)
-		}
-	}
-	placed := reading.Pieces[0].Placed
-	if function {
-		if len(placed) != 2 {
-			t.Fatalf("function piece placement = %#v, want CreateFunction and Unclassified", placed)
-		}
-		if !reflect.DeepEqual(placed[0], Placed{Statement: *definition}) {
-			t.Errorf("function piece placed[0] = %#v, want %#v", placed[0], Placed{Statement: *definition})
-		}
-		placed = placed[1:]
-	} else if len(placed) != 1 {
-		t.Fatalf("do piece placement = %#v, want one Unclassified", placed)
-	}
-	p := placed[0]
-	wantAt := strings.Index(pieceText, innerStmt)
-	if function {
-		wantAt = -1
-	}
-	if !p.InBody || p.Function != function || p.At != wantAt {
-		t.Errorf("refused body placement = %#v, want InBody=true Function=%t At=%d", p, function, wantAt)
-	}
-	requireUnclassifiedRefusal(t, "ReadPieces", []Statement{p.Statement})
-	if why, fix := AnySizeRefusal(p); why == "" || fix == "" {
-		t.Errorf("ReadPieces AnySizeRefusal(%#v) = (%q, %q), want non-empty reason and fix", p, why, fix)
-	}
-	if !reflect.DeepEqual(reading.Pieces[1].Placed, after.placed) {
-		t.Errorf("following ALTER placement = %#v, want %#v", reading.Pieces[1].Placed, after.placed)
+			gotBody, _, err := ReadFunctionBody(*piece.definition)
+			if err != nil {
+				t.Fatalf("ReadFunctionBody: %v", err)
+			}
+			requireOutputClassificationRefusal(t, "ReadFunctionBody", gotBody)
+		})
 	}
 }
 
@@ -379,8 +611,6 @@ func TestReadStatementsRefusesFormatPlaceholderInDMLKeywordSlot(t *testing.T) {
 		execute         string
 		want            Statement
 		refused         bool
-		wantWhy         string
-		wantIsDML       bool
 		placeholderCall bool
 	}{
 		{
@@ -388,138 +618,52 @@ func TestReadStatementsRefusesFormatPlaceholderInDMLKeywordSlot(t *testing.T) {
 			execute: "execute format('insert into ib_sink values (1) on %I do nothing', 'conflict')",
 			want:    DynamicSQL{why: dynamicKeyword},
 			refused: true,
-			wantWhy: dynamicKeyword,
 		},
 		{
 			name:    "placeholder_table_on_placeholder",
 			execute: "execute format('insert into %I values (1) on %I do nothing', 'ib_sink', 'conflict')",
 			want:    DynamicSQL{why: dynamicKeyword},
 			refused: true,
-			wantWhy: dynamicKeyword,
 		},
 		{
 			name:            "placeholder_table_on_placeholder_with_target",
 			execute:         "execute format('insert into %I values (1) on %I (id) do nothing', 'ib_sink', 'conflict')",
 			want:            DynamicSQL{why: dynamicKeyword},
 			refused:         true,
-			wantWhy:         dynamicKeyword,
 			placeholderCall: true,
 		},
 		{
-			name:      "legal_table_placeholder_control",
-			execute:   "execute format('insert into %I (id) values (1)', 'ib_sink')",
-			want:      DML{Writes: []RelationName{placeholderTable}},
-			wantIsDML: true,
+			name:    "legal_table_placeholder_control",
+			execute: "execute format('insert into %I (id) values (1)', 'ib_sink')",
+			want:    DML{Writes: []RelationName{placeholderTable}},
 		},
 		{
-			name:      "legal_join_on_placeholder_control",
-			execute:   "execute format('insert into ib_sink (id) select a.id from ib_a a join ib_b b on %I = b.id', 'a.id')",
-			want:      DML{Writes: []RelationName{sink}},
-			wantIsDML: true,
+			name:    "legal_join_on_placeholder_control",
+			execute: "execute format('insert into ib_sink (id) select a.id from ib_a a join ib_b b on %I = b.id', 'a.id')",
+			want:    DML{Writes: []RelationName{sink}},
 		},
 		{
-			name:      "literal_on_conflict_target_placeholder_control",
-			execute:   "execute format('insert into ib_sink values (1) on conflict (%I) do nothing', 'id')",
-			want:      DML{Writes: []RelationName{sink}, Conflicts: []Conflict{{Table: sink, Target: "(" + templatePlaceholder("%I") + ")"}}, refusal: conflictRefusal},
-			refused:   true,
-			wantWhy:   conflictRefusal.why,
-			wantIsDML: true,
+			name:    "literal_on_conflict_target_placeholder_control",
+			execute: "execute format('insert into ib_sink values (1) on conflict (%I) do nothing', 'id')",
+			want:    DML{Writes: []RelationName{sink}, Conflicts: []Conflict{{Table: sink, Target: "(" + templatePlaceholder("%I") + ")"}}, refusal: conflictRefusal},
+			refused: true,
 		},
 		{
-			name:      "placeholder_table_literal_on_conflict_control",
-			execute:   "execute format('insert into %I values (1) on conflict (id) do nothing', 'ib_sink')",
-			want:      DML{Writes: []RelationName{placeholderTable}, Conflicts: []Conflict{{Table: placeholderTable, Target: "(id)"}}, refusal: conflictRefusal},
-			refused:   true,
-			wantWhy:   conflictRefusal.why,
-			wantIsDML: true,
+			name:    "placeholder_table_literal_on_conflict_control",
+			execute: "execute format('insert into %I values (1) on conflict (id) do nothing', 'ib_sink')",
+			want:    DML{Writes: []RelationName{placeholderTable}, Conflicts: []Conflict{{Table: placeholderTable, Target: "(id)"}}, refusal: conflictRefusal},
+			refused: true,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			body := " begin " + row.execute + "; end "
-			after := unsafeFollowingAlter()
-
-			checkStatementKindAndRefusal := func(t *testing.T, placed Placed) {
-				t.Helper()
-				_, isDML := placed.Statement.(DML)
-				_, isDynamic := placed.Statement.(DynamicSQL)
-				if row.wantIsDML && !isDML {
-					t.Errorf("statement = %#v, want DML rather than %T", placed.Statement, placed.Statement)
-				}
-				if !row.wantIsDML && !isDynamic {
-					t.Errorf("statement = %#v, want DynamicSQL rather than %T", placed.Statement, placed.Statement)
-				}
-				why, fix := AnySizeRefusal(placed)
-				if row.refused {
-					if why == "" || fix == "" {
-						t.Errorf("AnySizeRefusal(%#v) = (%q, %q), want non-empty reason and fix", placed, why, fix)
-					}
-					if why != row.wantWhy {
-						t.Errorf("AnySizeRefusal(%#v) why = %q, want %q", placed, why, row.wantWhy)
-					}
-				} else if why != "" || fix != "" {
-					t.Errorf("AnySizeRefusal(%#v) = (%q, %q), want no refusal", placed, why, fix)
-				}
+			fact := Placed{Statement: row.want, Template: true, NameTemplate: true, ValueArgs: true, At: strings.Index(body, row.execute)}
+			want := plBodyWant{facts: []Placed{fact}, refused: row.refused}
+			if !row.placeholderCall {
+				want.followed = []FollowedStatement{{Function: RelationName{Name: "ib_tpl"}, Statement: row.want, Template: true}}
 			}
-
-			t.Run("do_block", func(t *testing.T) {
-				doText := "do $$" + body + "$$"
-				sql := " \n\t" + doText + ";\n\t" + after.text + ";"
-				placed := Placed{
-					Statement:    row.want,
-					InBody:       true,
-					Template:     true,
-					NameTemplate: true,
-					ValueArgs:    true,
-					At:           strings.Index(doText, row.execute),
-				}
-				reading := requireRolePieces(t, sql, []rolePieceWant{{text: doText, placed: []Placed{placed}, refused: row.refused}, after})
-				if len(reading.Pieces) > 0 && len(reading.Pieces[0].Placed) == 1 {
-					checkStatementKindAndRefusal(t, reading.Pieces[0].Placed[0])
-				}
-			})
-
-			t.Run("dormant_function", func(t *testing.T) {
-				fnName := RelationName{Name: "ib_tpl"}
-				definition := CreateFunction{Name: fnName, Language: "plpgsql", Body: body}
-				fnText := "create function public.ib_tpl() returns void language plpgsql as $$" + body + "$$"
-				sql := " \n\t" + fnText + ";\n\t" + after.text + ";"
-				bodyPlaced := Placed{
-					Statement:    row.want,
-					InBody:       true,
-					Function:     true,
-					Template:     true,
-					NameTemplate: true,
-					ValueArgs:    true,
-					At:           -1,
-				}
-				reading := requireRolePieces(t, sql, []rolePieceWant{{text: fnText, placed: []Placed{{Statement: definition}, bodyPlaced}, refused: row.refused}, after})
-				if len(reading.Pieces) > 0 && len(reading.Pieces[0].Placed) == 2 {
-					checkStatementKindAndRefusal(t, reading.Pieces[0].Placed[1])
-				}
-
-				gotBody, _, err := ReadFunctionBody(definition)
-				if err != nil {
-					t.Fatalf("ReadFunctionBody: %v", err)
-				}
-				requireRoleFacts(t, "ReadFunctionBody", gotBody, []Statement{row.want})
-
-				if !row.placeholderCall {
-					followed, err := FollowCalls([]RelationName{fnName}, func(call RelationName) []CreateFunction {
-						if call.Same(fnName) {
-							return []CreateFunction{definition}
-						}
-						return nil
-					})
-					if err != nil {
-						t.Fatalf("FollowCalls: %v", err)
-					}
-					wantFollowed := []FollowedStatement{{Function: fnName, Statement: row.want, Template: true}}
-					if !reflect.DeepEqual(followed, wantFollowed) {
-						t.Errorf("FollowCalls = %#v, want %#v", followed, wantFollowed)
-					}
-				}
-			})
+			requirePLBody(t, "ib_tpl", body, want)
 		})
 	}
 }
@@ -531,6 +675,7 @@ func TestReadStatementsSeparatesInsertSourceFromConflictTailAndDoBoundary(t *tes
 	for _, row := range []struct {
 		name      string
 		sql       string
+		writes    []RelationName
 		conflicts []Conflict
 	}{
 		{
@@ -553,6 +698,25 @@ func TestReadStatementsSeparatesInsertSourceFromConflictTailAndDoBoundary(t *tes
 			conflicts: []Conflict{{Table: table, Target: "(a, b) where (ib_t.do > 0)"}},
 		},
 		{
+			name:      "conflict_where_parenthesized_unqualified_do",
+			sql:       "insert into public.ib_t (a, b) values (1, 2) on conflict (a, b) where (xmlelement(name do) is not null) do nothing",
+			conflicts: []Conflict{{Table: table, Target: "(a, b) where (xmlelement(name do) is not null)"}},
+		},
+		{
+			name:      "conflict_index_expression_unqualified_do",
+			sql:       "insert into public.ib_t (a, b) values (1, 2) on conflict ((xmlelement(name do)::text)) do nothing",
+			conflicts: []Conflict{{Table: table, Target: "((xmlelement(name do)::text))"}},
+		},
+		{
+			name:   "nested_conflict_where_parenthesized_unqualified_do",
+			sql:    "with d as (insert into public.ib_t (a, b) values (1, 2) on conflict (a, b) where (xmlelement(name do) is not null) do nothing returning a) insert into public.ib_t (a, b) select a, a from d on conflict (a, b) do nothing",
+			writes: []RelationName{table, table},
+			conflicts: []Conflict{
+				{Table: table, Target: "(a, b) where (xmlelement(name do) is not null)"},
+				{Table: table, Target: "(a, b)"},
+			},
+		},
+		{
 			name: "parenthesized_join_rhs_without_real_conflict",
 			sql:  "insert into public.ib_t (id) select p.id from public.ib_a p join (public.ib_b q cross join public.ib_c r) on conflict",
 		},
@@ -564,7 +728,11 @@ func TestReadStatementsSeparatesInsertSourceFromConflictTailAndDoBoundary(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			want := DML{Writes: []RelationName{table}, Conflicts: row.conflicts}
+			writes := row.writes
+			if writes == nil {
+				writes = []RelationName{table}
+			}
+			want := DML{Writes: writes, Conflicts: row.conflicts}
 			after := unsafeFollowingAlter()
 			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
 			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: want}}}, after})

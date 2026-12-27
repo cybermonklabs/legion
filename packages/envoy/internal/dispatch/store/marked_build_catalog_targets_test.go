@@ -675,3 +675,101 @@ func TestAddedMigrationsConflictAdjacencyAndJoinBoundaries(t *testing.T) {
 		{name: "qualified_do_in_another_tables_conflict_predicate_while_the_build_is_owed", laterCase: filesCase(safe, ibBuild, safePredicate)},
 	})
 }
+
+func TestAddedMigrationsPLIntoKeepsTheWrittenConflictTable(t *testing.T) {
+	t.Parallel()
+	const decoys = `create table public."into" (a integer, b integer, primary key (a, b));
+		create table public.public (a integer, b integer, primary key (a, b));
+		create type public.ib_pair as (a integer, b integer)`
+	for _, statement := range []struct{ name, sql string }{
+		{name: "reserved_into_after_a_dot",
+			sql: "do $$ declare as integer; begin insert into public. into as ib_t (a, b) values (1, 2) on conflict (a, b) do nothing returning a; end $$"},
+		{name: "three_name_datum_ends_before_the_relation_suffix",
+			sql: "do $$ <<blk>> declare r public.ib_pair; begin insert into public into blk.r.a .ib_t (a, b) values (1, 2) on conflict (a, b) do nothing returning a; end $$"},
+	} {
+		for _, key := range []struct {
+			name, tables string
+			held         int
+			reliance     bool
+		}{
+			{name: "plain_unique_index_is_not_an_independent_key", tables: ibPlainKey, reliance: true},
+			{name: "independent_primary_key_survives", tables: catalogTargetPrimaryKey, held: 1},
+		} {
+			t.Run(statement.name+"/"+key.name, func(t *testing.T) {
+				files := []string{key.tables + "\n" + decoys, ibBuild, statement.sql}
+				database, refusals := catalogCallWitness(t, files, nil)
+				var want []wantRefusal
+				if key.reliance {
+					want = []wantRefusal{atLine(3, 1, ibIndex)}
+				}
+				checkRefusals(t, refusals, len(files), want, saysArbiter)
+				var rows, sum, intoRows, publicRows, sourceRows, plain, held int
+				if err := database.Pool.QueryRow(t.Context(), `select
+					(select count(*) from public.ib_t), (select coalesce(sum(a + b), 0) from public.ib_t),
+					(select count(*) from public."into"), (select count(*) from public.public),
+					(select count(*) from public.ib_u),
+					(select count(*) from pg_index where indexrelid = 'public.ib_t_ab_plain'::regclass
+						and indrelid = 'public.ib_t'::regclass and indisunique and indisvalid
+						and indnkeyatts = 2 and indkey[0] = 1 and indkey[1] = 2),
+					(select count(*) from pg_constraint where conrelid = 'public.ib_t'::regclass
+						and contype in ('p', 'u') and not condeferrable and conkey = array[1, 2]::int2[])`).Scan(
+					&rows, &sum, &intoRows, &publicRows, &sourceRows, &plain, &held); err != nil {
+					t.Fatal(err)
+				}
+				if rows != 1 || sum != 3 || intoRows != 0 || publicRows != 0 || sourceRows != 0 || plain != 1 || held != key.held {
+					t.Errorf("PL INTO run left target=%d/%d into decoy=%d public decoy=%d source=%d plain keys=%d independent keys=%d; want 1/3, 0, 0, 0, 1, %d",
+						rows, sum, intoRows, publicRows, sourceRows, plain, held, key.held)
+				}
+				if _, err := database.Pool.Exec(t.Context(), "drop index public.ib_t_ab_plain"); err != nil {
+					t.Fatal(err)
+				}
+				_, err := database.Pool.Exec(t.Context(), statement.sql)
+				if key.reliance {
+					var failure *pgconn.PgError
+					if !errors.As(err, &failure) || failure.Code != "42P10" {
+						t.Errorf("the actual PL conflict table without its ordinary index returned %v, want PostgreSQL SQLSTATE 42P10", err)
+					}
+				} else if err != nil {
+					t.Errorf("the independent primary key did not preserve the actual PL upsert: %v", err)
+				}
+				if err := database.Pool.QueryRow(t.Context(), `select
+					(select count(*) from public.ib_t), (select coalesce(sum(a + b), 0) from public.ib_t),
+					(select count(*) from public."into"), (select count(*) from public.public),
+					(select count(*) from public.ib_u)`).Scan(&rows, &sum, &intoRows, &publicRows, &sourceRows); err != nil {
+					t.Fatal(err)
+				}
+				if rows != 1 || sum != 3 || intoRows != 0 || publicRows != 0 || sourceRows != 0 {
+					t.Errorf("the no-ordinary-index probe left target=%d/%d into decoy=%d public decoy=%d source=%d; want 1/3, 0, 0, 0",
+						rows, sum, intoRows, publicRows, sourceRows)
+				}
+			})
+		}
+	}
+}
+
+func TestAddedMigrationsTemplateOriginsCannotHideMarkedKeyReliance(t *testing.T) {
+	t.Parallel()
+	const cte = "do $$ begin execute format('with c as (%I into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing returning a) select * from c', 'insert'); end $$"
+	const nullBoundary = "do $$ declare pad integer; begin execute format('insert into ib_t (a, b) values (1, 2) on %s conflict (a, b) do nothing', pad); end $$"
+	const expressionKeys = `create unique index ib_t_zero on ib_t ((a + 0), b);
+		create unique index ib_t_one on ib_t ((a + 1), b)`
+	const arbiter = "do $$ declare n integer := 1; begin execute format('insert into ib_t (a, b) values (1, 2) on conflict ((a + %s), b) do nothing', n); end $$"
+	const cteValue = "do $$ declare n integer := 1; begin execute format('with c as (insert into public.ib_t (a, b) values (%s, 2) on conflict (a, b) do nothing returning a) select * from c', n); end $$"
+	const updateValue = "do $$ begin execute format('insert into public.ib_t (a, b) values (1, 2) on conflict (a, b) do update set b = %L', 2); end $$"
+	runLaterRows(t, []laterRow{
+		{name: "cte_keyword_placeholder_refuses_before_the_trial",
+			laterCase: filesCase(ibPlainKey, ibBuild, cte), want: []wantRefusal{inFile(3, "")}, words: saysGuard},
+		{name: "null_integer_between_on_and_conflict_refuses_before_the_trial",
+			laterCase: filesCase(ibPlainKey, ibBuild, nullBoundary), want: []wantRefusal{inFile(3, "")}, words: saysGuard},
+		{name: "integer_in_an_arbiter_expression_refuses_before_the_trial",
+			laterCase: filesCase(ibPlainKey+expressionKeys, ibBuild, arbiter), want: []wantRefusal{inFile(3, "")}, words: saysGuard},
+		{name: "literal_cte_head_keeps_the_marked_key_reliance",
+			laterCase: filesCase(ibPlainKey, ibBuild, cteValue), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "literal_cte_head_with_an_independent_primary_key",
+			laterCase: filesCase(catalogTargetPrimaryKey, ibBuild, cteValue)},
+		{name: "literal_update_value_keeps_the_marked_key_reliance",
+			laterCase: filesCase(ibPlainKey, ibBuild, updateValue), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "literal_update_value_with_an_independent_primary_key",
+			laterCase: filesCase(catalogTargetPrimaryKey, ibBuild, updateValue)},
+	})
+}

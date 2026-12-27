@@ -97,15 +97,19 @@ go_test(
         "statements.go",  # keep
         ":pgmigrate_test_trapchild",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "@com_github_pganalyze_pg_query_go_v6//parser:pl_reserved_keywords",  # keep
     ],  # keep
     embed = [":pgmigrate"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "trapchild",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath :pgmigrate_test_trapchild)",
-        }],
-    })},  # keep
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "trapchild",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :pgmigrate_test_trapchild)",
+            }],
+        }),
+        "PG_MIGRATE_PL_RESERVED_KEYWORDS": "$(rlocationpath @com_github_pganalyze_pg_query_go_v6//parser:pl_reserved_keywords)",
+    },  # keep
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/clock",
