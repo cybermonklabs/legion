@@ -324,25 +324,34 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-bun_test(
-    name = "bun_test_controller_p0",
-    size = "small",
-    srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
-    deadline = 60,
-    env = _RIG_ENV,
-    git_index = "objects",
-    overlay = API_GENERATED,
-    script = None,
-    services = [
-        "nats_jetstream",
-        "postgres_bun",
-    ],
-    tags = ["x86_64"],
-    tools = _GO_TOOLS + ["postgresql"],
-)
+[
+    bun_test(
+        name = "bun_test_controller_p0_" + case,
+        size = "small",
+        srcs = _CONTROLLER_P0_TESTS,
+        before = _LANES_BEFORE + "\n",
+        bun_args = ["--test-name-pattern=^controller-p0.%s:" % case.upper()] + _CONTROLLER_P0_TESTS,
+        data = _GO_DATA + _RIG_BINARIES.values(),
+        deadline = 60,
+        env = _RIG_ENV,
+        git_index = "objects",
+        overlay = API_GENERATED,
+        script = None,
+        services = [
+            "nats_jetstream",
+            "postgres_bun",
+        ],
+        tags = [
+            "cpu:4",
+            "x86_64",
+        ],
+        tools = _GO_TOOLS + ["postgresql"],
+    )
+    for case in [
+        "t36",
+        "t37",
+    ]
+]
 
 bun_test(
     name = "bun_test_replay",
