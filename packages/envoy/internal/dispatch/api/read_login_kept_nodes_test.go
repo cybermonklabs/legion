@@ -1,0 +1,152 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// writeOneNodeOfEachKind has alice write a node of each kind that a person can keep to themselves, each with word in its
+// text, and a comment that links to it. It answers what finds a row that carries any of them: the word and the nodes' ids.
+func writeOneNodeOfEachKind(t *testing.T, rig reasoningRig, visibility, word string) string {
+	t.Helper()
+	const alice = "alice"
+	marks := []string{word}
+	written := func(what, id, address string) {
+		t.Helper()
+		marks = append(marks, id)
+		createThreadComment(t, rig.handler, rig.issue, map[string]any{"body": "Look at " + what + " " + address + "."}, alice)
+	}
+	post := func(path string, body map[string]any) map[string]any {
+		t.Helper()
+		body["visibility"] = visibility
+		response := rig.post(path, body, alice)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("POST %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		return decodeBody[map[string]any](t, response)
+	}
+	lens := rig.invoke(rig.spec, graphstore.LensKindPreMortem, alice, map[string]any{"verdict": "The " + word + " rollout waits.", "visibility": visibility})
+	written("the lens", lens.ID, lens.Address)
+	finding := post(nodePath(graphstore.KindLens+"/"+lens.ID, "findings"), map[string]any{"text": "The " + word + " queue drops writes."})
+	written("the finding", finding["block_id"].(string), finding["address"].(string))
+	risk := post("/risks", map[string]any{"lens": lens.Address, "heading": "The " + word + " cache fills the disk.",
+		"early_warning": "The " + word + " alarm fires.", "prevention": "Cap the " + word + " cache."})
+	written("the risk", risk["id"].(string), risk["address"].(string))
+	constraint := post("/constraints", map[string]any{"standard": "The " + word + " standard", "reference": "Page two of the " + word + " notes."})
+	written("the constraint", constraint["id"].(string), constraint["address"].(string))
+	if response := rig.post(nodePath(rig.requirementNode, "pointers"), map[string]any{
+		"kind": graphstore.TupleConstrainedBy, "action": pointerAppend, "to": constraint["address"],
+	}, alice); response.Code != http.StatusOK {
+		t.Fatalf("point the requirement at the constraint: status=%d body=%s", response.Code, response.Body.String())
+	}
+	run := decodeBody[askedRun](t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "Where does the " + word + " job log?"}, alice))
+	seedExec(t, rig.database, "who may read the run", `update graph_nodes set visibility = $1 where kind = $2 and id = $3`, visibility, graphstore.KindInteraction, run.ID)
+	written("the run", run.ID, "dispatch://"+graphstore.KindInteraction+"/"+run.ID)
+	for _, id := range marks[1:] {
+		var held string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select visibility from graph_nodes where id = $1`, id).Scan(&held); err != nil || held != visibility {
+			t.Fatalf("the node %s has the visibility %q (%v), want %s", id, held, err, visibility)
+		}
+	}
+	for index, mark := range marks {
+		marks[index] = regexp.QuoteMeta(mark)
+	}
+	return strings.Join(marks, "|")
+}
+
+func TestTheReadLoginReadsNothingThatAPersonKeepsToThemselves(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	open := writeOneNodeOfEachKind(t, rig, graphstore.VisibilityProject, "quillfeather")
+	kept := writeOneNodeOfEachKind(t, rig, graphstore.VisibilityAuthor, "zephyrine")
+
+	tx, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	exec := func(statement string) error {
+		return pgx.BeginFunc(t.Context(), tx, func(tx pgx.Tx) error { _, err := tx.Exec(t.Context(), statement); return err })
+	}
+	login := "read_login_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if err := exec(`create role ` + login + ` nologin nosuperuser nobypassrls; grant ` + login + ` to current_user with set true, inherit false;
+		grant dispatch_row_limited to ` + login + ` with inherit true; grant usage on schema public to ` + login); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(t.Context(), `select relname::text, relkind = 'v' from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p', 'v') and not relispartition order by relname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type relation struct {
+		Name string
+		View bool
+	}
+	relations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[relation])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var readable []string
+	for _, relation := range relations {
+		if !relation.View {
+			rule, err := store.ReadLoginSQL([]string{relation.Name})
+			if err != nil {
+				t.Logf("no rule for %s: %v", relation.Name, err)
+				continue
+			}
+			if err := exec(rule); err != nil {
+				t.Errorf("the rule of %s: %v", relation.Name, err)
+				continue
+			}
+		}
+		if err := exec(`grant select on public.` + pgx.Identifier{relation.Name}.Sanitize() + ` to ` + login); err != nil {
+			t.Fatal(err)
+		}
+		readable = append(readable, relation.Name)
+	}
+	count := func(name string) (counts [2]int) {
+		t.Helper()
+		if err := tx.QueryRow(t.Context(), fmt.Sprintf(`select count(*) filter (where row::text ~ $1), count(*) filter (where row::text ~ $2)
+			from (select to_jsonb(held) as row from public.%s held) rows`, pgx.Identifier{name}.Sanitize()), open, kept).Scan(&counts[0], &counts[1]); err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		return counts
+	}
+	owner := map[string][2]int{}
+	for _, relation := range relations {
+		if counts := count(relation.Name); counts != [2]int{} {
+			owner[relation.Name] = counts
+			if !slices.Contains(readable, relation.Name) {
+				t.Logf("%s has %d open and %d kept rows, and the login does not read it", relation.Name, counts[0], counts[1])
+			}
+		}
+	}
+	if err := exec(`set local role ` + login); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range readable {
+		held, found := owner[name]
+		if !found {
+			continue
+		}
+		seen := count(name)
+		t.Logf("%s: the login reads %d of %d open and %d of %d kept rows", name, seen[0], held[0], seen[1], held[1])
+		if seen[1] != 0 {
+			t.Errorf("the login reads %d rows of %s that carry or name what alice keeps to herself", seen[1], name)
+		}
+	}
+	for _, name := range []string{"graph_nodes", "graph_tuples", "refs"} {
+		if seen := count(name); seen[0] == 0 {
+			t.Errorf("the login reads no row of %s about what everybody may read", name)
+		}
+	}
+}
