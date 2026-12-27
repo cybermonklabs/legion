@@ -123,7 +123,11 @@ func survivingProcessKeepsItsLeaf(t *testing.T) {
 	}
 	after := challenge
 	after.DrainID = uuid.NewString()
-	for time.Now().Before(time.Now().Add(15 * time.Second)) {
+	// One absolute deadline, taken before the loop. Comparing now with now+15s compares a moment
+	// with a later moment every time and is always true, so the loop would spin until the outer
+	// target killed the run with no reason printed, and the failure below could never fire.
+	deadline = time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
 		seen, err = client.Report(after, generation, 3)
 		if err != nil {
 			t.Fatalf("the challenged observation after the kill: %v", err)
@@ -135,7 +139,7 @@ func survivingProcessKeepsItsLeaf(t *testing.T) {
 		after.DrainID = uuid.NewString()
 	}
 	if !seen.Empty {
-		t.Fatal("the calls never read ended after the leaf was killed")
+		t.Fatalf("the calls never read ended after the leaf of %d was killed; the leaf is still populated", survivor)
 	}
 	if syscall.Kill(survivor, 0) == nil {
 		t.Fatalf("the survivor %d outlived the kill of its leaf", survivor)
