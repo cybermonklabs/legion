@@ -33,11 +33,6 @@ export const SEEDS: Readonly<Record<string, string>> = Object.fromEntries(
   kinds.map((kind) => [kind, seedOf(kind)])
 );
 
-/**
- * Creates an issue whose spec holds a block of `kind`. For a kind the editor cannot create yet, it
- * switches the installed block schema and back, and each switch closes every open document socket
- * of both processes: call it while no other document page is under test.
- */
 export async function kindIssue(
   browser: Browser,
   kind: string,

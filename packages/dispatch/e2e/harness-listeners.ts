@@ -5,7 +5,7 @@ import { usesFakeBroker } from "./harness-broker";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { githubEventsRun } from "./harness-github-events";
 import type { HarnessListenerKey } from "./harness-ports";
-import { binaryB, harnessProcessCount, servesThisTree } from "./harness-processes";
+import { binaryB, harnessProcessCount } from "./harness-processes";
 import { usesRealBroker } from "./harness-real-broker";
 import { harnessSignIn, oidcSignIn } from "./harness-signin";
 
@@ -81,7 +81,7 @@ function dispatchListeners(): HarnessListener[] {
     id: "dispatch-b",
     key: "dispatchB",
     name: "Dispatch B",
-    startsWithPrevious: harnessSignIn === "oidc" && servesThisTree("b"),
+    startsWithPrevious: binaryB === undefined,
   } as const;
   return [
     {

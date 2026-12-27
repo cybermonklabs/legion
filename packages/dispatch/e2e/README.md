@@ -73,7 +73,6 @@ It refuses an extraction that changes the URL's authority or makes malformed pas
 A service-file path alone selects no profile.
 The local-instance handover checks `PGSERVICE` again in the shell that executes its printed command.
 
-
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
 loopback database: `e2e/reset.ts` empties it before every row by default (the paragraph of the
@@ -393,11 +392,11 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 stack refuses to start when neither variable is set.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
-stack starts from a copy of one template cluster.
-When the run names its server in `DISPATCH_E2E_SERVER_BIN` and runs one process or a same-build OIDC pair, the template first takes that server's `migrate` (`e2e/migrate-database.sh`), so each server boots on a migrated database.
-Dev-sign-in multiprocess runs, including dashboard shards, and every run with Dispatch B of another build keep fresh-schema migration at each server's boot, except the Bazel cross-build targets, whose stacks restore a database that B already migrated (below).
-IAP pairs also keep their existing boot migration.
-Either way the server runs with
+stack starts from a copy of one template cluster. When the run names its server
+in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
+server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
+migrated database instead of migrating its own; a run with Dispatch B of another
+build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -414,8 +413,7 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 ```
 
 `DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not
-exist yet, makes either provider place `fsync-stall.so` in it, a copy of the library
-`DISPATCH_E2E_PG_STALL_LIBRARY` names, else `e2e/fsync-stall.c` built with `cc`,
+exist yet, makes either provider build `e2e/fsync-stall.c` into it with `cc`
 and start the server with that library preloaded: while `stalled` exists in the
 directory, every `fsync` and `fdatasync` of the server waits, as on a disk that
 has stopped answering. The harness makes the directory readable by every user
@@ -507,7 +505,6 @@ From the repository root, run the multiprocess suite with:
 bazel test //packages/dispatch:e2e_multiprocess
 ```
 
-The suite keeps twenty-four same-build dashboard shards and seven previous-release web app shards.
 To list the test targets in the suite:
 
 ```bash
@@ -516,28 +513,6 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
 The dashboard tests set up the disk stall that the read-mark test needs.
-
-Each target keeps its scratch files, PostgreSQL's data and the browser's profile among them, in
-memory, so a machine whose disk is busy does not use up the target's 60 seconds.
-Where `$TMPDIR` is not on a tmpfs, `e2e/multiprocess-run.sh` moves it to a directory of its own on
-`/dev/shm`, and removes that directory once the run and `e2e/reaper.ts` have ended, also when Bazel
-stops the target at its limit.
-Where `/dev/shm` has too little room, the files stay on the disk and the log says so.
-
-The targets take `//packages/dispatch:e2e_chromium_netlink.so`, built from
-`e2e/chromium-netlink.c` by Bazel's registered Linux C toolchain with shared linking, PIC and `-O2`.
-Their `dispatch_e2e_chromium_netlink` tool sets `DISPATCH_E2E_CHROMIUM_NETLINK` to the artifact's
-absolute runfiles path and `DISPATCH_E2E_CHROMIUM_NETLINK_OWNED=0`.
-The browser helper checks that this borrowed library is readable, compiles nothing and leaves it
-intact at teardown.
-
-No target compiles anything at run time: the dashboard targets' `dispatch_e2e_fsync_stall` tool sets
-`DISPATCH_E2E_PG_STALL_LIBRARY` to `//packages/dispatch:e2e_fsync_stall.so`, built from
-`e2e/fsync-stall.c` the same way.
-Each dashboard shard starts from a copy of `//packages/dispatch:empty_postgres_template`
-(`DISPATCH_E2E_PG_TEMPLATE`), a cluster that a Bazel action makes with the `vector` extension and no
-Dispatch table, so no shard runs `initdb` and Dispatch A still migrates an empty database at its boot.
-`e2e/build-postgres-template.sh` makes it, and the layout shards' migrated cluster too.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -582,8 +557,8 @@ The reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both proces
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 A SIGKILLed process runs no deregister, so its registry row would stay for the prune loop's ten minutes; a row that kills a process deletes its registry rows as its own deregister would, so the next multiprocess row finds two registered live processes: `deregisterKilledProcess` (`e2e/process-control.ts`) names the killed process from its last registration line, and the Define row's `forgetKilledProcess` (`e2e/define-faults.ts`) from the heartbeat that stopped.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins a Define to one of two processes and stops it before the POST answer or while the model call is held. A surviving process can finish the same definition; a third stopped attempt produces a saved failure. Neither case records a second Define use.
-`//packages/dispatch:e2e_multiprocess_define_recovery` runs the single-loss case and any case of the file that no other target names.
-`//packages/dispatch:e2e_multiprocess_define_committed_answer` runs the committed-answer case, and `//packages/dispatch:e2e_multiprocess_define_repeated_recovery` the three-loss case, each under its own 60-second guard.
+`//packages/dispatch:e2e_multiprocess_define_recovery` runs the committed-answer and single-loss cases.
+`//packages/dispatch:e2e_multiprocess_define_repeated_recovery` runs the three-loss case under its own 60-second guard.
 Only the three-loss case ages the dead process's model run. It advances the browser clock by the same 17 seconds after each kill and charges all advanced time to its end-to-end bound.
 To run the file over an already-built dashboard outside Bazel: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 The committed-answer case attaches a timeline and final screenshot, and observes the same 150-second answer bound and post-answer send window as the one-process rows.
@@ -645,15 +620,10 @@ normal preflight against that target's stack. The launcher stops the stack on ex
 Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server.
-Their runner enables the stand-in answering model with `DISPATCH_E2E_MODELS=fake`.
-When the page build includes `GoingCard-*.js`, each walk opens Search after checking its first Inbox.
-It waits for the scripted answer to end, then closes Search before the next visit.
-To supply B's web app outside Bazel:
+served by this tree's server. To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
-  bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
@@ -860,7 +830,6 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
-  DISPATCH_E2E_MODELS=fake \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess
@@ -2339,15 +2308,11 @@ The setup hook checks the stacks before any row (e2e/global-setup.ts). It normal
 and the teardown hook stops them (e2e/global-teardown.ts). The Bazel cross-build launcher owns
 its stack; the hook checks that stack but does not manage its lifetime. A stub-only run and a
 run that reuses servers start no stack. A deployed run starts only its local fake services.
-Before any of that, it prepares the library every Chromium preloads (`projects` below).
-The Bazel multiprocess and cross-build targets borrow a library that Bazel builds, as described above.
-Other runs without a supplied library build `e2e/chromium-netlink.c` with `CC` (or `cc` when
-unset), in a directory the run makes under the machine's temporary directory, which this user
-alone reads and no other run names; the teardown removes it.
-A machine without that compiler fails the run there.
-A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK` and leaves
-`DISPATCH_E2E_CHROMIUM_NETLINK_OWNED` unset or sets it to `0` builds and removes nothing, and
-stops there only if it cannot read that file.
+Before any of that, in every run, it builds the library every Chromium preloads (`projects`
+below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
+which this user alone reads and no other run names; the teardown removes it. A machine without
+`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
+builds and removes nothing, and stops there only if it cannot read that file:
 `e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
 `cc`, and mounts it into the container read-only.
 

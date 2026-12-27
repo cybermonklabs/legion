@@ -34,10 +34,6 @@ export const lazyPieces = {
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
     "and the pending-edit store (features/doc/connection.ts)",
-  "going-card":
-    "Search's answer card (features/search/GoingCard.tsx), which a configured answering model " +
-    "and the reader's answer-card preference enable after a qualifying query pauses " +
-    "(features/search/SearchPalette.tsx)",
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
     "boot (features/refs/markdown-engine.ts)",

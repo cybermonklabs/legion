@@ -11,7 +11,6 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
-import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
   createBroadcast,
@@ -35,7 +34,6 @@ import { codeSamples } from "./code-samples";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
   binaryB,
@@ -47,21 +45,12 @@ import {
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
-import { modKey } from "./keyboard-palette";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import {
-  type Browser,
-  type BrowserContext,
-  expect,
-  type Locator,
-  type Page,
-  type Request,
-  test,
-} from "./test";
+import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import {
   type Dist,
   distCommit,
@@ -137,7 +126,6 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
-  answer: "The release is waiting on the canary.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -278,7 +266,6 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
-  readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
 
@@ -310,28 +297,6 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
-const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
-
-async function prepareAnswerCard(context: BrowserContext, dist: Dist): Promise<void> {
-  if (![...dist.files.keys()].some((file) => goingCardChunk.test(file))) return;
-  expect(process.env.PLAYWRIGHT_BASE_URL, "the answer card needs an isolated stack").toBeUndefined();
-  expect(process.env.DISPATCH_E2E_MODELS, "the answer card uses the stand-in answer model").toBe(
-    "fake"
-  );
-  await setModelRules([
-    {
-      model: "stand-in-command-bar",
-      reply: {
-        text: JSON.stringify({
-          answer: shown.answer,
-          block: { kind: "none", spec: "", title: "" },
-        }),
-      },
-    },
-  ]);
-  await withAnswerCard(context, "alice");
-}
-
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -339,27 +304,8 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
-  const answerCard = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   return [
-    {
-      after: async (page) => {
-        if (!answerCard) return;
-        await page.locator("body").focus();
-        await page.keyboard.press(`${await modKey(page)}+k`);
-        const search = page.getByRole("dialog", { name: "Search" });
-        await expect(search).toBeVisible();
-        await search.getByRole("combobox", { name: "Search" }).fill("rollout canary");
-        const answer = search.getByTestId("going-answer");
-        await expect(answer.getByTestId("going-answer-text")).toHaveText(shown.answer);
-        await expect(answer).toHaveAttribute("data-state", "ended");
-        await page.keyboard.press("Escape");
-        await expect(search).toBeHidden();
-      },
-      loads: ["going-card"],
-      route: "/",
-      shows: (page) => [heading(page, "Inbox")],
-      url: "/",
-    },
+    { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
       loads: ["compose"],
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
@@ -790,7 +736,6 @@ async function walk(
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
-  await prepareAnswerCard(context, dist);
   await signIn(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
@@ -876,7 +821,6 @@ async function walk(
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
-          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -1068,7 +1012,6 @@ async function roll(
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
-  await prepareAnswerCard(context, from.dist);
   await signIn(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
@@ -1211,7 +1154,6 @@ async function roll(
             return true;
           })
           .toBe(true);
-        await visit.after?.(page);
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);

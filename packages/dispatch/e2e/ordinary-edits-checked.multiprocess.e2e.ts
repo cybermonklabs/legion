@@ -8,7 +8,6 @@ import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-const
 import { DOCUMENT_TOO_LARGE_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import type { Issue } from "../web/src/api/types";
 import { baseUrl, createIssue, createProject } from "./api";
 import {
   admittedSocket,
@@ -155,12 +154,11 @@ async function storedBlock(artifactId: string, blockId: string) {
   return stored === null ? undefined : findBlock(readTree(stored).tree, blockId);
 }
 
-interface KindIssue {
-  readonly kind: string;
-  readonly issue: Pick<Issue, "key" | "primary_artifact_id">;
-}
-
-async function editKind(browser: Browser, { issue, kind }: KindIssue): Promise<string[]> {
+async function editKind(browser: Browser, kind: string): Promise<string[]> {
+  const issue = await kindIssue(browser, kind, {
+    project: "ORDINARY",
+    title: `Ordinary edits of ${kind}`,
+  });
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
   const a = await openOn(browser, "a", issue.key, body, { clock: true });
@@ -355,23 +353,7 @@ test("each kind the manifest reads takes typing, a paste, inserted and deleted b
   const paragraphs = ["type", "paste", "insert-paragraph", "delete-paragraph", "undo-paragraph"];
   const blocks = ["insert-block", "delete-block", "undo-block"];
   const covered: Record<string, string[]> = {};
-  const issues: KindIssue[] = [];
-  for (const kind of kinds) {
-    const title = `Ordinary edits of ${kind}`;
-    issues.push({ issue: await kindIssue(browser, kind, { project: "ORDINARY", title }), kind });
-  }
-  const failures: string[] = [];
-  const editOne = async (made: KindIssue): Promise<void> => {
-    try {
-      covered[made.kind] = await editKind(browser, made);
-    } catch (error) {
-      failures.push(`${made.kind}: ${error instanceof Error ? error.stack : String(error)}`);
-    }
-  };
-  for (let at = 0; at < issues.length && failures.length === 0; at += 2) {
-    await Promise.all(issues.slice(at, at + 2).map(editOne));
-  }
-  if (failures.length > 0) throw new Error(failures.join("\n\n"));
+  for (const kind of kinds) covered[kind] = await editKind(browser, kind);
   expect(covered).toEqual(
     Object.fromEntries(
       kinds.map((kind) => [

@@ -2,13 +2,11 @@
 set -euo pipefail
 export TZ=UTC
 
-(($# == 2 || $# == 4)) || {
-  echo "usage: $0 <postgres binary> <output tar> [<dispatch binary> <web dist>]" >&2
-  exit 2
-}
 pgbin=${1%/*}
-output=$2
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/postgres-template.XXXXXX")
+dispatch=$(realpath "$2")
+web_dist=$(realpath "$3")
+output=$4
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/layout-pg.XXXXXX")
 data="$scratch/pgdata"
 cleanup() {
   if "$pgbin/pg_ctl" -D "$data" status >/dev/null 2>&1; then
@@ -28,13 +26,9 @@ fi
 psql=("$pgbin/psql" -X -h "$scratch" -U postgres -v ON_ERROR_STOP=1)
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e'
 "${psql[@]}" -d dispatch_e2e -c 'create extension vector'
-if (($# == 4)); then
-  dispatch=$(realpath "$3")
-  web_dist=$(realpath "$4")
-  env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
-    DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
-    DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
-    HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
-fi
+env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
+  DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
+  DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
+  HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
 tar -C "$data" --exclude=./postmaster.opts -cf "$output" .

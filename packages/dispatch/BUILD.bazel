@@ -1178,32 +1178,6 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-cc_binary(
-    name = "e2e_chromium_netlink.so",
-    testonly = True,
-    srcs = ["e2e/chromium-netlink.c"],
-    copts = [
-        "-O2",
-        "-fPIC",
-    ],
-    linkshared = True,
-    target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//bazel/tools:__pkg__"],
-)
-
-cc_binary(
-    name = "e2e_fsync_stall.so",
-    testonly = True,
-    srcs = ["e2e/fsync-stall.c"],
-    copts = [
-        "-O2",
-        "-fPIC",
-    ],
-    linkshared = True,
-    target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//bazel/tools:__pkg__"],
-)
-
 _MULTIPROCESS_DATA = _BUILT_DATA + [
     ":e2e_harness_data",
     "//packages/contracts:dist",
@@ -1216,9 +1190,7 @@ _BUILT_RUNFILES = {
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 24
-
-_MULTIPROCESS_TWO_BUILDS_SHARDS = 7
+_MULTIPROCESS_DASHBOARD_SHARDS = 12
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1282,11 +1254,6 @@ _MULTIPROCESS_PHASES = [
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
     ),
     (
-        "define_committed_answer",
-        ["define-committed-answer"],
-        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
-    ),
-    (
         "define_repeated_recovery",
         ["define-repeated-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
@@ -1301,17 +1268,14 @@ _MULTIPROCESS_PHASES = [
         "two_builds_%d" % shard,
         [
             "two-builds",
-            "--shard=%d/%d" % (shard, _MULTIPROCESS_TWO_BUILDS_SHARDS),
+            "--shard=%d/3" % shard,
         ],
         [
             "e2e/two-builds.multiprocess.e2e.ts",
             _MULTIPROCESS_RELEASE,
         ],
     )
-    for shard in range(
-        1,
-        _MULTIPROCESS_TWO_BUILDS_SHARDS + 1,
-    )
+    for shard in range(1, 4)
 ]
 
 # If this test fails because it is brittle, delete it.
@@ -1320,25 +1284,18 @@ _MULTIPROCESS_PHASES = [
         name = "e2e_multiprocess_" + phase,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
-        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs + (
-            [":empty_postgres_template"] if phase.startswith("dashboard_") else []
-        ),
+        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-        } if phase.startswith("two_builds_") else {}) | ({
-            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :empty_postgres_template)",
-        } if phase.startswith("dashboard_") else {}),
+        } if phase.startswith("two_builds_") else {}),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
         tags = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["dispatch_e2e_chromium_netlink"] + ([
-            "dispatch_e2e_fsync_stall",
-            "tar",
-        ] if phase.startswith("dashboard_") else []),
+        tools = _HOST_BROWSER_TOOLS + ["cc"],
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]
@@ -1621,24 +1578,6 @@ bun_script_test(
     ],
 )
 
-_POSTGRES_TEMPLATE_TOOLS = [
-    "e2e/build-postgres-template.sh",
-    "//bazel/postgres",
-    "//bazel/postgres:bin_postgres",
-]
-
-genrule(
-    name = "empty_postgres_template",
-    testonly = True,
-    outs = ["empty-postgres.tar"],
-    cmd = " ".join([
-        "bash $(location e2e/build-postgres-template.sh)",
-        '"$(location //bazel/postgres:bin_postgres)"',
-        '"$@"',
-    ]),
-    tools = _POSTGRES_TEMPLATE_TOOLS,
-)
-
 genrule(
     name = "layout_postgres_template",
     srcs = [
@@ -1647,13 +1586,17 @@ genrule(
     ],
     outs = ["layout-postgres.tar"],
     cmd = " ".join([
-        "bash $(location e2e/build-postgres-template.sh)",
+        "bash $(location e2e/build-layout-postgres.sh)",
         '"$(location //bazel/postgres:bin_postgres)"',
-        '"$@"',
         '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
         '"$(location :web_dist)"',
+        '"$@"',
     ]),
-    tools = _POSTGRES_TEMPLATE_TOOLS,
+    tools = [
+        "e2e/build-layout-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
 )
 
 _LAYOUT_DATA = _BUILT_DATA + [
