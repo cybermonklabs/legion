@@ -66,7 +66,9 @@ func newWrittenLinkSeed(t *testing.T) writtenLinkSeed {
 	execFixture(t, s.tx, "version the retired document twice", `
 		insert into artifact_versions (artifact_id, number, authors) values ($1::uuid, 1, '[]'), ($1::uuid, 2, '[]')`, retired)
 	execFixture(t, s.tx, "retire the document", `insert into artifact_retirements (artifact_id) values ($1::uuid)`, retired)
-	items = append(items, s.reserveDocument(retired))
+	hiddenRetired := s.reserveDocument(retired)
+	hiddenRetired.removal = append(hiddenRetired.removal, referencedByBlockPlacementRemoval(graphstore.KindRisk, "55555555-5555-4555-8555-555555555551", "ACME-31/pinned-md#b1"))
+	items = append(items, hiddenRetired)
 	const risk = "55555555-5555-4555-8555-555555555551"
 	s.storeNode(graphstore.KindRisk, risk, "ACME", s.at(9))
 	s.storeTuple(graphstore.KindRisk, risk, graphstore.TuplePartOf, BlockNodeKind, "ACME-31/pinned-md#b1", s.at(9))

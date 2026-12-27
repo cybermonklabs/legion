@@ -1360,16 +1360,16 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 // and every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
-	text               string
-	textSum            string
-	refKey             string
-	wholeText          bool
-	askPart            string
-	documentName       string
-	status             string
-	fallbackParent     *model.NodeParent
-	keyTies            []nodeName
-	riskBlockPlacement bool
+	text           string
+	textSum        string
+	refKey         string
+	wholeText      bool
+	askPart        string
+	documentName   string
+	status         string
+	fallbackParent *model.NodeParent
+	keyTies        []nodeName
+	placement      bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes

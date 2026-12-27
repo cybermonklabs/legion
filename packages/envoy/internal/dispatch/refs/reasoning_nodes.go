@@ -181,10 +181,7 @@ func (r *placementReader) riskBlock(kindExpr, idExpr string) string {
 }
 
 func (r *placementReader) parentHeld(kindExpr, idExpr string) string {
-	if r.riskPlacement == "" {
-		return tiedParentHeld(kindExpr, idExpr, r.seen, r.viewer)
-	}
-	return `(case when ` + r.riskBlock(kindExpr, idExpr) + ` then ` +
+	return `(case when ` + documentBlockAddress(kindExpr, idExpr) + ` then ` +
 		unhiddenKind(BlockNodeKind, idExpr, r.seen) + ` and ` + placedBlockReadable(idExpr, r.seen, r.viewer) + `
 		else ` + tiedParentHeld(kindExpr, idExpr, r.seen, r.viewer) + ` end)`
 }
@@ -485,7 +482,7 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 		       case when placed_kept.kept then placed.to_kind end,
 		       case when placed_kept.kept then placed.to_id end,
 		       standing_ties.standing_issue, standing_ties.tie_kinds, standing_ties.tie_ids,
-		       coalesce(`+placing.riskBlock(`placed.to_kind`, `placed.to_id`)+`, false), `+pinnedParentColumns("pinned")+`
+		       `+pinnedParentColumns("pinned")+`
 		from graph_nodes held
 		`+placementJoins("held", placing)+`
 		cross join lateral (
@@ -508,10 +505,9 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 		var project, parentKind, parentID *string
 		var body string
 		var tieKinds, tieIDs []string
-		var riskBlockPlacement bool
 		var pinned pinnedParent
 		if err := rows.Scan(append([]any{&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &body,
-			&parentKind, &parentID, &node.IssueKey, &tieKinds, &tieIDs, &riskBlockPlacement}, pinned.targets()...)...); err != nil {
+			&parentKind, &parentID, &node.IssueKey, &tieKinds, &tieIDs}, pinned.targets()...)...); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan %s node: %w", kind, err)
 		}
@@ -526,7 +522,7 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 			rows.Close()
 			return err
 		}
-		one := placedNode{node: resolvedNode{GraphNode: node, text: body, keyTies: standingTies(tieKinds, tieIDs), riskBlockPlacement: riskBlockPlacement}}
+		one := placedNode{node: resolvedNode{GraphNode: node, text: body, keyTies: standingTies(tieKinds, tieIDs), placement: true}}
 		if parentKind != nil && parentID != nil {
 			one.parentKind, one.parentID = standingAddressKind(*parentKind, *parentID), *parentID
 			one.pinned, one.version = pinned.parent(*parentID)
