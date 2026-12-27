@@ -503,12 +503,12 @@ func (r *statesProof) appMergeOrder() {
 		r.appRequireAnswer(issue, "k6", dispatch.PassStandsYes)
 		r.appRequireAnswer(issue, "k7", dispatch.PassStandsYes)
 		r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head, c.pull.head)
-		r.appRequireAnswer(issue, "k1", dispatch.PassStandsNo)
+		r.appRequireAnswer(issue, "k1", dispatch.PassStandsYes)
 		first, second := a, b
 		if row.reverse {
 			first, second = b, a
 		}
-		for index, pull := range []*statesApplicablePull{first, second} {
+		for _, pull := range []*statesApplicablePull{first, second} {
 			r.appClose(pull, true)
 			id := "k6"
 			if pull == b {
@@ -520,11 +520,7 @@ func (r *statesProof) appMergeOrder() {
 			r.appRequireAnswer(issue, "k6", dispatch.PassStandsYes)
 			r.appRequireAnswer(issue, "k7", dispatch.PassStandsYes)
 			r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head, c.pull.head)
-			answer := dispatch.PassStandsNo
-			if index == 1 {
-				answer = dispatch.PassStandsYes
-			}
-			r.appRequireAnswer(issue, "k1", answer)
+			r.appRequireAnswer(issue, "k1", dispatch.PassStandsYes)
 		}
 	}
 }
@@ -617,7 +613,7 @@ func (r *statesProof) appNoInterim() {
 			r.fail("no-result", "k1 at %s = %+v, want the subject to be no for no_result", subject.Basis.Commit, subject)
 		}
 	}
-	want := []string{a.pull.head, b.pull.head, c.pull.head}
+	want := []string{c.pull.head}
 	slices.Sort(heads)
 	slices.Sort(want)
 	if !slices.Equal(heads, want) {

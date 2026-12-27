@@ -18,8 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
-			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
-			"for the check's issue on a branch the check applies to, with merged true " +
+			"branches listed for the check: for a before_merge check the pull request heads Dispatch holds " +
+			"for the issue, with merged true " +
 			"on a merged pull request's final head: the open and merged " +
 			"pull requests attributed to the issue, and those its external links name " +
 			"(https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, a linked one's head " +
@@ -37,15 +37,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no attributed or linked merge into a default branch), " +
-			"or no_pull_request_on_branches (a before_merge check names branches and no head in its repository scope matches). With that reason, pass_stands answers no. " +
-			"Without at, a before_merge check without branches compares with all available pull request heads in its repository scope. A branch name in branches matches in every repository " +
+			"or no_pull_request_on_branches (there are no applicable heads). With that reason, pass_stands answers no. A check can have that reason in pass_stands while its inventory is not empty. " +
+			"Without at, a before_merge check without branches lists all available pull request heads in its repository scope. Only heads on branches no check names apply to it. A check with branches lists and applies only to matching heads. A branch name in branches matches in every repository " +
 			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
 			"no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A " +
 			"before_merge check compared " +
 			"with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull " +
-			"request in scope, or with none open the final head of the newest merged one in scope, the one that merged " +
+			"request the check applies to, or with none open the final head of the newest applicable merge, the one that merged " +
 			"last; its state from the results at its own commit " +
 			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
 			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +

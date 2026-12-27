@@ -2784,14 +2784,12 @@ export const dispatchToolSpecs = byOrderThenName([
       "Print each check of an issue's Verification document with every result recorded against " +
       "it, newest first. " +
       "Each check's first line lists its branches, if it names any. The output says what " +
-      "Dispatch compared its results with. A before_merge check compares with the open and " +
-      "merged heads of the pull requests it applies to. " +
-      "Its pass must stand at each open head, or at the final head of the last matching pull " +
-      "request to merge if none is open. A check that names branches compares with the pull " +
-      "requests on those branches. A check that names none compares with all pull requests " +
-      "attributed to the issue. A check that names a repository in ci_repo compares only with " +
-      "that repository's heads. Dispatch reads the same answers when closing an issue with a " +
-      "merged pull request. An after_merge result counts only on the repository's " +
+      "Dispatch listed for each check. A before_merge check that names branches lists heads on " +
+      "those branches. A check that names none lists all attributed pull request heads, but " +
+      "applies only to branches no check names. A check that names ci_repo uses that repository " +
+      "alone. Its pass must stand at each applicable open head or, if none is open, at the final " +
+      "head of the last applicable merge. The same standing decides whether the issue can close. " +
+      "An after_merge result counts only on the repository's " +
       "default branch at a commit that contains the newest merge of the work into that branch. " +
       "Work merged into another branch counts only after a pull request lands it on the default branch. " +
       "With no eligible merge, an after_merge check compares with nothing and says so. " +

@@ -592,7 +592,6 @@ func TestTheGateRequiresAtEachPullRequestTheChecksThatApplyToItsBranch(t *testin
 	read := readResults(t, r.handler, r.issue)
 	bothKinds := []string{headCommit, newHeadCommit, ciEachHeadH3}
 	slices.Sort(bothKinds)
-	requireBranchCheck(t, "the public result at the same three heads", checkOf(t, read, "w1"), bothKinds, bothKinds, "no", "")
 	claims := &gateOpenHeads{repo: r.repo, number: 70}
 	gateRead, _, err := r.served.readIssueChecks(t.Context(), r.issue, noCommitNamed, &ciGate{}, nil, claims)
 	if err != nil {
@@ -600,6 +599,8 @@ func TestTheGateRequiresAtEachPullRequestTheChecksThatApplyToItsBranch(t *testin
 	}
 	unnamed := []string{newHeadCommit, ciEachHeadH3}
 	slices.Sort(unnamed)
+	requireBranchCheck(t, "the public result lists all heads but requires only applicable subjects",
+		checkOf(t, read, "w1"), bothKinds, unnamed, "yes", "")
 	requireBranchCheck(t, "the unpinned result in gate mode", checkOf(t, issueResults{Checks: gateRead.Checks}, "w1"),
 		unnamed, unnamed, "yes", "")
 	requireGateFailures(t, r, headCommit, 70, []string{"p1"})

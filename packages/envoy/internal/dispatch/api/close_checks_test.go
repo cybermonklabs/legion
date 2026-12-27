@@ -285,7 +285,7 @@ func TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose(t *testing.T) 
 	closeCheckStatus(t, database, issue, "triage", false)
 }
 
-func TestACloseRequiresAWholeIssuePassAtTheLatestLinkedMerge(t *testing.T) {
+func TestACloseRequiresAWholeIssuePassAtTheLatestApplicableMerge(t *testing.T) {
 	t.Parallel()
 	const (
 		linkedRepo = "acme/gadgets"
@@ -301,21 +301,16 @@ func TestACloseRequiresAWholeIssuePassAtTheLatestLinkedMerge(t *testing.T) {
 	writePullRequestHeads(t, database, pullRequestHead{repo: linkedRepo, number: linkedPR, state: "merged", mergedAt: &laterMerge})
 	linkPullRequests(t, handler, issue, "https://github.com/acme/gadgets/pull/5")
 	closeCheckResult(t, handler, issue, "whole", "pass", earlierHead)
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "part (no, no_result)")
+	closeCheckStatus(t, database, issue, "triage", false)
 	closeCheckResult(t, handler, issue, "part", "pass", laterHead)
 
 	read := readResults(t, handler, issue)
 	linkedHead := []string{laterHead}
 	requireBranchCheck(t, "the scoped check passes on the linked merge", checkOf(t, read, "part"), linkedHead, linkedHead, "yes", "")
-	whole := checkOf(t, read, "whole")
-	requireBranchCheck(t, "the whole-issue pass is missing on the latest merge", whole, []string{laterHead, earlierHead}, linkedHead, "no", "")
-	if subjects := whole.PassStands.Subjects; len(subjects) == 1 && (!subjects[0].Basis.Merged || subjects[0].Basis.Repo != linkedRepo) {
-		t.Errorf("the whole-issue subject is %+v, want the merged delivery in %s", subjects[0].Basis, linkedRepo)
-	}
-	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "whole (no, no_result)")
-	closeCheckStatus(t, database, issue, "triage", false)
-
-	closeCheckResult(t, handler, issue, "whole", "pass", laterHead)
-	requireTaken(t, "close with the whole-issue pass on the linked merge", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	requireBranchCheck(t, "the later scoped merge does not replace the whole-issue subject", checkOf(t, read, "whole"),
+		[]string{laterHead, earlierHead}, []string{earlierHead}, "yes", "")
+	requireTaken(t, "close with both applicable checks passing", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	closeCheckStatus(t, database, issue, "done", true)
 }
 

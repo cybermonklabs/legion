@@ -481,12 +481,11 @@ stop working at once.
   words, the result cannot supply a standing pass. A database error fails the results request.
   The settler keeps its published states until it can retry.
 
-  The results route compares a `before_merge` check that names branches with the pull requests
-  on those branches. A check that names no branch compares with all pull requests attributed to
-  the issue. A check that names a valid `ci_repo` compares with that repository alone.
+  The results route lists all attributed pull request heads for a `before_merge` check without
+  branches. A check that names branches lists only matching heads. A valid `ci_repo` restricts
+  the list to that repository.
 
-  The check-state settler and the merge bot's gate use `checkapply.ChecksForPR` to decide which
-  `before_merge` checks apply to a pull request:
+  For standing, close, stored check state, and the merge gate, Dispatch uses the same rule:
 
   - A check that names branches applies to a pull request on one of them; a check that names no
     branch applies to each pull request on a branch no check of the issue names.

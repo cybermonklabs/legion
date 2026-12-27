@@ -15,11 +15,10 @@ import (
 //
 // A `before_merge` check has as subjects the open pull request heads it applies to, or if none
 // is open, the final head of the applicable pull request that merged last. The results route
-// compares a check that names branches with the pull requests on them and a check that names
-// none with every pull request attributed to its issue. A check with `ci_repo` compares only
-// within that repository. A pass stands only when one stands at each subject. A branch-named
-// check with no matching head reports no_pull_request_on_branches. A failed read or unknown
-// merge order leaves the answer unknown.
+// also lists scoped deliveries in an unscoped check's inventory. A check with `ci_repo` is
+// restricted to that repository. A pass stands only when one stands at each subject.
+// A check with heads but none that apply reports no_pull_request_on_branches. A failed
+// read or unknown merge order leaves the answer unknown.
 //
 // At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope.
 // It answers as a subject at that commit does, with Results and

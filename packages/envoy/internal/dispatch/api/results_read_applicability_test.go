@@ -3,6 +3,9 @@ package api
 import (
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestWholeIssueResultKeepsItsHeadAfterAnotherCheckNamesTheBranch(t *testing.T) {
@@ -14,6 +17,7 @@ func TestWholeIssueResultKeepsItsHeadAfterAnotherCheckNamesTheBranch(t *testing.
 	}
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	writeBranchCheckHead(t, rig, 2, wholeIssueRef, ciJobHead, nil)
+	recordStored(t, rig.handler, rig.issue, "whole", ciJobHead)
 	both := []string{ciJobCommit, ciJobHead}
 	read := readResults(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "before adding the selector", checkOf(t, read, "whole"), both, both, "no", "")
@@ -22,9 +26,16 @@ func TestWholeIssueResultKeepsItsHeadAfterAnotherCheckNamesTheBranch(t *testing.
 		t.Fatalf("scope part in verification.md: status %d: %s", w.Code, w.Body)
 	}
 	read = readResults(t, rig.handler, rig.issue)
-	requireBranchCheck(t, "after adding the selector", checkOf(t, read, "whole"), both, both, "no", "")
+	requireBranchCheck(t, "after adding the selector", checkOf(t, read, "whole"), both, []string{ciJobHead}, "yes", "")
 	partHead := []string{ciJobCommit}
 	requireBranchCheck(t, "the explicit selector", checkOf(t, read, "part"), partHead, partHead, "no", "")
+
+	if w := uploadVerification(t, rig.handler, rig.issue, whole+"\n"+ciCheckBlock("part", `branches="`+wholeIssueRef+`"`)); w.Code != http.StatusCreated {
+		t.Fatalf("move the explicit selector: status %d: %s", w.Code, w.Body)
+	}
+	read = readResults(t, rig.handler, rig.issue)
+	requireBranchCheck(t, "newly applicable branch needs its own result", checkOf(t, read, "whole"), both, partHead, "no", "")
+	requireBranchCheck(t, "moved explicit selector", checkOf(t, read, "part"), []string{ciJobHead}, []string{ciJobHead}, "no", "")
 }
 
 func TestWholeIssueResultIncludesTheBranchOfItsOwnCIChecks(t *testing.T) {
@@ -38,7 +49,8 @@ func TestWholeIssueResultIncludesTheBranchOfItsOwnCIChecks(t *testing.T) {
 		ciCheckBlock("lint", `negative_control="Break lint." ci_check="lint"`+branch) + "\n" +
 		ciCheckBlock("whole", "")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
-	writeBranchCheckHead(t, rig, 11823, partRef, ciJobCommit, nil)
+	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	writeBranchCheckHead(t, rig, 11823, partRef, ciJobCommit, &merged)
 	github.deliver(t, ciJobRepository, ciJobCommit,
 		completedRun(51, ciCheckRun, "success"), completedRun(52, "lint", "success"))
 
@@ -46,5 +58,5 @@ func TestWholeIssueResultIncludesTheBranchOfItsOwnCIChecks(t *testing.T) {
 	head := []string{ciJobCommit}
 	requireBranchCheck(t, "CI-scoped delivery", checkOf(t, read, "build"), head, head, "yes", "")
 	requireBranchCheck(t, "CI-scoped delivery", checkOf(t, read, "lint"), head, head, "yes", "")
-	requireBranchCheck(t, "CI-scoped delivery", checkOf(t, read, "whole"), head, head, "no", "")
+	requireBranchCheck(t, "scoped delivery is visible without being a whole-issue subject", checkOf(t, read, "whole"), head, nil, "no", model.ReasonNoPullRequestOnBranches)
 }

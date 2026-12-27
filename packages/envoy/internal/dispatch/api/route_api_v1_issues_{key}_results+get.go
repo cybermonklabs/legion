@@ -39,8 +39,8 @@ var _ = declareRoute(routeDecl{
 		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
-		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
-		"Without ?at=, a before_merge check without branches compares with all available pull request heads in its repository scope. A check that names ci_repo uses that repository's heads alone. A check whose ci_repo is not a repository compares with nothing. " +
+		"If branch filtering leaves no applicable heads, pass_stands.reason is no_pull_request_on_branches. compared_nothing gives the reason only if the list is empty. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
+		"Without ?at=, a before_merge check without branches lists all available pull request heads in its repository scope in compared_with. Only heads on branches no check names apply to it. A check that names ci_repo uses that repository's heads alone. A check whose ci_repo is not a repository compares with nothing. " +
 		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
 		"A default_branch check compares with the default branch alone. " +
 		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
@@ -56,8 +56,8 @@ var _ = declareRoute(routeDecl{
 		"when a discovery there failed. " +
 		"With a known merge, only results of a repository whose discovery failed become unknown for read_failed, while other repositories' results and checks with none in the failed repository keep their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes it (not_placed). " +
 		"A result left unknown for read_failed by a failed discovery names a linked repository in repo only where the result is of that repository and its discovery failed, and names none for the issue's own repository. " +
-		"For a before_merge check, the open heads it compares with are subjects. If none is open, the only subject is the final head of the last of those pull requests to merge. " +
-		"If Dispatch cannot order the merges, the check has no subject and reads unknown (read_failed). " +
+		"For a before_merge check, the applicable open heads are subjects. If none is open, the only subject is the final head of the last applicable pull request to merge. " +
+		"If Dispatch cannot order the applicable merges, the check has no subject and reads unknown (read_failed). " +
 		"Each subject carries {basis, answer, reason, roles, no_role, results, ci}. Its state comes only from results at its commit. " +
 		"A subject reads yes for a pass, no for fail or no_result, or unknown for pass_and_fail or read_failed. Its results are the IDs that decide that state. " +
 		"A pass stands only when one stands at every subject. roles lists the roles whose passes stand at each subject. no_role is true only if each subject has a standing pass from a session with no role. " +

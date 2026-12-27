@@ -76,6 +76,7 @@ const noCommitNamed = ""
 
 type comparison struct {
 	bases        []model.CheckBasis
+	visibleHeads []model.CheckBasis
 	branchMerge  mergeAnswer
 	linked       []model.CheckBasis
 	reason       string
@@ -93,6 +94,9 @@ type comparison struct {
 }
 
 func (c comparison) served() []model.CheckBasis {
+	if c.visibleHeads != nil {
+		return c.visibleHeads
+	}
 	if len(c.linked) == 0 {
 		return c.bases
 	}
@@ -170,7 +174,10 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
-	check.ComparedNothing = compared.reason
+	check.ComparedNothing = ""
+	if len(check.ComparedWith) == 0 {
+		check.ComparedNothing = compared.reason
+	}
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
 		return err
@@ -497,9 +504,9 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
 		}
-		compared := c.comparedWith(ctx, check)
+		knownHeads := c.comparedWith(ctx, check).served()
 		for _, result := range check.Results {
-			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
+			if c.resultBasisAt(ctx, check.IssueKey, knownHeads, result) != nil {
 				continue
 			}
 			key := c.readThroughKey(ctx, result)
@@ -531,18 +538,12 @@ func (c *comparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
 	}
 }
 
-func (c *comparisonReader) checksComparingHead(issueKey, repo, branch string) []string {
+func (c *comparisonReader) checksApplyingToHead(issueKey, repo, branch string) []string {
 	key := applyKey{issue: issueKey, repo: strings.ToLower(repo), branch: branch}
 	if checks, ok := c.applying[key]; ok {
 		return checks
 	}
-	doc := c.docs[issueKey]
-	var checks []string
-	if c.gateHeads != nil {
-		checks = checkapply.ChecksForPR(doc, repo, branch)
-	} else {
-		checks = checkapply.ChecksForResults(doc, repo, branch)
-	}
+	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, branch)
 	c.applying[key] = checks
 	return checks
 }
@@ -604,9 +605,9 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
 		}
-		compared := c.comparedWith(ctx, check)
+		knownHeads := c.comparedWith(ctx, check).served()
 		for _, result := range check.Results {
-			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
+			if c.resultBasisAt(ctx, check.IssueKey, knownHeads, result) != nil {
 				continue
 			}
 			walk := c.readThroughKey(ctx, result)

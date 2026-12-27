@@ -220,13 +220,26 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
 		}
 	}
 	atCommit := func(result *displaymodel.CheckResult) bool {
-		return result.CommitSHA == basis.Commit && (!result.CIAbsent || allowFallback && fallbackAt(result, repo, basis.Commit))
+		if result.CommitSHA != basis.Commit || (result.CIAbsent && (!allowFallback || !fallbackAt(result, repo, basis.Commit))) {
+			return false
+		}
+		if basis.Kind != model.CheckBasisPullRequest {
+			return true
+		}
+		if standingCommit(*result) != model.CommitAtBasis {
+			return false
+		}
+		resultRepo := check.Repo
+		if result.CommitRepo != nil {
+			resultRepo = *result.CommitRepo
+		}
+		return resultRepo == "" || strings.EqualFold(resultRepo, repo)
 	}
 	if conflicted[basis.Commit] || (allowFallback && hasCIAbsenceAt(&check, repo, basis.Commit)) {
 		var pass, fail *displaymodel.CheckResult
 		for index := range check.Results {
 			result := &check.Results[index]
-			if !atCommit(result) || standingCommit(*result) == "" {
+			if !atCommit(result) || standingCommit(*result) == "" || derivedAtAnotherHead(*result, ci) {
 				continue
 			}
 			newest := &fail

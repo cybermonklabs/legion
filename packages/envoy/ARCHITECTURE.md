@@ -79,9 +79,8 @@ The three share one module, which pins their dependency versions, and one image;
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names. `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts. Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
-- The merge bot's gate and the check-state settler use `internal/dispatch/checkapply.ChecksForPR` to place `before_merge` checks.
-  A check that names branches applies to pull requests on those branches, and one that names none applies on branches no check names.
-  The results route compares a check that names no branch with all of the issue's attributed pull requests in the check's repository scope.
+- The results reader, merge gate and check-state settler use `internal/dispatch/checkapply.ChecksForPR` for `before_merge` applicability.
+  The results route keeps scoped deliveries visible in the inventory of a check that names no branch, without making them required subjects.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
