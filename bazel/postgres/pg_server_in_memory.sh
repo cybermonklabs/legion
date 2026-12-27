@@ -72,7 +72,7 @@ fi
 
 (
   export TEST_TMPDIR=$memory ${outputs:+TEST_UNDECLARED_OUTPUTS_DIR="$memory/outputs"}
-  exec setpriv --pdeathsig KILL -- "$launcher" "$@"
+  exec setpriv --pdeathsig KILL -- bash -c '((PPID == $1)) || exit 1; exec "${@:2}"' _ "$$" "$launcher" "$@"
 ) &
 trap 'forward HUP' HUP
 trap 'forward INT' INT

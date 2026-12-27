@@ -35,7 +35,16 @@ else
   PATH=${PATH#*:} exec stat "$@"
 fi
 SH
-chmod +x "$work/server" "$work/bin/stat"
+cat >"$work/bin/setpriv" <<'SH'
+#!/usr/bin/env bash
+if [[ -n ${OUTLIVE_LAUNCHER:-} ]]; then
+  echo "$$ $TEST_TMPDIR" >"$WHERE.new"
+  mv -- "$WHERE.new" "$WHERE"
+  while kill -0 "$PPID" 2>/dev/null; do sleep 0.05; done
+fi
+PATH=${PATH#*:} exec setpriv "$@"
+SH
+chmod +x "$work/server" "$work/bin/stat" "$work/bin/setpriv"
 
 port=0
 start() {
@@ -84,6 +93,17 @@ start killed-server 1
 kill -KILL "$server"
 wait "$launched" || true
 check "a killed server's files are gone" "$(absent "$directory")"
+
+OUTLIVE_LAUNCHER=yes start killed-early 1
+kill -KILL "$launched"
+wait "$launched" || true
+if flock -w 10 "$directory" true; then
+  ended=true
+else
+  ended=false
+  kill -KILL "$server"
+fi
+check "a server whose launcher died before it could set the death signal ends too" "$ended"
 
 start killed-launcher 1
 left=$directory
