@@ -49,10 +49,16 @@ func (r *listReadStatements) take() []listReadStatement {
 	return sent
 }
 
-func readBuffers(t *testing.T, pool interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, sent []listReadStatement) int64 {
+// readBuffers counts each statement's second run on one connection. The first makes the connection
+// load the names that the lists' storage check looks up, which costs the same whatever a list holds
+// and falls on whichever of two counts meets the new connection.
+func readBuffers(t *testing.T, pool *store.Pool, sent []listReadStatement) int64 {
 	t.Helper()
+	conn, err := pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
 	var buffers int64
 	reads := 0
 	for _, statement := range sent {
@@ -62,8 +68,10 @@ func readBuffers(t *testing.T, pool interface {
 		}
 		reads++
 		var planJSON []byte
-		if err := pool.QueryRow(context.Background(), "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&planJSON); err != nil {
-			t.Fatalf("explain %s: %v", statement.sql, err)
+		for range 2 {
+			if err := conn.QueryRow(context.Background(), "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&planJSON); err != nil {
+				t.Fatalf("explain %s: %v", statement.sql, err)
+			}
 		}
 		var plans []struct {
 			Plan struct {
