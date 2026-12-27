@@ -519,7 +519,10 @@ The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, sep
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
 Production releases run only on a push to `main`.
 Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
-An older rerun keeps its original workflow and trigger and can replace the newest pending release.
+A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
+Before planning, an automatic run inside `release-production` ends without reserving anything if a non-completed main-push run of the same workflow is at a strict descendant.
+An unreadable run list or commit comparison fails that run.
+Manual chosen-commit builds use neither production planning nor the production lock.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
