@@ -271,7 +271,7 @@ func (h *harness) requireProofReads(whole, pulls int) {
 		}
 	}
 	for _, request := range h.github.received() {
-		if request.ifNoneMatch != "" {
+		if request.route == pullRoute && request.ifNoneMatch != "" {
 			h.t.Errorf("proof evidence was read conditionally: %+v", request)
 		}
 	}

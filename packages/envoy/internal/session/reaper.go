@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ type SessionReaper struct {
 	Known               *KnownSessions
 	KnownWrites         bus.Sent
 	DeleteConsumer      func(ctx context.Context, sessionID string)
+	clock               envoyclock.Clock
 }
 
 type goneCandidate struct {
@@ -68,15 +70,7 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 }
 
 func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper) int {
-	return r.reapSessions(ctx, reaper, envoyclock.Real())
-}
-
-type reaperClock interface {
-	Now() time.Time
-	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
-}
-
-func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper, clk reaperClock) int {
+	reaper.clock = cmp.Or[envoyclock.Clock](reaper.clock, envoyclock.Real())
 	ageCtx, cancelAge := context.WithTimeout(ctx, bus.RequestTimeout)
 	err := r.applyMaxAge(ageCtx)
 	cancelAge()
@@ -89,7 +83,7 @@ func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper
 		return 0
 	}
 	stream := reaper.streamState(ctx)
-	budget := readBudget{clock: clk, deadline: clk.Now().Add(reapStoredReadBudget)}
+	readsEnd := reaper.clock.Now().Add(reapStoredReadBudget)
 	reaped := 0
 	for _, candidate := range candidates {
 		deleted, err := r.deleteGone(ctx, candidate, func(judged goneCandidate) error {
@@ -107,7 +101,7 @@ func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper
 		}
 		reaped++
 		reaper.deleteConsumer(ctx, candidate.sessionID)
-		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, stream, budget)
+		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, stream, readsEnd)
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
 		r.logger().Warn(reaperDeletedWarning,
@@ -222,12 +216,12 @@ func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 	return info.State
 }
 
-func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, budget readBudget) (count int, bounded bool) {
+func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
 	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
-		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, budget)
+		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, readsEnd)
 		count += stored
 		if partial {
 			return count, true
@@ -236,13 +230,13 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 	return count, false
 }
 
-func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, lastSeen int64, stream nats.StreamState, budget readBudget) (count int, bounded bool) {
+func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
 	walk := &storedWalk{
-		reaper:  reaper,
-		subject: subject,
-		after:   time.UnixMilli(lastSeen),
-		stream:  stream,
-		budget:  budget,
+		reaper:   reaper,
+		subject:  subject,
+		after:    time.UnixMilli(lastSeen),
+		stream:   stream,
+		readsEnd: readsEnd,
 	}
 	first, outcome := walk.firstAfter(ctx)
 	if outcome != storedFound {
@@ -259,20 +253,13 @@ func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, l
 	return count, false
 }
 
-type readBudget struct {
-	clock    reaperClock
-	deadline time.Time
-}
-
-func (b readBudget) left() time.Duration { return b.deadline.Sub(b.clock.Now()) }
-
 type storedWalk struct {
-	reaper  SessionReaper
-	subject string
-	after   time.Time
-	stream  nats.StreamState
-	budget  readBudget
-	reads   int
+	reaper   SessionReaper
+	subject  string
+	after    time.Time
+	stream   nats.StreamState
+	readsEnd time.Time
+	reads    int
 }
 
 type storedOutcome uint8
@@ -284,11 +271,11 @@ const (
 )
 
 func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
-	if w.reads >= reapStoredMessageCap || w.budget.left() < 0 || ctx.Err() != nil {
+	if w.reads >= reapStoredMessageCap || w.reaper.clock.Now().After(w.readsEnd) || ctx.Err() != nil {
 		return bus.StoredMessage{}, storedStopped
 	}
 	w.reads++
-	readCtx, cancel := w.budget.clock.WithDeadline(ctx, w.budget.deadline)
+	readCtx, cancel := w.reaper.clock.WithDeadline(ctx, w.readsEnd)
 	defer cancel()
 	shown, release := envoyclock.WithShownDeadline(readCtx)
 	defer release()
