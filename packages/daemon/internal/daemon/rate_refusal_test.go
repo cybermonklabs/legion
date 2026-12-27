@@ -76,8 +76,6 @@ func TestEachRateRefusalThroughTheDaemonsRESTTransportSetsItsGaugeAndWritesOneLi
 					t.Errorf("after the test the standard log writes to %v with flags %d, want %v with flags %d as before it", stdlog.Writer(), stdlog.Flags(), writer, flags)
 				}
 			})
-			// slog.SetDefault also points the standard log at the new handler and clears its flags,
-			// and setting the previous logger back does not undo either.
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 			t.Cleanup(func() {
 				slog.SetDefault(previous)
