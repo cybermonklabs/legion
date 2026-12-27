@@ -2,6 +2,7 @@ import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import {
   BUS_UNANSWERED_PREFIX,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  type ENVELOPE_URGENCIES,
   type Envelope,
   EnvelopeSchema,
   type ExpectsReply,
@@ -15,6 +16,7 @@ import {
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
@@ -65,24 +67,26 @@ const StringListWireSchema = z
 
 const RoleSetWireSchema = InterestWireSchema.extend({ warnings: StringListWireSchema });
 
-const SessionWireSchema = z.object({
-  session_id: z.string(),
-  machine_id: z.string(),
-  host: z.string().optional(),
-  machine_label: z.string().optional(),
-  dir: z.string(),
-  port: z.number().int(),
-  title: z.string(),
-  topics: StringListWireSchema,
-  roles: StringListWireSchema,
-  capabilities: StringListWireSchema,
-  self_subscribed: z.boolean(),
-  last_seen: z.number().int().optional(),
-  state: WireStateSchema,
-  plugin: z.string().optional(),
-  plugin_version: z.string().optional(),
-  delivery: z.string().optional(),
-});
+const SessionWireSchema = /* @__PURE__ */ lazySchema("SessionWireSchema", () =>
+  z.object({
+    session_id: z.string(),
+    machine_id: z.string(),
+    host: z.string().optional(),
+    machine_label: z.string().optional(),
+    dir: z.string(),
+    port: z.number().int(),
+    title: z.string(),
+    topics: StringListWireSchema,
+    roles: StringListWireSchema,
+    capabilities: StringListWireSchema,
+    self_subscribed: z.boolean(),
+    last_seen: z.number().int().optional(),
+    state: WireStateSchema,
+    plugin: z.string().optional(),
+    plugin_version: z.string().optional(),
+    delivery: z.string().optional(),
+  })
+);
 
 const RoleWireSchema = z.object({
   role: z.string(),
@@ -95,55 +99,65 @@ const RoleWireSchema = z.object({
   handed_back: z.boolean().optional(),
 });
 
-const RoleHeldWireSchema = z.object({
-  error: z.string(),
-  role: z.string(),
-  holder: z.string(),
-});
+const RoleHeldWireSchema = /* @__PURE__ */ lazySchema("RoleHeldWireSchema", () =>
+  z.object({
+    error: z.string(),
+    role: z.string(),
+    holder: z.string(),
+  })
+);
 
-const ErrorWireSchema = z.object({
-  error: z.string(),
-  code: z.string().optional(),
-  reason: z.string().optional(),
-  refused: z.array(z.string()).optional(),
-  expected: z.array(z.string()).optional(),
-  state: SessionStateSchema.optional(),
-  holder: z.string().optional(),
-  holder_state: SessionStateSchema.optional(),
-  last_seen: z.number().int().optional(),
-  claim_released: z.boolean().optional(),
-  retry_after_seconds: z.number().int().positive().optional(),
-});
+const ErrorWireSchema = /* @__PURE__ */ lazySchema("ErrorWireSchema", () =>
+  z.object({
+    error: z.string(),
+    code: z.string().optional(),
+    reason: z.string().optional(),
+    refused: z.array(z.string()).optional(),
+    expected: z.array(z.string()).optional(),
+    state: SessionStateSchema.optional(),
+    holder: z.string().optional(),
+    holder_state: SessionStateSchema.optional(),
+    last_seen: z.number().int().optional(),
+    claim_released: z.boolean().optional(),
+    retry_after_seconds: z.number().int().positive().optional(),
+  })
+);
 
-const EnvelopeResponseSchema = EnvelopeSchema.extend({
-  recipient: z.string().optional(),
-  holder: z.string().optional(),
-  holder_state: SessionStateSchema.optional(),
-  recipient_state: SessionStateSchema.optional(),
-  state: z.string().optional(),
-  last_seen: z.number().int().optional(),
-  duplicate: z.boolean().optional(),
-  recipients: z.number().int().nonnegative().optional(),
-  recipients_connected: z.number().int().nonnegative().optional(),
-});
+const EnvelopeResponseSchema = /* @__PURE__ */ lazySchema("EnvelopeResponseSchema", () =>
+  EnvelopeSchema.extend({
+    recipient: z.string().optional(),
+    holder: z.string().optional(),
+    holder_state: SessionStateSchema.optional(),
+    recipient_state: SessionStateSchema.optional(),
+    state: z.string().optional(),
+    last_seen: z.number().int().optional(),
+    duplicate: z.boolean().optional(),
+    recipients: z.number().int().nonnegative().optional(),
+    recipients_connected: z.number().int().nonnegative().optional(),
+  })
+);
 
-const PublishResponseSchema = EnvelopeResponseSchema.extend({
-  kept: z.boolean().optional(),
-  kept_reason: z.enum(["unclaimed", "holder_lapsed"]).optional(),
-  kept_until: z.number().int().optional(),
-});
+const PublishResponseSchema = /* @__PURE__ */ lazySchema("PublishResponseSchema", () =>
+  EnvelopeResponseSchema.extend({
+    kept: z.boolean().optional(),
+    kept_reason: z.enum(["unclaimed", "holder_lapsed"]).optional(),
+    kept_until: z.number().int().optional(),
+  })
+);
 
 const READS_HEADER = "Envoy-Reads";
 const READS_KEY_TAKEN = "key-taken";
 
-const KeyTakenWireSchema = z.object({
-  event_id: z.string().min(1),
-  topic: z.string(),
-  dedupe_key: z.string(),
-  issued_at: z.number().int(),
-  duplicate: z.literal(true),
-  payload_summary: z.literal("").optional(),
-});
+const KeyTakenWireSchema = /* @__PURE__ */ lazySchema("KeyTakenWireSchema", () =>
+  z.object({
+    event_id: z.string().min(1),
+    topic: z.string(),
+    dedupe_key: z.string(),
+    issued_at: z.number().int(),
+    duplicate: z.literal(true),
+    payload_summary: z.literal("").optional(),
+  })
+);
 
 export type KeyTakenResult = {
   readonly keyTaken: {
@@ -230,10 +244,12 @@ export interface DeliveryRequest {
   readonly resume?: ResumePoint;
 }
 
-const DeliveryRefusalSchema = z.object({
-  mode: z.string(),
-  reason: z.string().optional(),
-});
+const DeliveryRefusalSchema = /* @__PURE__ */ lazySchema("DeliveryRefusalSchema", () =>
+  z.object({
+    mode: z.string(),
+    reason: z.string().optional(),
+  })
+);
 
 const DELIVERY_UNREADABLE = "answered a delivery field this build cannot read";
 
@@ -437,7 +453,7 @@ export type HumanSourceInput = {
 export type MessageMetadataInput = {
   readonly inReplyTo?: string;
   readonly supersedes?: string;
-  readonly urgency?: "low" | "med" | "high" | "blocking";
+  readonly urgency?: (typeof ENVELOPE_URGENCIES)[number];
   readonly expectsReply?: ExpectsReply;
   readonly expiresAt?: number;
 };

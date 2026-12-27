@@ -19,6 +19,7 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
+import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
@@ -66,7 +67,6 @@ import {
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
-import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
@@ -509,7 +509,7 @@ export default function legionExtension(pi: PiApi): void {
     if (trialHost?.sessionID === sessionID) return;
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster || !sessionID) return;
     const lineage = trialLineageFor(roster);
     lineage.attach(sessionID);
@@ -628,7 +628,7 @@ export default function legionExtension(pi: PiApi): void {
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
     const answer = await lineage.resolveChild(sessionID);

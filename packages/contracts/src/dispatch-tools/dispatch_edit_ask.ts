@@ -8,62 +8,64 @@ import {
   RELEASE_ASK_OPTIONS,
 } from "./shared";
 
-export const dispatch_edit_ask = {
-  name: "dispatch_edit_ask",
-  order: 700,
-  example: {
-    ask: "01234567-0000-4000-8000-000000000001",
-    question: "The release 4.2 migration review is scheduled for Monday. When should it ship?",
-    options: RELEASE_ASK_OPTIONS,
-  },
-  description:
-    "Correct an open ask without changing the decision it asks for. Retract it and open a new ask if the decision changes. " +
-    "Edit your own ask, or use a credential with the person scope to edit another author's ask. " +
-    "Dispatch refuses edits to approval requests. Revise the document and use dispatch request-approval instead. " +
-    "Dispatch keeps earlier wording in history. For an ask block, it changes only the fields you supply. " +
-    "A change to an ask block, even to urgency alone, saves a new version. A changed spec needs approval. " +
-    "Dispatch refuses text an ask block cannot preserve and names the field.",
-  arguments: (z) => ({
-    ask: z
-      .string()
-      .describe(
-        "Full ask ID or dispatch:// ask link. An 8+ hex prefix must identify one of your open asks."
-      ),
-    question: z
-      .string()
-      .optional()
-      .describe(`Replace the question. ${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE}`),
-    options: z
-      .array(
-        z.object({
-          label: z.string().describe("Selectable option label."),
-          description: z.string().optional().describe("Consequence of choosing this option."),
-        }),
-        { max: 8 }
-      )
-      .optional()
-      .describe(
-        `Replace the options with up to 8 options. ${ASK_OPTIONS_CONTRACT} For a document's ask block, use labels without ": ", even in JSON.`
-      ),
-    multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
-    urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),
-    delete_count: deleteCountArgument(z),
-  }),
-  validation: {
-    check: (value) => {
-      const input = value as {
-        readonly question?: unknown;
-        readonly options?: unknown;
-        readonly multiple?: unknown;
-        readonly urgency?: unknown;
-      };
-      return (
-        typeof input.question === "string" ||
-        Array.isArray(input.options) ||
-        typeof input.multiple === "boolean" ||
-        typeof input.urgency === "string"
-      );
+export function dispatch_edit_ask() {
+  return {
+    name: "dispatch_edit_ask",
+    order: 700,
+    example: {
+      ask: "01234567-0000-4000-8000-000000000001",
+      question: "The release 4.2 migration review is scheduled for Monday. When should it ship?",
+      options: RELEASE_ASK_OPTIONS,
     },
-    message: "Ask edit requires at least one field besides ask.",
-  },
-} as const satisfies DispatchToolSpec;
+    description:
+      "Correct an open ask without changing the decision it asks for. Retract it and open a new ask if the decision changes. " +
+      "Edit your own ask, or use a credential with the person scope to edit another author's ask. " +
+      "Dispatch refuses edits to approval requests. Revise the document and use dispatch request-approval instead. " +
+      "Dispatch keeps earlier wording in history. For an ask block, it changes only the fields you supply. " +
+      "A change to an ask block, even to urgency alone, saves a new version. A changed spec needs approval. " +
+      "Dispatch refuses text an ask block cannot preserve and names the field.",
+    arguments: (z) => ({
+      ask: z
+        .string()
+        .describe(
+          "Full ask ID or dispatch:// ask link. An 8+ hex prefix must identify one of your open asks."
+        ),
+      question: z
+        .string()
+        .optional()
+        .describe(`Replace the question. ${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE}`),
+      options: z
+        .array(
+          z.object({
+            label: z.string().describe("Selectable option label."),
+            description: z.string().optional().describe("Consequence of choosing this option."),
+          }),
+          { max: 8 }
+        )
+        .optional()
+        .describe(
+          `Replace the options with up to 8 options. ${ASK_OPTIONS_CONTRACT} For a document's ask block, use labels without ": ", even in JSON.`
+        ),
+      multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
+      urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),
+      delete_count: deleteCountArgument(z),
+    }),
+    validation: {
+      check: (value) => {
+        const input = value as {
+          readonly question?: unknown;
+          readonly options?: unknown;
+          readonly multiple?: unknown;
+          readonly urgency?: unknown;
+        };
+        return (
+          typeof input.question === "string" ||
+          Array.isArray(input.options) ||
+          typeof input.multiple === "boolean" ||
+          typeof input.urgency === "string"
+        );
+      },
+      message: "Ask edit requires at least one field besides ask.",
+    },
+  } as const satisfies DispatchToolSpec;
+}

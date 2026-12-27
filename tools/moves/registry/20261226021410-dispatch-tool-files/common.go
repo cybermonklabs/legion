@@ -19,7 +19,8 @@ const (
 	sharedFrom  = "./shared"
 	frameName   = "dispatchToolSpecs"
 	marker      = "//carry:part "
-	toolSuffix  = " as const satisfies DispatchToolSpec;\n"
+	toolIndent  = "  "
+	toolSuffix  = " as const satisfies DispatchToolSpec;\n}\n"
 )
 
 type record struct{ path, content string }
@@ -368,6 +369,11 @@ func findFrame(src string, t tokens) (frame, bool) {
 			if t.text(open+1) == "(" {
 				open += 2
 			}
+		case "lazyToolSpecs":
+			if t.text(open+1) != "(" || t.text(open+2) != "(" || t.text(open+3) != ")" || t.text(open+4) != "=>" {
+				return frame{}, false
+			}
+			open += 5
 		case "lazyList":
 			if builderAt < 0 || statementEnd(t, builderAt+3) != i-1 ||
 				t.text(open+1) != "(" || t.text(open+3) != "," ||
@@ -427,8 +433,8 @@ func arrayEntries(src string, t tokens, f frame, registry table, split bool) ([]
 				return nil, fmt.Errorf("line %d: array element has no name: member", sourceLine(src, t[i].start))
 			}
 		} else {
-			if stop != i+1 || t[i].kind != 'i' {
-				return nil, fmt.Errorf("catalogue line %d: expected a tool reference", sourceLine(src, t[i].start))
+			if stop != i+3 || t[i].kind != 'i' || t.text(i+1) != "(" || t.text(i+2) != ")" {
+				return nil, fmt.Errorf("catalogue line %d: expected a tool builder call", sourceLine(src, t[i].start))
 			}
 			name = t[i].text
 		}
@@ -659,7 +665,9 @@ func importHeader(used bindings) string {
 	return out.String()
 }
 
-func toolPrefix(name string) string { return "export const " + name + " = " }
+func toolPrefix(name string) string {
+	return "export function " + name + "() {\n" + toolIndent + "return "
+}
 
 func toolSpecifier(p string) string { return "./" + strings.TrimSuffix(path.Base(p), ".ts") }
 
@@ -713,7 +721,7 @@ func splitFiles(src string, registry table) ([]record, error) {
 	var files []record
 	var names []string
 	for _, e := range entries {
-		body, err := reindent(src[e.start:e.end], e.indent, "")
+		body, err := reindent(src[e.start:e.end], e.indent, toolIndent)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", e.name, err)
 		}
@@ -727,7 +735,7 @@ func splitFiles(src string, registry table) ([]record, error) {
 		}
 		used["DispatchToolSpec"] = decls["DispatchToolSpec"]
 		files = append(files, record{e.path, importHeader(used) + toolPrefix(e.name) + body + toolSuffix})
-		names = append(names, e.name)
+		names = append(names, e.name+"()")
 	}
 	pieces := framePieces(src, f, entries, names, catalogue)
 	var body, skeleton strings.Builder

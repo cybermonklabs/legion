@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -322,6 +323,33 @@ func goCommand(ctx context.Context, dir string, env []string, args ...string) ([
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("go %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// ModuleFiles are the files of a checkout that say which version of each module its workspace links: the
+// workspace file, the go.mod of each module it uses, and the checksums beside them, as slash paths.
+func ModuleFiles(root string) ([]string, error) {
+	raw, err := os.ReadFile(filepath.Join(root, "go.work"))
+	if err != nil {
+		return nil, err
+	}
+	work, err := modfile.ParseWork("go.work", raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{"go.work"}
+	sums := []string{"go.work.sum"}
+	for _, use := range work.Use {
+		dir := path.Clean(filepath.ToSlash(use.Path))
+		out, sums = append(out, path.Join(dir, "go.mod")), append(sums, path.Join(dir, "go.sum"))
+	}
+	for _, sum := range sums {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(sum))); err == nil {
+			out = append(out, sum)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 	return out, nil
 }
