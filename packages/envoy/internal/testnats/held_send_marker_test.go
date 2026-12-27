@@ -36,6 +36,8 @@ type heldRig struct {
 	conn    *natsgo.Conn
 	js      jetstream.JetStream
 	stream  jetstream.Stream
+	// empty: a try writes no fence, and its copy expects its subject to be empty (sequence 0).
+	empty bool
 }
 
 func startHeldRig(t *testing.T, window time.Duration) heldRig {
@@ -96,6 +98,9 @@ func (r heldRig) untilAnswered(ctx context.Context, msg *natsgo.Msg) (*jetstream
 }
 
 func (r heldRig) openFence(ctx context.Context, key string) (uint64, error) {
+	if r.empty {
+		return 0, nil
+	}
 	ack, err := r.untilAnswered(ctx, &natsgo.Msg{Subject: fenceOf(key), Data: []byte("fence"), Header: natsgo.Header{jetstream.MsgIDHeader: {key + ":fence-1"}}})
 	if err != nil {
 		return 0, err
