@@ -16,10 +16,10 @@ import (
 // A pass whose report Postgres ends at its bound (coverageStatementTimeout) fails nothing: every
 // step before the report is done, so Cover returns nil, and the pass logs the failed report at
 // WARN with its error and what the pass changed, rather than failing and being run again whole by
-// runCoverage. The counts are filled after the seed, and search_coverage_counts is then locked in
-// another connection, so the report's read of the base rows waits however fast the statement
-// would run, and the bound is what ends it; no step before the report touches that table, since a
-// write's triggers write delta rows and never the base. The bound is a server's timer no clock of
+// runCoverage. After the seed search_coverage_counts is locked in another connection, so the
+// report's read of the base rows waits however fast the statement would run, and the bound is what
+// ends it; no step before the report touches that table, since a write's triggers write delta rows
+// and never the base. The bound is a server's timer no clock of
 // this module reaches, so the test shortens it to 50 ms for the first pass alone and restores it as
 // soon as that pass returns, while the lock is still held: no verdict reads the 50 ms, and the
 // second pass runs at the production bound. Once the lock is released, that pass logs its ordinary
@@ -30,7 +30,6 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedIssue(t, database, "BNDP", "BNDP-1", "An issue the pass records")
-	fillCounts(t, database)
 	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)

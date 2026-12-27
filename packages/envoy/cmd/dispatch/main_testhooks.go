@@ -24,17 +24,8 @@ func applyStagedSetting(boot bootConfig) {
 }
 
 func applyCoverageSettings(boot bootConfig) {
-	if boot.CoverageFillTimeout > 0 {
-		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
-	}
-	if boot.CoverageFillBackoff > 0 {
-		embedqueue.ShortenCoverageBackoffForTest(boot.CoverageFillBackoff)
-	}
 	if boot.CoverageStatementTimeout > 0 {
 		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
-	if boot.CoverageFillFailures > 0 {
-		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 }
 
