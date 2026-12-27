@@ -185,7 +185,11 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 	go c.deliver()
 	go func() {
 		<-c.csc.Done()
+		// The SDK can end by itself, and then nothing reads the pipe: end it, or split blocks on
+		// its next write for ever.
+		_ = toSDK.CloseWithError(errConnEnded)
 		c.end(nil)
+		_ = rw.Close()
 	}()
 
 	client := o.Client
@@ -241,15 +245,10 @@ func (c *Conn) Notify(ctx context.Context, method string, params any) error {
 	return c.csc.NotifyExtension(ctx, method, params)
 }
 
-// SessionUpdate takes a session/update that reached the SDK as a request. split takes the
-// notifications, which is how an agent sends them.
-func (c *Conn) SessionUpdate(_ context.Context, p acp.SessionNotification) error {
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return err
-	}
-	c.take(raw)
-	return nil
+// SessionUpdate refuses a session/update that the agent sent as a request. ACP states it as a
+// notification, and split takes each of those before the SDK sees it.
+func (c *Conn) SessionUpdate(context.Context, acp.SessionNotification) error {
+	return acp.NewInvalidRequest(map[string]string{"error": "session/update is a notification"})
 }
 
 // RequestPermission asks the handler, because no person is present.
@@ -307,8 +306,11 @@ func (c *Conn) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitReque
 
 // split reads the agent's lines, takes each session/update notification into the queue, and gives
 // the SDK the rest. An update therefore never passes through the SDK's notification queue, so a
-// slow handler holds back no answer, and no union decoder can lose an update.
+// slow handler holds back no answer, and no union decoder can lose an update. An update that came
+// before an answer is in the queue before the SDK gets that answer, which settle rests on. split
+// is the only sender on the queue, and closes it when it ends.
 func (c *Conn) split(r io.Reader, w *io.PipeWriter) {
+	defer close(c.updates)
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, readBufferSize), maxReadLine)
 
@@ -323,27 +325,30 @@ func (c *Conn) split(r io.Reader, w *io.PipeWriter) {
 			Params json.RawMessage  `json:"params"`
 		}
 		if json.Unmarshal(line, &envelope) == nil && envelope.ID == nil && envelope.Method == acp.ClientMethodSessionUpdate {
-			c.take(envelope.Params)
+			if !c.take(envelope.Params) {
+				// Reading on would give the handler later updates with a gap before them.
+				c.fail(ErrBacklog)
+				_ = w.CloseWithError(ErrBacklog)
+				return
+			}
 			continue
 		}
 		if _, err := w.Write(append(line, '\n')); err != nil {
-			_ = w.CloseWithError(err)
 			return
 		}
 	}
 
+	// The cause is kept before the pipe ends, because the SDK's end reads it.
 	err := scanner.Err()
-	if err == nil {
-		err = io.EOF
-	}
-	_ = w.CloseWithError(err)
 	c.setErr(readCause(err))
+	_ = w.CloseWithError(err)
 }
 
-// take puts one update into the queue, or ends the connection with ErrBacklog where the queue is
-// full. Nothing it cannot decode is dropped: the handler gets the agent's own bytes with the
-// fault that says what could not be read.
-func (c *Conn) take(params json.RawMessage) {
+// take puts one update into the queue, and is false where the queue is full. Nothing it cannot
+// decode is dropped: the handler gets the agent's own bytes with the fault that says what could
+// not be read.
+func (c *Conn) take(params json.RawMessage) bool {
+
 	update := Update{Raw: bytes.Clone(params)}
 
 	var head struct {
@@ -359,11 +364,12 @@ func (c *Conn) take(params json.RawMessage) {
 		update.Kind = head.Update.Kind
 
 		var typed acp.SessionNotification
-		switch err := json.Unmarshal(update.Raw, &typed); {
+		err := json.Unmarshal(update.Raw, &typed)
+		switch {
+		case update.SessionID == "" || update.Kind == "":
+			update.Fault, update.Err = FaultEnvelope, errors.Join(errNoHead, err)
 		case err == nil:
 			update.Typed = &typed
-		case update.SessionID == "" || update.Kind == "":
-			update.Fault, update.Err = FaultEnvelope, err
 		case listsKind(update.Kind):
 			update.Fault, update.Err = FaultContent, err
 		default:
@@ -371,7 +377,12 @@ func (c *Conn) take(params json.RawMessage) {
 		}
 	}
 	if update.Fault != FaultNone {
-		c.log.Warn("acpclient: an update this SDK cannot decode",
+		// A kind the SDK does not list is ordinary traffic for some agents; the others are faults.
+		level := slog.LevelWarn
+		if update.Fault == FaultKind {
+			level = slog.LevelDebug
+		}
+		c.log.Log(c.live, level, "acpclient: an update this SDK cannot decode",
 			"fault", update.Fault.String(), "kind", update.Kind, "session", string(update.SessionID), "err", update.Err)
 	}
 
@@ -380,11 +391,15 @@ func (c *Conn) take(params json.RawMessage) {
 		c.mu.Lock()
 		c.arrived++
 		c.mu.Unlock()
+		return true
 	default:
 		c.log.Error("acpclient: the update queue is full", "capacity", backlogSize, "kind", update.Kind)
-		c.fail(ErrBacklog)
+		return false
 	}
 }
+
+// errNoHead is behind a FaultEnvelope whose params are an object without what every update states.
+var errNoHead = errors.New("acpclient: a session/update with no sessionId or no sessionUpdate")
 
 // listsKind asks this SDK whether it lists kind, by giving its union an update that holds the
 // discriminator and nothing else. The answer is the SDK's own, never a list kept here, so a kind
@@ -399,31 +414,22 @@ func listsKind(kind string) bool {
 	return json.Unmarshal(probe, &update) == nil
 }
 
-// deliver gives the handler each update, in the order the agent sent them, and drains what the
-// queue holds when the connection ends.
+// deliver gives the handler each update, in the order the agent sent them, until split has closed
+// the queue and the handler has had what it held.
 func (c *Conn) deliver() {
-	give := func(u Update) {
+	for u := range c.updates {
 		c.h.Update(u)
 		c.mu.Lock()
 		c.delivered++
 		c.cond.Broadcast()
 		c.mu.Unlock()
 	}
-	for {
-		select {
-		case u := <-c.updates:
-			give(u)
-		case <-c.ended:
-			for {
-				select {
-				case u := <-c.updates:
-					give(u)
-				default:
-					return
-				}
-			}
-		}
-	}
+}
+
+// settle returns once the handler has had every update that came before the answer the caller
+// just got, or ctx ends. It can also cover a few that came after it.
+func (c *Conn) settle(ctx context.Context) error {
+	return c.waitDelivered(ctx, c.arrivedCount())
 }
 
 // waitDelivered returns once the handler has had the first target updates, or ctx ends.
