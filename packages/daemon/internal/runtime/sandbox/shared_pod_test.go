@@ -77,6 +77,7 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 		t.Fatalf("the implementer's launch replaced the drifted pod %s, which its update round replaces", architectLoc.Sandbox.PodUID)
 	}
 
+	g.connectEveryRole(kept.Sandbox.Name)
 	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: implementerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -134,6 +135,7 @@ func TestARoleWhosePodTheDaemonReplacedIsResumedUncharged(t *testing.T) {
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, reviewerSecret); err != nil {
 		t.Fatal(err)
 	}
+	g.connectEveryRole(first.Sandbox.Name)
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, first.Sandbox.PodUID, stillDue); err != nil {
 		t.Fatalf("the update round over the pod whose reviewer Secret is gone: %v", err)
 	}
@@ -202,6 +204,7 @@ func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 		return false, nil, nil
 	})
 
+	g.connectEveryRole(name)
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, testerLoc.Sandbox.PodUID, stillDue); err != nil {
 		t.Fatalf("the update round over the pod whose reviewer Secret is gone: %v", err)
 	}
@@ -253,6 +256,7 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	}
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	g.launcher(reviewer.Claim)
+	g.connectEveryRole(testerLoc.Sandbox.Name)
 	close(hold)
 	spawned := make(chan error, 1)
 	go func() {

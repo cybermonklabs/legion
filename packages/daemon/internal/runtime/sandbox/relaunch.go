@@ -404,7 +404,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 					return fail("stop the roles of the pod its update round decided to replace", err)
 				}
 			}
-			if s, err = r.recordEnding(bounded, s, pod, live, kind, ""); err != nil {
+			// A launch that carries out a round's own decision keeps the round's operation: if this try
+			// fails before the replacement lands, the caller's retry, fenced on that operation, must
+			// still find its round. The operation goes with the mark once another pod stands, where the
+			// launch clears a round mark that names another pod.
+			carried := runtime.RoundOperation("")
+			if live && kind == roundReplacement && s.Annotations[roundDisplacedAnnotation] == string(pod.UID) {
+				carried = runtime.RoundOperation(s.Annotations[roundOperationAnnotation])
+			}
+			if s, err = r.recordEnding(bounded, s, pod, live, kind, carried); err != nil {
 				return fail("record the end of its previous pod on its sandbox", err)
 			}
 			if resumed {

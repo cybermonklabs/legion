@@ -21,6 +21,11 @@ func unbindRole(t *testing.T, g *rig, name string, role claim.Role) {
 
 func roundDecides(t *testing.T, g *rig, r *Runtime, issue, podUID string) {
 	t.Helper()
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		t.Fatalf("the sandbox of %s: %v", issue, err)
+	}
+	g.connectEveryRole(name)
 	if _, err := r.ReplaceIssuePod(g.ctx, issue, podUID, stillDue); err != nil {
 		t.Fatalf("the update round over pod %s: %v", podUID, err)
 	}
@@ -54,6 +59,7 @@ func TestALaunchRefusesToEvictAPodWhoseLaunchersAreNotBoundToIt(t *testing.T) {
 	if !reasons.Breaks() {
 		t.Fatalf("PodDrift of the pod whose launchers are not bound to it = %+v, want a reason that replaces it: otherwise no round ever decides about it", reasons)
 	}
+	g.connectEveryRole(name)
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
 		t.Fatalf("the update round over the pod whose launchers are not bound to it: %v", err)
 	}

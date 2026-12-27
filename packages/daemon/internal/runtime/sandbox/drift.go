@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -480,12 +481,36 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 		return 0, fmt.Errorf("replace %s's pod: take its pod's launch turn: %w", of, err)
 	}
 	defer release()
-	s, err := r.storedSandbox(name)
+	// The marks are read from the API server, not the store: a round whose mark the store has not
+	// shown yet, past awaitMarkStored's bound or the caller's deadline, still stands, and a call that
+	// missed it would not refuse another operation and would mark again instead of replaying.
+	s, err := r.readSandbox(ctx, name)
 	if err != nil {
-		return 0, fmt.Errorf("replace %s's pod: %w", of, err)
+		if permanentSandboxRead(err) {
+			return 0, fmt.Errorf("replace %s's pod: read its sandbox %s: %w", of, name, err)
+		}
+		return 0, fmt.Errorf("replace %s's pod: %w", of, errors.Join(&runtime.AwaitingPodRound{
+			Pod:    r.roundLocator(name, podUID),
+			Reason: fmt.Sprintf("its Sandbox could not be read from the API server (%v); nothing is written, and the next try reads it", err),
+		}, ctx.Err()))
 	}
+	// The store selects this project's Sandboxes (sandbox.go:465), and the launch refuses another's
+	// (relaunch.go:1081); the live read checks it the same way, so no round marks a Sandbox that is
+	// not this project's.
+	if s != nil && s.Labels[labelProject] != r.project {
+		return 0, fmt.Errorf("replace %s's pod: sandbox %s exists but is not project %s's (%s=%q)", of, name, r.project, labelProject, s.Labels[labelProject])
+	}
+	held, _ := r.storedSandbox(name)
+	storeHeld := s != nil && held != nil && held.UID == s.UID
 	v := r.viewOf(name, s)
 	if podTaken(s, v.pod, podUID) {
+		return runtime.PodGone, nil
+	}
+	// PodGone for a pod no round covers, the controller's, means it is no round's to replace: its
+	// launch reads no round mark (roundCovers), so a mark there would be carried out by nothing.
+	if kind, err := podKindOf(s.Labels); err != nil {
+		return 0, fmt.Errorf("replace %s's pod: read what sandbox %s holds: %w", of, name, err)
+	} else if !roundCovers(kind) {
 		return runtime.PodGone, nil
 	}
 	decided := s.Annotations[roundDisplacedAnnotation] == podUID
@@ -495,6 +520,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 		replay = s.Annotations[roundDisplacedAnnotation] == podUID && s.Annotations[roundOperationAnnotation] == string(op)
 	}
 	mark := runtime.AlreadyMarked
+	var written *sandbox
 	if !decided || replay {
 		if !replay {
 			if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
@@ -523,8 +549,14 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 			if podTaken(s, stands, podUID) {
 				return fmt.Errorf("replace %s's pod: pod %s is no longer the pod of its sandbox, so this round records nothing: %w", of, podUID, runtime.ErrPodGone)
 			}
-			if _, err := r.recordEnding(ctx, s, stands, true, roundReplacement, op); err != nil {
-				return fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
+			if written, err = r.recordEnding(ctx, s, stands, true, roundReplacement, op); err != nil {
+				failed := fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
+				landed, readErr := r.markLanded(ctx, s, displacing(stands.UID, roundReplacement, op))
+				if landed == nil {
+					return errors.Join(failed, readErr)
+				}
+				written, marked = landed, true
+				return fmt.Errorf("%w; the Sandbox holds the mark all the same, so the mark stands", failed)
 			}
 			marked = true
 			return nil
@@ -538,16 +570,98 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 		case !marked:
 			return runtime.Declined, nil
 		case err != nil:
-			return runtime.Marked, errors.Join(err, r.stopPodRoles(ctx, s, v.pod))
+			return runtime.Marked, errors.Join(err, r.stopPodRoles(ctx, s, v.pod), r.awaitMarkStored(ctx, written, storeHeld, podUID, of))
 		}
 		mark = runtime.Marked
 	}
 	if err := r.stopPodRoles(ctx, s, v.pod); err != nil {
-		return mark, fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err)
+		return mark, errors.Join(fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err),
+			r.awaitMarkStored(ctx, written, storeHeld, podUID, of))
+	}
+	if err := r.awaitMarkStored(ctx, written, storeHeld, podUID, of); err != nil {
+		return mark, err
 	}
 	r.log.Info("sandbox runtime: an update round decided to replace the pod; its roles are stopped, and the next launch into its sandbox evicts it",
 		"sandbox", name, "pod", podUID, key, of, "mark", mark.String(), "operation", string(op), "replayed", replay)
 	return mark, nil
+}
+
+// permanentSandboxRead reports whether a failed read of a round's Sandbox fails the same way on the
+// next try, so the round answers it for the caller to see and charge instead of the wait, which
+// would retry the round for ever with no signal. The launch's own read classifies with the same
+// rules (relaunch.go:1051) and answers every failure but Gone as itself (:1067-1080). Permanent here:
+// a refusal those rules class as permanent or as the caller's fault (Forbidden, Invalid);
+// Unauthorized, which the Sandbox read's rules leave unclassed, so Transient (fault/kubernetes.go:59,
+// 70; fault.go:59-60), while the probe's rules class it as permanent (fault/kubernetes.go:62); and a
+// Sandbox that does not decode. Everything else (a timeout, a conflict, a server error, a lost
+// connection) is the wait, and the next try reads again.
+func permanentSandboxRead(err error) bool {
+	class := fault.Kubernetes(fault.KubeSandboxGet, err).Class
+	var undecodable *undecodableSandbox
+	return class == fault.Permanent || class == fault.CallerFault || apierrors.IsUnauthorized(err) || errors.As(err, &undecodable)
+}
+
+// markLanded reads the Sandbox from the API server after a mark whose write answered an error, and
+// answers it when the write landed all the same, as a write whose answer was lost does: the same
+// UID, carrying the marks as displacing wrote them. The mark then stands, and the round holds it as
+// its own, so a retry finds it rather than writing it again.
+func (r *Runtime) markLanded(ctx context.Context, s *sandbox, marks map[string]*string) (*sandbox, error) {
+	live, err := r.readSandbox(ctx, s.Name)
+	if err != nil || live == nil || live.UID != s.UID {
+		return nil, err
+	}
+	for key, value := range marks {
+		want := ""
+		if value != nil {
+			want = *value
+		}
+		if live.Annotations[key] != want {
+			return nil, nil
+		}
+	}
+	return live, nil
+}
+
+// awaitMarkStored keeps the pod's turn until the runtime's Sandbox store holds the round's mark as
+// written; a call that wrote none (a replay, or a pod already marked) waits for nothing. The sweep
+// reads that store (PodDrift): until it holds the mark, it reads the pod as one no round
+// has decided and would open a second round over it. A resourceVersion cannot be ordered, so the
+// store is read for the written UID and marks; under the pod's turn nothing else in this runtime
+// writes them. Where the store held this Sandbox when the turn was taken (storeHeld), a store that
+// holds it no more, or holds another UID, saw it go or be replaced, and the sweep reads that; a store
+// that had not caught up with it yet is waited for. A store that does not hold the mark within the
+// bound or the caller's deadline is a wait, so the call fails closed; the next round still finds the
+// mark, since it reads the Sandbox from the API server.
+func (r *Runtime) awaitMarkStored(ctx context.Context, written *sandbox, storeHeld bool, podUID, of string) error {
+	if written == nil {
+		return nil
+	}
+	err := r.await(ctx, r.bootTimeout, "the Sandbox store to hold the round's mark on "+written.Name, func(context.Context) (bool, error) {
+		stored, err := r.storedSandbox(written.Name)
+		if err != nil {
+			return false, err
+		}
+		if stored == nil || stored.UID != written.UID {
+			return storeHeld, nil
+		}
+		for _, key := range []string{roundDisplacedAnnotation, roundOperationAnnotation, displacedAnnotation} {
+			if stored.Annotations[key] != written.Annotations[key] {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("replace %s's pod: %w", of, errors.Join(&runtime.AwaitingPodRound{
+		Pod:    r.roundLocator(written.Name, podUID),
+		Reason: fmt.Sprintf("the round marked pod %s, and the Sandbox store does not hold that mark yet (%v); the next try reads it", podUID, err),
+	}, ctx.Err()))
+}
+
+func (r *Runtime) roundLocator(name, podUID string) runtime.Locator {
+	return runtime.Locator{Runtime: runtime.RuntimeSandbox, Sandbox: &runtime.SandboxLocator{Namespace: r.namespace, Name: name, PodUID: podUID}}
 }
 
 func (r *Runtime) stopPodRoles(ctx context.Context, s *sandbox, pod *corev1.Pod) error {
@@ -570,10 +684,18 @@ func (r *Runtime) stopPodRoles(ctx context.Context, s *sandbox, pod *corev1.Pod)
 }
 
 func (r *Runtime) boundRolesWithNoLauncher(ctx context.Context, s *sandbox, podUID string) ([]claim.Role, error) {
+	pod := r.storedPod(s.Name)
+	if !ownedBy(pod, s.UID) || string(pod.UID) != podUID || terminal(pod) ||
+		runtime.PodEnd(pod.Status.Reason, pod.Status.Message) != "" {
+		return nil, nil
+	}
 	connected := r.launchers.connectedRoles(podUID)
 	var silent []claim.Role
 	for _, role := range templateRoles(s) {
 		if connected[role] {
+			continue
+		}
+		if status := containerStatus(pod, podContainer(role)); status == nil || status.State.Running == nil {
 			continue
 		}
 		name := roleSecretName(s.Name, role)

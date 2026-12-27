@@ -196,6 +196,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 			t.Fatalf("the refused replacement left the Sandbox %s, want it running", mode)
 		}
 		held.Store(false)
+		g.connectEveryRole(name)
 		if _, err := g.r.ReplacePod(g.ctx, known, func(context.Context) error { return nil }); err != nil {
 			t.Fatalf("the replacement with the mark clear: %v", err)
 		}
@@ -225,6 +226,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 			t.Fatalf("the refused replacement by issue left the Sandbox %s, want it running", mode)
 		}
 		held.Store(false)
+		g.connectEveryRole(name)
 		if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(context.Context) error { return nil }); err != nil {
 			t.Fatalf("the replacement by issue with the mark clear: %v", err)
 		}
@@ -254,6 +256,7 @@ func TestProjectReleaseRefusesALaunchIntoACoveredPodBeforeRoundPodEnds(t *testin
 		t.Fatalf("the refused launch left the Sandbox %s, want it running", mode)
 	}
 	held.Store(false)
+	g.connectEveryRole(name)
 	if _, err := g.r.Resume(g.ctx, &loc, spec); err != nil {
 		t.Fatalf("the launch into the covered pod with the mark clear: %v", err)
 	}

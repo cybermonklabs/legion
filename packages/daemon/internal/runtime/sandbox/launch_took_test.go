@@ -113,6 +113,24 @@ func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *te
 	took.want(t, want, "disk shape", "")
 }
 
+func launchOwnDecision(t *testing.T, g *rig, r *Runtime, name string) {
+	t.Helper()
+	if _, err := r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), true, launchReplacement, ""); err != nil {
+		t.Fatalf("record a launch's own decision over the pod of %s: %v", name, err)
+	}
+	g.eventually("the store to hold the launch's own decision", func() bool {
+		s, err := r.storedSandbox(name)
+		return err == nil && s != nil && s.Annotations[displacedAnnotation] == string(g.pod(name).UID) &&
+			s.Annotations[roundDisplacedAnnotation] == ""
+	})
+}
+
+// TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook holds that a pod whose stored template
+// says nothing of what it was built with is replaced, and that the launch which carries out an
+// update round's decision hands the daemon no take of its own: launchTaken answers nil for a
+// round's replacement (relaunch.go:656, "if took == \"\" || kind == roundReplacement"), because the
+// daemon writes that replacement's record itself before it calls the runtime
+// (daemon/podupdate.go:660 by claim, :1291 by issue).
 func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -132,42 +150,51 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "an update round decided", "")
+	if taken := took.all(); len(taken) != 0 {
+		t.Fatalf("the launch handed the daemon %+v, want nothing: it carried out an update round's decision, and the daemon records its own round's replacement (relaunch.go:656)", taken)
+	}
 }
 
-func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *testing.T) {
+// TestALaunchsOwnReplacementReadsThroughALauncherThatCan holds what it held as
+// TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan: the take a launch hands the
+// daemon for the pod it replaced carries a workspace read made through a launcher that can read,
+// where the shim of the role that launches cannot. Only the decision moved. A launch into a pod
+// whose launchers are not bound to it now writes nothing and waits for that pod's round
+// (relaunch.go:255-261), which TestALaunchRefusesToEvictAPodWhoseLaunchersAreNotBoundToIt and
+// TestOnlyAPodsUnboundLaunchersHoldItsLaunchNotAFailedRead assert, so a take of that launch no
+// longer exists to read with. The launch's own decision over a live pod, the displaced-pod mark
+// whose eviction has not landed, is the replacement that still records a take.
+func TestALaunchsOwnReplacementReadsThroughALauncherThatCan(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
 	g := newRig(t, nil, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
 	testerLoc := g.spawn(workerSpec(t))
-	editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
-		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
-	})
-	roundDecides(t, g, g.r, testTree, testerLoc.Sandbox.PodUID)
+	launchOwnDecision(t, g, g.r, testerLoc.Sandbox.Name)
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
-		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
+		t.Fatalf("the reviewer's start kept the pod %s, which a launch's own decision names", testerLoc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "an update round decided", "")
+	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "the daemon decided to replace the pod", "")
 }
 
-func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *testing.T) {
+// TestALaunchsOwnReplacementWithNoReaderSaysNoReadCouldBeMade holds what it held as
+// TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade: where no launcher of
+// the pod reads a workspace, the take says which read could not be made and names the issue and
+// the pod. Only the decision moved, for the reason above.
+func TestALaunchsOwnReplacementWithNoReaderSaysNoReadCouldBeMade(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
 	g := newRig(t, nil, withOptions(func(o *Options) { o.LaunchTook = took.record }))
 	testerLoc := g.spawn(workerSpec(t))
-	editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
-		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
-	})
-	roundDecides(t, g, g.r, testTree, testerLoc.Sandbox.PodUID)
+	launchOwnDecision(t, g, g.r, testerLoc.Sandbox.Name)
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
-		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
+		t.Fatalf("the reviewer's start kept the pod %s, which a launch's own decision names", testerLoc.Sandbox.PodUID)
 	}
 	pod := testerLoc.Sandbox.PodUID
 	took.wantRead(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
 		Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{PodUID: pod}},
-		"an update round decided", "a read that no reader of pod "+pod+" can make", func(err error) bool {
+		"the daemon decided to replace the pod", "a read that no reader of pod "+pod+" can make", func(err error) bool {
 			var noReader *runtime.NoWorkspaceReaderError
 			return errors.Is(err, runtime.ErrNoWorkspaceReader) && errors.As(err, &noReader) && noReader.Issue == testTree && noReader.PodUID == pod
 		})
@@ -194,21 +221,21 @@ func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.
 			})
 			spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 			spec.MergedHeads = tc.heads
-			roundDecides(t, g, g.r, testTree, testerLoc.Sandbox.PodUID)
+			launchOwnDecision(t, g, g.r, testerLoc.Sandbox.Name)
 			if reviewerLoc := g.spawn(spec); reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
-				t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
+				t.Fatalf("the reviewer's start kept the pod %s, which a launch's own decision names", testerLoc.Sandbox.PodUID)
 			}
 			pod := testerLoc.Sandbox.PodUID
 			want := readTaken(otherToken, pod, runtime.PodAct(pod), workerSpec(t).Repository.String())
 			if tc.because != "" {
 				want.Work = runtime.WorkspaceWork{PodUID: pod}
-				took.want(t, want, "an update round decided", tc.because)
+				took.want(t, want, "the daemon decided to replace the pod", tc.because)
 				if sent := g.workspaceReadsSent(); len(sent) != 0 {
 					t.Fatalf("the pod's launchers were sent %+v, want no read: its frame is over the bound", sent)
 				}
 				return
 			}
-			took.want(t, want, "an update round decided", "")
+			took.want(t, want, "the daemon decided to replace the pod", "")
 			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, tc.heads) {
 				t.Fatalf("the pod's launchers were sent %+v, want the one read, carrying the spec's merged heads %q", sent, tc.heads)
 			}

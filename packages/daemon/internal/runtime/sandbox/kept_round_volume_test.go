@@ -109,6 +109,7 @@ func TestARoundWaitsForACacheOnlyWhenTheKeptVolumeNeedsANewClone(t *testing.T) {
 			g.r.roundPodEnds = func(ctx context.Context, _ claim.Token, _ string, repo ghrepo.Repository) (bool, error) {
 				return g.r.CheckIssueRepositoryCache(ctx, spec.Issue, repo) == nil, nil
 			}
+			g.connectEveryRole(old.Sandbox.Name)
 			got := g.resumeNext(old, &spec)
 			if replaced := got.Sandbox.PodUID != old.Sandbox.PodUID; replaced == corrected {
 				t.Fatalf("the launch replaced the old pod = %t, repository corrected = %t; want replacement only when it can reuse the checkout", replaced, corrected)

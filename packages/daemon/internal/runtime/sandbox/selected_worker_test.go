@@ -97,23 +97,36 @@ func TestARestartedRuntimeStillSelectsTheWarmPodItAdopted(t *testing.T) {
 		}
 		p.Labels[labelIssue] = testTree
 	})
-	r2 := secondRuntime(t, g, func(*Options) {})()
+	otherPod := g.pod(other.Name).UID
+	// The restarted runtime is the same daemon started again, so it keeps the same warm pool. One
+	// started with no pool would delete every warm pod no issue adopted, the other one included, and
+	// a refusal to evict a pod that is gone would prove nothing.
+	r2 := secondRuntime(t, g, func(o *Options) { *o = g.opts })()
 	r2.pool.mu.Lock()
 	adoptions := len(r2.pool.adopted)
 	r2.pool.mu.Unlock()
 	if adoptions != 0 {
 		t.Fatalf("the restarted runtime holds %d adoptions in memory, want none: this case proves nothing otherwise", adoptions)
 	}
-	g.eventually("the restarted runtime's store to hold both warm pods", func() bool {
-		s, err := r2.storedSandbox(other.Name)
-		held, _ := r2.storedSandbox(adopted)
-		return err == nil && s != nil && held != nil
+	// The store's first list holds both warm pods before start returns; this waits on the adopted one
+	// alone, so a restarted runtime that deletes the other fails at the check below, not here.
+	g.eventually("the restarted runtime's store to hold the warm pod it adopted", func() bool {
+		held, err := r2.storedSandbox(adopted)
+		return err == nil && held != nil
 	})
+	r2.keepWarmPool(g.ctx)
+	if s := g.sandbox(other.Name); s == nil || s.DeletionTimestamp != nil {
+		t.Fatalf("a pass of the restarted runtime's warm pool deleted the warm pod %s, which it should keep: the refusal below would prove nothing", other.Name)
+	}
 	name, err := r2.issueSandbox(testTree)
 	if err != nil || name != adopted {
 		t.Fatalf("the restarted runtime reads the Sandbox of %s as %q (%v), want the warm pod it adopted, %s", testTree, name, err, adopted)
 	}
-	if _, err := r2.EvictIssuePod(g.ctx, testTree, runtime.PodIdentity{Name: other.Name, UID: string(g.pod(other.Name).UID)}); err == nil {
+	g.clearActions()
+	if _, err := r2.EvictIssuePod(g.ctx, testTree, runtime.PodIdentity{Name: other.Name, UID: string(otherPod)}); err == nil {
 		t.Fatalf("the restarted runtime did not refuse the eviction of the warm pod %s, which no adoption of its own names", other.Name)
+	}
+	if evicted := evictionsOf(g); len(evicted) > 0 {
+		t.Fatalf("the refused eviction asked to evict %v, want nothing", evicted)
 	}
 }

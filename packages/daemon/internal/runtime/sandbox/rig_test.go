@@ -1569,6 +1569,48 @@ func (g *rig) createPod(s *sandbox) {
 	}
 }
 
+// connectEveryRole connects a launcher session for each role the Sandbox's stored template names,
+// as a live pod's own launcher does: internal/launcher/launcher.go:270-283 builds one manager per
+// role of its config, each reading that role's own token, so a pod that runs holds one session per
+// role it was built with. A test calls this after its pod exists and before a round, or before a
+// launch that carries out a round's decision, where the pod it models is live and its roles can be
+// stopped; after a restart it calls it again, as each launcher connects to the new daemon.
+func (g *rig) connectEveryRole(name string) {
+	g.t.Helper()
+	s, pod := g.sandbox(name), g.pod(name)
+	if s == nil || pod == nil {
+		g.t.Fatalf("connect every role of %s: no such sandbox, or no pod of it", name)
+	}
+	wanted := g.wantedRolesOf(name)
+	if len(wanted) == 0 {
+		g.t.Fatalf("connect every role of %s: no launcher of it is wanted, so the tokens of its roles are unknown", name)
+	}
+	issue, _, named := wanted[0].Cut()
+	if !named {
+		g.t.Fatalf("connect every role of %s: the token %s names no issue", name, wanted[0])
+	}
+	for _, role := range templateRoles(s) {
+		token := claim.Token(issue + "-" + string(role))
+		if g.r.sandboxOf(token) != name || connectedIn(g, token, string(pod.UID)) {
+			continue
+		}
+		g.connect(token)
+	}
+}
+
+// connectedIn reports whether token has an open launcher session from the pod podUID. A session from
+// an earlier pod of the same Sandbox stays registered after that pod ends, and it connects no role
+// of the pod that took its place.
+func connectedIn(g *rig, token claim.Token, podUID string) bool {
+	session := launcherSessionOf(g, token)
+	if session == nil {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.podUID == podUID && !session.closed
+}
+
 func (g *rig) wantedRolesOf(name string) []claim.Token {
 	g.commandsMu.Lock()
 	wanted := slices.Collect(maps.Keys(g.wanted))
@@ -1831,6 +1873,12 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
+	// Any session of the token counts here, even one from an earlier pod of the Sandbox, which connects
+	// no role of the pod that stands. So a role that connectEveryRole connected without a spawn, and
+	// that a test spawns later into a pod made since, would find no launcher, and its launch would
+	// fail at the launcher's wait. No test does that. Checking the session's pod here would change
+	// what a spawn connects wherever a token holds a session from another pod, so it stays a limit of
+	// the rig.
 	if launcherSessionOf(g, token) != nil || g.pod(g.r.sandboxOf(token)) == nil {
 		return
 	}

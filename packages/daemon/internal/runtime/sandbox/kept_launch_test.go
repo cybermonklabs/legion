@@ -253,6 +253,7 @@ func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 				t.Fatalf("Resume wrote to the drifted pod before the round: %+v", writes)
 			}
 
+			g.connectEveryRole(wait.Pod.Sandbox.Name)
 			if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &wait.Pod}, stillDue); err != nil {
 				t.Fatalf("the round could not replace the pod named by the wait: %v", err)
 			}
@@ -402,6 +403,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		cacheStored(g, spec.Repository)
 		g.editPod(CacheSandboxName(testProject, spec.Repository), "the prepared repository's cache reports ready", readyCacheSince(*g.now.Load()))
 		spec.Generation, spec.BootToken = 3, "boot-tester-g3"
+		g.connectEveryRole(old.Sandbox.Name)
 		g.clearActions()
 		fresh, err := g.r.Resume(g.ctx, &kept, spec)
 		if err != nil || fresh.Sandbox == nil || fresh.Sandbox.PodUID == old.Sandbox.PodUID {
@@ -420,6 +422,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		g := newRig(t, nil, withRoundPodEnds(true, nil, &asked))
 		loc := g.spawn(workerSpec(t))
 		name, old := loc.Sandbox.Name, loc.Sandbox.PodUID
+		g.connectEveryRole(name)
 		g.clearActions()
 		fresh, err := resume(t, g, loc)
 		if err != nil {

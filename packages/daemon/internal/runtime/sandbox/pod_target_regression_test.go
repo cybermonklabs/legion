@@ -18,6 +18,7 @@ func TestIssuePodReplacementAppliesOnlyToTheAuthorizedIdentity(t *testing.T) {
 			g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 			loc := g.spawn(workerSpec(t))
 			name, oldUID := loc.Sandbox.Name, types.UID(loc.Sandbox.PodUID)
+			g.connectEveryRole(name)
 			const replacementUID types.UID = "replacement-pod"
 			var called bool
 			_, err := g.r.ReplaceIssuePod(g.ctx, testTree, string(oldUID), func(context.Context) error {

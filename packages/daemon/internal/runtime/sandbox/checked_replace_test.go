@@ -21,6 +21,7 @@ func TestACheckedReplacementMarksInsideApplyWhileTheTurnIsHeld(t *testing.T) {
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.connectEveryRole(name)
 	launched := make(chan error, 1)
 	var beforeMark, afterMark string
 	var heldInApply bool
@@ -107,6 +108,7 @@ func TestACheckedReplacementsMarkWritesAtMostOnce(t *testing.T) {
 		t.Parallel()
 		g := newRig(t, nil)
 		loc := g.spawn(workerSpec(t))
+		g.connectEveryRole(loc.Sandbox.Name)
 		g.clearActions()
 		var second error
 		mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, "", func(_ context.Context, write func() error, _ bool) error {
@@ -174,6 +176,7 @@ func TestACheckedReplacementOfAPodGoneOrAlreadyMarkedCallsNoApply(t *testing.T) 
 	t.Parallel()
 	for name, setUp := range map[string]func(t *testing.T, g *rig, loc runtime.Locator){
 		"already marked": func(t *testing.T, g *rig, loc runtime.Locator) {
+			g.connectEveryRole(loc.Sandbox.Name)
 			if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, stillDue); err != nil {
 				t.Fatal(err)
 			}
