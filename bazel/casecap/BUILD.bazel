@@ -3,9 +3,19 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
+# The Go name lists harness reads the export resolver of bun_timeouts, which reads graph, stale
+# and go_census, so each one it imports is named here.
 exports_files(
-    ["graph.py"],
-    visibility = ["//bazel:__pkg__"],
+    [
+        "bun_timeouts.py",
+        "go_census.py",
+        "graph.py",
+        "stale.py",
+    ],
+    visibility = [
+        "//bazel:__pkg__",
+        "//bazel/go:__pkg__",
+    ],
 )
 
 go_library(
@@ -37,17 +47,32 @@ harness_test(
     args = [
         "bazel",
         "casecap.graph_test",
-        "casecap.seed_test",
     ],
     data = [
+        "go_census.py",
         "graph.py",
         "graph_test.py",
-        "seed.py",
-        "seed_test.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
-        "//bazel:size_ratchet.py",
     ],
+)
+
+# The export resolver, held to Bun's own: every generated manifest is resolved by Bun here.
+tool_harness_test(
+    name = "bun_exports_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.bun_exports_test",
+    ],
+    data = [
+        "bun_exports_test.py",
+        "bun_timeouts.py",
+        "graph.py",
+        "//bazel:bazel_patterns.py",
+    ],
+    tools = ["bun"],
 )
 
 # Graph controls using the pinned TypeScript syntax tree reader.

@@ -283,7 +283,7 @@ Removing the `ChildOpen` branch whose condition tests `recorded.Status == DoneSt
 The `close-before-echo` run passes under that mutation, because its mirror shows `testing` at the record's own sequence and `record.closedByRecord` closes C before `ChildOpen` reads it.
 Replacing the todo arm's `return ClosedMemberTodo(*recorded, child.Status, child.Seq)` with `return false` fails step 6 before the issue event reaches C's record.
 Dropping the phase-status return's `recorded.DispatchStatus == DoneStatus` term fails the `testing-echo-before-close` run: C's mirrored `testing`, newer than its record's `retro`, reads as a reopen before the record applies Dispatch's close, so the parent loses its work.
-Making the workflow's `echoUnderClose` (`internal/workflow/engine_dispatch.go`) answer false fails the `late-testing-echo` run: the applied `testing` echo replaces C's committed done, so the parent loses its work.
+Making the workflow's `staleOwnEcho` (`internal/workflow/engine_dispatch.go`) answer false fails the `late-testing-echo` run: the applied `testing` echo replaces C's committed done, so the parent loses its work.
 Moving that `ChildOpen` branch above the rule for a child that is a tree of its own fails the `closed-root-child` run before the move's event.
 Removing the line of `reconcileListing` (`internal/daemon/workflow.go`) that copies the status change's `DaemonActor` onto the listed fact fails the `restart-caught-up-listing` run right after the restart: the caught-up listing's `testing` replaces C's committed done.
 Removing the adjacent `fact.StatusMoveSeq = change.Seq` assignment fails the `restart-person-roundtrip` run at `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive`'s immediate post-boot assertion: `the caught-up listing treated the person's testing round trip … as an edit of the committed close`.
@@ -334,7 +334,7 @@ Run only `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive`, on a
 It must pass the real 503, actual retry preparation, held-snapshot and real checks-close milestones, then fail the child assertion starting `the original retry listing prepared before the checks close replaced that close`.
 The eleventh control's read gate makes no history read for this status-equal listing, so it can prevent entry into retry; a failure waiting for retry setup is not evidence of this race.
 
-The twelfth control removes both `!fact.DaemonActor` and `fact.StatusMoveSeq != 0` from `echoUnderClose`'s rejection condition in `internal/workflow/engine_dispatch.go`, leaving its committed-close and phase-status checks.
+The twelfth control removes both `!fact.DaemonActor` and `fact.StatusMoveSeq != 0` from `staleOwnEcho`'s rejection condition in `internal/workflow/engine_dispatch.go`, leaving its check of a phase status other than done.
 That mutation preserves a close for every such phase-status observation, including a genuine fresh person's move.
 Run only `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive`, with its own fresh broker.
 It must fail the assertion starting `the held listing hid the person's fresh testing round trip behind the checks close`, after delivery and observation advance to 4.

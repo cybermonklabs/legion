@@ -1,7 +1,8 @@
-import { beforeAll, beforeEach, describe as bunDescribe, test as bunTest } from "bun:test";
-import { accessSync, constants, existsSync, realpathSync, statSync, symlinkSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { temporaryDirectory } from "./temporary-directories";
+import { beforeEach, describe as bunDescribe, test as bunTest } from "bun:test";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+
+export { hostToolsBin } from "./host-tools-bin";
 
 export function hostTool(name: string, outside?: string): string | null {
   if (name.includes(sep)) {
@@ -43,18 +44,6 @@ function programAt(candidate: string, name: string, outside: string | undefined)
   if (named.exitCode !== 0 || answer === "") return null;
   const path = resolve(answer);
   return existsSync(path) && beyond(outside, path) ? path : null;
-}
-
-export function hostToolsBin(
-  prefix: string,
-  tools: Readonly<Record<string, string | null>>
-): string {
-  const bin = temporaryDirectory(prefix);
-  beforeAll(() => {
-    for (const [name, tool] of Object.entries(tools))
-      if (tool !== null) symlinkSync(tool, join(bin, name));
-  });
-  return bin;
 }
 
 export function skipWithout(...names: string[]): boolean {

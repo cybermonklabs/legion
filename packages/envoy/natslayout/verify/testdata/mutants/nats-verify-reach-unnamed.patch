@@ -1,0 +1,27 @@
+# nats-verify-reach-unnamed: a refusal of what a consumer or stream creator reaches names no creator, no stream and no capture, so each containment mutation is refused without naming them.
+# package: ./natslayout/verify/
+# must fail: TestTheContainmentStepRefusesTodaysListenerGrant
+# must fail: TestTheVerifierRefuses/context-records-in-legacy
+# must fail: TestTheVerifierRefuses/roles-in-legacy
+# must fail: TestTheVerifierRefuses/ci-state-in-legacy
+# must fail: TestTheVerifierRefuses/redelivery-in-legacy
+# must fail: TestTheVerifierRefuses/mailboxes-in-notifications
+# must fail: TestTheVerifierRefuses/leases-and-succession-together
+# must fail: TestTheVerifierRefuses/shared-delivery-prefix
+# must fail: TestTheVerifierRefuses/imported-deliver-over-capture
+# must fail: TestTheVerifierRefuses/five-token-create
+# must fail: TestTheVerifierRefuses/durable-create
+# must fail: TestTheVerifierRefuses/free-name-without-deny
+# must fail: TestTheVerifierRefuses/webhook-ci-creates-kept
+# must fail: TestTheVerifierRefuses/listener-bucket-update-kept
+--- a/packages/envoy/natslayout/verify/verify.go
++++ b/packages/envoy/natslayout/verify/verify.go
+@@ -267,7 +267,7 @@
+ 
+ // refuseReach is refuse for a creator that creates on stream, or configures it, and reaches capture.
+ func (j *judge) refuseReach(rule Rule, account, subject, creator, stream, capture, format string, args ...any) {
+-	j.add(Refusal{Rule: rule, Account: account, Subject: subject, Detail: fmt.Sprintf(format, args...), Creator: creator, Stream: stream, Capture: capture})
++	j.add(Refusal{Rule: rule, Account: account, Subject: subject, Detail: fmt.Sprintf(format, args...)})
+ }
+ 
+ func (j *judge) add(r Refusal) {

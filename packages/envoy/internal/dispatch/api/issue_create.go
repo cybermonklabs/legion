@@ -232,24 +232,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+		existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
 		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
 		}
@@ -398,6 +382,25 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if input.External != "" {
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(externalRepo, externalNumber)}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, externalRepo, externalNumber)
+		switch {
+		case err == nil:
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			return
+		case !errors.Is(err, pgx.ErrNoRows):
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
@@ -651,7 +654,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -743,7 +746,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -913,6 +916,37 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	check := *outcome.Check
 	check.outcome, check.reason = nearCopyNotMade, nearCopyNotMadeUnrecorded
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
+}
+
+// externalIssueForImport finds an existing import and checks that it belongs to the destination
+// project before its key can be returned to the caller.
+func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, number string) (string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
+	`, externalURLs(repo, number))
+	if err != nil {
+		return "", err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", err
+	}
+	key, err := oneIssueRefKey(ref, keys)
+	if err != nil {
+		return "", err
+	}
+	var ownerProject string
+	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
+		return "", err
+	}
+	if ownerProject == project {
+		return key, nil
+	}
+	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
+	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
+		linked = "an issue of another project"
+	}
+	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds

@@ -22,7 +22,7 @@ Each item below names an input and its default, then what it means.
 
 - `LEGION_TEST_PG_DSN` — required
 
-  a scratch PostgreSQL server with `pgvector` available and `pg_textsearch` in `shared_preload_libraries`, as Dispatch's migrations need, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](lib/loopback-dsn.md) asks libpq which host the DSN names, and the run refuses every other answer.
+  a scratch PostgreSQL server with `pgvector` available and `pg_textsearch` in `shared_preload_libraries`, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](lib/loopback-dsn.md) asks libpq which host the DSN names, and the run refuses every other answer.
   The run creates a database of its own there, which every process it starts is given, and attempts to drop it on exit.
   Shell create/drop reads this variable by name through [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md).
   The driver uses the same helper to read `DATABASE_URL` from the private `dispatch-env.json`.

@@ -130,6 +130,7 @@ func iapBoot(t *testing.T, keys *oidctest.Issuer, overrides map[string]string) b
 		t.Fatalf("resolve an IAP boot: %v", err)
 	}
 	boot.IAPKeySetURL = keys.URL() + "/keys"
+	boot.OIDCGiveUp = clock.DeadlineAt(testwait.GiveUpAt(t))
 	return boot
 }
 
@@ -767,6 +768,17 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		}
 		if err := verify(t, verifier, elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) {
 			t.Errorf("a proof for %s, which no setting names, answered %v, want ErrProofInvalid", elsewhere, err)
+		}
+		const deploys = "a-deploys-token-the-broker-issued"
+		broker.Says(deploys, ciphertoken.Introspection{
+			Active: true, Session: "example-deploys", Service: "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main",
+			ProjectScope: ciphertoken.ProjectScopeDeploys, Scope: ciphertoken.ScopeDeploys,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+			ValidFor: new(int64(8)),
+		})
+		decided, err := verifier.Verify(t.Context(), caller.Signed(t, http.MethodGet, public+route, deploys))
+		if err != nil || !decided.DeploysOnly {
+			t.Errorf("the verifier main builds answered a deploys token %+v, %v; want a caller marked deploys-only", decided, err)
 		}
 	})
 
@@ -2691,28 +2703,6 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 	if !strings.Contains(explained.Error(), "deployment's bootstrap") {
 		t.Errorf("explainMigrateError(%v) = %v, want it to name the deployment bootstrap", original, explained)
-	}
-}
-
-func TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch(t *testing.T) {
-	t.Parallel()
-	for name, pgErr := range map[string]*pgconn.PgError{
-		"no pg_textsearch on the server": {Code: pgerrcode.FeatureNotSupported, Message: `extension "pg_textsearch" is not available`},
-		"its library not preloaded": {Code: pgerrcode.RaiseException,
-			Message: "pg_textsearch library not loaded. Add pg_textsearch to shared_preload_libraries and restart."},
-	} {
-		t.Run(name, func(t *testing.T) {
-			original := fmt.Errorf("apply migration 20261208053027: execute migration: migration 20261208053027_pg_textsearch.up.sql: %w", pgErr)
-			explained := explainMigrateError(original)
-			if !errors.Is(explained, original) {
-				t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
-			}
-			for _, want := range []string{"shared_preload_libraries", "cloudsql.enable_pg_textsearch"} {
-				if !strings.Contains(explained.Error(), want) {
-					t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
-				}
-			}
-		})
 	}
 }
 

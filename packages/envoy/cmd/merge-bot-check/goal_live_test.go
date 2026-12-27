@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
@@ -92,6 +96,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
 
 	type liveFault struct {
+		clock                             clock.Clock
 		pullsFail                         string
 		pullFails                         int
 		mergedFact                        *time.Time
@@ -115,9 +120,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	live := func(t *testing.T, fault liveFault, extra ...string) liveReading {
 		t.Helper()
+		clk := cmp.Or(fault.clock, clock.Real())
 		var pullsCalls, stackReads, heldReads, expired atomic.Int64
 		var lowServed atomic.Bool
-		var search goalSearchBudget
+		search := goalSearchBudget{clock: clk}
 		if fault.searchLeft != 0 {
 			search.set(fault.searchLeft, fault.searchReset, fault.takeSearch)
 		} else {
@@ -149,13 +155,13 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					return
 				}
 			case !strings.HasPrefix(path, "/api/v2/"):
-				if lowServed.Load() && time.Now().Before(fault.lowReset) {
+				if lowServed.Load() && clk.Now().Before(fault.lowReset) {
 					heldReads.Add(1)
 				}
 				w.Header().Set("X-RateLimit-Resource", "core")
 				w.Header().Set("X-RateLimit-Limit", "15000")
 				w.Header().Set("X-RateLimit-Remaining", "14000")
-				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(clk.Now().Add(time.Hour).Unix(), 10))
 				if fault.lowOn == path && !lowServed.Load() {
 					w.Header().Set("X-RateLimit-Remaining", fault.lowLeft)
 					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(fault.lowReset.Unix(), 10))
@@ -321,6 +327,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Setenv("DISPATCH_URL", server.URL)
 		var stdout, stderr bytes.Buffer
 		args := []string{"goal", "--repo", "acme/widgets", "--from", fixture.From.Format(time.RFC3339), "--days", "2", "--github-api", server.URL}
+		previous := requestClock
+		requestClock = clk
+		defer func() { requestClock = previous }()
 		code := run(t.Context(), append(args, extra...), &stdout, &stderr)
 		return liveReading{
 			goalReplay: goalReplay{code: code, stdout: stdout.String(), stderr: stderr.String()},
@@ -521,7 +530,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"/repos/acme/widgets/actions/artifacts/702/zip", "4999"},
 	} {
 		t.Run("core budget "+tc.path, func(t *testing.T) {
-			g := live(t, liveFault{lowOn: tc.path, lowLeft: tc.left, lowReset: time.Now().Truncate(time.Second).Add(2 * time.Second)}, "--job-minutes-file", minutes)
+			fake := clocktest.New(time.Now())
+			fake.MoveAtEachArm(t)
+			g := live(t, liveFault{clock: fake, lowOn: tc.path, lowLeft: tc.left, lowReset: fake.Now().Truncate(time.Second).Add(2 * time.Second)}, "--job-minutes-file", minutes)
 			if !g.lowServed || g.heldReads != 0 || g.code != 0 || strings.Contains(g.report(), "stopped") || !strings.Contains(g.stdout, windowMinutes) {
 				t.Errorf("%s left after %s: served %t, %d core reads before the reset, exit=%d (want 0); output %s", tc.left, tc.path, g.lowServed, g.heldReads, g.code, g.report())
 			}
@@ -537,7 +548,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"another session takes the calls left", 30, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := live(t, liveFault{searchLeft: tc.left, searchReset: time.Now().Truncate(time.Second).Add(2 * time.Second), takeSearch: tc.take})
+			fake := clocktest.New(time.Now())
+			fake.MoveAtEachArm(t)
+			g := live(t, liveFault{clock: fake, searchLeft: tc.left, searchReset: fake.Now().Truncate(time.Second).Add(2 * time.Second), takeSearch: tc.take})
 			if g.code != 0 || g.searchRefusals != tc.wantRefused {
 				t.Errorf("%s: exit=%d (want 0), %d searches refused (want %d); output %s", tc.name, g.code, g.searchRefusals, tc.wantRefused, g.report())
 			}
