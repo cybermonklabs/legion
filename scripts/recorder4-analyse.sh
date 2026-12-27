@@ -12,5 +12,9 @@ echo "PROBE binaries $(wc -l < "$RUNNER_TEMP/binaries")"
 for setting in true false; do
   bazel build --config=ci --//bazel/go:record=$setting -k --nobuild --target_pattern_file="$RUNNER_TEMP/binaries" > "$RUNNER_TEMP/analyse-$setting.log" 2>&1
   echo "PROBE record=$setting analysis exit $?"
-  grep -E '^ERROR|^INFO: (Build succeeded|Found|Analyzed)|Analysis of target|analysis of target' "$RUNNER_TEMP/analyse-$setting.log" | cut -c1-500 | head -40
+  grep -E '^ERROR|^INFO: (Build succeeded|Found|Analyzed)|Analysis of target|analysis of target|skipp|ncompatible' "$RUNNER_TEMP/analyse-$setting.log" | cut -c1-500 | head -40
+  # Which label of the 845 the configuration drops: cquery leaves out what build cannot analyse.
+  bazel cquery --config=ci --//bazel/go:record=$setting --output=label "set($(tr '\n' ' ' < "$RUNNER_TEMP/binaries"))" 2>/dev/null | sed 's/ (.*//' | sort -u > "$RUNNER_TEMP/seen-$setting"
+  echo "PROBE record=$setting cquery names $(wc -l < "$RUNNER_TEMP/seen-$setting") of the $(wc -l < "$RUNNER_TEMP/binaries"); the ones it drops:"
+  comm -23 <(sort -u "$RUNNER_TEMP/binaries") "$RUNNER_TEMP/seen-$setting" | head -10
 done
