@@ -351,7 +351,7 @@ func (c *Cache) JoinToken(ctx context.Context, hash [sha256.Size]byte,
 
 func (c *Cache) tokenAdmits(answer any) bool {
 	token, found := answer.(KeptToken)
-	return found && !token.Revoked && !token.Expired && !c.Reached(token.ExpiresBy)
+	return found && !token.Revoked && !token.Expired // CONTROL: the cache's clock past ExpiresBy still admits
 }
 
 // TakeTokenUse reports whether the process is to send the use of the personal token whose SHA-256
