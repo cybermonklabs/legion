@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch reads Stop refusal causes and Going constants without loading unrelated
+  contract schemas in the browser. Sign-ins confirmation, decline and accepted-revoke
+  behavior is checked without pinning wording.
+time: 2026-12-26T07:58:00Z
+custom:
+    Issue: INFRA-8725

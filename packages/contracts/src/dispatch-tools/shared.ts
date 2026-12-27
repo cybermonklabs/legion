@@ -17,6 +17,7 @@ import {
   uploadTypeFrom,
 } from "../dispatch-tools-constants";
 import { goBlankPattern, goTrimSpace } from "../go-blank";
+import { lazyList } from "../lazy-schema";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "../tool-schema";
 
 export interface DispatchToolSpec {
@@ -1328,6 +1329,12 @@ function byOrderThenName<const T extends readonly DispatchToolSpec[]>(
   );
 }
 
+function lazyToolSpecs<const T extends readonly DispatchToolSpec[]>(
+  build: () => T
+): readonly T[number][] {
+  return lazyList("dispatchToolSpecs", () => byOrderThenName(build()));
+}
+
 export {
   API_CALL_RULE,
   ARTIFACT_CONTENT_NAME_RULE,
@@ -1344,7 +1351,6 @@ export {
   BLOCK_INDEX_OWED_RULE,
   BOARD_NEIGHBOUR_REFUSAL,
   BODY_BLOCK_RULE,
-  byOrderThenName,
   CHECK_PROVED_BY_CI,
   CHECK_WRITE_RULES,
   CLI_ASK_QUESTION_BOUND,
@@ -1371,6 +1377,7 @@ export {
   imagesArgument,
   issueUpdateProblem,
   LENS_KIND_RULE,
+  lazyToolSpecs,
   MESSAGE_ARGUMENT,
   mergeBotDayProblem,
   messageValidation,
