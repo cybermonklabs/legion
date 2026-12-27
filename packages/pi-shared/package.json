@@ -45,6 +45,10 @@
       "types": "./src/role-claim-stopping.ts",
       "bun": "./src/role-claim-stopping.ts"
     },
+    "./host-agent-registry": {
+      "types": "./src/host-agent-registry.ts",
+      "bun": "./src/host-agent-registry.ts"
+    },
     "./subagent-session": {
       "types": "./src/subagent-session.ts",
       "bun": "./src/subagent-session.ts"

@@ -188,8 +188,6 @@ const natsStandInConnect = async (options: ConnectionOptions = {}): Promise<Nats
   } as unknown as NatsConnection;
 };
 
-// The host's agent registry, which `@legion/pi-shared/subagent-session` imports once, as it
-// loads: stood in before either entry loads (`@legion/pi-shared/test/host-registry`).
 mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 
 const CYBER_POLICY_REFUSAL = "cyber_policy: flagged for possible cybersecurity risk";
