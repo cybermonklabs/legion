@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -55,7 +56,7 @@ var kinds = map[string]kind{
 		defined: []definition{{"bazel/go/module_proxy.bzl", "go_module_proxy", "7e92219b2a887fa7"}},
 		takes:   []string{"bazel/tools/go-module-pinned.sh"},
 	},
-	// Its tar is @tar, which the second file fetches by the digests in the first.
+	// Its tar is @tar, which MODULE.bazel makes with the second file, from the first.
 	"extract_go_module_proxy": {
 		defined: []definition{{"bazel/go/module_proxy.bzl", "extract_go_module_proxy", "8dfc1243557ead64"}},
 		takes:   []string{"bazel/deb/tar.lock.json", "bazel/deb/repositories.bzl"},
@@ -63,9 +64,24 @@ var kinds = map[string]kind{
 	"_clickhouse_state": {defined: []definition{{"bazel/clickhouse/state.bzl", "_clickhouse_state", "d9b77e55c7712091"}}},
 }
 
+// elsewhere are the labels of other repositories that the definitions name. MODULE.bazel decides what each is, so
+// it is read with them: the statements that deciding gives for these words, by a digest. Every key holds
+// MODULE.bazel, but not each file that another statement could name.
+var elsewhere = map[string]struct {
+	words  []string
+	digest string
+}{
+	// deb_package of bazel/deb/repositories.bzl fetches it by bazel/deb/tar.lock.json.
+	`"@tar//:tar"`: {[]string{`"tar"`}, "1c711b4f9c4ce282"},
+	// A go_module_proxy of bazel/go, from go.work's modules and those of a nats-server release (above).
+	`"@go_module_proxy//:proxy"`: {[]string{`"go_module_proxy"`}, "8f58157d9e956872"},
+	// The Go toolchain has the version of go.work, and the C one that of hermetic_cc_toolchain.
+	`"@rules_go//go:toolchain"`: {[]string{`"go_sdk"`, "register_toolchains"}, "93bd20cd8fde275e"},
+}
+
 // inputs gives the files that a rule of the kind takes by itself, with the file that defines it and all that
 // this loads, or the reason why the kind is not the one that was read.
-func (k kind) inputs(root, name string) (files []string, why string) {
+func (k kind) inputs(root string, m *module, name string) (files []string, why string) {
 	var defining []string
 	for _, d := range k.defined {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(d.file)))
@@ -86,6 +102,16 @@ func (k kind) inputs(root, name string) (files []string, why string) {
 		if why != "" {
 			return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s %s. Read which files it takes by itself, and correct kinds.go", name, d.name, d.file, why)
 		}
+		for _, label := range starlarkOf(statement) {
+			if !strings.HasPrefix(label, `"@`) {
+				continue
+			}
+			text, places := m.deciding(elsewhere[label].words)
+			if digest := shortDigest(text); digest != elsewhere[label].digest {
+				return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s names %s. What decides that, %s, is not what was read for testkeys: its digest is %s, and that one's %s. Read which files it brings in, and correct kinds.go",
+					name, d.name, d.file, label, cmp.Or(strings.Join(places, " and "), "nothing in MODULE.bazel"), digest, elsewhere[label].digest)
+			}
+		}
 		defining = append(defining, d.file)
 	}
 	for _, f := range k.takes {
@@ -93,7 +119,7 @@ func (k kind) inputs(root, name string) (files []string, why string) {
 			defining = append(defining, f)
 		}
 	}
-	err := eachLoaded(defining, func(string) bool { return true }, func(f string) (string, error) {
+	err := eachLoaded(root, m, defining, func(string) bool { return true }, func(f string) (string, error) {
 		files = append(files, f)
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
 		return string(raw), err

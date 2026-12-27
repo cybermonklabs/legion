@@ -114,12 +114,19 @@ For a rule of this repository it also holds a digest of the statement that defin
 Where the statement is another, or takes a part of itself from a name outside it, the test has no key and the reason names the rule. So does a name of Bazel's own, such as `attr`, that the file loads or gives itself, and an aspect that the file loads from another place than the one that was read. A name in an attribute that holds no label, such as `attr.int(values = ...)`, is none, since no file comes in by it, nor is a function that every Bazel file has, such as `sorted`, which makes its value of its arguments alone.
 Then read which files the rule takes by itself, correct its `takes`, and write the digest that the reason gives. `kinds_test.go` fails in the change that edits the rule, so that this happens there.
 The programs that these rules run, `actionrunner` and `seedcache` of `bazel/go/internal`, are in every key with the rest of `bazel/go`, and are built from their own packages alone. `kinds_test.go` also fails when what makes one of them in its `BUILD.bazel` is another than what was read for that.
+`go_module_seed` is not on the list, so a test that gets a binary built from a seed has no key. Its result rests on the packages of other modules that its `deps` link, its `flags` and `module`, `go.work` with the `go.mod` and `go.sum` files, `@go_module_proxy`, the Go toolchain, `seedcache`, the machine's `/bin` and, with `cgo`, `zig-cc.sh`, zig, its library and its cache.
 
 **A `.bzl` file is read in four forms, and refused in any other.**
 `starlark.go` reads which files a `.bzl` file loads and which names it gives, since a load of `attr`, or an `attr = ...`, changes what a definition means and leaves its text as it is.
 In a file that defines a rule, each statement at the top level is `load("//x:y.bzl", "name", other = "name")`, `def name(...)`, `name = value` or a string. The label is `//x:y.bzl`, `:y.bzl` or `@module//x:y.bzl`, and `@module` is not this repository.
 Any other statement leaves the test no key, and the reason gives its line and the four forms. So does a `;` or a `\` outside a string.
 Of a file that such a file loads, or that the Go test macro loads, only the loads have to be in their form, and so has each `include("//x:y.MODULE.bazel")` of `MODULE.bazel`.
+`testkeys` knows a rule by its name alone, so `kinds_test.go` reads every `.bzl` file of the repository, and fails where one gives a name of `kinds.go` to another rule or is not in the four forms.
+
+**`MODULE.bazel` counts only by the statements that a person read.**
+It is in every key with the files that it includes, and a version there stands for all files of a Bazel module, of a Go module and of the Go toolchain. A statement can make a file of the checkout a part of one of those, and then an edit to that file would change no key.
+So `module.go` lists the statements that can, with their arguments. A patch is a file of `patches` or `bazel/patches`, an include one of `bazel`, and a toolchain one of a module. Where a statement is another, such as `local_path_override`, `go_sdk.download` or an override with a patch from elsewhere, no test has a key, and the reason gives its line. Read which files the statement brings in. If every key holds them, add it to `module.go`.
+Where the definition of a rule names another repository, such as `@tar`, `kinds.go` also holds a digest of the statements that decide what that is (`elsewhere`). Where they are others, a test that gets what the rule makes has no key, and the reason gives their lines. Read which files they name now, correct the `takes` of each rule that names the repository, and write the new digest.
 
 An edit to a file of the second kind changes every key of the target, a comment in a program included, since the analysis of a test ends where the test opens a file or starts another program.
 
@@ -155,7 +162,7 @@ A module dependency, which is otherwise not read:
 The command:
 
 - `GOFLAGS` holds a flag `testkeys` does not know;
-- `MODULE.bazel`, a file that it includes, or a `.bzl` file that the Go test macro loads holds an `include` or a `load` in a form that `testkeys` does not read. The reason gives the line;
+- `MODULE.bazel`, a file that it includes, or a `.bzl` file that the Go test macro loads holds an `include` or a `load` in a form that `testkeys` does not read, a statement of `MODULE.bazel` that nobody has read (above), or a load that it cannot follow: of a repository that no version in `MODULE.bazel` fixes, or of a relative label in a directory with no `BUILD.bazel`. The reason gives the line;
 - in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name; it cannot embed a file that the go command embeds, or one of our own rules embeds a file that is not in the checkout, such as a generated one; or the library that a test embeds has another import path than the go command gives it. A file that a rule can embed and the go command does not list, as where the race detector leaves out the source that names it, is in every key by its content instead;
 - in `ci`, the output of cquery leaves open what Bazel builds: a source group or a rule whose files it does not show, a linked rule that is no `go_library`, a dependency that a rule takes in two configurations, or a build option of the test's configuration that neither the command nor the rule's `race` and `gotags` explain, as a transition of another rule can set. The reason names it;
 - in `ci`, the rules from the public test on do not lead to one that runs the binary, or one of them is of a kind that `testkeys` does not know;

@@ -9,6 +9,7 @@ go_library(
         "cquery.go",
         "kinds.go",
         "main.go",
+        "module.go",
         "runfiles.go",
         "source.go",
         "starlark.go",
@@ -28,11 +29,15 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# Each .bzl file of the repository, since testkeys knows a rule by its name, and what MODULE.bazel includes.
 # keep
 tree_files(
     name = "rule_files",
-    srcs = ["//bazel:tree"],
-    name_suffixes = [".bzl"],
+    srcs = ["//:tree"],
+    name_suffixes = [
+        ".bzl",
+        "MODULE.bazel",
+    ],
 )
 
 go_test(
@@ -43,6 +48,7 @@ go_test(
         "ci_test.go",
         "cquery_test.go",
         "kinds_test.go",
+        "module_test.go",
         "options_test.go",
         "runfiles_test.go",
         "source_test.go",
@@ -61,6 +67,7 @@ go_test(
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
         "//bazel/go/internal/actionrunner:all_files",
+        "//bazel/go/internal/seedcache:all_files",
         "//bazel/images:all_files",
         "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",

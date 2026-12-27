@@ -289,8 +289,12 @@ func (g *graph) built(v *bazelView, rules []*configuredRule) (whys []string) {
 func (v *bazelView) contents(root, bazel string) (lines []string, why string) {
 	named := slices.Clone(v.named)
 	modules := v.modules
+	m, err := readModule(root)
+	if err != nil {
+		return nil, err.Error()
+	}
 	for _, name := range slices.Compact(slices.Sorted(slices.Values(v.kinds))) {
-		files, why := kinds[name].inputs(root, name)
+		files, why := kinds[name].inputs(root, m, name)
 		if why != "" {
 			return nil, why
 		}

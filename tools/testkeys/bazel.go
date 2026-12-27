@@ -26,7 +26,7 @@ const caseChecker = "bazel/casecap"
 
 var buildDirs = []string{"patches", "bazel/patches", "bazel/go", "bazel/sh"}
 
-var buildRoots = []string{"MODULE.bazel", "bazel/go/defs.bzl"}
+var buildRoots = []string{"bazel/go/defs.bzl"}
 
 func buildInputs(dir string) ([]string, error) {
 	hashes := map[string]string{}
@@ -72,7 +72,16 @@ func buildInputs(dir string) ([]string, error) {
 			return nil, err
 		}
 	}
-	if err := eachLoaded(buildRoots, func(file string) bool { return strings.HasPrefix(file, "bazel/") }, add); err != nil {
+	m, err := readModule(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range m.files {
+		if _, err := add(name); err != nil {
+			return nil, err
+		}
+	}
+	if err := eachLoaded(dir, m, buildRoots, func(file string) bool { return strings.HasPrefix(file, "bazel/") }, add); err != nil {
 		return nil, err
 	}
 	var out []string
@@ -83,8 +92,9 @@ func buildInputs(dir string) ([]string, error) {
 }
 
 // eachLoaded reads each of these files and each file of the checkout that they load, once, where follow
-// says so.
-func eachLoaded(files []string, follow func(file string) bool, read func(file string) (string, error)) error {
+// says so. It refuses a load of a repository that no version fixes, whose files are in no key, and a relative
+// one in a directory that is no package, since Bazel then looks for the file in a directory above.
+func eachLoaded(root string, m *module, files []string, follow func(file string) bool, read func(file string) (string, error)) error {
 	seen := map[string]bool{}
 	for queue := slices.Clone(files); len(queue) > 0; queue = queue[1:] {
 		if seen[queue[0]] {
@@ -100,12 +110,26 @@ func eachLoaded(files []string, follow func(file string) bool, read func(file st
 			return err
 		}
 		for _, s := range statements {
-			if s.file != "" && s.file[0] != '@' && follow(s.file) {
+			switch {
+			case s.file == "":
+			case s.file[0] == '@' && !m.fixes(s.file):
+				return unfollowed(queue[0], s.line, "it loads "+s.file+", and no version in MODULE.bazel fixes that")
+			case s.file[0] == '@':
+			case strings.HasPrefix(s.parts[2], `":`) && !isPackage(filepath.Join(root, filepath.FromSlash(path.Dir(queue[0])))):
+				return unfollowed(queue[0], s.line, "its label is relative, and the directory has no BUILD.bazel")
+			case follow(s.file):
 				queue = append(queue, s.file)
 			}
 		}
 	}
 	return nil
+}
+
+func isPackage(dir string) bool {
+	return slices.ContainsFunc([]string{"BUILD.bazel", "BUILD"}, func(name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
+	})
 }
 
 // fileOf gives the file of the checkout that a label names, //x:y or :y, in the file at from.

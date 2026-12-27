@@ -308,12 +308,14 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 		".bazelversion":                "8.9.0\n",
 		"bazel/more.MODULE.bazel":      "\n",
 		"bazel/go/defs.bzl":            "load(\n    # the \"shared\" checks\n    \"//bazel/tools:checks.bzl\",\n    \"check\",\n)\nload(\":srcs.bzl\", \"srcs\")\nload(\"//lint:lint.bzl\", \"lint\")\n",
+		"bazel/go/BUILD.bazel":         "\n",
 		"bazel/go/srcs.bzl":            "\n",
 		"bazel/go/wrapper.sh":          "exec \"$@\"\n",
 		"bazel/sh/test-path.sh":        "exec \"$@\"\n",
 		"bazel/patches/runner.patch":   "a\n",
 		"patches/a-module.patch":       "a\n",
 		"bazel/tools/checks.bzl":       "load(\"//bazel/deep:deep.bzl\", \"deep\")\n",
+		"bazel/deep/BUILD.bazel":       "\n",
 		"bazel/deep/deep.bzl":          "load(\":near.bzl\", \"near\")\n",
 		"bazel/deep/near.bzl":          "\n",
 		"bazel/casecap/BUILD.bazel":    "\n",
@@ -344,7 +346,7 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 		t.Fatal(err)
 	}
 	unread := map[string]bool{"bazel/unrelated.bzl": true, "lint/lint.bzl": true, "packages/app/BUILD.bazel": true, "packages/app/fixtures/x.json": true,
-		"bazel/casecap/check_test.go": true, "bazel/casecap/graph.py": true}
+		"bazel/casecap/check_test.go": true, "bazel/casecap/graph.py": true, "bazel/deep/BUILD.bazel": true}
 	for name, body := range files {
 		write(name, body+"# edited\n")
 		after, err := buildInputs(dir)

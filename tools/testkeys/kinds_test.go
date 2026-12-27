@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -18,8 +20,12 @@ var checkoutRoot = filepath.Join("..", "..")
 // Each rule of this repository in kinds is the one that a person read. Where this fails, read which files
 // the rule takes by itself, correct its takes, and move the digest.
 func TestEveryKindIsTheOneThatWasRead(t *testing.T) {
+	m, err := readModule(checkoutRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range slices.Sorted(maps.Keys(kinds)) {
-		files, why := kinds[name].inputs(checkoutRoot, name)
+		files, why := kinds[name].inputs(checkoutRoot, m, name)
 		if why != "" {
 			t.Error(why)
 		}
@@ -29,33 +35,90 @@ func TestEveryKindIsTheOneThatWasRead(t *testing.T) {
 			}
 		}
 	}
-	made := regexp.MustCompile(`(?m)^(\w+) = rule\(`)
-	found := 0
-	var read []string
-	err := filepath.WalkDir(filepath.Join(checkoutRoot, "bazel"), func(file string, _ fs.DirEntry, err error) error {
-		if err != nil || !strings.HasSuffix(file, ".bzl") {
+}
+
+// ruleNames gives the kinds to which a .bzl file gives a rule. Bazel calls a rule by the first name at the top
+// level that it is given to, so name = value does that, whatever the value is, and no function and no load does.
+// It is an error if a person has not read the rule, and if the file is in a form that hides which names it gives.
+func ruleNames(file, text string) (names []string, err error) {
+	given, err := givenBy(file, text)
+	if err != nil {
+		return nil, err
+	}
+	for name, from := range given {
+		k, known := kinds[name]
+		if !known || from.text == "" {
+			continue
+		}
+		if !slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == name && d.file == file }) {
+			return nil, fmt.Errorf("%s gives the name %s to what nobody has read, and kinds knows a rule by its name", file, name)
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// kinds knows a rule by its name alone, so no .bzl file of the repository gives one of the names to another rule.
+func TestNoOtherRuleHasTheNameOfAKind(t *testing.T) {
+	var files, found, want []string
+	err := filepath.WalkDir(checkoutRoot, func(at string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && slices.Contains([]string{".git", "node_modules"}, d.Name()) {
+			return filepath.SkipDir
+		}
+		if err != nil || !strings.HasSuffix(at, ".bzl") {
 			return err
 		}
-		read = append(read, file)
-		raw, err := os.ReadFile(file)
-		for _, m := range made.FindAllStringSubmatch(string(raw), -1) {
-			if k, known := kinds[m[1]]; known {
-				found++
-				if !slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == m[1] }) {
-					t.Errorf("%s defines %s, which kinds takes for a rule of a module", file, m[1])
-				}
-			}
+		rel, err := filepath.Rel(checkoutRoot, at)
+		if err != nil {
+			return err
 		}
-		return err
+		raw, err := os.ReadFile(at)
+		if err != nil {
+			return err
+		}
+		file := filepath.ToSlash(rel)
+		names, err := ruleNames(file, string(raw))
+		if err != nil {
+			t.Error(err)
+		}
+		files, found = append(files, file), append(found, names...)
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(read, filepath.Join(checkoutRoot, "bazel", "tree_files.bzl")) {
-		t.Errorf("of the rule files of bazel, this test gets %q alone", read)
+	for name, k := range kinds {
+		if len(k.defined) > 0 {
+			want = append(want, name)
+		}
 	}
-	if found != 8 {
-		t.Errorf("the rule files define %d of the kinds, want 8, so this test compares too little", found)
+	slices.Sort(found)
+	slices.Sort(want)
+	if !slices.Equal(found, want) {
+		t.Errorf("the .bzl files give the names %q to rules, want %q, so this test compares too little", found, want)
+	}
+	for _, file := range []string{"bazel/tree_files.bzl", "tools/testkeys/runfiles.bzl"} {
+		if !slices.Contains(files, file) {
+			t.Errorf("%s is not among the %d .bzl files that this test gets", file, len(files))
+		}
+	}
+	const file, makes = "bazel/bun/planted.bzl", "def _make():\n    return rule(implementation = print)\n\n"
+	for _, text := range []string{
+		"go_library = rule(implementation = print)",
+		makes + "go_library = _make()",
+		"go_library = rule (implementation = print)",
+		"go_library\t= rule(implementation = print)",
+		makes + "go_srcs = _make()",
+		makes + "go_library, x = _make(), 1",
+		makes + "x = 1; go_library = _make()",
+		makes + "_mine = _make()\ngo_library = _mine",
+	} {
+		if names, err := ruleNames(file, text+"\n"); err == nil || !strings.Contains(err.Error(), file) {
+			t.Errorf("%q gives %q (%v), want it refused", text, names, err)
+		}
+	}
+	if names, err := ruleNames(file, "load(\"@rules_go//go:def.bzl\", \"go_library\")\n\ndef go_binary(**kwargs):\n    go_library(**kwargs)\n"); err != nil || len(names) != 0 {
+		t.Errorf("a load and a function give rules the names %q (%v), want none", names, err)
 	}
 }
 
@@ -99,21 +162,41 @@ func TestABinaryThatIsBuiltFromASeedLeavesNoKey(t *testing.T) {
 	}
 }
 
-// placeRules copies the files that rules of these kinds take by themselves into a checkout.
-func placeRules(t *testing.T, dir string, names []string) {
-	t.Helper()
-	for _, name := range names {
-		files, why := kinds[name].inputs(checkoutRoot, name)
+// ruleFiles are the files that the rules of all kinds take by themselves, with what MODULE.bazel says and the
+// packages that a relative load needs.
+var ruleFiles = sync.OnceValues(func() (map[string]string, error) {
+	m, err := readModule(checkoutRoot)
+	if err != nil {
+		return nil, err
+	}
+	names := append(slices.Clone(m.files), "bazel/go/BUILD.bazel", "bazel/clickhouse/BUILD.bazel")
+	for name, k := range kinds {
+		files, why := k.inputs(checkoutRoot, m, name)
 		if why != "" {
-			t.Fatal(why)
+			return nil, errors.New(why)
 		}
-		for _, f := range files {
-			raw, err := os.ReadFile(filepath.Join(checkoutRoot, filepath.FromSlash(f)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			put(t, dir, f, string(raw))
+		names = append(names, files...)
+	}
+	files := map[string]string{}
+	for _, name := range names {
+		raw, err := os.ReadFile(filepath.Join(checkoutRoot, filepath.FromSlash(name)))
+		if err != nil {
+			return nil, err
 		}
+		files[name] = string(raw)
+	}
+	return files, nil
+})
+
+// placeRules copies the ruleFiles into a checkout.
+func placeRules(t *testing.T, dir string) {
+	t.Helper()
+	files, err := ruleFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range files {
+		put(t, dir, name, body)
 	}
 }
 
@@ -121,7 +204,6 @@ func placeRules(t *testing.T, dir string, names []string) {
 func withRule(t *testing.T, name string) (c *captured, dir string) {
 	t.Helper()
 	c, dir = capture(t, clockTest), t.TempDir()
-	placeRules(t, dir, slices.Collect(maps.Keys(kinds)))
 	put(t, dir, "go.work", "go 1.27\n")
 	if name != "" {
 		c.add("//bazel/casecap:check", "//x:made", name)
@@ -252,11 +334,11 @@ func TestTheSubruleOfAReadRuleIsReadWithIt(t *testing.T) {
 	root := t.TempDir()
 	k := kind{defined: []definition{{"x/a.bzl", "made", shortDigest(rule)}, {"x/a.bzl", "_compile", shortDigest(part)}}}
 	put(t, root, "x/a.bzl", part+"\n\n"+rule+"\n")
-	if files, why := k.inputs(root, "made"); why != "" || !slices.Equal(files, []string{"x/a.bzl"}) {
+	if files, why := k.inputs(root, &module{}, "made"); why != "" || !slices.Equal(files, []string{"x/a.bzl"}) {
 		t.Errorf("the kind takes %q (%s), want its file alone", files, why)
 	}
 	put(t, root, "x/a.bzl", strings.Replace(part, "//x:y", "//x:z", 1)+"\n\n"+rule+"\n")
-	if _, why := k.inputs(root, "made"); !strings.Contains(why, "the definition of _compile in x/a.bzl is not the one that was read") {
+	if _, why := k.inputs(root, &module{}, "made"); !strings.Contains(why, "the definition of _compile in x/a.bzl is not the one that was read") {
 		t.Errorf("another subrule leaves no key because %q", why)
 	}
 }
