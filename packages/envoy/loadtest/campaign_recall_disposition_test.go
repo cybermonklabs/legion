@@ -1117,7 +1117,9 @@ func TestRecallDispositionRefusesWhereOneRuleAloneFails(t *testing.T) {
 			f.dispatch["/api/v1/comments/last-use"] = dispositionComment("last-use", "EXAMPLE-1", "2026-12-27T00:00:00Z")
 		},
 		"last-use-field-of-another-type": func(f *dispositionFixture) {
-			f.dispatch["/api/v1/comments/last-use"] = dispositionComment("last-use", "EXAMPLE-1", 5)
+			ask := dispositionAsk("last-use", "EXAMPLE-1", "answered", true, "")
+			ask["ask"].(map[string]any)["answer"] = "Done"
+			f.askLastUse(ask)
 		},
 		"last-use-other-id": func(f *dispositionFixture) {
 			f.dispatch["/api/v1/comments/last-use"] = dispositionComment("another", "EXAMPLE-1", nil)
