@@ -8,12 +8,16 @@ Perennial/Code/time.toml: Date and the functions it calls are translated. Locati
 localOnce.Do, so the module imports sync, as Go's does. Code/time.lean and GeneratedProof/time.lean
 are generated again from this file, and translation.lock records them.
 
+time is generated from Go 1.27.3. That Go has no variable asynctimerchan, so the filter no longer skips
+it, and one trusted statement of Perennial's, that not initialising it cannot be observed, is gone.
+
 Perennial/Proof/time: the package's fact also says that UTC is &utcLoc, that utcLoc has no zone, and
 that it is not localLoc. Before, it said that UTC holds some pointer, and Date panics when that is
 nil. Nothing is assumed for this: the initialiser stores these values, and its proof now keeps them.
 It also runs the initialiser of sync, whose proof is Perennial's own.
 
 diff --git a/Perennial/Code/time.toml b/Perennial/Code/time.toml
+index ed06faf..129b40b 100644
 --- a/Perennial/Code/time.toml
 +++ b/Perennial/Code/time.toml
 @@ -1,4 +1,4 @@
@@ -22,7 +26,7 @@ diff --git a/Perennial/Code/time.toml b/Perennial/Code/time.toml
  # Primitive stubs (Perennial/TrustedCode/time.lean): `now` and `Sleep` are bodyless functions the
  # runtime defines (gc links them to the runtime's clock and sleep); `newRuntimeTimer`,
  # `newRuntimeTicker` and `runtimeTimerFire` are additions of the model (goose/model/overlay/time),
-@@ -62,6 +62,9 @@
+@@ -62,8 +62,11 @@ translate = [
    "Time.Unix",
    "Unix",
    "unixTime",
@@ -30,12 +34,33 @@ diff --git a/Perennial/Code/time.toml b/Perennial/Code/time.toml
 +  "Date", "norm", "dateToAbsDays", "Location.lookup", "Location.get",
 +  "secondsPerMinute", "secondsPerHour", "secondsPerDay", "absoluteYears", "absoluteToUnix", "alpha", "omega",
  
-   # the package variables, all but `asynctimerchan`, and the constants `std0x` uses
+-  # the package variables, all but `asynctimerchan`, and the constants `std0x` uses
++  # the package variables, and the constants `std0x` uses
    "std0x", "longDayNames", "shortDayNames", "shortMonthNames", "longMonthNames",
+   "errAtoi", "errBad", "errLeadingInt", "unitMap", "startNano", "UTC", "utcLoc",
+   "Local", "localLoc", "errLocation", "errBadData", "platformZoneSources",
+@@ -77,16 +80,6 @@ translate = [
+ # translate the definitions of all type declarations goose supports
+ translate_types = true
+ 
+-[[skip]]
+-names = ["asynctimerchan"]
+-reason = """
+-`godebug.New("asynctimerchan")` (sleep.go): `internal/godebug` is not translated. Go's `New(name)` is
+-`return &Setting{name: name}`, an allocation, so the initializer cannot panic and has no effect beyond
+-the variable. Its only reader is `syncTimer`, which nothing in the model calls (`NewTimer`'s and
+-`NewTicker`'s models choose their channel's kind themselves), so no translated code reads the
+-unallocated variable.
+-"""
+-
+ # The Go model (goose/model/overlay/time): each declaration's MODEL: comment says why it has at least
+ # Go's behaviours. The runtime's bodyless clock readings (`runtimeNow`, `runtimeNano`,
+ # `runtimeIsBubbled`, over the stub `now`) and timers (`newTimer`, `stopTimer`, `resetTimer`:
 diff --git a/Perennial/Proof/time/Base.lean b/Perennial/Proof/time/Base.lean
+index c430eee..ce9f77e 100644
 --- a/Perennial/Proof/time/Base.lean
 +++ b/Perennial/Proof/time/Base.lean
-@@ -53,10 +53,12 @@
+@@ -53,10 +53,12 @@ module
  public import Perennial.Proof.ProofPrelude
  public import Perennial.Proof.errors.Base
  public import Perennial.Proof.sync.atomic.Base
@@ -48,7 +73,7 @@ diff --git a/Perennial/Proof/time/Base.lean b/Perennial/Proof/time/Base.lean
  public import Perennial.Golang.Theory.Chan.Idioms.Bag
  public import Perennial.GooseLang.Ext.Clock.Specs
  
-@@ -874,6 +876,13 @@
+@@ -874,6 +876,13 @@ variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
  variable [sem : go.Semantics]
  variable [package_sem : time.Assumptions]
  
@@ -62,7 +87,7 @@ diff --git a/Perennial/Proof/time/Base.lean b/Perennial/Proof/time/Base.lean
  /-- The package invariant: the global `startNano` (`runtimeNano() - 1`, set by the package's
  initialization; Go never writes it afterwards) holds a fixed value, which `Now`, `Since` and
  `Until` read; and so does the global `Local` (`&localLoc`, set by the initialization), which `Now`
-@@ -893,7 +902,8 @@
+@@ -893,7 +902,8 @@ abbrev isInit : IProp GF :=
      (∃ l : Loc, globalAddr time.UTC ↦□ l) ∗
      clockLb (-2 ^ 63) ∗
      (∃ v mono : w64, globalAddr time.startNano ↦□ v ∗
@@ -72,7 +97,7 @@ diff --git a/Perennial/Proof/time/Base.lean b/Perennial/Proof/time/Base.lean
  
  instance isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.time :=
    define_is_pkg_init isInit
-@@ -918,13 +928,31 @@
+@@ -918,13 +928,31 @@ theorem isPkgInit_startNano [ExtSemantics clockExt] [HasExt clockExt] :
        ∃ v mono : w64, globalAddr time.startNano ↦□ v ∗
          machineClockLb (L := hG.goose_localGS) mono ∗ ⌜v + 1 = nanoOf mono⌝ := by
    iintro #H
@@ -106,9 +131,10 @@ diff --git a/Perennial/Proof/time/Base.lean b/Perennial/Proof/time/Base.lean
  
  
 diff --git a/Perennial/Proof/time/Link.lean b/Perennial/Proof/time/Link.lean
+index a4c719f..566fb0f 100644
 --- a/Perennial/Proof/time/Link.lean
 +++ b/Perennial/Proof/time/Link.lean
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,7 @@ module
  
  public import Perennial.Proof.errors.Link
  public import Perennial.Proof.internal.gomodel.Link
@@ -116,7 +142,7 @@ diff --git a/Perennial/Proof/time/Link.lean b/Perennial/Proof/time/Link.lean
  public import Perennial.Proof.sync.atomic.Link
  public import Perennial.Proof.time.After
  public import Perennial.Proof.time.AfterFunc
-@@ -448,7 +449,7 @@
+@@ -448,7 +449,7 @@ theorem time.wp_Until [ExtSemantics clockExt] [ClockSemOk] [HasExt clockExt] : t
    time.Until.wp_proof time.wp_runtimeIsBubbled time.wp_runtimeNano time.wp_subMono time.wp_Now time.Time.wp_Sub
  
  theorem time.wp_initialize' [ExtSemantics clockExt] [ClockSemOk] [HasExt clockExt] [HasExt reflectExt] : time.initialize'.spec (GF := GF) (hG := hG) :=
@@ -126,9 +152,10 @@ diff --git a/Perennial/Proof/time/Link.lean b/Perennial/Proof/time/Link.lean
  end link
  
 diff --git a/Perennial/Proof/time/initialize.lean b/Perennial/Proof/time/initialize.lean
+index 39eb10d..9b52db7 100644
 --- a/Perennial/Proof/time/initialize.lean
 +++ b/Perennial/Proof/time/initialize.lean
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,7 @@ public import Perennial.Spec.time.runtimeNano
  public import Perennial.Spec.errors.initialize
  public import Perennial.Spec.errors.New
  public import Perennial.Spec.internal.gomodel.initialize
@@ -136,7 +163,7 @@ diff --git a/Perennial/Proof/time/initialize.lean b/Perennial/Proof/time/initial
  public import Perennial.Spec.sync.atomic.initialize
  
  @[expose] public section
-@@ -31,6 +32,7 @@
+@@ -31,6 +32,7 @@ theorem time.initialize'.wp_proof
      (wp_errors_initialize : errors.initialize'.spec (GF := GF) (hG := hG))
      (wp_gomodel_initialize : internal.gomodel.initialize'.spec (GF := GF) (hG := hG))
      (wp_atomic_initialize : sync.atomic.initialize'.spec (GF := GF) (hG := hG))
@@ -144,7 +171,7 @@ diff --git a/Perennial/Proof/time/initialize.lean b/Perennial/Proof/time/initial
      (wp_New : errors.New.spec (GF := GF) (hG := hG))
      (wp_runtimeNano : time.runtimeNano.spec (GF := GF) (hG := hG)) :
      time.initialize'.spec (GF := GF) (hG := hG) := by
-@@ -51,9 +53,16 @@
+@@ -51,9 +53,16 @@ theorem time.initialize'.wp_proof
      | wp_apply wp_GlobalAlloc (V := Loc) Local (go.PointerType Location.ty) as HLocal
      | wp_apply wp_GlobalAlloc (V := Loc) UTC (go.PointerType Location.ty) as HUTC
      | wp_apply wp_GlobalAlloc (V := Loc) _ (go.PointerType Location.ty) as _
@@ -164,7 +191,7 @@ diff --git a/Perennial/Proof/time/initialize.lean b/Perennial/Proof/time/initial
    wp_apply wp_errors_initialize _ Hinit.2.1 $$ Hown as ⟨Hown, #Herrors⟩
    -- the runtime clock: the global `runtimeClock`, a zero `int64`, in its invariant
    imod mono_nat_own_alloc (GF := GF) (clockEnc (sint.Z (zero_val w64))) with ⟨%γ, Hauth, #Hlb0⟩
-@@ -82,6 +91,8 @@
+@@ -82,6 +91,8 @@ theorem time.initialize'.wp_proof
    ipersist HLocal
    -- UTC = &utcLoc (set just after Local); likewise read only from here on
    ipersist HUTC
@@ -173,7 +200,7 @@ diff --git a/Perennial/Proof/time/initialize.lean b/Perennial/Proof/time/initial
    repeat (first
      | (wp_apply wp_New as %_ _)
      | (wp_apply wp_slice_literal (V := GoString) _
-@@ -108,11 +119,22 @@
+@@ -108,11 +119,22 @@ theorem time.initialize'.wp_proof
      iapply monoNatLbOwn_le _ (by unfold clockEnc; omega) $$ Hlb0
    -- startNano + 1 is runtimeNano() of the reading `mono`
    ihave #Hany := machineClockLbAny_intro (L := hG.goose_localGS) mono $$ Hmono

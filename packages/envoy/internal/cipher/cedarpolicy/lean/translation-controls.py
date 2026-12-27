@@ -139,6 +139,7 @@ def main() -> int:
             argv += [] if patch else ["--module", str(module or args.module)]
         env = dict(os.environ, GOMODCACHE=str(gomodcache or args.gomodcache))
         if patch:
+            argv += ["--new-tools", env["PATH"]]
             env["PATH"] = f"{args.perennial_tools}{os.pathsep}{env['PATH']}"
         done = subprocess.run(argv, capture_output=True, text=True, env=env)
         printed = done.stdout.splitlines()
@@ -276,8 +277,10 @@ def main() -> int:
     patch_arm("patch-altered-and-recorded", 1,
               [f"DIFFERS patched {config}: recorded", "DIFFERS patched Perennial/Code/time.lean: recorded"],
               original_patch.replace('"norm", ', "", 1), record=True)
-    patch_arm("patch-other-go", 1, ["DIFFERS go: recorded go1.27.3", "DIFFERS goose go:", "DIFFERS proofgen go:"],
-              lock_text=substitute(text, r'^generator_go = "[^"]+"', 'generator_go = "1.27.3"'))
+    for key, was, now in (("generator_go", "1.26.11", "1.27.3"), ("patched_go", "1.27.3", "1.26.11")):
+        assert text.count(f'{key} = "{was}"') == len(lock["perennial_patch"])
+        arm(f"patch-other-{key}", 1, [f"DIFFERS go: recorded go{now}", "DIFFERS goose go:", "DIFFERS proofgen go:"],
+            text.replace(f'{key} = "{was}"', f'{key} = "{now}"'), patch=True)
     # A project that has everything but the patch: Lean read Perennial's own time.
     config_file, patched_config = root / config, (root / config).read_text()
     try:
@@ -306,6 +309,14 @@ def main() -> int:
         arm("fmt-patch-not-in-the-project", 1, [f"DIFFERS consumed {trusted}: recorded"], project=args.project)
     finally:
         trusted_file.write_text(patched_stubs)
+
+    # The packages that need no patch: one that does differ, and one that a theorem's premises name and the
+    # lock leaves out.
+    listed = r'^packages = \["cmp", '
+    arm("unchanged-package-differs", 1, ["DIFFERS unchanged Perennial/Code/math.lean: recorded"],
+        substitute(text, listed, 'packages = ["math", "cmp", '), patch=True)
+    arm("premise-not-covered", 1, ["DIFFERS premise Perennial/Code/cmp.lean: not tied"],
+        substitute(text, listed, "packages = ["), project=args.project)
 
     # The patch of Goose, with the same faults.
     goose_patch = lock["goose_patch"]

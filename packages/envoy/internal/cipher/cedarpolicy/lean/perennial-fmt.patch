@@ -10,9 +10,29 @@ The printer of the proofs has no `arg` and no `value`, and says what `wrapErrs` 
 theorems about Errorf, Printf, Fprintf, Fprint and Fprintln are about a Go model of the printer. The
 translation has no model, so the links leave those out, and the files that prove them are not built.
 
+Five more packages are translated from Go 1.27.3, because the proofs' premises name every function of
+each package they reach: internal/stringslite, internal/bytealg, internal/abi, sync and slices are in
+translation.lock with their digests before and after. internal/bytealg has three names in lower case,
+so its filter changes and the hashes of Base.lean, which had the same names, go. The links leave out
+the functions that Go changed and that nothing here uses.
+
 Trusted code: `pp.printValue` and `pp.fmtComplex` stay stuck, so a proof cannot pass through them.
 The five other trusted functions of Perennial's fmt are removed, and none is added.
 
+diff --git a/Perennial/Code/internal/bytealg.toml b/Perennial/Code/internal/bytealg.toml
+index 084ba25..1fd4627 100644
+--- a/Perennial/Code/internal/bytealg.toml
++++ b/Perennial/Code/internal/bytealg.toml
+@@ -7,7 +7,8 @@
+ # assembly: they are translated from their Go models (the [model] table below). For strings.Count:
+ # `CountString`, assembly on amd64 too, translated from its Go model. `MakeNoZero` (strings.Builder's
+ # grow) and `init.0` (sets `MaxLen`), from their Go models too.
+-translate = ["MaxLen", "LastIndexByteString", "PrimeRK", "HashStr", "HashStrRev", "IndexRabinKarp",
++# Go 1.27.3 has the next three names in lower case.
++translate = ["MaxLen", "LastIndexByteString", "primeRK", "hashStr", "hashStrRev", "IndexRabinKarp",
+   "MaxBruteForce", "Cutover", "IndexByteString", "IndexString", "IndexByte", "Index", "CompareString",
+   "CountString", "MakeNoZero", "init.0",
+   # the declarations the model replaces (its Go, translated)
 diff --git a/Perennial/Proof/fmt/Base.lean b/Perennial/Proof/fmt/Base.lean
 index ec82dbf..54df8ca 100644
 --- a/Perennial/Proof/fmt/Base.lean
@@ -1137,6 +1157,224 @@ index 97295de..f8bdfe1 100644
        iapply HΦ
        iexists o
        iframe Hp
+diff --git a/Perennial/Proof/internal/bytealg/Base.lean b/Perennial/Proof/internal/bytealg/Base.lean
+index 079c3cf..d2a7510 100644
+--- a/Perennial/Proof/internal/bytealg/Base.lean
++++ b/Perennial/Proof/internal/bytealg/Base.lean
+@@ -193,171 +193,6 @@ theorem indexByte_bounds (s : List w8) (c : w8) :
+   simp only [List.length_singleton] at this
+   unfold indexByte; omega
+ 
+-/-! ## Rabin-Karp hashes, mod 2^32 -/
+-
+-/-- `PrimeRK`, the base of the Rabin-Karp hashes. -/
+-abbrev primeRK : w32 := W32 16777619
+-
+-/-- `HashStr`'s hash of `s`: its bytes as the digits, most significant first, of a number in base
+-`primeRK`, mod 2^32. -/
+-def hashStr (s : List w8) : w32 := s.foldl (fun h b => h * primeRK + W32 (uint.Z b)) 0
+-
+-/-- `HashStrRev`'s hash of `s`: the hash of its reverse. -/
+-def hashStrRev (s : List w8) : w32 := hashStr s.reverse
+-
+-/-- `primeRK ^ n`, mod 2^32: `HashStr`'s multiplicative factor for a pattern of length `n`. -/
+-def powRK : Nat → w32
+-  | 0 => 1
+-  | n + 1 => powRK n * primeRK
+-
+-theorem powRK_add (m n : Nat) : powRK (m + n) = powRK m * powRK n := by
+-  induction n with
+-  | zero => simp [powRK]
+-  | succ n ih => rw [← Nat.add_assoc, powRK, powRK, ih]; grind
+-
+-theorem powRK_eq_pow (n : Nat) : powRK n = primeRK ^ n := by
+-  induction n with
+-  | zero => simp [powRK]
+-  | succ n ih => rw [powRK, ih, BitVec.pow_succ]
+-
+-theorem sq_pow (q : w32) (m : Nat) : (q * q) ^ m = q ^ (2 * m) := by
+-  induction m with
+-  | zero => simp
+-  | succ m ih =>
+-    rw [BitVec.pow_succ, ih, show 2 * (m + 1) = 2 * m + 1 + 1 by omega, BitVec.pow_succ,
+-      BitVec.pow_succ]
+-    grind
+-
+-/-- The step of `HashStr`'s square-and-multiply loop for `PrimeRK ^ len(sep)`. -/
+-theorem pow_halve (q : w32) (k : Nat) :
+-    q ^ k = (if k % 2 = 1 then q else 1) * (q * q) ^ (k / 2) := by
+-  rw [sq_pow]
+-  obtain ⟨m, rfl | rfl⟩ : ∃ m, k = 2 * m ∨ k = 2 * m + 1 := ⟨k / 2, by omega⟩
+-  · rw [show 2 * m % 2 = 0 by omega, show 2 * m / 2 = m by omega]
+-    simp
+-  · rw [show (2 * m + 1) % 2 = 1 by omega, show (2 * m + 1) / 2 = m by omega]
+-    simp only [↓reduceIte, BitVec.pow_succ]
+-    grind
+-
+-/-- `i >>= 1` on a non-negative `int`. -/
+-theorem sshiftRight'_one_nat (k : Nat) (hk : k < 2 ^ 63) :
+-    BitVec.sshiftRight' (W64 (k : Int)) (W64 1) = W64 ((k / 2 : Nat) : Int) := by
+-  have hx : W64 (k : Int) = BitVec.ofNat 64 k := by simp [W64]
+-  rw [hx]
+-  apply BitVec.eq_of_toNat_eq
+-  have : (BitVec.ofNat 64 k).msb = false := by
+-    rw [BitVec.msb_eq_decide]; simp; omega
+-  simp [BitVec.sshiftRight', BitVec.sshiftRight_eq_of_msb_false this, W64]
+-  omega
+-
+-/-- `i & 1 == 0` on a non-negative `int`. -/
+-theorem and_one_eq_zero_nat (k : Nat) (_hk : k < 2 ^ 63) :
+-    (W64 (k : Int) &&& W64 1 = W64 0) ↔ k % 2 = 0 := by
+-  have hx : W64 (k : Int) = BitVec.ofNat 64 k := by simp [W64]
+-  rw [hx, ← BitVec.toNat_inj]
+-  simp [W64]
+-
+-theorem hashStr_append_singleton (s : List w8) (b : w8) :
+-    hashStr (s ++ [b]) = hashStr s * primeRK + W32 (uint.Z b) := by
+-  simp [hashStr, List.foldl_append]
+-
+-theorem foldl_hash_init (s : List w8) (h0 : w32) :
+-    s.foldl (fun h b => h * primeRK + W32 (uint.Z b)) h0 =
+-      h0 * powRK s.length + hashStr s := by
+-  induction s generalizing h0 with
+-  | nil => simp [hashStr, powRK]
+-  | cons x s ih =>
+-    simp only [List.foldl_cons, List.length_cons, hashStr]
+-    rw [ih, ih (0 * primeRK + W32 (uint.Z x))]
+-    rw [show powRK (s.length + 1) = powRK 1 * powRK s.length by
+-      rw [Nat.add_comm]; exact powRK_add 1 s.length]
+-    simp only [powRK]
+-    grind
+-
+-theorem hashStr_cons (x : w8) (s : List w8) :
+-    hashStr (x :: s) = W32 (uint.Z x) * powRK s.length + hashStr s := by
+-  rw [hashStr, List.foldl_cons, foldl_hash_init]
+-  grind
+-
+-/-- The forward rolling step: drop the first byte `x` of a window of length `n`, add `y`. -/
+-theorem hashStr_roll (x y : w8) (w : List w8) :
+-    (hashStr (x :: w) * primeRK + W32 (uint.Z y)) - powRK (w.length + 1) * W32 (uint.Z x) =
+-      hashStr (w ++ [y]) := by
+-  rw [hashStr_cons, hashStr_append_singleton, powRK]
+-  grind
+-
+-/-- The forward rolling step on the windows of length `n` of `s`: from the window at `t` to the
+-window at `t + 1`. -/
+-theorem hashStr_window_roll (s : List w8) (n t : Nat) (x y : w8) (hn : 0 < n)
+-    (hx : s[t]? = some x) (hy : s[t + n]? = some y) :
+-    (hashStr ((s.drop t).take n) * primeRK + W32 (uint.Z y)) - powRK n * W32 (uint.Z x) =
+-      hashStr ((s.drop (t + 1)).take n) := by
+-  have ht : t < s.length := by
+-    rcases Nat.lt_or_ge t s.length with h | h
+-    · exact h
+-    · simp [List.getElem?_eq_none h] at hx
+-  have hdrop : s.drop t = x :: s.drop (t + 1) := by
+-    rw [List.drop_eq_getElem_cons ht]
+-    rw [List.getElem?_eq_getElem ht] at hx
+-    rw [Option.some.inj hx]
+-  obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
+-  have hw : (s.drop t).take (m + 1) = x :: (s.drop (t + 1)).take m := by
+-    rw [hdrop, List.take_succ_cons]
+-  have hw' : (s.drop (t + 1)).take (m + 1) = (s.drop (t + 1)).take m ++ [y] := by
+-    rw [List.take_add_one, List.getElem?_drop,
+-      show t + 1 + m = t + (m + 1) by omega, hy, Option.toList_some]
+-  have hlen : ((s.drop (t + 1)).take m).length = m := by
+-    have : t + (m + 1) < s.length := by
+-      rcases Nat.lt_or_ge (t + (m + 1)) s.length with h | h
+-      · exact h
+-      · simp [List.getElem?_eq_none h] at hy
+-    simp only [List.length_take, List.length_drop]; omega
+-  rw [hw, hw', ← hashStr_roll x y, hlen]
+-
+-theorem hashStrRev_cons (x : w8) (s : List w8) :
+-    hashStrRev (x :: s) = hashStrRev s * primeRK + W32 (uint.Z x) := by
+-  simp [hashStrRev, hashStr_append_singleton]
+-
+-theorem hashStrRev_append_singleton (s : List w8) (y : w8) :
+-    hashStrRev (s ++ [y]) = W32 (uint.Z y) * powRK s.length + hashStrRev s := by
+-  simp [hashStrRev, hashStr_cons]
+-
+-/-- The backward rolling step: drop the last byte `y` of a window of length `n`, add `x` in
+-front. -/
+-theorem hashStrRev_roll (x y : w8) (w : List w8) :
+-    (hashStrRev (w ++ [y]) * primeRK + W32 (uint.Z x)) - powRK (w.length + 1) * W32 (uint.Z y) =
+-      hashStrRev (x :: w) := by
+-  rw [hashStrRev_cons, hashStrRev_append_singleton, powRK]
+-  grind
+-
+-/-- The backward rolling step on the windows of length `n` of `s`: from the window at `i + 1` to
+-the window at `i`. -/
+-theorem hashStrRev_window_roll (s : List w8) (n i : Nat) (x y : w8) (hn : 0 < n)
+-    (hx : s[i]? = some x) (hy : s[i + n]? = some y) :
+-    (hashStrRev ((s.drop (i + 1)).take n) * primeRK + W32 (uint.Z x)) - powRK n * W32 (uint.Z y) =
+-      hashStrRev ((s.drop i).take n) := by
+-  have hi : i < s.length := by
+-    rcases Nat.lt_or_ge i s.length with h | h
+-    · exact h
+-    · simp [List.getElem?_eq_none h] at hx
+-  have hdrop : s.drop i = x :: s.drop (i + 1) := by
+-    rw [List.drop_eq_getElem_cons hi]
+-    rw [List.getElem?_eq_getElem hi] at hx
+-    rw [Option.some.inj hx]
+-  obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
+-  have hw : (s.drop i).take (m + 1) = x :: (s.drop (i + 1)).take m := by
+-    rw [hdrop, List.take_succ_cons]
+-  have hw' : (s.drop (i + 1)).take (m + 1) = (s.drop (i + 1)).take m ++ [y] := by
+-    rw [List.take_add_one, List.getElem?_drop,
+-      show i + 1 + m = i + (m + 1) by omega, hy, Option.toList_some]
+-  have hlen : ((s.drop (i + 1)).take m).length = m := by
+-    have : i + (m + 1) < s.length := by
+-      rcases Nat.lt_or_ge (i + (m + 1)) s.length with h | h
+-      · exact h
+-      · simp [List.getElem?_eq_none h] at hy
+-    simp only [List.length_take, List.length_drop]; omega
+-  rw [hw, hw', ← hashStrRev_roll x y, hlen]
+-
+ end internal.bytealg
+ 
+ section wps
+diff --git a/Perennial/Proof/internal/bytealg/Link.lean b/Perennial/Proof/internal/bytealg/Link.lean
+index 0d09d01..8a04e61 100644
+--- a/Perennial/Proof/internal/bytealg/Link.lean
++++ b/Perennial/Proof/internal/bytealg/Link.lean
+@@ -1,17 +1,14 @@
+ /-
+ The results of the proofs of `internal/bytealg`: every `<F>.wp_proof` of
+ `Perennial/Proof/internal/bytealg/` applied to its callees' results, in dependency order.
+-Generated by `etc/gen-link.py`; do not edit by hand.
++Without functions that Go 1.27.3 has changed, and those proved from one: HashStr, HashStrRev, IndexRabinKarp.
+ -/
+ module
+ 
+ public import Perennial.Proof.internal.bytealg.CompareString
+ public import Perennial.Proof.internal.bytealg.CountString
+ public import Perennial.Proof.internal.bytealg.Cutover
+-public import Perennial.Proof.internal.bytealg.HashStr
+-public import Perennial.Proof.internal.bytealg.HashStrRev
+ public import Perennial.Proof.internal.bytealg.IndexByteString
+-public import Perennial.Proof.internal.bytealg.IndexRabinKarp
+ public import Perennial.Proof.internal.bytealg.IndexString
+ public import Perennial.Proof.internal.bytealg.LastIndexByteString
+ public import Perennial.Proof.internal.bytealg.MakeNoZero
+@@ -40,18 +37,9 @@ theorem internal.bytealg.wp_CountString : internal.bytealg.CountString.spec (GF
+ theorem internal.bytealg.wp_Cutover : internal.bytealg.Cutover.spec (GF := GF) (hG := hG) :=
+   internal.bytealg.Cutover.wp_proof
+ 
+-theorem internal.bytealg.wp_HashStr : internal.bytealg.HashStr.spec (GF := GF) (hG := hG) :=
+-  internal.bytealg.HashStr.wp_proof
+-
+-theorem internal.bytealg.wp_HashStrRev : internal.bytealg.HashStrRev.spec (GF := GF) (hG := hG) :=
+-  internal.bytealg.HashStrRev.wp_proof
+-
+ theorem internal.bytealg.wp_IndexByteString : internal.bytealg.IndexByteString.spec (GF := GF) (hG := hG) :=
+   internal.bytealg.IndexByteString.wp_proof
+ 
+-theorem internal.bytealg.wp_IndexRabinKarp : internal.bytealg.IndexRabinKarp.spec (GF := GF) (hG := hG) :=
+-  internal.bytealg.IndexRabinKarp.wp_proof internal.bytealg.wp_HashStr
+-
+ theorem internal.bytealg.wp_IndexString : internal.bytealg.IndexString.spec (GF := GF) (hG := hG) :=
+   internal.bytealg.IndexString.wp_proof
+ 
 diff --git a/Perennial/Proof/internal/strconv/Link.lean b/Perennial/Proof/internal/strconv/Link.lean
 index 01c6930..2d0539f 100644
 --- a/Perennial/Proof/internal/strconv/Link.lean
@@ -1230,6 +1468,41 @@ index b8a3b34..a3c1b69 100644
    wp_apply wp_bits_initialize _ Hinit.2.1 $$ Hown as ⟨Hown, #Hbits⟩
    -- the variables' initializers: `optimize`, then the constant tables
    repeat (first
+diff --git a/Perennial/Proof/internal/stringslite/Link.lean b/Perennial/Proof/internal/stringslite/Link.lean
+index cff6c38..5921c29 100644
+--- a/Perennial/Proof/internal/stringslite/Link.lean
++++ b/Perennial/Proof/internal/stringslite/Link.lean
+@@ -1,16 +1,14 @@
+ /-
+ The results of the proofs of `internal/stringslite`: every `<F>.wp_proof` of
+ `Perennial/Proof/internal/stringslite/` applied to its callees' results, in dependency order.
+-Generated by `etc/gen-link.py`; do not edit by hand.
++Without functions that Go 1.27.3 has changed, and those proved from one: Index, Cut.
+ -/
+ module
+ 
+ public import Perennial.Proof.internal.bytealg.Link
+ public import Perennial.Proof.internal.stringslite.Clone
+-public import Perennial.Proof.internal.stringslite.Cut
+ public import Perennial.Proof.internal.stringslite.HasPrefix
+ public import Perennial.Proof.internal.stringslite.HasSuffix
+-public import Perennial.Proof.internal.stringslite.Index
+ public import Perennial.Proof.internal.stringslite.IndexByte
+ public import Perennial.Proof.internal.stringslite.TrimPrefix
+ public import Perennial.Proof.internal.stringslite.TrimSuffix
+@@ -35,12 +33,6 @@ theorem internal.stringslite.wp_Clone : internal.stringslite.Clone.spec (GF := G
+ theorem internal.stringslite.wp_IndexByte : internal.stringslite.IndexByte.spec (GF := GF) (hG := hG) :=
+   internal.stringslite.IndexByte.wp_proof internal.bytealg.wp_IndexByteString
+ 
+-theorem internal.stringslite.wp_Index : internal.stringslite.Index.spec (GF := GF) (hG := hG) :=
+-  internal.stringslite.Index.wp_proof internal.stringslite.wp_IndexByte internal.bytealg.wp_IndexString internal.bytealg.wp_IndexRabinKarp internal.bytealg.wp_Cutover
+-
+-theorem internal.stringslite.wp_Cut : internal.stringslite.Cut.spec (GF := GF) (hG := hG) :=
+-  internal.stringslite.Cut.wp_proof internal.stringslite.wp_Index
+-
+ theorem internal.stringslite.wp_HasPrefix : internal.stringslite.HasPrefix.spec (GF := GF) (hG := hG) :=
+   internal.stringslite.HasPrefix.wp_proof
+ 
 diff --git a/Perennial/Proof/strconv/Base.lean b/Perennial/Proof/strconv/Base.lean
 index 915b754..5674ed6 100644
 --- a/Perennial/Proof/strconv/Base.lean

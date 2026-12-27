@@ -120,19 +120,32 @@ Four things in the lock change what a generator would do by itself.
   the order the program does. A `cipherd` built by `go build` with the file in place was, byte for byte,
   the one built without it (measured on 2026-12-27; `verify.sh` does not build the program).
 - `perennial-time.patch` gives Perennial's `time` a body for `Date`, which cedar-go calls in an
-  initialiser, and proves that `UTC` is not nil. The checker applies it to a checkout of the pinned
-  revision, generates `time` again with the Go that Perennial uses, and compares every file.
+  initialiser, and proves that `UTC` is not nil.
 - `goose-untyped-float.patch` changes one line of Goose, so that it folds `807*1e6` as it folds other
   constants. The checker applies it to a copy, builds that copy, and translates with it. It then
   translates with Goose as it is, and only the file the lock names may differ.
 
-The proofs of `fmt` and `strconv` are Perennial's, ported. Perennial has both packages from Go 1.26.11,
-and the program's are 1.27.3's: its printer passes the argument along where 1.26.11's kept it in two
-fields, and `strconv` has other tables of printable characters. So the lock has both translated from
-1.27.3, with no Go model, and `perennial-fmt.patch` ports the proofs and adds `%w`. It changes nothing
-that a generator reads. Of the seven functions that Perennial trusts in `fmt` it keeps two,
-`pp.printValue` and `pp.fmtComplex`. Both are stuck, so a proof cannot pass through them, and one of the
-controls gives `fmtComplex` a result and requires the check to refuse it.
+Perennial translates the standard library of Go 1.26.11, and the program is built with 1.27.3. A theorem
+about a package has a premise that each function of every package it reaches has the body its module gives
+it, so each of those packages has to come from 1.27.3. The lock says how each does, and
+`translation-check.py consumed` refuses a package that a theorem's premises name and the lock does not:
+
+- `perennial_unchanged` lists the 13 for which both versions of Go give the same files, byte for byte.
+  Perennial's own stay in use, and the checker generates them from 1.27.3 and compares on every run. It
+  also names two packages that are not Go's: Perennial's Go models call them.
+- `perennial_patch` has the six that differ. The checker first generates each from 1.26.11 without the
+  patch, which must give Perennial's files, and then from 1.27.3 with it, which must give the lock's.
+  `internal/bytealg` has three names in lower case, so its filter changes. `time` no longer has the
+  variable `asynctimerchan`, so one trusted statement of Perennial's about it is gone.
+  `internal/stringslite` has a new body for `Index`, and the proofs of `Index` and of what rests on it are
+  left out: nothing here uses them.
+- `fmt` and `strconv` are translated in the lock itself, with no Go model.
+
+The proofs of `fmt` and `strconv` are Perennial's, ported by `perennial-fmt.patch`. The printer of 1.27.3
+passes its argument along where 1.26.11's kept it in two fields, and `strconv` has other tables of
+printable characters. The port adds `%w`. Of the seven functions that Perennial trusts in `fmt` it keeps
+two, `pp.printValue` and `pp.fmtComplex`. Both are stuck, so a proof cannot pass through them, and one of
+the controls gives `fmtComplex` a result and requires the check to refuse it.
 
 proofgen leaves a `sorry` where it cannot state a type's instances, in the modules it writes for
 `regexp` and for cedar-go's `types` among others. The lock records how many each file has. A theorem that
@@ -199,10 +212,11 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   saying nothing about it.
 - **The Go-side gate covers parts of `compile`, not `compile`.** `expected-claims-bridge.txt` lists
   what it checks: `scopeCanMatch` and the facts that tie its Boolean to Cedar's `canMatch`; the loop
-  over the views, for one row; four small functions that `compile` uses; and the loop over the
-  credentials, for every list of rows, with the error it returns for an empty or repeated name. The
-  loop over the profiles, the loop over the rows and the functions that it calls, `ParsePolicy` among
-  them, are outside every claim. A theorem's premises are part of what it says: those
+  over the views, for one row; four small functions that `compile` uses; the loop over the
+  credentials, for every list of rows, with the error it returns for an empty or repeated name; and one
+  pass of the loop over the profiles, in all its cases. That loop as a whole, the loop over the rows and
+  the functions that it calls, `ParsePolicy` among them, are outside every claim. A theorem's premises
+  are part of what it says: those
   about a row's scopes ask that a scope's Go type is what it says it is, which cedar-go's parser
   gives and nothing here proves.
 - That every package `compile` reaches is initialised. The initialisers of `fmt` and of cedar-go's
@@ -212,13 +226,16 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   the types of the last two are translated, so their initialisers have no body. The one for `regexp` leaves out
   its pools. Perennial's proofs of `errors`, `reflect` and `time` assume its models of reflection and of
   the clock, which these theorems name as instances.
-- That every library package is the binary's Go. `fmt` and `strconv` are. The others are Perennial's
-  translation of Go 1.26.11. Translated from 1.27.3 with the same filters, 17 of them came out byte for
-  byte the same, `errors`, `io`, `iter`, `cmp`, `math/bits`, `sync/atomic` and `unicode/utf8` among
-  them (measured on 2026-12-27). `slices` and `io/fs` differed in comments and line numbers.
-  `internal/abi`, `internal/poll` and `internal/stringslite` differed in declarations, and `sync`,
-  `reflect`, `time`, `runtime`, `math`, `internal/reflectlite`, `internal/sync` and `internal/bytealg`,
-  which have Go models, were not compared. `verify.sh` does not run that measurement.
+- **That the theorems about `fmt` and `compile` hold of the released binary.** Their premises say that each
+  function of every package they reach has the body this translation gives it, used or not. The checker
+  requires each of those packages to be tied to the Go that builds the program, as above. Two things
+  still stand between those premises and the binary. In eight library packages some functions have a Go
+  model of Perennial's in place of their own body, mostly because that is assembly or part of the runtime:
+  `errors`, `reflect`, `sync`, `time`, `internal/bytealg`, `internal/reflectlite`, `internal/stringslite`
+  and `internal/sync`. And Perennial trusts a definition it wrote for some functions of `reflect`, `sync`,
+  `sync/atomic`, `time` and `internal/synctest`, and for the reflection primitives under its models. That
+  each of those does what the binary's function does is Perennial's claim and is not checked here. No
+  released binary has been checked.
 - That `types` initialises one variable without a name, which is `var _ EntityGetter = EntityMap{}`,
   beyond making a map: `Entity`'s memory instances are holes, because `internal/mapset` is not
   translated. `CipherProof/Proof/CedarTypes.lean` keeps them out of its proof, and the gate's axiom

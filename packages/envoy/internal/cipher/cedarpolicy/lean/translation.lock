@@ -7,6 +7,7 @@ repository = "cybermonklabs/legion"
 commit = "3ca160eb83f6341b9de64fbd5319e0f30cbb84bb"
 module = "packages/envoy"
 package = "packages/envoy/internal/cipher/cedarpolicy"
+importpath = "github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
 
 # Each file of the package but its tests.
 [source.sha256]
@@ -32,10 +33,9 @@ go = "1.27.3"
 lean = "leanprover/lean4:v4.37.0"
 perennial = "24604b5c9a029cf90b704f82d77e6d650a203e43"
 
-# Perennial models the standard library of Go 1.26.11, and the binary is built with 1.27.3. What the
-# translated code uses of cmp, errors, math/bits, slices, sync and time is the same Go in both, so
-# those stay Perennial's own modules. fmt and strconv are not, so they are translated from the binary's Go
-# like the packages below, and perennial-fmt.patch ports Perennial's proofs of them.
+# Perennial models the standard library of Go 1.26.11, and the binary is built with 1.27.3. fmt and strconv
+# are translated from the binary's Go like the packages below, and perennial-fmt.patch ports Perennial's
+# proofs of them. perennial_unchanged and perennial_patch say where the other library packages come from.
 
 # The packages to translate, with Goose's filter for each. `translate = ["!*"]` keeps no function: an
 # empty list would keep every one. "_" keeps the initial value of a blank variable, which is an axiom
@@ -175,33 +175,51 @@ translate = ["!*"]
 translate_types = true
 imports = ["!*"]
 
-# Perennial's time has no body for Date, which cedar-go's types calls in its initialiser. The patch
-# adds it and says why. The package is then generated again as Perennial generates it, with its own Go
-# and build tags. `from` is Perennial's file at the revision above, and `to` the file after the patch.
+# Perennial translates the standard library of Go 1.26.11. A theorem's premises say that each function of
+# every package it reaches has the body its module gives it, so each package has to be the binary's Go.
+# These come out byte for byte the same from both, and stay Perennial's. `models` are not Go's packages:
+# they are what Perennial's Go models call.
+[perennial_unchanged]
+go = "1.27.3"
+tags = "purego,math_big_pure_go"
+packages = ["cmp", "errors", "internal/race", "internal/reflectlite", "internal/sync", "internal/synctest", "io", "iter", "math/bits", "reflect", "sync/atomic", "unicode/utf8", "unsafe"]
+models = ["internal/gomodel", "internal/reflectcore"]
+
+# A patch of Perennial changes the files of its `files` table, and the checker then generates its `packages`
+# with `patched_go`. `from` is Perennial's file at the revision above, which `generator_go` gives without the
+# patch, and `to` the file after it. Each patch says why.
+
+# time, with a body for Date, which cedar-go's types calls in its initialiser.
 [perennial_patch.time]
 file = "perennial-time.patch"
-sha256 = "df2fc449fa43c14934b54977ce3e40c4d12d4df5f10d67e2f5b9b8347d5883d1"
-package = "time"
+sha256 = "73e745fb1374555d0e718df2e40e0aefff42b69c1834dbd085f348dc6f4b491e"
+packages = ["time"]
 generator_go = "1.26.11"
+patched_go = "1.27.3"
 tags = "purego,math_big_pure_go"
 
 [perennial_patch.time.files]
-"Perennial/Code/time.toml" = { from = "9d562ff7e609a9c5dedf32afde9a1374617b93e986f3dba097fa8cb515197e10", to = "148e443fb400a4b2ef2f9121706cad4a260cdd03f6b2d6d848d6c8775768ddc8" }
+"Perennial/Code/time.toml" = { from = "9d562ff7e609a9c5dedf32afde9a1374617b93e986f3dba097fa8cb515197e10", to = "9e862db6db12bf9d214cca1263ebc0a058ed6570aa02ff8cfd85b84453537b7e" }
 "Perennial/Proof/time/Base.lean" = { from = "3e30a255bf922763ff3f8a0720f612e1f159fdcb0ade0e3f59a1853d1efe43fe", to = "e3c930f7c9d27dc70804a9804f439ea916b40136d65e865d29cbe00cbe483be8" }
 "Perennial/Proof/time/Link.lean" = { from = "61ff65b8df975546ca8ca861981b072dc31d4aa248cc8da0acfc07b0f0d7afcc", to = "12736292f1b46abcb6c3619971f21bfacd798fe1beaaa5a6937619d8df7c8371" }
 "Perennial/Proof/time/initialize.lean" = { from = "d02544f945bcc30ba5fd420bdbb00139d5f530db164a5f9a66337914802a6d3a", to = "42f471a6e9f185ef0097481e9bbad89250fe9e8e19965b4adaeb044161b17d05" }
 
 [perennial_patch.time.generated]
-"Perennial/Code/time.lean" = { from = "2d4a9a1818576826e8c8bcdebc4fb6a86844c4e22b717ac94eb3ba9bad1138a0", to = "d9aa1fb4a367ba7e486c045b2f95a2ff804f07c630313f57437949c354590a22" }
+"Perennial/Code/time.lean" = { from = "2d4a9a1818576826e8c8bcdebc4fb6a86844c4e22b717ac94eb3ba9bad1138a0", to = "3161eb1bb4904685d0bd0aa2b15a8addf9d5c37650553f63343b8b9cdaeddf0d" }
 "Perennial/GeneratedProof/time.lean" = { from = "04ee2a3212be12b35422081f5fb3acf122d0e5c9c2192a8f131fbbc4d9af0e11", to = "89f0ce7727b4ec96980b3919968eb7d1ff490cdf2508c1cc6dd2f7ec74b6deb6" }
 
-# Perennial's proofs of fmt and strconv, ported to the translation of the binary's Go. The patch changes
-# proofs, specifications and the file of trusted functions, and nothing that a generator reads.
+# The proofs of fmt and strconv, ported to the translation of the binary's Go above, and the packages under
+# them that differ between the two versions.
 [perennial_patch.fmt]
 file = "perennial-fmt.patch"
-sha256 = "897dbcd89d354b5941086a2cd2c95e023f3cb5bd7d221d20e9c5f6a7bbceed53"
+sha256 = "6f5a10f3bb6b842038f292cd0f856ab036ff7e76a1a4b1c3aca66f9b1c8a0ed7"
+packages = ["internal/abi", "internal/bytealg", "internal/stringslite", "slices", "sync"]
+generator_go = "1.26.11"
+patched_go = "1.27.3"
+tags = "purego,math_big_pure_go"
 
 [perennial_patch.fmt.files]
+"Perennial/Code/internal/bytealg.toml" = { from = "f622c0bc719bea6643699fd12a553d6a694629ec197149013aa70ad6f70b707c", to = "1c86e78d93dadf973605f1697eb4abbf951dc20aba10df5e1c36a36acd120a1b" }
 "Perennial/Proof/fmt/Base.lean" = { from = "e6373bd21c9e7dc4d5966c11c16d4a13c2c46ced39a3c2e5d243300a55b6b7f3", to = "9abead394d09e2daa5988be99c2947f2d0b1e27795843aa4dddad43948842b57" }
 "Perennial/Proof/fmt/DoPrintfLemmas.lean" = { from = "664260edbf22a809a538dce5ac8351091bc1b7ff20535f2aa7b360ea245a6e9c", to = "0106fc5e16434175d1bfc582b5f2e1d275f7a3f1ae1591dffc37f0c20df327b3" }
 "Perennial/Proof/fmt/Link.lean" = { from = "0ec1e7e980a491165f35ceb07a8749c53959c7d0d1458749854a25df665fdb60", to = "eefd935726401fb066d82ca4d339acf0c836772a1d559c488cd0a526b734d724" }
@@ -217,8 +235,11 @@ sha256 = "897dbcd89d354b5941086a2cd2c95e023f3cb5bd7d221d20e9c5f6a7bbceed53"
 "Perennial/Proof/fmt/pp__free.lean" = { from = "8a32b62fc74c4e82fd95369d942e6c2411f773670d8382d0fb6771d46df01ce1", to = "159687dbd307a3505a631a6aac7e6ca1924d14bda49616002f4d9101ddbbb9bf" }
 "Perennial/Proof/fmt/pp__handleMethods.lean" = { from = "84b38f1d2a2704a2f49b7f6980252a88a570372b2a1d26255fc345afe6d59d24", to = "9d3f1d51108cd156e575caf9418dac90374b4bc76c21937068f27ecc8c623648" }
 "Perennial/Proof/fmt/pp__printArg.lean" = { from = "ffae5f00eed77a16b5f980e2423edc0d65d05bd3594295b5856c1a01c1169f31", to = "413e1acad4c6b935eafb929aeff75c49c6d37403a9d2b16c75c9e608433a58a7" }
+"Perennial/Proof/internal/bytealg/Base.lean" = { from = "9c81282f003a942f285a7a8a923d42262345df6c69cc08e2d3597aaae52e8c15", to = "a58ac386d115e0242b34d27e1173330290b43742074304928a1dfaa339dc7979" }
+"Perennial/Proof/internal/bytealg/Link.lean" = { from = "8c93870e6f95e024a0f6069999f17ecd4bbb43d9bd6dfc96b8cd2544220e062c", to = "5a13e93def81712a8b2d37ade7ae9e9b431cbaef6e075ae0343871e9ca6b41cb" }
 "Perennial/Proof/internal/strconv/Link.lean" = { from = "21f8d0d1ea32901b5f02d0256adbebe2161e7f078f8897c255ebf4ad49a17696", to = "a2b13e84ac120967134552560f3e9962bc0dcf095be033b6d0967b407011eea7" }
 "Perennial/Proof/internal/strconv/initialize.lean" = { from = "592159ff52e82348059607cf6368148bc77cdd20c986fcd95b5232aed06081f7", to = "232a3ba1f7cdaa068b555e0b30cab585e839abe0febc6f1ea57bbcf113037fb9" }
+"Perennial/Proof/internal/stringslite/Link.lean" = { from = "a9d38ff5b955e6757648de073d0bdf812662cb6e001a464cb84eb7c2f436c138", to = "d00e0be4ee2c44dccf7a181cae2fadc32969f0771e9de36d9db5f176aa7b7a9d" }
 "Perennial/Proof/strconv/Base.lean" = { from = "134eb8933ea533646c9f83fe3aa34161c6849fed94d9e06e7b4e9cb89b69564a", to = "397d08163fe04b3665d3bfa234436989c1bd779c46a50fc91f3637fcdfa96297" }
 "Perennial/Proof/strconv/IsPrint.lean" = { from = "6d78dbcbd5291dac30d4caa451b3ec33e686a8c912d382ee24fbb86864370311", to = "1ffe46ec9919002a22edb128153234e8b7a592485b7a9f71f744d65ee1076060" }
 "Perennial/Proof/strconv/Link.lean" = { from = "771c5106e1a718d779d578f682a08dae1b43d0dfb677e19611be1559262db916", to = "e6e98f3d438a0d12a0e42ebf1210f45de075a79c0e64b30d63d97b6e7ad698c7" }
@@ -233,6 +254,13 @@ sha256 = "897dbcd89d354b5941086a2cd2c95e023f3cb5bd7d221d20e9c5f6a7bbceed53"
 "Perennial/Spec/fmt/pp__handleMethods.lean" = { from = "67f6455c966afdf330b842a6aa9aff13020f482814e337509d6be3b1a737dac9", to = "3158f5bebbb53788aa97c271d988c19c1893d84f3b39b400dc51b3f28c554194" }
 "Perennial/Spec/fmt/pp__printArg.lean" = { from = "45114d3c6cbb157edd8800666b2893f149bde7b28326aa77de22c71a59b1c4eb", to = "85f6f7091bb5367ab60515032cd11de87fec23eaa25f4562756d5ce6cda586aa" }
 "Perennial/TrustedCode/fmt.lean" = { from = "9a3d31892eb0825738a50fd8ccb1e6a801cf1cc7b9a84874053e13206b4678d8", to = "4d44b152365c6c7c6a797831eb13bbb03abc31687d6c3ebf1a3069a9d4946063" }
+
+[perennial_patch.fmt.generated]
+"Perennial/Code/internal/abi.lean" = { from = "12dbeded41d1fe51fa4a121179729a93b2aadd525a54fb5d96d04f6e4d4aa790", to = "d2c2d8b316e22c22db136b8411438942674d5d7ffdf7ef495fea713acd19d1cc" }
+"Perennial/Code/internal/bytealg.lean" = { from = "879471e5baac5d2c3e173fec6c9d466a1f1d496ecee20ebfca50f31aa2c90e52", to = "c192118c49a637c7e122d7a5b91bea2ef461e8698d3f3e1c3ce3ac83ea2d1de7" }
+"Perennial/Code/internal/stringslite.lean" = { from = "8ea0327a8a3c48c2f9e5d9f8a142143287b54eb45fc7025db5c1e5866b9233c4", to = "67495d7f88178f3587aea08ab9a50bc8923f08085131edcecbfc6f4a2938f816" }
+"Perennial/Code/slices.lean" = { from = "b8950a2b7b2e0c93ed748f25b7226c5144c611d06d8ccae836595fc0801b881d", to = "d78342a2846e480260c3bb22d982489b1a053f85c92de4c0ba4837c4a8b100bd" }
+"Perennial/Code/sync.lean" = { from = "a243ca513f4f11e0171e414a13c1841df0118be93d61b454f3bbc93ea3c876fe", to = "ed3a875c6a136e18ecaa07b8a006c2546a45f279c26e06d723f182191840c537" }
 
 # Goose writes out a constant expression of an untyped float where Go computes it, and cedar-go's types
 # has two. The patch makes Goose fold it, as it does other constants, and says why. It is applied to a
