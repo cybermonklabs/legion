@@ -1,5 +1,5 @@
 kind: Fixed
 body: |-
-  The merge window's and the delivery audit's tests no longer fail because the machine is slow. The 30-second verdict promise is measured on a clock that the test holds, and the window's database work is counted.
+  Four tests no longer fail because the machine is slow: the merge window's 30-second verdict test, `TestTheEvaluatorRanksByTheLoadersEffectiveRank`, `TestWindowSnapshotReadsEachEffectiveRankAcrossProjects` and the delivery audit's `TestTheTraceWritesItsFiveSectionsInOrder`. The verdict test holds the window's clock, and counts the statements, blocks and rows of the pass that decides.
 custom:
   Issue: mergewindow-tests-off-the-machine

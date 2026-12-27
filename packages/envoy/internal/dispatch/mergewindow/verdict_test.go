@@ -386,7 +386,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
 
 	t.Run("cold_700_without_statistics", func(t *testing.T) {
-		runVerdictTime(t, verdictTimeNumbers(), true, 90*time.Second, 0, false)
+		runVerdictTime(t, verdictTimeNumbers(), true, 90*time.Second, 0, false, readWork{blocks: 240_000, rows: 3_000_000})
 	})
 
 	t.Run("an open pull request with no approval gets a verdict", func(t *testing.T) {
