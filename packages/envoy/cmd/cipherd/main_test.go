@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -194,6 +195,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", func(c *config.Config) { c.AirlockTestGitHubAPIHost = "api.github.test" }, "api.github.test", nil},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", func(c *config.Config) { c.ResultGrantTestSeconds = 2 }, "2", nil},
 		{"BROKER_TEST_SECOND", func(c *config.Config) { c.TestSecond = 50 * time.Millisecond }, "50ms", nil},
+		{"BROKER_TEST_GIVE_UP", func(c *config.Config) { c.TestGiveUp = clock.DeadlineAt(time.Time{}, false) }, "none", nil},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", func(c *config.Config) { c.ProjectAccessTestFailureTTL = 50 * time.Millisecond }, "50ms", []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
@@ -483,6 +485,23 @@ func buildBrokerWithTestTimeUnit(t *testing.T) string {
 		Name:  "cipherd-test-time-unit",
 		Flags: []string{"-tags", "cipher_test_time_unit"},
 	})
+}
+
+func brokerGivingUp(t *testing.T) (binary, giveUp string) {
+	t.Helper()
+	return buildBrokerWithTestTimeUnit(t), giveUpLine(t)
+}
+
+func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "cipherd-test-time-unit",
+		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags", "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on"},
+	}), giveUpLine(t)
+}
+
+func giveUpLine(t *testing.T) string {
+	return "BROKER_TEST_GIVE_UP=" + clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 }
 
 func refusedBrokerEnv(t *testing.T, env []string) []string {
@@ -789,7 +808,7 @@ func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64
 	return samples
 }
 
-func (p *brokerProcess) AwaitListening(t *testing.T) {
+func (p *brokerProcess) awaitListeningLine(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the broker's listening line", func() (string, bool) {
 		if addr, boot, ok := listeningIn(p.Log()); ok {
@@ -807,6 +826,11 @@ func (p *brokerProcess) AwaitListening(t *testing.T) {
 		}
 		return p.Log(), false
 	})
+}
+
+func (p *brokerProcess) AwaitListening(t *testing.T) {
+	t.Helper()
+	p.awaitListeningLine(t)
 	testwait.Until(t, "the broker to publish a policy head", func() (string, bool) {
 		select {
 		case <-p.Exited:
@@ -929,8 +953,7 @@ func refusedSecretEnv(t *testing.T, databaseURL string) []string {
 
 func TestMainLogsRealBoundAddress(t *testing.T) {
 	t.Parallel()
-	databaseURL := storetest.URL(t)
-	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, databaseURL)})
+	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, storetest.URL(t))})
 	addr, boot := broker.Addr, broker.Boot
 	refused := map[string]any{"severity": "ERROR", "name": "example/agent-secrets/untagged-key", "reason": "owner-tag-malformed", "owner": "", "first_load": true}
 	if lines := recordsWith(boot, policy.RefusedMessage, map[string]any{"name": "example/agent-secrets/untagged-key"}); len(lines) != 1 || !carries(lines[0], refused) {
@@ -951,10 +974,6 @@ func TestMainLogsRealBoundAddress(t *testing.T) {
 	}
 
 	requireHealthy(t, addr)
-
-	if status, _, answer := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK || answer["served"] != true {
-		t.Fatalf("a session's reread of SERVICE_KEY = status %d, %v; want served, its owner a service BROKER_SERVICES registers", status, answer)
-	}
 }
 
 func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
@@ -1017,8 +1036,8 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	if reads[`read="list"`] < 1 {
 		t.Fatalf("after its boot the broker counts %v store reads; want its boot's whole-namespace loads as read=\"list\"", reads)
 	}
-	if status, _, _ := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK {
-		t.Fatalf("a session's POST /v1/secrets/SERVICE_KEY/reread = %d; want 200", status)
+	if status, _, answer := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK || answer["served"] != true {
+		t.Fatalf("a session's reread of SERVICE_KEY = status %d, %v; want served, its owner a service BROKER_SERVICES registers", status, answer)
 	}
 	after := scrapeMetric(t, metricsAddr, "broker_policy_store_reads_total")
 	if after[`read="describe"`] != reads[`read="describe"`]+1 || after[`read="list"`] != reads[`read="list"`] {

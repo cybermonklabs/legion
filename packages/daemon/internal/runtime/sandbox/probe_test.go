@@ -27,6 +27,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -207,10 +208,10 @@ func (g *probeRig) probePods() []corev1.Pod {
 }
 
 var testRoleReferences = promptrefs.Names{
-	promptrefs.TaskAgents: {"oracle": {"roles/core/planner.md"}}, promptrefs.Skills: {},
+	promptrefs.TaskAgents: {"oracle": {"roles/planner.md"}}, promptrefs.Skills: {},
 }
 
-const testRoleReferencesJSON = `{"LEGION_PROMPT_AGENTS":{"oracle":["roles/core/planner.md"]},"LEGION_PROMPT_SKILLS":{}}`
+const testRoleReferencesJSON = `{"LEGION_PROMPT_AGENTS":{"oracle":["roles/planner.md"]},"LEGION_PROMPT_SKILLS":{}}`
 
 func probeOptions(t *testing.T) ImageProbe {
 	return ImageProbe{
@@ -281,9 +282,9 @@ func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testi
 		want       string
 	}{
 		{"zero", promptrefs.Names{}, "ImageProbe.RoleReferences is required"},
-		{"a kind left nil", promptrefs.Names{promptrefs.TaskAgents: {"oracle": {"roles/core/planner.md"}}}, ""},
+		{"a kind left nil", promptrefs.Names{promptrefs.TaskAgents: {"oracle": {"roles/planner.md"}}}, ""},
 		{"a name no prompt can write", promptrefs.Names{
-			promptrefs.TaskAgents: {"not a name": {"roles/core/planner.md"}}, promptrefs.Skills: {},
+			promptrefs.TaskAgents: {"not a name": {"roles/planner.md"}}, promptrefs.Skills: {},
 		}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -310,10 +311,17 @@ func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testi
 
 func TestProbeImagePassesOnTheOKLineConfirmingTheContract(t *testing.T) {
 	t.Parallel()
+	probe := probeOptions(t)
+	probe.Contract = api.DaemonAPIVersion()
+	t.Run("previous contract", func(t *testing.T) {
+		g := newProbeRig(t, nil)
+		g.succeeds(okLine(probe.Contract - 1))
+		wantContains(t, g.probe(probe), fmt.Sprintf("confirmed daemon API contract %d, this daemon requires %d", probe.Contract-1, probe.Contract))
+	})
 	g := newProbeRig(t, nil)
-	g.succeeds("[legion] OMP pi.agents probe failed transiently\n" + okLine(3) + "\n")
+	g.succeeds("[legion] OMP pi.agents probe failed transiently\n" + okLine(probe.Contract) + "\n")
 
-	if err := g.probe(probeOptions(t)); err != nil {
+	if err := g.probe(probe); err != nil {
 		t.Fatalf("ProbeImage = %v, want a pass", err)
 	}
 
@@ -480,7 +488,6 @@ func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct{ name, sessionStorage string }{
-		{"the image build's run", bootprobe.SessionStorageProbed},
 		{"the daemon's boot run", bootprobe.SessionStorageSkipped},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1150,7 +1157,7 @@ func TestEveryBootProbesTheImage(t *testing.T) {
 	}
 	g.eventually("the first probe Sandbox to be deleted", func() bool { return g.sandbox(probeSandboxName) == nil })
 	g.fails("legion probe-image: Oh My Pi, loading the plugins from /opt/legion/pi-envoy and /opt/legion/pi-legion with discovery on, as a pod does, " +
-		"cannot run task agent oracle (dispatched by roles/core/planner.md) on its model @oracle: role oracle is not configured.")
+		"cannot run task agent oracle (dispatched by roles/planner.md) on its model @oracle: role oracle is not configured.")
 
 	err := g.probe(probeOptions(t))
 

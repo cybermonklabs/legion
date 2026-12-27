@@ -37,7 +37,7 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	h.m.mu.Unlock()
 
 	replaced := h.generation()
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 	h.must(RequestRetry{Claim: h.token, FreshSession: true})
 	h.wantState(StateLaunching)
 	if got := h.m.LastAnswer(); got != (Answer{}) {
@@ -69,8 +69,8 @@ func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 	h.reach(StateIdle)
 	before, generation := h.claim().Session, h.generation()
 	h.must(StreamAnswered{Claim: h.token, Model: "earlier/1", Generation: generation})
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if before == "" || h.claim().Session != before || h.generation() == generation {
@@ -111,27 +111,30 @@ func TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt(t *testing.T)
 	}
 }
 
-func TestARetiredClaimsWriteKeepsItsLastAnswer(t *testing.T) {
+func TestAnEndedClaimsWriteKeepsItsLastAnswer(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	h.must(StreamAnswered{Claim: h.token, Model: "a/1", Generation: h.generation()})
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
 	if got := h.store.load(h.token).AnsweredModel; got != "" {
-		t.Fatalf("the suspended claim's write keeps model %q, want none: only a retired claim's write keeps one", got)
+		t.Fatalf("the working claim's write keeps model %q, want none: only an ended claim's write keeps one", got)
 	}
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateRetired)
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
 	h.must(StreamAnswered{Claim: h.token, Model: "late/2", Generation: h.generation()})
 	if got := h.store.load(h.token).AnsweredModel; got != "a/1" {
-		t.Fatalf("the retired claim's write keeps model %q, want a/1", got)
+		t.Fatalf("the ended claim's write keeps model %q, want a/1", got)
 	}
 	if got := h.m.LastAnswer(); got.Model != "a/1" {
-		t.Fatalf("the retired machine's answer = %+v, want a/1: a retired claim ignores every later answer", got)
+		t.Fatalf("the ended machine's answer = %+v, want a/1: a queued claim ignores every later answer", got)
 	}
 	h.restart()
 	if got := h.m.LastAnswer(); got.Model != "a/1" {
-		t.Fatalf("the answer of a machine built from the retired row = %+v, want a/1", got)
+		t.Fatalf("the answer of a machine built from the ended claim's row = %+v, want a/1", got)
 	}
 }
