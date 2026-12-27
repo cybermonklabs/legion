@@ -392,35 +392,19 @@ func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
 	return notices
 }
 
-func (r *lacksRoleRig) wantToldOnce(what string) {
-	r.t.Helper()
-	notices := r.podWaitNotices()
-	if len(notices) != 1 {
-		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
-	}
-	if notices[0].Role != checkerRole {
-		r.t.Errorf("%s: the notice is of %q, want the checker", what, notices[0].Role)
-	}
-	for _, named := range []string{string(checkerRole), r.issue, r.pod} {
-		if !strings.Contains(notices[0].Reason, named) {
-			r.t.Errorf("%s: the notice %q does not name %s", what, notices[0].Reason, named)
-		}
-	}
-}
-
-func (r *lacksRoleRig) awaitTold(what string) {
-	r.t.Helper()
-	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
-		_, gone := r.pods.podOf(r.issue)
-		r.t.Fatalf("%s: %s of sweeps told the controller nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
-			what, lacksRoleBound, r.pod, gone, r.standing(r.checker()), r.standing(r.implementer()))
-	}
-}
-
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitNotices(); len(notices) != 0 {
 		r.t.Fatalf("%s: the controller was told %+v, want nothing: a round ends the wait", what, notices)
+	}
+}
+
+func (r *lacksRoleRig) wantKeptTold(what string) {
+	r.t.Helper()
+	told := r.count(`select count(*) from outbox where issue = $1 and ((kind = $2 and payload->>'kind' = $3) or kind = $4)`,
+		r.issue, string(record.OutboxKindNotice), string(record.WorkspaceKeptNotice), string(record.OutboxKindRoleMessage))
+	if told != 1 {
+		r.t.Fatalf("%s: the outbox holds %d messages of the kept pod to the issue's architect or its worker, want one", what, told)
 	}
 }
 
@@ -526,9 +510,9 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.await("the round to read the work and keep the pod", func() bool {
 			return r.count(`select count(*) from idle_release_declines where issue = $1`, r.issue) > 0
 		})
-		r.awaitTold("the decline holds back the round")
 		r.awaitFullSweep()
-		r.wantToldOnce("the decline holds back the round")
+		r.wantToldNothing("the decline holds back the round")
+		r.wantKeptTold("the decline holds back the round")
 		if _, gone := r.pods.podOf(r.issue); gone || r.replacedPods(r.issue) != 0 {
 			t.Fatal("the pod was replaced while its workspace holds work origin does not hold")
 		}
