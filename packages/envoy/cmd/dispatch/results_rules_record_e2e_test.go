@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -140,14 +141,7 @@ func (l *rulesListenerEvent) sendGitHubWebhook(t *testing.T, event string, paylo
 
 func (l *rulesListenerEvent) awaitCIApplied(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "Dispatch's CI intake to apply every CI copy the stream holds", func() (string, bool) {
-		info, err := l.ci.JS().ConsumerInfo(l.ciStream, bus.DispatchCIDurable)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("%s holds %d copies to deliver and %d awaiting acknowledgement", bus.DispatchCIDurable, info.NumPending, info.NumAckPending),
-			info.NumPending == 0 && info.NumAckPending == 0
-	})
+	testnats.AwaitConsumed(t, l.ci.JS(), l.ciStream, bus.DispatchCIDurable, "Dispatch's CI intake to apply every CI copy the stream holds")
 }
 
 func (l *rulesListenerEvent) send(ctx context.Context, event string, payload any) (int, []byte, error) {
@@ -444,14 +438,7 @@ func (s *rulesServerEvent) ciSettled(t *testing.T, issue string, number int, hea
 		}
 		return fmt.Sprintf("settled_emitted %t, emitted_count %d", state.SettledEmitted, state.EmittedCount), state.SettledEmitted
 	})
-	testwait.Until(t, "Dispatch's delivery intake to take every envelope", func() (string, bool) {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("%s holds %d envelopes to deliver and %d awaiting acknowledgement", bus.DispatchDeliveryDurable, info.NumPending, info.NumAckPending),
-			info.NumPending == 0 && info.NumAckPending == 0
-	})
+	testnats.AwaitConsumed(t, s.publisher.JS(), bus.Stream, bus.DispatchDeliveryDurable, "Dispatch's delivery intake to take every envelope")
 	s.listener.awaitCIApplied(t)
 	s.awaitMarksTaken(t, issue)
 }
