@@ -106,9 +106,15 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes migration versions, project-visibility snapshots and exact public-release proofs for stored private records.
-  The direct public record view requires both a current public-project listing and an exact proof for a private physical record.
+  Public record views and record-derived issue events use one physical-record eligibility rule: canonical public records, or validated private records with their exact publication proof.
+  Stage derivation applies that rule before choosing each run's latest payload, merging launches or calculating intervals, using one audience-aware calculation for authorized and public reads.
+  The heavy rule views carry the audience as a grouping key in one plain calculation, so a bounded refresh computes both arrays without nested parameterized-view analysis.
+  Shared inputs feed both audiences; reader wrappers and stored tuple fields omit the discriminator.
+  Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays; missing public arrays read empty, never as authorized data.
+  Proof insertion marks the affected issue through the existing timeline change source, so a fresh observation can release stored derivatives without another record.
+  Current public-project, repository and check-result gates remain read-time restrictions.
   A proof certifies only an identity captured before a fresh source visibility read that finds its project public; neither a delayed snapshot insert nor a new record inherits another record's proof.
-  Candidate capture and proof failures leave visibility refresh running, and neither reader role may select the proof table.
+  Candidate capture and proof failures leave visibility refresh running, and neither reader role may select the proof table or the internal audience helpers.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
   The designated listener migrates the existing notification reader durable additively in place; its create-only ensure never replaces a deployed durable.
@@ -204,6 +210,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
+  The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
+  The public package defines its own input type and converts it by value at the parser boundary.
+  The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.

@@ -359,6 +359,10 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
 	storedBlockerObjects)
 
+var definerOnlyObjects = []string{"dispatch_record_publications", "dispatch_records_public_eligible", "dispatch_records_for",
+	"issue_events_of", "stage_visits_of", "issue_intervals_of", "issue_timeline_of", "stage_visit_versions_of",
+	"issue_segment_figures_of", "issue_stage_figures_of", "stage_stats_of", "issue_type_summaries_of", "stored_visit_segments_of"}
+
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}
 
@@ -448,25 +452,11 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 	return arguments, problems
 }
 
-// The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
-// migrations but events.dispatch_record_publications, which both roles are refused, a parameterized
-// view with a sample value for each parameter (sampleArguments);
-// legion_reader reads each but readerWithheld, the views among them, and is refused each of
-// readerWithheld (ACCESS_DENIED), each other refusal's control being legion_dispatch_reader's answer
-// to the same query. A view with a parameter no sample stands for fails the test, so no view goes
-// unread: the control is a view of the test's own with such a parameter. The migrations load no
-// row of the repository list. legion_dispatch_reader reads under Dispatch's read limits, which a
-// query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
-// as no limit; a read past a limit fails, and no query of it runs on more than 2 threads. Each
-// limit's control is the same query as legion_reader, which runs under no such limit and answers
-// it. Both roles carry the join setting (query_plan_join_swap_table = 0) and read with the query
-// condition cache off (use_query_condition_cache = 0) with no setting on the query; their control
-// is the admin login.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
 	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
-		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
+		readerWithheld, definerOnlyObjects, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
 	for _, lane := range laneViews {
 		made = append(made, lane.view)
 	}
@@ -486,7 +476,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
-		if table == "dispatch_record_publications" {
+		if slices.Contains(definerOnlyObjects, table) {
 			for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {
 				if _, err := store.Client(login).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
 					t.Errorf("%s reading events.%s = %v, want ACCESS_DENIED", login.User, table, err)

@@ -23,6 +23,8 @@ alias(
 
 _FIXTURE = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/"
 
+_STATE_TOOL = "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate"
+
 _SERVER_DATA = [
     "config.xml",
     "users.xml",
@@ -105,6 +107,11 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_before_private_records",
+    before = "20261226033946",
+)
+
+clickhouse_state(
     name = "state_ci_wait_volume",
     fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
 )
@@ -117,7 +124,10 @@ clickhouse_state(
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA + ([state] if state else []),
+        data = _SERVER_DATA + ([
+            state,
+            _STATE_TOOL,
+        ] if state else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -147,15 +157,19 @@ clickhouse_state(
                 "raft",
             ),
             "CLICKHOUSE_STATE": "$(rlocationpath %s)" % state if state else "",
+            "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
         },
-        exe = ":run_timeline_clickhouse" if name == "server_volume_timeline" else ":run_clickhouse",
+        exe = ":run_timeline_clickhouse" if name in [
+            "server_volume_timeline",
+            "server_before_private_records",
+        ] else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
             ":" + name,
             "http",
-        )],
+        )] + (["restored"] if state else []),
         health_check_timeout = "90s",
         hygienic = False,
         named_ports = [
@@ -182,6 +196,7 @@ clickhouse_state(
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts"),
+        ("server_before_private_records", "858993459", "", ":state_before_private_records"),
         ("replica_1", "858993459", "clickhouse-1", ""),
         ("replica_2", "858993459", "clickhouse-2", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated"),
