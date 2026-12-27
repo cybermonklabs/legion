@@ -466,3 +466,8 @@ func functionIn(files map[string]*ast.File, name string) token.Pos {
 	}
 	return token.NoPos
 }
+
+// nogoCacheControl changes this analyzer package and nothing it reports.
+var nogoCacheControl = "nogo cache control"
+
+var _ = nogoCacheControl
