@@ -57,8 +57,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	_, limited := restrictedPersonViewer(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
-	var selection string
-	var selectedArguments []any
+	var events []model.Event
 	if !atCut {
 		page, arguments, err := eventPage(withEventBasisViewer(r.Context()), issueOwner(key), options)
 		if err != nil {
@@ -86,45 +85,27 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
+		descending := len(options.ids) == 0 && options.descending
+		var missCtx context.Context
+		basis, events, missCtx, err = s.readScopedIssueEventPage(r.Context(), who, page, descending, arguments)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		page, arguments, err = eventPage(withEventBasisViewer(ctx), issueOwner(key), options)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		basis, err = s.issueEventBasis(ctx, page, arguments)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		r = r.WithContext(ctx)
-		_, limited = restrictedPersonViewer(ctx)
+		r = r.WithContext(missCtx)
+		_, limited = restrictedPersonViewer(missCtx)
 		if !limited {
 			kept = listAnswerKeyFor(r, eventFeedRoute, key, "")
-			kept.etag = s.eventFeedETag(scopeCacheReader(ctx, who), basis, options, kept.sight, trees)
+			kept.etag = s.eventFeedETag(scopeCacheReader(missCtx, who), basis, options, kept.sight, trees)
 			w.Header().Set("ETag", kept.etag)
 			issueHeld = basis.held && basis.stored
 		}
-		selection, selectedArguments, err = eventPage(ctx, issueOwner(key), options)
+	} else {
+		events, err = s.readEvents(r.Context(), who, issueOwner(key), options)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	var events []model.Event
-	if atCut {
-		events, err = s.readEvents(r.Context(), who, issueOwner(key), options)
-	} else {
-		events, err = s.readSelectedEvents(r.Context(), who, selection, selectedArguments)
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	if err := eventPageAtTheCut(r.Context(), events); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -511,6 +492,129 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	return s.finishEventPage(ctx, who, events, actors)
+}
+
+func (s *server) readScopedIssueEventPage(
+	ctx context.Context, who model.Actor, page string, descending bool, arguments []any,
+) (eventFeedBasis, []model.Event, context.Context, error) {
+	viewerArg, err := cacheViewerArgument(ctx)
+	if err != nil {
+		return eventFeedBasis{}, nil, ctx, err
+	}
+	arguments = append(slices.Clip(arguments), viewerArg)
+	viewerParam := "$" + strconv.Itoa(len(arguments))
+	arguments = append(arguments, refs.VisibilityArg(who))
+	authorParam := "$" + strconv.Itoa(len(arguments))
+	direction := "asc"
+	if descending {
+		direction = "desc"
+	}
+	viewer, reader := cacheViewerValue, cacheReaderValue
+	query := scopeCacheReadWith(viewerParam, authorParam) + `,
+		page_rows (id, issue_key, artifact_id, project, seq, type, actor, notify, created_at, payload, scope, quotes_ask, ask_scope) as materialized (
+			select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
+			       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, ` + eventScopeColumns("e", reader) + `
+			from (select e.id, e.issue_key, e.artifact_id, e.project_key, e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+			      from events e` + page + `) e
+			left join issues i on i.key = e.issue_key
+			left join artifacts ar on ar.id = e.artifact_id
+		),
+		basis_row as materialized (
+			select i.last_seq, i.created_at,
+			       coalesce((select md5(string_agg(` + eventScopeEvidence("p", viewer, reader) + `,',' order by p.seq)) from page_rows p),'') as scopes,
+			       ` + viewer + ` as viewer, ` + refs.ScopeCacheReadySQL + ` as stored
+			from issues i where i.key=$1
+		)
+		select false as is_event,
+		       null::bigint, null::text, null::text, null::text, null::integer, null::text, null::jsonb, null::boolean, null::timestamptz, null::jsonb,
+		       null::text, null::boolean, null::text,
+		       b.last_seq, b.created_at, b.scopes, b.viewer, b.stored
+		from basis_row b
+		union all
+		select true,
+		       p.id, p.issue_key, p.artifact_id, p.project, p.seq, p.type, p.actor, p.notify, p.created_at, p.payload,
+		       p.scope, p.quotes_ask, p.ask_scope,
+		       null::integer, null::timestamptz, null::text, null::jsonb, null::boolean
+		from page_rows p
+		order by 1 asc, 6 ` + direction
+	rows, err := s.scopeCacheQueryer(ctx).Query(ctx, query, arguments...)
+	if err != nil {
+		return eventFeedBasis{}, nil, ctx, err
+	}
+	defer rows.Close()
+	var basis eventFeedBasis
+	events := []model.Event{}
+	actors := [][]byte{}
+	for rows.Next() {
+		var isEvent bool
+		var id *int64
+		var issueKey, artifactID, project, eventType, scope, askScope, basisScopes *string
+		var seq, basisLastSeq *int
+		var notify, quotesAsk, basisStored *bool
+		var createdAt, basisCreatedAt *time.Time
+		var actor, payload, basisViewer []byte
+		if err := rows.Scan(
+			&isEvent,
+			&id, &issueKey, &artifactID, &project, &seq, &eventType, &actor, &notify, &createdAt, &payload,
+			&scope, &quotesAsk, &askScope,
+			&basisLastSeq, &basisCreatedAt, &basisScopes, &basisViewer, &basisStored,
+		); err != nil {
+			return eventFeedBasis{}, nil, ctx, err
+		}
+		if !isEvent {
+			if basisLastSeq != nil {
+				basis.lastSeq = *basisLastSeq
+			}
+			basis.createdAt = timeOrZero(basisCreatedAt)
+			if basisScopes != nil {
+				basis.scopes = *basisScopes
+			}
+			basis.viewer = slices.Clone(basisViewer)
+			if basisStored != nil {
+				basis.stored = *basisStored
+			}
+			basis.held = true
+			continue
+		}
+		event := model.Event{
+			ID:         *id,
+			IssueKey:   issueKey,
+			ArtifactID: artifactID,
+			Project:    *project,
+			Seq:        *seq,
+			Type:       *eventType,
+			Notify:     *notify,
+			CreatedAt:  *createdAt,
+			Payload:    json.RawMessage(slices.Clone(payload)),
+		}
+		if _, ofPost := eventSourceKinds[event.Type]; ofPost {
+			event.Scope = model.ScopeNamed(scope)
+		}
+		if quotesAsk != nil && *quotesAsk {
+			event.QuotedAskScope = model.ScopeNamed(askScope)
+		}
+		events = append(events, event)
+		actors = append(actors, slices.Clone(actor))
+	}
+	if err := rows.Err(); err != nil {
+		return eventFeedBasis{}, nil, ctx, err
+	}
+	if basis.held && !basis.stored {
+		basis.scopes += "|unknown " + rand.Text()
+	}
+	missCtx, err := cacheViewerContext(ctx, basis.viewer)
+	if err != nil {
+		return eventFeedBasis{}, nil, ctx, err
+	}
+	events, err = s.finishEventPage(missCtx, who, events, actors)
+	if err != nil {
+		return eventFeedBasis{}, nil, ctx, err
+	}
+	return basis, events, missCtx, nil
+}
+
+func (s *server) finishEventPage(ctx context.Context, who model.Actor, events []model.Event, actors [][]byte) ([]model.Event, error) {
 	for index, actor := range actors {
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
 			return nil, fmt.Errorf("decode event actor: %w", err)

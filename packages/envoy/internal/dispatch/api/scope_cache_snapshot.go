@@ -83,6 +83,21 @@ func (s *server) beginCommentListSnapshot(ctx context.Context, owner owner) (con
 	}
 	return ctx, tx, basis, nil
 }
+func (s *server) commentThreadPageMiss(
+	baseCtx, validationCtx context.Context, who model.Actor, owner owner, key, artifact string, page threadPage, trees bool, initial commentListBasis,
+) (commentThreadPage, commentListBasis, context.Context, error) {
+	ctx, tx, current, err := s.beginCommentListSnapshot(baseCtx, owner)
+	if err != nil {
+		return commentThreadPage{}, commentListBasis{}, validationCtx, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	read, err := s.readCommentThreadPage(ctx, who, key, artifact, page, trees)
+	if err != nil {
+		return commentThreadPage{}, commentListBasis{}, ctx, err
+	}
+	return read, current, ctx, nil
+}
+
 
 func cacheViewerArgument(ctx context.Context) ([]byte, error) {
 	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
@@ -129,7 +144,7 @@ func cacheViewerContext(ctx context.Context, raw []byte) (context.Context, error
 	}
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
-		return ctx, nil
+		return withHeldViewer(ctx, viewer), nil
 	}
 	held := &lazyViewer{caller: lazy.caller, viewer: viewer, held: true}
 	if listed := lazy.listed.Load(); listed != nil {

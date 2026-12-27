@@ -359,42 +359,39 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
+	basis, items, missCtx, err := s.readScopedIssueEventPage(r.Context(), s.requestReader(r), selection, read.sort.Descending, arguments)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if read, err = ownerEventsReadOf(r, query, maxIntegerColumn); err != nil {
-		s.writeHandlerError(w, r, err)
+	if !basis.held {
+		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	selection, _, arguments, _, err = ownerEventsPage(withEventBasisViewer(ctx), issueOwner(key), read)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	basis, err = s.issueEventBasis(ctx, selection, arguments)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	r = r.WithContext(ctx)
+	r = r.WithContext(missCtx)
 	if read, err = ownerEventsReadOf(r, query, int64(basis.lastSeq)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	_, limited = restrictedPersonViewer(ctx)
+	_, limited = restrictedPersonViewer(missCtx)
 	if !limited {
 		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
-		kept.etag = s.eventFeedV2ETag(scopeCacheReader(ctx, who), basis, read, kept.sight, trees)
+		kept.etag = s.eventFeedV2ETag(scopeCacheReader(missCtx, who), basis, read, kept.sight, trees)
 		w.Header().Set("ETag", kept.etag)
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
+	_, where, _, counted, err := ownerEventsPage(missCtx, issueOwner(key), read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	counted = append(slices.Clip(counted), basis.lastSeq)
+	var total int
+	if err := s.deps.Store.Pool.QueryRow(missCtx,
+		`select count(*) from events e`+where+` and e.seq <= $`+strconv.Itoa(len(counted)), counted...).Scan(&total); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("count the owner's events: %w", err))
+		return
+	}
+	events := newPage(items, total, read.page)
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()

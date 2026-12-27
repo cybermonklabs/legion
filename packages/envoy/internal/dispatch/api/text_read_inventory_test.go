@@ -567,7 +567,7 @@ func scopedReadInventory() []scopedRead {
 
 		{route: "/api/v1/issues/{key}/references", kinds: every(),
 			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.target + "/references" },
-			texts:  []scopedTextAt{{path: "links[].node"}, {path: "linked_from[].node"}}, expect: mentioning, etag: true},
+			texts:  []scopedTextAt{{path: "links[].node"}, {path: "linked_from[].node"}, {path: "items[].row.node"}}, expect: mentioning, etag: true},
 		{route: "/api/v2/issues/{key}/references", form: "linked from", kinds: every(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
@@ -825,6 +825,7 @@ var scopedTextParts = slices.Concat(
 		{Schema: "BlockPinRead", Path: "node.pin", Holders: []string{"node", "node.parent"}},
 		{Schema: "ReferenceLink", Path: "links[]", Holders: []string{"links[].node"}},
 		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
+		{Schema: "ReferenceLink", Path: "items[].row", Holders: []string{"items[].row.node"}},
 		{Schema: "ReferenceRowV2", Path: "items[]", Holders: []string{"items[].node"}},
 	},
 )

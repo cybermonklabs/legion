@@ -61,13 +61,14 @@ type commentListPiece struct {
 }
 
 type commentListStamp struct {
-	watermark int64
-	raisedBy  uint32
-	epoch     int64
-	storage   string
-	unstored  bool
-	phase     bool
-	pending   string
+	watermark  int64
+	raisedBy   uint32
+	epoch      int64
+	storage    string
+	rawStorage string
+	unstored   bool
+	phase      bool
+	pending    string
 }
 
 var commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
@@ -112,6 +113,7 @@ var commentListStorageSQL = `(case when ` + store.ScopeCacheReadySQL + ` then ` 
 }.SQL() + ` else '' end)`
 
 func (s *commentListStamp) settle() {
+	s.rawStorage = s.storage
 	if s.storage == "" {
 		s.storage, s.unstored = "missing "+rand.Text(), true
 	}
@@ -224,6 +226,12 @@ func (c *commentListCache) nearlyFull() bool {
 }
 
 func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
+	if _, held := viewerFrom(ctx); !held && len(basis.viewer) > 0 {
+		var err error
+		if ctx, err = cacheViewerContext(ctx, basis.viewer); err != nil {
+			return nil, err
+		}
+	}
 	who = scopeCacheReader(ctx, who)
 	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
 	if basis.sight == "unresolved" {
@@ -250,6 +258,90 @@ func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner o
 	return answer, nil
 }
 
+func (s *server) commentListMissAnswer(
+	baseCtx, validationCtx context.Context, who model.Actor, owner owner, filter, name string, trees bool, initial commentListBasis,
+) (*commentList, commentListBasis, context.Context, error) {
+	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: initial.sight}
+	if initial.sight == "unresolved" {
+		reader, err := scopeReaderKey(validationCtx, scopeCacheReader(validationCtx, who))
+		if err != nil {
+			return nil, commentListBasis{}, validationCtx, err
+		}
+		key.sight += "|" + reader
+	}
+	kept := s.commentLists.get(key)
+	if kept == nil || !kept.createdAt.Equal(initial.createdAt) || kept.storage != initial.storage || kept.epoch != initial.epoch {
+		answer, finalBasis, finalCtx, moved, err := s.buildCommentListOptimistic(baseCtx, validationCtx, who, owner, filter, trees, initial)
+		if err != nil {
+			return nil, commentListBasis{}, validationCtx, err
+		}
+		if !moved {
+			if finalBasis.keeps() && !answer.unstored {
+				s.commentLists.put(key, answer)
+			}
+			return answer, finalBasis, finalCtx, nil
+		}
+	}
+	ctx, tx, current, err := s.beginCommentListSnapshot(baseCtx, owner)
+	if err != nil {
+		return nil, commentListBasis{}, validationCtx, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	answer, err := s.commentListAnswer(ctx, who, owner, filter, name, trees, current)
+	if err != nil {
+		return nil, commentListBasis{}, ctx, err
+	}
+	return answer, current, ctx, nil
+}
+
+func (s *server) buildCommentListOptimistic(
+	baseCtx, validationCtx context.Context, who model.Actor, owner owner, filter string, trees bool, initial commentListBasis,
+) (*commentList, commentListBasis, context.Context, bool, error) {
+	comments, err := readOwnerComments(validationCtx, s.deps.Store.Pool, owner, filter)
+	if err != nil {
+		return nil, commentListBasis{}, validationCtx, false, err
+	}
+	var scopes map[string]commentScopes
+	var finalBasis commentListBasis
+	if len(comments) == 0 {
+		finalBasis, err = s.readCommentListBasis(baseCtx, owner)
+		if err != nil {
+			return nil, commentListBasis{}, validationCtx, false, err
+		}
+	} else {
+		replies := make([]*model.Comment, len(comments))
+		for index := range comments {
+			replies[index] = &comments[index]
+		}
+		if err := hydrateCommentReplyBlocks(validationCtx, s.deps.Store.Pool, everyReader, replies...); err != nil {
+			return nil, commentListBasis{}, validationCtx, false, err
+		}
+		scopes, finalBasis, err = hydrateCommentSidesWithBasis(baseCtx, s.deps.Store.Pool, owner, &who, comments)
+		if err != nil {
+			return nil, commentListBasis{}, validationCtx, false, err
+		}
+	}
+	if !finalBasis.sameReadAs(initial) {
+		return nil, commentListBasis{}, validationCtx, true, nil
+	}
+	finalCtx, err := cacheViewerContext(baseCtx, finalBasis.viewer)
+	if err != nil {
+		return nil, commentListBasis{}, validationCtx, false, err
+	}
+	projectStatusComments(finalCtx, comments)
+	credential, err := scopeReaderKey(finalCtx, scopeCacheReader(finalCtx, who))
+	if err != nil {
+		return nil, commentListBasis{}, finalCtx, false, err
+	}
+	reader := s.readDisplayTrees(finalCtx, trees)
+	reads := shapedComments(comments, reader)
+	reader.resolve()
+	rows, err := newCommentListRows(comments, reads, scopes, credential)
+	if err != nil {
+		return nil, commentListBasis{}, finalCtx, false, err
+	}
+	return newCommentList(finalBasis.commentListStamp, finalBasis.createdAt, rows, nil), finalBasis, finalCtx, false, nil
+}
 func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {
 	credential, err := scopeReaderKey(ctx, who)
 	if err != nil {
