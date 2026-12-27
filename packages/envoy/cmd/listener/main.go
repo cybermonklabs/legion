@@ -265,9 +265,13 @@ func knownSessionMoveHook(known *session.KnownSessions, logger *logging.Logger) 
 	}
 }
 
-func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+func rebuildCannotRepair(err error) bool {
 	var missing *bucketsMissingError
-	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() || errors.As(err, &missing) {
+	return errors.Is(err, errRoleLaneInactive) || errors.As(err, &missing)
+}
+
+func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+	if err == nil || rebuildCannotRepair(err) || !client.Connected() {
 		return false
 	}
 	if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) ||
@@ -392,7 +396,7 @@ func runSelfHealthMonitor(
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
 						if readsDisconnected() {
 							disconnectedFailures = 1
-						} else if errors.Is(err, errRoleLaneInactive) {
+						} else if rebuildCannotRepair(err) {
 							terminalFailures = 0
 						}
 					}

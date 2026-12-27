@@ -87,6 +87,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   It creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
   The operator's `envoy-infra buckets create` makes the copied buckets, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
   A listener's start waits for missing required copied buckets, with `/healthz` answering 503 `waiting`.
+  When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
+  A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
+  Three consecutive unrepaired terminal faults still terminate it for restart.
   At each `defaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
@@ -1188,7 +1191,7 @@ A run that replaces one whose end was decided for a cause that ends its relay, a
 A bind's branch is `holder` where the bind's read found another process holding the binding, otherwise `same` where this process held the binding before, and otherwise `none`, a first bind that found no holder.
 The `binding` series and the record take the same judgment.
 The holder fields are what the durable's info answer says: that it is push-bound, its deliver subject and the durable's creation time.
-The answer names no process, and processes that bind one durable share its deliver subject, so the record names no holder process: a reader matches the evidence to a process by its own knowledge, such as the `deliver_subject` another process's bind record names.
+The answer names no process, so the record names no holder process: a reader matches the evidence to a process by its own knowledge, such as the `deliver_subject` another process's bind record names.
 
 `process_start` and `read_at` are on the server's clock.
 `process_start` is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens, the start that the `binding` rule compares consumers' creation with.
@@ -1197,7 +1200,9 @@ A not-found answer carries no timestamp, so after one, `read_at` is the timestam
 In the fresh consumer naming mode the durable's consumer info answer is that of the physical current its selection record names, read before the bind corrects and binds it, and a durable the bind created, one the record named none of or the server no longer held, is a not-found answer.
 No local time stands in for either.
 
-Each successful bind publishes its values into the listener's evidence holder. The first bind of a receive term does so before `setOwned(true)`. The relay loop copies the evidence of that gain into each relay and run it starts.
+Each successful bind publishes its values into the listener's evidence holder.
+The first bind of a receive term does so before `setOwned(true)`.
+The relay loop copies the evidence of that gain into each relay and run it starts.
 A start record reads that copy, never the process's latest bind.
 A start judges its move once, after it read the session's consumer, and copies the inputs and the result into its record, so a later bind, a cleared session list or the old run's cancel changes neither the record nor the count, and holding the record's line delays neither the relay loop nor the count.
 Relay starts run apart from the bind, so a start that a gain made can be written after a later bind of the same process, and a relay's end after records of later relays.
@@ -1205,7 +1210,11 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 
 ### Losing the receive term
 
-The first successful subscription for a term sets relay ownership. Ending the receive term clears ownership. A rebind within the current term updates the binding evidence without changing relay ownership.
+The first successful subscription for a receive term sets relay ownership (`sessionRelays.setOwned(true)`).
+Ending the receive term clears ownership (`sessionRelays.setOwned(false)`).
+A health probe or a rebind within a live receive term does not change relay ownership; a rebind updates the binding evidence.
+When the durable is push-bound without a lease record carrying `stale_binding`, or carries another build's consumer policy, the pod does not start relays beside that binding: it waits for the binding to end (leaving its active durable binding first if it was already receiving), and once an unbound durable carries another build's policy it proves a subscription on a new deliver subject and moves the durable to it while correcting the policy so the older build cannot return onto the durable (see [two builds of the listener](../cmd/listener/README.md#two-builds-of-the-listener)).
+
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.
 With the latch set it calls `stopAll` with the term-ended cause, reported as `binding_lost` in relay events. It ends the old relays before starting the relays of the latest gain.
