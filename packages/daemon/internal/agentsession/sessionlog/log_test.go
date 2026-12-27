@@ -3,15 +3,12 @@ package sessionlog
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
-	"net"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -29,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -964,72 +961,18 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 }
 
-func countRoundTrips(t *testing.T, dsn string) (string, *atomic.Int64) {
-	t.Helper()
-	through, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("the test database's DSN is not a URL")
-	}
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	upstream := through.Host
-	through.Host = listener.Addr().String()
-	trips := new(atomic.Int64)
-	var serving sync.WaitGroup
-	t.Cleanup(func() {
-		_ = listener.Close()
-		serving.Wait()
-	})
-	serving.Go(func() {
-		for {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			server, err := net.Dial("tcp", upstream)
-			if err != nil {
-				_ = client.Close()
-				continue
-			}
-			serving.Go(func() {
-				_, _ = io.Copy(server, client)
-				_ = server.Close()
-			})
-			serving.Go(func() {
-				relayAnswers(client, server, trips)
-				_ = client.Close()
-			})
-		}
-	})
-	return through.String(), trips
-}
+type roundTrips struct{ atomic.Int64 }
 
-func relayAnswers(client io.Writer, server io.Reader, trips *atomic.Int64) {
-	const readyForQuery = 'Z'
-	for {
-		header := make([]byte, 5)
-		if _, err := io.ReadFull(server, header); err != nil {
-			return
-		}
-		body := make([]byte, binary.BigEndian.Uint32(header[1:])-4)
-		if _, err := io.ReadFull(server, body); err != nil {
-			return
-		}
-		if header[0] == readyForQuery {
-			trips.Add(1)
-		}
-		if _, err := client.Write(append(header, body...)); err != nil {
-			return
-		}
+func (r *roundTrips) Write(message []byte) (int, error) {
+	if bytes.Contains(message, []byte("\tReadyForQuery\t")) {
+		r.Add(1)
 	}
+	return len(message), nil
 }
 
 func TestRangeIsOneRoundTrip(t *testing.T) {
 	t.Parallel()
-	dsn := testdb.Database(t, "legion_sessionlog_range")
-	l, _ := openLogAt(t, dsn, time.Minute)
+	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
 	sid := newSession(t, l)
 	epoch := acquire(t, l, sid, "driver")
@@ -1040,11 +983,19 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 	reply.Raw = []byte{0, 0xff, 0x01}
 	mustWrite(t, l, sid, epoch, reply)
 
-	through, trips := countRoundTrips(t, dsn)
-	counted, err := Open(ctx, through, Config{})
+	trips := new(roundTrips)
+	cfg := l.pool.Config()
+	cfg.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	cfg.ConnConfig.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		frontend := pgproto3.NewFrontend(r, w)
+		frontend.Trace(trips, pgproto3.TracerOptions{})
+		return frontend
+	}
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	counted := &PG{pool: pg.Wrap(raw)}
 	defer counted.Close()
 	first, err := counted.Range(ctx, sid, 1, 5)
 	if err != nil {
@@ -1054,25 +1005,13 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 		first[0].Actor != testOwner || !bytes.Equal(first[4].Raw, reply.Raw) {
 		t.Fatalf("first Range returned %+v; want four inputs and the reply with its raw bytes", first)
 	}
-	const poolPingsAfterIdle = time.Second
-	previous := time.Now()
-	if _, err := counted.Range(ctx, sid, 1, 5); err != nil {
-		t.Fatal(err)
+	before := trips.Load()
+	got, err := counted.Range(ctx, sid, 1, 5)
+	if err != nil || !reflect.DeepEqual(got, first) {
+		t.Fatalf("warm Range: %+v, %v; want %+v", got, err, first)
 	}
-	for {
-		start, before := time.Now(), trips.Load()
-		got, err := counted.Range(ctx, sid, 1, 5)
-		if err != nil || !reflect.DeepEqual(got, first) {
-			t.Fatalf("warm Range: %+v, %v; want %+v", got, err, first)
-		}
-		took := trips.Load() - before
-		if took == 1 {
-			return
-		}
-		if time.Since(previous) <= poolPingsAfterIdle {
-			t.Fatalf("warm Range took %d round trips; want 1", took)
-		}
-		previous = start
+	if took := trips.Load() - before; took != 1 {
+		t.Fatalf("warm Range took %d round trips; want 1", took)
 	}
 }
 
