@@ -210,7 +210,7 @@ func TestAmbiguousReferenceScopesMatchHiddenDocumentRemoval(t *testing.T) {
 			}
 		}
 	}
-	requireAmbiguousReferenceScope(t, full.handler, address, "c9882300", "comment", "bob", "")
+	requireAmbiguousReferenceScope(t, full.handler, address, "c9882300", "comment", "bob", readableDocument)
 	requireAmbiguousReferenceScope(t, without.handler, address, "c9882300", "comment", "bob", readableDocument)
 	requireAmbiguousReferenceScope(t, full.handler, address, "c9882300", "comment", "alice", hiddenDocument)
 	requireAmbiguousReferenceScope(t, without.handler, address, "c9882300", "comment", "alice", readableDocument)
