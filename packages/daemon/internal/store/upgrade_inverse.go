@@ -950,10 +950,11 @@ func restorePauseRecords(ctx context.Context, tx *pg.MigrationTx, conversion str
 	}
 	if _, err := tx.Exec(ctx, `insert into project_pause_pod_holds
 		select r.* from upgrade_captured_rows k cross join lateral jsonb_populate_record(null::project_pause_pod_holds, k.row_image) r
-		where k.conversion_id = $1::uuid and k.relation = 'project_pause_pod_holds' and r.ended_at is null
-			and exists (select 1 from project_pauses p where p.id = r.pause_id and p.project = r.project and p.ended_at is null)
+		where k.conversion_id = $1::uuid and k.relation = 'project_pause_pod_holds'
+			and (r.ended_at is not null
+				or exists (select 1 from project_pauses p where p.id = r.pause_id and p.project = r.project and p.ended_at is null))
 		on conflict do nothing`, conversion); err != nil {
-		return fmt.Errorf("put back the pod holds of each open pause: %w", err)
+		return fmt.Errorf("put back the pod holds of each open pause and each pause pod hold that ended: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `insert into pod_resumes
 		select r.* from upgrade_captured_rows k cross join lateral jsonb_populate_record(null::pod_resumes, k.row_image) r
@@ -965,11 +966,8 @@ func restorePauseRecords(ctx context.Context, tx *pg.MigrationTx, conversion str
 	if _, err := tx.Exec(ctx, `insert into pod_release_give_ups
 		select r.* from upgrade_captured_rows k cross join lateral jsonb_populate_record(null::pod_release_give_ups, k.row_image) r
 		where k.conversion_id = $1::uuid and k.relation = 'pod_release_give_ups'
-			and (exists (select 1 from pod_resumes w where w.project = r.project and w.issue = r.issue and w.closed_at is null)
-				or exists (select 1 from project_pause_stops s join project_pauses p on p.id = s.pause_id
-					where s.issue = r.issue and p.ended_at is null))
 		on conflict do nothing`, conversion); err != nil {
-		return fmt.Errorf("put back the release give-ups an open pause keeps: %w", err)
+		return fmt.Errorf("put back each release give-up: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `update pod_replacements p set pause_hold_id = (k.row_image->>'pause_hold_id')::bigint
 		from upgrade_captured_rows k

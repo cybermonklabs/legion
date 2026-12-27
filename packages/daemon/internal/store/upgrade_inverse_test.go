@@ -23,11 +23,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func interimLocatorSteps() conversionSteps {
+	steps := preservationSteps()
+	capture := steps.before
+	steps.before = func(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, version int) error {
+		if err := capture(ctx, tx, c, version); err != nil || c.pending[0].Version != version {
+			return err
+		}
+		_, err := tx.Exec(ctx, interimEffectLocatorColumn)
+		return err
+	}
+	return steps
+}
+
+func convertAtBoot(ctx context.Context, t *testing.T, dsn, project string) error {
+	t.Helper()
+	_, err := bootingStore(t, dsn, project).migrateForBoot(ctx, project, interimLocatorSteps())
+	return err
+}
+
 func convertedOldStore(t *testing.T, project string, seed ...string) (*Store, string) {
 	t.Helper()
 	old, dsn := sOldStore(t)
 	execAll(t, old, seed...)
-	if _, err := bootingStore(t, dsn, project).MigrateForBoot(testwait.Context(t), project); err != nil {
+	if err := convertAtBoot(testwait.Context(t), t, dsn, project); err != nil {
 		t.Fatalf("convert the 6ca8f1c4 store at a boot of %s: %v", project, err)
 	}
 	return old, dsn
@@ -153,6 +172,9 @@ var representableSeed = []string{
 	`insert into pod_release_give_ups (id, project, issue, issue_release_id, at) values (61, 'legion', 'LEGION-603', 77, '2026-12-20T13:30:00Z')`,
 	`insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, record, pause_hold_id)
 		select 'legion', 'replace-603', 'LEGION-603', 'uid-603', 'pod', 'uid-603-next', '{}', id from project_pause_pod_holds`,
+	`insert into project_pause_pod_holds (pause_id, project, issue, held_at, ended_at, ended_why)
+		select id, 'LEGION', 'LEGION-603', '2026-12-20T12:00:00Z', '2026-12-20T12:30:00Z', 'deleted' from project_pauses`,
+	`insert into pod_release_give_ups (id, project, issue, issue_release_id, at) values (62, 'legion', 'LEGION-607', 78, '2026-12-20T14:30:00Z')`,
 	`insert into branch_refusals (issue, generation, row_id, branch_write, kind, reason, refused_at)
 		values ('LEGION-607', 1, 1105, 'create', 'conflict', 'the branch exists', '2026-12-20T14:00:00Z')`,
 	`insert into close_comments (key, issue, repo, number, body_digest, marker, attempted_at)
@@ -216,7 +238,11 @@ func oldReaderFacts() []oldReaderFact {
 		{"the pod hold of the issue an operator suspended", `select issue || ' ' || reason || ' ' || passes::text from pod_holds where not ended`},
 		{"the open pause's held wake", `select claim || ' ' || kind || ' ' || (pause_id = (select id from project_pauses))::text
 			from pod_resumes where closed_at is null`},
-		{"the release give-up the open pause keeps", `select issue || ' ' || issue_release_id::text from pod_release_give_ups`},
+		{"the release give-up the open pause keeps", `select issue || ' ' || issue_release_id::text from pod_release_give_ups where issue = 'LEGION-603'`},
+		{"the release give-up of an issue no pause stopped", `select issue || ' ' || issue_release_id::text || ' ' ||
+			to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI') from pod_release_give_ups where issue = 'LEGION-607'`},
+		{"the pause's pod hold that ended because its pod was deleted", `select issue || ' ' || ended_why || ' ' ||
+			to_char(ended_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI') from project_pause_pod_holds where ended_at is not null`},
 		{"the pause hold of the pod replacement", `select r.operation || ' ' || coalesce(h.issue, 'none')
 			from pod_replacements r left join project_pause_pod_holds h on h.id = r.pause_hold_id`},
 		{"the branch refusal", `select issue || ' ' || generation::text || ' ' || kind || ' ' || reason from branch_refusals`},
@@ -264,7 +290,7 @@ func TestTheDowngradeTo6ca8f1c4RestoresEachFactForTheOldReader(t *testing.T) {
 			t.Fatalf("the 6ca8f1c4 store does not hold %s: %s", fact.name, want[i])
 		}
 	}
-	if _, err := bootingStore(t, dsn, project).MigrateForBoot(testwait.Context(t), project); err != nil {
+	if err := convertAtBoot(testwait.Context(t), t, dsn, project); err != nil {
 		t.Fatalf("convert the 6ca8f1c4 store: %v", err)
 	}
 	unseeded, _ := sOldStore(t)
@@ -563,7 +589,7 @@ func TestAnUpgradeAgainAfterTheDowngradeCapturesAgain(t *testing.T) {
 	}
 	execAll(t, st, laterOldSuspension)
 
-	if _, err := bootingStore(t, dsn, project).MigrateForBoot(testwait.Context(t), project); err != nil {
+	if err := convertAtBoot(testwait.Context(t), t, dsn, project); err != nil {
 		t.Fatalf("the boot after the downgrade: %v", err)
 	}
 
@@ -1076,7 +1102,7 @@ func TestARetirementOutlivesTheConversionsAndTheDowngradesFences(t *testing.T) {
 	}
 	assertCensus(t, precheckRead(t, seed, precheckProject), "once the writer is retired", UpgradeClean, "", nil)
 
-	if _, err := bootingStore(t, dsn, precheckProject).MigrateForBoot(ctx, precheckProject); err != nil {
+	if err := convertAtBoot(ctx, t, dsn, precheckProject); err != nil {
 		t.Fatalf("the conversion at a boot of %s: %v", precheckProject, err)
 	}
 	assertCensus(t, precheckRead(t, seed, precheckProject), "after the conversion's fence", UpgradeClean, "", nil)
@@ -1084,7 +1110,7 @@ func TestARetirementOutlivesTheConversionsAndTheDowngradesFences(t *testing.T) {
 		t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
 	}
 	assertCensus(t, precheckRead(t, seed, precheckProject), "after the downgrade's fence", UpgradeClean, "", nil)
-	if _, err := bootingStore(t, dsn, precheckProject).MigrateForBoot(ctx, precheckProject); err != nil {
+	if err := convertAtBoot(ctx, t, dsn, precheckProject); err != nil {
 		t.Fatalf("the second conversion with no second retirement: %v", err)
 	}
 	assertCensus(t, precheckRead(t, seed, precheckProject), "after the second conversion's fence", UpgradeClean, "", nil)
@@ -1188,7 +1214,7 @@ func TestTheDowngradePutsAClaimsStopBackWhileNoLaterStartHasRun(t *testing.T) {
 			old, dsn := sOldStore(t)
 			execAll(t, old, stoppedClaimSeed...)
 			claim, starts := cmp.Or(row.claim, readFact(t, old, stoppedClaimRead)), readFact(t, old, startsPastTheStop)
-			if _, err := bootingStore(t, dsn, row.project).MigrateForBoot(testwait.Context(t), row.project); err != nil {
+			if err := convertAtBoot(testwait.Context(t), t, dsn, row.project); err != nil {
 				t.Fatalf("convert the 6ca8f1c4 store: %v", err)
 			}
 			if got := oneRow(t, old, `select count(*)::text from claim_holds where token = $1`, stoppedClaimToken); got != "0" {
@@ -1329,7 +1355,7 @@ func TestTheDowngradePutsBackOnlyThePreparationWorkStillOwed(t *testing.T) {
 			old, dsn := sOldStore(t)
 			execAll(t, old, preparationArchiveSeed...)
 			want := cmp.Or(row.want, readFact(t, old, preparationRows))
-			if _, err := bootingStore(t, dsn, row.project).MigrateForBoot(testwait.Context(t), row.project); err != nil {
+			if err := convertAtBoot(testwait.Context(t), t, dsn, row.project); err != nil {
 				t.Fatalf("convert the 6ca8f1c4 store: %v", err)
 			}
 			if got := readFact(t, old, preparationRows); got != "none" {
