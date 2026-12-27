@@ -3,15 +3,20 @@ package sessionlog
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -958,6 +964,68 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 }
 
+func countRoundTrips(t *testing.T, dsn string) (string, *atomic.Int64) {
+	t.Helper()
+	through, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the test database's DSN is not a URL")
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := through.Host
+	through.Host = listener.Addr().String()
+	trips := new(atomic.Int64)
+	var serving sync.WaitGroup
+	t.Cleanup(func() {
+		_ = listener.Close()
+		serving.Wait()
+	})
+	serving.Go(func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", upstream)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			serving.Go(func() {
+				_, _ = io.Copy(server, client)
+				_ = server.Close()
+			})
+			serving.Go(func() {
+				relayAnswers(client, server, trips)
+				_ = client.Close()
+			})
+		}
+	})
+	return through.String(), trips
+}
+
+func relayAnswers(client io.Writer, server io.Reader, trips *atomic.Int64) {
+	const readyForQuery = 'Z'
+	for {
+		header := make([]byte, 5)
+		if _, err := io.ReadFull(server, header); err != nil {
+			return
+		}
+		body := make([]byte, binary.BigEndian.Uint32(header[1:])-4)
+		if _, err := io.ReadFull(server, body); err != nil {
+			return
+		}
+		if header[0] == readyForQuery {
+			trips.Add(1)
+		}
+		if _, err := client.Write(append(header, body...)); err != nil {
+			return
+		}
+	}
+}
+
 func TestRangeIsOneRoundTrip(t *testing.T) {
 	t.Parallel()
 	dsn := testdb.Database(t, "legion_sessionlog_range")
@@ -972,7 +1040,7 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 	reply.Raw = []byte{0, 0xff, 0x01}
 	mustWrite(t, l, sid, epoch, reply)
 
-	through, trips := testdb.RoundTrips(t, dsn)
+	through, trips := countRoundTrips(t, dsn)
 	counted, err := Open(ctx, through, Config{})
 	if err != nil {
 		t.Fatal(err)
