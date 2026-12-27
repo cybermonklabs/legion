@@ -1,0 +1,49 @@
+//! Runs a piece of work again only when something it used changed.
+//!
+//! The engine knows no language. A plug-in, which is a program that speaks [`message`], tells it which units of work there
+//! are, runs them, and answers the questions that only the plug-in understands.
+
+pub mod decide;
+pub mod drive;
+pub mod engine;
+pub mod host;
+pub mod message;
+pub mod plugin;
+pub mod store;
+pub mod today;
+pub mod world;
+
+use std::fmt;
+
+/// Why the engine stopped.
+#[derive(Debug)]
+pub struct Error(String);
+
+/// What the engine's own functions give.
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    /// An error that says this.
+    pub fn new(what: impl Into<String>) -> Self {
+        Self(what.into())
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, to: &mut fmt::Formatter) -> fmt::Result {
+        to.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Says on what an operation failed.
+pub(crate) trait On<T> {
+    fn on(self, what: impl fmt::Display) -> Result<T>;
+}
+
+impl<T, E: fmt::Display> On<T> for std::result::Result<T, E> {
+    fn on(self, what: impl fmt::Display) -> Result<T> {
+        self.map_err(|error| Error(format!("{what}: {error}")))
+    }
+}
