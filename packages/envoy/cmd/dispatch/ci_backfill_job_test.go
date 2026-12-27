@@ -322,6 +322,6 @@ func runBackfillWithSettings(t *testing.T, rig *backfillRig, values settingValue
 			code, out, panicked = -1, buffer.String(), recovered
 		}
 	}()
-	code = runCIBackfill(t.Context(), args, values, &buffer, &buffer, rig.clock, rig.network)
+	code = runCIBackfill(t.Context(), args, values, &buffer, &buffer, rig.clock, rig.network, rig.natsLog)
 	return code, buffer.String(), nil
 }
