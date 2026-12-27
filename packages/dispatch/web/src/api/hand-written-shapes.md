@@ -48,8 +48,8 @@ generated.
   `JsonBodyOf`, `RequestBody`, `FormBody`, `Query`, `Body`, `Result`. These are how a route
   method reads its own shapes **out of** the generated document; each is a projection of
   `paths`, and none declares a field.
-- **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `DeliveryLiveVerdict`,
-  `EventsHandlers`, `AgentHandlers`, `LiveSocket`, `PendingLoad`, the three `*Subscription`s,
+- **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `EventsHandlers`,
+  `AgentHandlers`, `LiveSocket`, `PendingLoad`, the three `*Subscription`s,
   `Subscription`, `LiveSocketPill`. The socket's own state machine, not a wire shape. The frames
   it carries are hand-written too, in `@legion/contracts`, for the reason below.
 - **`event-feed.ts`'s `EventPages`, `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`,

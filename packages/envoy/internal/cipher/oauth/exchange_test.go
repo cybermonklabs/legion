@@ -89,6 +89,7 @@ type identities struct {
 	reads                               []kubernetes.ReadEntry
 	workflows                           []github.WorkflowEntry
 	results                             []github.ResultEntry
+	deploys                             []github.DeployEntry
 	machines                            []google.GoogleEntry
 	personPods                          identity.PersonPods
 	waitArm                             oidc.WaitArm
@@ -125,7 +126,7 @@ func (id identities) build() (*identity.Registry, error) {
 	}
 	runs, err := github.New(github.Config{
 		Issuer: id.githubIssuer.URL, Audience: id.githubIssuer.Audience, Keys: id.githubIssuer.Keys,
-		Workflows: id.workflows, Results: id.results,
+		Workflows: id.workflows, Results: id.results, Deploys: id.deploys,
 	})
 	if err != nil {
 		return nil, err

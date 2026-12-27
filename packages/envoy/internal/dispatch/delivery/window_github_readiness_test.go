@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -455,16 +456,11 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		for deadline.Err() == nil {
 			select {
 			case err := <-eventDone:
-				eventDone <- err
-				control <- fmt.Errorf("the checks event completed before waiting for the sweep's facts row: %v", err)
+				control <- fmt.Errorf("the checks event answered before queuing behind the sweep: %v", err)
 				return
 			default:
 			}
-			var waiting bool
-			err := pool.QueryRow(deadline, `select exists (select from pg_stat_activity
-				where datname=current_database() and pid=$1 and state='active' and wait_event_type='Lock'
-				and $2::integer = any(pg_blocking_pids(pid)))`,
-				eventPID, conn.PgConn().PID()).Scan(&waiting)
+			waiting, err := storetest.QueuedBehindBackend(deadline, &store.Store{Pool: pool}, conn.PgConn().PID(), eventPID)
 			if err != nil || waiting {
 				control <- err
 				return
@@ -474,8 +470,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
-		control <- fmt.Errorf("event backend %d never waited for sweep backend %d's facts row: %w",
-			eventPID, conn.PgConn().PID(), deadline.Err())
+		control <- fmt.Errorf("the checks event never queued behind the sweep backend: %w", deadline.Err())
 	})
 	writerPool, _ := windowChecksConnection(t, pool, gate)
 	writer := WindowReconcile{pool: writerPool}

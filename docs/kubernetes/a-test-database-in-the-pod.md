@@ -200,7 +200,7 @@ Then:
   A pod whose key is off gets no such flag, and runs as it did before this release.
   Setting the key opens no update round, because the shape a pod records (`legion.dev/pod-shape`) does not hold it:
   a running pod keeps its `emptyDir` until it is replaced, and the pod that replaces it gets the disk.
-  Where the key lands with the image move, the move opens no update round either, because the image is drift that drains: a running pod keeps its `emptyDir` until its idle release, and the issue's next pod gets the disk.
+  Where the key lands with the image move, the move opens no update round either, because the image is drift that drains: a running pod keeps its `emptyDir` until the pod ends, and the issue's next pod gets the disk.
 
 - **Upgrading.**
   This release refuses one operator mount the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at `/var/run/legion/testpg.log` (or `/run/legion/testpg.log`, the same path through the image's link), where role-init now binds the server's log.

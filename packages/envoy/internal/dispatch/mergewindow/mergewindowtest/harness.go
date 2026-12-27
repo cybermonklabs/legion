@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,7 +66,13 @@ type PullStack struct {
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
 // CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
 // the reviews incomplete by answering no pull request for their next page. Body and Commits, the
-// messages of its commits in order, are what the REST reads of it answer (ServePullReads).
+// messages of its commits in order, are what the REST reads of it answer (ServePullReads): the
+// commit list names Head as its last commit's SHA, as GitHub's list of the pull request's current
+// head does, and answers CommitsStatus instead where that is not zero. HeadRepoDeleted answers its
+// head repository as null, as GitHub answers a pull request whose fork was deleted.
+// UpdatedAt and LastEditedAt are GitHub's updatedAt, its last change of any kind, and
+// lastEditedAt, the last edit of its body, which the list read answers where they are not zero;
+// the REST read answers UpdatedAt as updated_at, and 2026-01-01T00:00:00Z where it is zero.
 type Pull struct {
 	Number                              int
 	Head, HeadRef, BaseRef, Title, Body string
@@ -77,6 +84,9 @@ type Pull struct {
 	MoreReviewPages                     bool
 	Mergeable                           string
 	ChangedFiles                        *int
+	UpdatedAt, LastEditedAt             time.Time
+	HeadRepoDeleted                     bool
+	CommitsStatus                       int
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -413,6 +423,41 @@ func (g *GitHub) recordPullRead(r *http.Request) {
 	}
 }
 
+// compareAnswer serves GitHub's comparison of a base and a head
+// (GET /repos/o/r/compare/{base}...{head}), which the attribution reads to learn a head's own
+// commits where the pull request's numbered list proves another head or none (an empty list
+// included). It answers the commits of the pull request whose head is the comparison's head.
+// It takes no lock: serve holds g.mu across its whole switch, so a route that locks again
+// deadlocks the request rather than failing it, and every answer it calls, pullAnswer among them,
+// reads the fake's state under that one lock.
+func (g *GitHub) compareAnswer(w http.ResponseWriter, path string) {
+	spec := strings.TrimPrefix(path, "/repos/"+Repo+"/compare/")
+	_, head, found := strings.Cut(spec, "...")
+	if !found {
+		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+		return
+	}
+	if unescaped, err := url.PathUnescape(head); err == nil {
+		head = unescaped
+	}
+	var messages []string
+	for _, p := range g.pulls {
+		if p.Head == head {
+			messages = p.Commits
+			break
+		}
+	}
+	commits := make([]any, len(messages))
+	for i, message := range messages {
+		sha := fmt.Sprintf("%040x", i+1)
+		if i == len(messages)-1 {
+			sha = head
+		}
+		commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
+	}
+	g.encode(w, http.StatusOK, map[string]any{"total_commits": len(commits), "commits": commits})
+}
+
 func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	number, tail, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"+Repo+"/pulls/"), "/")
 	n, err := strconv.Atoi(number)
@@ -420,10 +465,16 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	switch {
 	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits" && tail != "files"):
 		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	case tail == "commits" && p.CommitsStatus != 0:
+		g.encode(w, p.CommitsStatus, map[string]any{"message": http.StatusText(p.CommitsStatus)})
 	case tail == "commits":
 		commits := make([]any, len(p.Commits))
 		for i, message := range p.Commits {
-			commits[i] = map[string]any{"commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
+			sha := fmt.Sprintf("%040x", i+1)
+			if i == len(p.Commits)-1 {
+				sha = p.Head
+			}
+			commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
 		}
 		g.encode(w, http.StatusOK, commits)
 	case tail == "files" && g.changedFiles == nil:
@@ -441,9 +492,12 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 		}
 		g.encode(w, http.StatusOK, files)
 	default:
-		headRepo := Repo
+		var headRepo any = map[string]any{"full_name": Repo}
 		if p.Cross {
-			headRepo = "fork/r"
+			headRepo = map[string]any{"full_name": "fork/r"}
+		}
+		if p.HeadRepoDeleted {
+			headRepo = nil
 		}
 		var changed int
 		if p.ChangedFiles != nil {
@@ -457,11 +511,15 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 			}
 			changed = len(names)
 		}
+		updated := "2026-01-01T00:00:00Z"
+		if !p.UpdatedAt.IsZero() {
+			updated = p.UpdatedAt.UTC().Format(time.RFC3339)
+		}
 		g.encode(w, http.StatusOK, map[string]any{
 			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
-			"state": "open", "merged": false, "updated_at": "2026-01-01T00:00:00Z",
+			"state": "open", "merged": false, "updated_at": updated,
 			"changed_files": changed,
-			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": headRepo}},
+			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": headRepo},
 			"base":          map[string]any{"ref": p.BaseRef},
 		})
 	}
@@ -575,7 +633,9 @@ type headRow struct {
 
 // Harness is the merge window end to end over a test database: the intake's record of events
 // (Deliver), the reconcile (Reconcile), the evaluator (Pass) with a real conflict worker over the
-// origin fixture, and a fake GitHub that records what the evaluator posts (Posted).
+// origin fixture, and a fake GitHub that records what the evaluator posts (Posted). Attributor is
+// the one the evaluator loads its snapshots by, and, with ReadsHeads, the one the reconcile writes
+// head rows by.
 type Harness struct {
 	t             *testing.T
 	Store         *store.Store
@@ -584,6 +644,7 @@ type Harness struct {
 	CI            *CIRecords
 	Clock         *clocktest.Fake
 	Evaluator     *mergewindow.Evaluator
+	Attributor    *delivery.Attributor
 	client        *githubapp.Client
 	work          string
 	mu            sync.Mutex
@@ -592,6 +653,8 @@ type Harness struct {
 	approvalCheck mergewindow.ApprovalCheck
 	Counter       *githubtest.Counter
 	reader        cievents.Reader
+	readsHeads    bool
+	mergeBot      bool
 }
 
 // Option configures a Harness NewHarness builds.
@@ -624,6 +687,16 @@ func WithCIReader(reader cievents.Reader) Option {
 	return func(h *Harness) { h.reader = reader }
 }
 
+// ReadsHeads has the reconcile write the head rows it reads through Attributor, which serves
+// Repo's merge window (WindowReconcile.WithHeads, Attributor.WithMergeWindow), as Dispatch's
+// reconcile does. With mergeBot, Repo is a repository whose merge bot is on, as Dispatch configures
+// one: Attributor stores its pull requests' body claims (Attributor.WithMergeBotClaims), the
+// reconcile reads every open pull request (WindowReconcile.WithEveryPullRequest), and the evaluator
+// judges each by its claim (Attributor.LoadEveryWindowSnapshot, Evaluator.ClaimRepos).
+func ReadsHeads(mergeBot bool) Option {
+	return func(h *Harness) { h.readsHeads, h.mergeBot = true, mergeBot }
+}
+
 // NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
 func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
 	t.Helper()
@@ -648,11 +721,21 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 		option(h)
 	}
 	h.client = appClient(t, gh)
-	attributor := delivery.NewAttributor().WithApprovalCheck(h.approvalCheck)
+	h.Attributor = delivery.NewAttributor().WithApprovalCheck(h.approvalCheck)
+	load := h.Attributor.LoadWindowSnapshot
+	var claimRepos []string
+	if h.readsHeads {
+		h.Attributor.WithMergeWindow([]string{Repo})
+	}
+	if h.mergeBot {
+		h.Attributor.WithMergeBotClaims([]string{Repo})
+		load, claimRepos = h.Attributor.LoadEveryWindowSnapshot, []string{Repo}
+	}
 	h.Evaluator = &mergewindow.Evaluator{
 		Pool: database.Pool, GitHub: h.client, Worker: conflicts.NewClient(worker.URL, worker.Client()), Repos: []string{Repo}, Clock: h.Clock,
+		ClaimRepos: claimRepos,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+			return load(ctx, database.Pool, repo, now)
 		},
 	}
 	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
@@ -1108,7 +1191,14 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 }
 
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	if h.readsHeads {
+		reconcile.WithHeads(h.Attributor, nil)
+	}
+	if h.mergeBot {
+		reconcile.WithEveryPullRequest([]string{Repo})
+	}
+	return reconcile
 }
 
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
@@ -1407,6 +1497,8 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
 		}
 		g.encode(w, http.StatusOK, rules)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/compare/"):
+		g.compareAnswer(w, path)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
 		var run struct {
 			Name, Status, Conclusion string
@@ -1520,6 +1612,12 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if p.Mergeable != "" {
 		node["mergeable"] = p.Mergeable
+	}
+	if !p.UpdatedAt.IsZero() {
+		node["updatedAt"] = p.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	if !p.LastEditedAt.IsZero() {
+		node["lastEditedAt"] = p.LastEditedAt.UTC().Format(time.RFC3339)
 	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},
