@@ -40,6 +40,9 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 		unread := func(line int, function, what string) string {
 			return statement(line, function, "a bare github.com/sjawhar/envoy/internal/dispatch/"+what+" whose SQL the rule cannot read, so cannot tell from a write")
 		}
+		partial := func(line int, message string) string {
+			return fmt.Sprintf("%s: internal/dispatch/api/partial_queries.go:%d: keyedwrite: a keyed route's handler reaches, in api.server.partialQueries, %s", root, line, message)
+		}
 		want = append(want,
 			at(108, "api.server.putNote, a bare write: update notes set body = $2 where id = $1"),
 			at(112, "api.server.patchNote, a bare write: update notes set title = $2 where id = $1"),
@@ -87,6 +90,7 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			query(63, "a bare write:"),
 			query(64, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
 			query(65, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(67, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
 			batch(330, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip whose SQL the rule cannot read, so cannot tell from a write"),
 			batch(333, "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
 			batch(336, "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
@@ -118,6 +122,13 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			unread(482, "server.rewrittenQueries", "store.Pool.Query"),
 			unread(498, "rewriteThrough", "api.queryer.Query"),
 			unread(503, "rewriteWith", "store.Pool.Exec"),
+			partial(26, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			partial(28, "a bare write: update notes set seen = true where id = $1"),
+			partial(30, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			partial(32, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			partial(33, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			partial(39, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			partial(46, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip whose SQL the rule cannot read, so cannot tell from a write"),
 		)
 	}
 	slices.Sort(want)
