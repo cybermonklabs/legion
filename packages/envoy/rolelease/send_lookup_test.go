@@ -474,6 +474,63 @@ func TestSendAdmissionFollowsItsLookup(t *testing.T) {
 			}
 			return s3Check(errs...)
 		}},
+		{"another-holders-answer", func(impl lookImpl) error {
+			ctx := context.Background()
+			holder := func(session string, count uint64) *rolelease.HolderSnapshot {
+				return &rolelease.HolderSnapshot{Session: session, Process: "proc-1", State: rolelease.HolderUnresponsive, Pair: rolelease.Pair{Generation: 3, Count: count}}
+			}
+			refused := func(reason rolelease.RefusalReason, h *rolelease.HolderSnapshot) rolelease.SelectedAnswer {
+				return rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: reason, Holder: h}
+			}
+			var errs []error
+			for _, held := range []bool{true, false} {
+				lease := s3ActiveLease(3, recRole).Lease
+				if held {
+					lease.Active = heldActive(recSession, "proc-1", rolelease.Pair{Generation: 3, Count: leasetest.Count(3, 5)})
+				}
+				count := lease.Active.Pair.Count
+				for name, c := range map[string]struct {
+					answer rolelease.SelectedAnswer
+					fits   bool
+				}{
+					"stored":                              {s3Selected(), true},
+					"too_large":                           {refused(rolelease.ReasonTooLarge, nil), true},
+					"no_source_session":                   {refused(rolelease.ReasonNoSourceSession, nil), true},
+					"delivered to the holder":             {rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: holder(recSession, count)}, held},
+					"holder_lapsed for the holder":        {refused(rolelease.ReasonHolderLapsed, holder(recSession, count)), held},
+					"delivered to the one before":         {rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: holder("ses-before", count-1)}, false},
+					"holder_lapsed for the one before":    {refused(rolelease.ReasonHolderLapsed, holder("ses-before", count-1)), false},
+					"session_stopped at an earlier epoch": {refused(rolelease.ReasonSessionStopped, holder(recSession, count-1)), false},
+					"session_stopped with no holder":      {refused(rolelease.ReasonSessionStopped, nil), !held},
+					"unclaimed":                           {refused(rolelease.ReasonUnclaimed, nil), !held},
+				} {
+					w := lookWorld{impl: impl, b: leasetest.NewBucket(rolelease.LeaseBucket, nil)}
+					if _, err := s3PutLease(w.b, lease); err != nil {
+						return err
+					}
+					send := s3Send("pub-1")
+					found, err := w.find(ctx, w.b, w.lease(ctx), send)
+					if err != nil {
+						return err
+					}
+					var batch rolelease.Batch
+					if c.answer.Outcome == rolelease.OutcomeRefused {
+						_, batch, err = w.impl.refuse(send, found, nil, c.answer)
+					} else {
+						_, batch, err = w.impl.admit(send, found, c.answer)
+					}
+					if c.fits && err == nil {
+						_, err = w.b.Apply(ctx, batch)
+					}
+					want := error(nil)
+					if !c.fits {
+						want = rolelease.ErrLookupUnbound
+					}
+					errs = append(errs, s3Expect(errors.Is(err, want), "on a held lease %t the answer %s is admitted with %v, want %v", held, name, err, want))
+				}
+			}
+			return s3Check(errs...)
+		}},
 		{"way-without-a-lease", func(impl lookImpl) error {
 			ctx := context.Background()
 			w := staged(impl)
@@ -600,6 +657,16 @@ func TestSendAdmissionFollowsItsLookup(t *testing.T) {
 				record, batch, err := rolelease.AdmitRefusal(send, lookup, route, answer)
 				batch.Ops = batch.Ops[:min(1, len(batch.Ops))]
 				return record, batch, err
+			}
+		})},
+		{"admit-the-answer-of-any-holder", "another-holders-answer", real.with(func(i *lookImpl) {
+			i.admit = func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, _ rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
+				return rolelease.AdmitSend(send, lookup, s3Selected())
+			}
+		})},
+		{"refuse-with-the-answer-of-any-holder", "another-holders-answer", real.with(func(i *lookImpl) {
+			i.refuse = func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, route *rolelease.LegacyRoute, _ rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
+				return rolelease.AdmitRefusal(send, lookup, route, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonTooLarge})
 			}
 		})},
 		{"admit-a-legacy-action-on-any-route", "way-without-a-lease", real.with(func(i *lookImpl) {

@@ -70,7 +70,7 @@ type s2Impl struct {
 	findDead     func(in rolelease.DeadLetterInput, start rolelease.NoticeStart, found []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error)
 	move         func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error)
 	clearRefusal func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error)
-	retention    func(w *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error)
+	retention    func(w *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error)
 	deletes      func(read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing) ([]uint64, error)
 	deliver      func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.CopyDelivery, error)
 	claim        func(w *s2World, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error)
@@ -124,8 +124,8 @@ func s2Real() s2Impl {
 		move:         rolelease.MoveRefusedPosition,
 		findDead:     rolelease.FindDeadLetter,
 		clearRefusal: rolelease.ClearRefusal,
-		retention: func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-			return rolelease.DecideRetention(read, project, copies, records, now)
+		retention: func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			return rolelease.DecideRetention(before, read, project, copies, records, now)
 		},
 		deletes: rolelease.RetentionDeletes,
 		deliver: rolelease.DeliverCopy,
@@ -1597,8 +1597,7 @@ func s2Purge(ctx context.Context, w *s2World, m s2Msg) error {
 
 func (w *s2World) compact(ctx context.Context, project string) error {
 	for range 3 {
-		read := w.read()
-		d, err := w.impl.retention(w, read, project, w.subjectCopies(ctx, w.mailbox, s2Subject(project)), w.records(ctx), time.Now())
+		d, err := w.decideCompaction(project)
 		if err != nil {
 			return err
 		}

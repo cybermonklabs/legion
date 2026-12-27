@@ -40,8 +40,8 @@ func noticeSourceOf(envelope []byte) (NoticeSource, error) {
 // decision still owes one of those writes or its record's settlement, so every pass takes the
 // message as decided and finishes it through the project's pending slot (DecideOwed). Every write
 // that makes a stored copy's decision owed also writes the role's Active lease, so a decision about a
-// copy, or a compaction, that is conditioned on the lease's revision loses to it. A clear of the slot
-// writes the decision with Owed unset. Origin is a loss's alone, and every loss names it.
+// copy that is conditioned on the lease's revision loses to it. A clear of the slot writes the decision
+// with Owed unset. Origin is a loss's alone, and every loss names it.
 type SendDecision struct {
 	Reason    NoticeReason
 	Origin    LossOrigin

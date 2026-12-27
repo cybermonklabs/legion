@@ -29,6 +29,10 @@ var (
 	ErrObjectRefused      = errors.New("rolelease: the generation object refuses the body")
 )
 
+// ErrIncompleteEvidence refuses a decision whose reads leave out a key or a message that could change
+// it.
+var ErrIncompleteEvidence = errors.New("rolelease: the evidence is incomplete")
+
 // CopyWindow is how long a send's copy can be stored after its admission record's creation.
 const CopyWindow = 72 * time.Hour
 
@@ -41,6 +45,26 @@ type Entry struct {
 	Revision uint64
 	Deleted  bool
 	UpTo     uint64
+}
+
+// KeyRead is one leader read of a key: its version, with Found false when the key holds no value.
+type KeyRead struct {
+	Entry Entry
+	Found bool
+}
+
+func (r KeyRead) valueUnder(key string) ([]byte, bool) {
+	if r.Entry.Key != key {
+		return nil, false
+	}
+	return r.value()
+}
+
+func (r KeyRead) value() ([]byte, bool) {
+	if !r.Found || r.Entry.Deleted {
+		return nil, false
+	}
+	return r.Entry.Value, true
 }
 
 // Listing is one last-per-subject answer: the last version of every key that Filters match, or of

@@ -1706,6 +1706,7 @@ func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 			})
 		}},
 		{"unconverted-action", s2SettlesNoUnconvertedAction},
+		{"lease-of-another-generation", s2SettlesOnItsOwnGeneration},
 	}, s2ICVRows()...)
 	deleteSettled := s2Real().with(func(i *s2Impl) {
 		i.settle = func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
@@ -1715,6 +1716,14 @@ func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 	})
 	recRunRows(t, s2Real(), rows, append([]recFault[s2Impl]{
 		{"delete the admission record when its expiry is settled", "retry-row", deleteSettled},
+		{"settle on the lease of any generation", "lease-of-another-generation", s2Real().with(func(i *s2Impl) {
+			i.settle = func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
+				if info, err := rolelease.ParseKey(key); err == nil {
+					lease.Generation = info.Generation
+				}
+				return rolelease.SettleSendRecord(key, read, lease, w.settledCopy(key, read))
+			}
+		})},
 		{"settle a legacy action by its role's position", "unconverted-action", s2Real().with(func(i *s2Impl) {
 			i.settle = func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
 				record, batch, err := rolelease.SettleSendRecord(key, read, lease, w.settledCopy(key, read))
@@ -1726,6 +1735,26 @@ func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 			}
 		})},
 	}, s2ICVFaults()...))
+}
+
+func s2SettlesOnItsOwnGeneration(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		m, err := w.send(ctx, recProject, "")
+		if err != nil {
+			return err
+		}
+		_, _, own := impl.settle(w, m.key, w.entry(m.key), w.lease())
+		older := w.lease()
+		older.Generation--
+		older.Active.Pair.Generation--
+		state := older.Active.Projects[recProject]
+		state.Handled = m.seq + 5
+		older.Active.Projects[recProject] = state
+		_, _, other := impl.settle(w, m.key, w.entry(m.key), older)
+		return errors.Join(
+			s2Expect(errors.Is(own, rolelease.ErrRecordState), "the unread copy settles on its own lease: %v", own),
+			s2Expect(errors.Is(other, rolelease.ErrInvalidRequest), "the unread copy settles on the lease of generation %d, which handled its sequence: %v", older.Generation, other))
+	})
 }
 
 func TestExpiryPassRepeatsItsDecisionAfterACrash(t *testing.T) {

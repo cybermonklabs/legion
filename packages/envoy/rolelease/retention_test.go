@@ -38,8 +38,24 @@ func (w *s2World) stored(seq uint64) bool {
 }
 
 func (w *s2World) decideCompaction(project string) (rolelease.RetentionDecision, error) {
-	ctx, read := context.Background(), w.read()
-	return w.impl.retention(w, read, project, w.subjectCopies(ctx, w.mailbox, s2Subject(project)), w.records(ctx), time.Now())
+	return w.compactionPass(project).decide()
+}
+
+type s2Pass struct {
+	w       *s2World
+	project string
+	before  rolelease.LeaseRead
+	copies  []rolelease.MailboxCopy
+	records rolelease.Listing
+}
+
+func (w *s2World) compactionPass(project string) s2Pass {
+	ctx, before := context.Background(), w.read()
+	return s2Pass{w: w, project: project, before: before, copies: w.subjectCopies(ctx, w.mailbox, s2Subject(project)), records: w.records(ctx)}
+}
+
+func (p s2Pass) decide() (rolelease.RetentionDecision, error) {
+	return p.w.impl.retention(p.w, p.before, p.w.read(), p.project, p.copies, p.records, time.Now())
 }
 
 func s2Descriptor(w *s2World, project string, from, through uint64) error {
@@ -481,24 +497,25 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 		{"owed-decision", s2CompactionWaitsForAnOwedDecision},
 		{"resumed-deletes-spare-an-owed-decision", s2ResumedDeletesSpareAnOwedDecision},
 		{"listing-behind-its-tail", s2CompactionNeedsAWholeListing},
-		{"owed-after-the-listing", s2DebtAfterTheListingWins},
+		{"beside-a-busy-role", s2CompactsBesideABusyRole},
+		{"changed-between-the-reads", s2CompactionTakesTheSecondRead},
 	}
 	early := s2Real().with(func(i *s2Impl) {
-		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-			return rolelease.DecideRetention(read, project, copies, records, now.Add(time.Hour))
+		i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			return rolelease.DecideRetention(before, read, project, copies, records, now.Add(time.Hour))
 		}
 	})
 	passIneligible := s2Real().with(func(i *s2Impl) {
-		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+		i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
 			eligible := slices.DeleteFunc(slices.Clone(copies), func(c rolelease.MailboxCopy) bool {
 				return now.Sub(c.StoredAt.Add(rolelease.ExpiryWindow)) <= rolelease.EvidenceWindow && c.MsgID != "" && !s2IsMarker(c)
 			})
-			return rolelease.DecideRetention(read, project, eligible, records, now)
+			return rolelease.DecideRetention(before, read, project, eligible, records, now)
 		}
 	})
 	deleteFirst := s2Real().with(func(i *s2Impl) {
-		i.retention = func(w *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-			d, err := rolelease.DecideRetention(read, project, copies, records, now)
+		i.retention = func(w *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			d, err := rolelease.DecideRetention(before, read, project, copies, records, now)
 			if d.Lease != nil {
 				committed := read
 				committed.Entry.Value = d.Write.Ops[0].Value
@@ -512,8 +529,8 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 	})
 	dropPending := s2CompactPending(s2Real())
 	reuseIdentity := s2Real().with(func(i *s2Impl) {
-		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-			d, err := rolelease.DecideRetention(read, project, copies, records, now)
+		i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			d, err := rolelease.DecideRetention(before, read, project, copies, records, now)
 			lease, lerr := rolelease.DecodeLease(read.Key, read.Entry.Value)
 			if d.Write != nil && lerr == nil && lease.Active.Projects[project].Retention != nil {
 				d.Lease.Active.Projects[project].Retention.RangeID = lease.Active.Projects[project].Retention.RangeID
@@ -523,8 +540,8 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 		}
 	})
 	asProgress := s2Real().with(func(i *s2Impl) {
-		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-			d, err := rolelease.DecideRetention(read, project, copies, records, now)
+		i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			d, err := rolelease.DecideRetention(before, read, project, copies, records, now)
 			if d.Write != nil {
 				d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
 					state := l.Active.Projects[project]
@@ -550,11 +567,11 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 		}
 	})
 	neverVacant := s2Real().with(func(i *s2Impl) {
-		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+		i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
 			if lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value); err == nil && lease.Active.Holder == nil {
 				return rolelease.RetentionDecision{}, nil
 			}
-			return rolelease.DecideRetention(read, project, copies, records, now)
+			return rolelease.DecideRetention(before, read, project, copies, records, now)
 		}
 	})
 	freshWrite := s2Real().with(func(i *s2Impl) {
@@ -579,42 +596,42 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 			}
 		})},
 		{"hold every lost marker for a pending loss", "unrelated-lost-marker", s2Real().with(func(i *s2Impl) {
-			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
 				if p := s2LeaseOf(read).Active.Projects[project].Pending; p != nil && p.Notice != nil && p.Notice.Reason == rolelease.NoticeLost {
 					return rolelease.RetentionDecision{}, nil
 				}
-				return rolelease.DecideRetention(read, project, copies, records, now)
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
 			}
 		})},
 		{"count an imported copy from its stored time", "imported-deadline", s2Real().with(func(i *s2Impl) {
-			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
 				copies = slices.Clone(copies)
 				for n := range copies {
 					copies[n].Body = nil
 				}
-				return rolelease.DecideRetention(read, project, copies, records, now)
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
 			}
 		})},
 		{"hold every marker of a resent id for the pending one", "resent-id", s2Real().with(func(i *s2Impl) {
-			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
 				if p := s2LeaseOf(read).Active.Projects[project].Pending; p != nil && p.Notice != nil {
 					if n := slices.IndexFunc(copies, func(c rolelease.MailboxCopy) bool { return s2IsMarker(c) && c.Digest.String() == p.Notice.Digest }); n >= 0 {
 						copies = copies[:n]
 					}
 				}
-				return rolelease.DecideRetention(read, project, copies, records, now)
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
 			}
 		})},
 		{"compact past a decision that a record still owes", "owed-decision", s2Real().with(func(i *s2Impl) {
-			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
 				records.Entries = nil
-				return rolelease.DecideRetention(read, project, copies, records, now)
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
 			}
 		})},
 		{"compact on records listed before the lease read", "owed-decision", s2Real().with(func(i *s2Impl) {
-			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-				records.LastSequence = read.Entry.UpTo
-				return rolelease.DecideRetention(read, project, copies, records, now)
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				records.LastSequence = before.Entry.UpTo
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
 			}
 		})},
 		{"resume the deletes past a decision that a record still owes", "resumed-deletes-spare-an-owed-decision", s2Real().with(func(i *s2Impl) {
@@ -630,9 +647,9 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 			}
 		})},
 		{"compact on a listing that ends before its tail", "listing-behind-its-tail", s2Real().with(func(i *s2Impl) {
-			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
 				records.Tail = records.LastSequence
-				return rolelease.DecideRetention(read, project, copies, records, now)
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
 			}
 		})},
 		{"delete on a listing that ends before its tail", "listing-behind-its-tail", s2Real().with(func(i *s2Impl) {
@@ -642,18 +659,42 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 			}
 		})},
 		{"compact on a listing of other keys", "listing-behind-its-tail", s2Real().with(func(i *s2Impl) {
-			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
 				records.Filters = nil
-				return rolelease.DecideRetention(read, project, copies, records, now)
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
 			}
 		})},
-		{"install the descriptor whatever wrote the lease since", "owed-after-the-listing", s2Real().with(func(i *s2Impl) {
-			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-				d, err := rolelease.DecideRetention(read, project, copies, records, now)
-				if d.Write != nil {
-					d.Write.Ops[0].Op = rolelease.OpPut
+		{"decide on the first lease read", "beside-a-busy-role", s2Real().with(func(i *s2Impl) {
+			i.retention = func(_ *s2World, before, _ rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				return rolelease.DecideRetention(before, before, project, copies, records, now)
+			}
+		})},
+		{"wait for a pass with one pending decision", "changed-between-the-reads", s2Real().with(func(i *s2Impl) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				if (s2LeaseOf(before).Active.Projects[project].Pending == nil) != (s2LeaseOf(read).Active.Projects[project].Pending == nil) {
+					return rolelease.RetentionDecision{}, nil
 				}
-				return d, err
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
+			}
+		})},
+		{"take the pending decision from the first lease read", "changed-between-the-reads", s2Real().with(func(i *s2Impl) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				if s2LeaseOf(before).Active.Projects[project].Pending == nil {
+					read = withoutPending(read, project)
+				}
+				return rolelease.DecideRetention(before, read, project, copies, records, now)
+			}
+		})},
+		{"compact beside a pending import", "changed-between-the-reads", s2Real().with(func(i *s2Impl) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				drop := func(l *rolelease.Lease) { l.Active.PendingImport = nil }
+				return rolelease.DecideRetention(rewriteRead(before, drop), rewriteRead(read, drop), project, copies, records, now)
+			}
+		})},
+		{"take a descriptor that changed between the reads", "changed-between-the-reads", s2Real().with(func(i *s2Impl) {
+			i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+				held := s2LeaseOf(read).Active.Projects[project]
+				return rolelease.DecideRetention(rewriteRead(before, func(l *rolelease.Lease) { l.Active.Projects[project] = held }), read, project, copies, records, now)
 			}
 		})},
 		{"reuse an old identity after widening", "widen", reuseIdentity},
@@ -667,8 +708,8 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 
 func s2CompactPending(impl s2Impl) s2Impl {
 	return impl.with(func(i *s2Impl) {
-		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-			return rolelease.DecideRetention(withoutPending(read, project), project, copies, records, now)
+		i.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			return rolelease.DecideRetention(before, withoutPending(read, project), project, copies, records, now)
 		}
 	})
 }
@@ -947,7 +988,7 @@ func s2CompactionWaitsForAnOwedDecision(impl s2Impl) error {
 		if err != nil {
 			return err
 		}
-		stale, staleErr := w.impl.retention(w, w.read(), recProject, w.subjectCopies(ctx, w.mailbox, s2Subject(recProject)), older, time.Now())
+		stale, staleErr := w.impl.retention(w, w.read(), w.read(), recProject, w.subjectCopies(ctx, w.mailbox, s2Subject(recProject)), older, time.Now())
 		install, err := w.impl.owed(w.read(), sent[0].key, w.entry(sent[0].key), rolelease.PrefixScan{}, s3MailboxStream)
 		if err := errors.Join(err, w.apply(ctx, install.Write)); err != nil {
 			return err
@@ -1008,7 +1049,7 @@ func s2CompactionNeedsAWholeListing(impl s2Impl) error {
 		if err != nil {
 			return err
 		}
-		other, otherErr := w.impl.retention(w, w.read(), recProject, copies, index, time.Now())
+		other, otherErr := w.impl.retention(w, w.read(), w.read(), recProject, copies, index, time.Now())
 		return errors.Join(
 			s2Expect(errors.Is(compactErr, rolelease.ErrReadBehind) && d.Write == nil, "on a lease and records that a replica served behind the tail the compaction answers %+v, %v", d.Descriptor, compactErr),
 			s2Expect(errors.Is(deleteErr, rolelease.ErrReadBehind) && deletes == nil, "on a lease and records that a replica served behind the tail the deletes are %v, %v", deletes, deleteErr),
@@ -1016,24 +1057,120 @@ func s2CompactionNeedsAWholeListing(impl s2Impl) error {
 	})
 }
 
-func s2DebtAfterTheListingWins(impl s2Impl) error {
-	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
-		sent, err := s2Expiring(ctx, w, recProject, 2)
-		if err != nil {
-			return err
+func s2CompactsBesideABusyRole(impl s2Impl) error {
+	var errs []error
+	for _, beside := range []string{"send", "receipt"} {
+		for _, lost := range []bool{false, true} {
+			errs = append(errs, s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				sent, err := s2Expiring(ctx, w, recProject, 2)
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
+				work := func() error {
+					m, err := w.send(ctx, s2Bravo, "")
+					if err == nil && beside == "receipt" {
+						_, err = w.receipt(ctx, w.req(m), false)
+					}
+					return err
+				}
+				pass := w.compactionPass(recProject)
+				if err := work(); err != nil {
+					return err
+				}
+				d, err := pass.decide()
+				if err != nil {
+					return err
+				}
+				if lost {
+					if err := work(); err != nil {
+						return err
+					}
+					if err := w.apply(ctx, d.Write); !errors.Is(err, rolelease.ErrConditionFailed) {
+						return fmt.Errorf("a %s after the second read answers the descriptor with %v", beside, err)
+					}
+					if d, err = pass.decide(); err != nil {
+						return err
+					}
+				}
+				if d.Write == nil {
+					return fmt.Errorf("beside a %s, with a lost write %t, the pass decides nothing", beside, lost)
+				}
+				if err := w.apply(ctx, d.Write); err != nil {
+					return fmt.Errorf("beside a %s, with a lost write %t, the descriptor answers %w", beside, lost, err)
+				}
+				return s2Descriptor(w, recProject, 0, sent[1].seq+2)
+			}))
 		}
-		synctest.Sleep(rolelease.EvidenceWindow + time.Second)
-		d, err := w.decideCompaction(recProject)
-		if err != nil || d.Write == nil {
-			return fmt.Errorf("before the debt the compaction decides %+v, %v", d.Descriptor, err)
+	}
+	return errors.Join(errs...)
+}
+
+func s2CompactionTakesTheSecondRead(impl s2Impl) error {
+	type step func(ctx context.Context, w *s2World) error
+	decide := func(ctx context.Context, w *s2World) error {
+		w.budget = 1
+		_, err := w.expire(ctx, recProject)
+		w.budget = -1
+		return s2Expect(errors.Is(err, errS3Crash) && w.state(recProject).Pending != nil, "the pass that stops after its decision answers %v and leaves %+v", err, w.state(recProject).Pending)
+	}
+	tell := func(ctx context.Context, w *s2World) error {
+		_, err := w.expire(ctx, recProject)
+		return err
+	}
+	pendingImport := func(d *rolelease.ImportDescriptor) step {
+		return func(_ context.Context, w *s2World) error {
+			w.change(func(a *rolelease.Active) { a.PendingImport = d })
+			return nil
 		}
-		if err := w.oweAgain(sent[0]); err != nil {
-			return err
+	}
+	wait := func(d time.Duration) step {
+		return func(context.Context, *s2World) error {
+			synctest.Sleep(d)
+			return nil
 		}
-		lateErr := w.apply(ctx, d.Write)
-		return s2Expect(errors.Is(lateErr, rolelease.ErrConditionFailed) && w.state(recProject).Retention == nil,
-			"once the record of %d owes its expiry again the older compaction answers %v and leaves %+v", sent[0].seq, lateErr, w.state(recProject).Retention)
-	})
+	}
+	const apart = time.Hour
+	late := wait(rolelease.EvidenceWindow + time.Second)
+	var errs []error
+	for name, c := range map[string]struct {
+		before, between []step
+		through         uint64
+	}{
+		"the second copy's expiry decided": {[]step{late}, []step{decide}, 1},
+		"the second copy's expiry told":    {[]step{late, decide}, []step{tell}, 3},
+		"another pass done":                {[]step{tell, wait(rolelease.EvidenceWindow - apart/2)}, []step{func(ctx context.Context, w *s2World) error { return w.compact(ctx, recProject) }, wait(apart)}, 0},
+		"an import begun":                  {[]step{late}, []step{pendingImport(stageDescriptor())}, 0},
+		"an import ended":                  {[]step{late, pendingImport(stageDescriptor())}, []step{pendingImport(nil)}, 0},
+	} {
+		errs = append(errs, s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+			for range 2 {
+				if _, err := w.send(ctx, recProject, ""); err != nil {
+					return err
+				}
+				synctest.Sleep(apart)
+			}
+			synctest.Sleep(rolelease.ExpiryWindow - apart)
+			for _, step := range append([]step{tell}, c.before...) {
+				if err := step(ctx, w); err != nil {
+					return err
+				}
+			}
+			pass := w.compactionPass(recProject)
+			for _, step := range c.between {
+				if err := step(ctx, w); err != nil {
+					return err
+				}
+			}
+			d, err := pass.decide()
+			var through uint64
+			if d.Descriptor != nil {
+				through = d.Descriptor.Through
+			}
+			return errors.Join(err, s2Expect(through == c.through, "with %s between its two lease reads the pass covers %+v, want it through %d", name, d.Descriptor, c.through))
+		}))
+	}
+	return errors.Join(errs...)
 }
 
 func s2UnrelatedMarkerStaysCollectible(impl s2Impl) error {

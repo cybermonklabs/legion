@@ -577,11 +577,19 @@ func (p PendingSlot) publicationID() string {
 // marker that a recovery moved the record's coordinates to is told by its stable id and digest. A
 // record whose wake is pending, or whose copy is undecided, refuses with ErrRecordState and stays
 // stored, and so does a legacy action that no move converted: its copy lies outside the role
-// mailbox, so the project's positions say nothing about it (SettleAction).
+// mailbox, so the project's positions say nothing about it (SettleAction). A lease of another
+// generation than the key's is ErrInvalidRequest: its positions are of other copies.
 func SettleSendRecord(key string, read Entry, lease Lease, stored *MailboxCopy) (SendRecord, Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
 		return SendRecord{}, Batch{}, err
+	}
+	info, err := keyOf(KindAdmission, key)
+	if err != nil {
+		return SendRecord{}, Batch{}, err
+	}
+	if info.Generation != lease.Generation {
+		return SendRecord{}, Batch{}, fmt.Errorf("%w: %s is not of the lease's generation %d", ErrInvalidRequest, key, lease.Generation)
 	}
 	if record.Decision != nil {
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record owes its %s decision", ErrRecordState, record.Decision.Reason)

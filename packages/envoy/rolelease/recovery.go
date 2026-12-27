@@ -9,7 +9,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -248,15 +247,6 @@ func reconcileForward(key string, value []byte, basis RecoveryBasis) ([]byte, er
 	}
 	record.Barrier = basis.Start
 	return EncodeForwardRecord(key, record)
-}
-
-// SentNotice is a leader-stored sender notice with the reason that its body states, as the service's
-// notice decoder reads it: expired, lost or recipient_refused, and Original, the position of the
-// send's own copy that the body states, nil where it states none.
-type SentNotice struct {
-	MailboxCopy
-	Reason   NoticeReason
-	Original *StreamPosition
 }
 
 // SequenceRead is the stream leader's complete read of one sequence of the mailbox stream StreamID,
@@ -1035,13 +1025,6 @@ func (r *recovery) place(project string, state ProjectState, n PendingNotice, s 
 	return &publish, nil, err
 }
 
-func begun(s SendRecord, original *StoredCopy) time.Time {
-	if original == nil {
-		return s.CreatedAt
-	}
-	return original.StoredAt
-}
-
 func (r *recovery) marker(project, digest string, id NoticeReason, since time.Time) (*scalarGap, error) {
 	subject, err := roleMailbox(r.in.Role, project)
 	if err != nil {
@@ -1435,10 +1418,6 @@ func (r *recovery) told(n PendingNotice, original *StoredCopy, since time.Time, 
 	return placed
 }
 
-func noticeNonce(sent SentNotice) string {
-	return sent.MsgID[strings.LastIndexByte(sent.MsgID, ':')+1:]
-}
-
 func (r *recovery) deadLetter(s SendRecord, original *StoredCopy) (*native.DeadLetter, error) {
 	if original == nil {
 		return nil, nil
@@ -1502,10 +1481,6 @@ func (r *recovery) recordAt(c MailboxCopy) *SendRecord {
 		}
 	}
 	return nil
-}
-
-func storedStreamID(c MailboxCopy) string {
-	return headerValue(c.Headers, native.HeaderMailboxStreamID)
 }
 
 func exactCopy(copies []MailboxCopy, basis RecoveryBasis, s SendRecord, at StoredCopy) bool {
@@ -1684,18 +1659,6 @@ func (r *recovery) orphanRecord(project string, c MailboxCopy) (string, SendReco
 	}
 	key, err := FormatKey(KeyInfo{Kind: KindAdmission, Generation: r.in.Basis.Generation, IDHash: admissionIDHash(AdmissionRecord{Send: &record})})
 	return key, record, err
-}
-
-func markerNonce(c MailboxCopy) (string, error) {
-	var body markerBody
-	if err := json.Unmarshal(c.Body, &body); err != nil || !isNonce(body.Nonce) {
-		return "", &RecoveryRefusal{Sequence: c.Sequence, Err: fmt.Errorf("the marker holds no nonce: %v", err)}
-	}
-	return body.Nonce, nil
-}
-
-func roleMailCopy(s SendRecord) bool {
-	return (s.State == SendStored || s.State == SendSettled) && s.Copy != nil && (s.Path == PathCanonical || s.Converted)
 }
 
 func dataCopyAt(copies []MailboxCopy, basis RecoveryBasis, role, project string, seq uint64) *MailboxCopy {

@@ -18,29 +18,8 @@ var (
 	ErrRoleLeased             = errors.New("rolelease: the role holds an Active lease")
 	ErrActivationMismatch     = errors.New("rolelease: the lease holds no Activating value of this move")
 	ErrNotQuiesced            = errors.New("rolelease: the move is prepared, not quiesced")
-	ErrIncompleteEvidence     = errors.New("rolelease: the quiesced evidence is incomplete")
 	ErrDeadlinePassed         = errors.New("rolelease: the move's Activating deadline has passed")
 )
-
-// KeyRead is one leader read of a key: its version, with Found false when the key holds no value.
-type KeyRead struct {
-	Entry Entry
-	Found bool
-}
-
-func (r KeyRead) valueUnder(key string) ([]byte, bool) {
-	if r.Entry.Key != key {
-		return nil, false
-	}
-	return r.value()
-}
-
-func (r KeyRead) value() ([]byte, bool) {
-	if !r.Found || r.Entry.Deleted {
-		return nil, false
-	}
-	return r.Entry.Value, true
-}
 
 // HeadRead is one read of a role's CONTROL head ctl.<generation>.<role>: the decoded head and its
 // revision, with Found false when the key holds no value.

@@ -262,10 +262,12 @@ func (s CanonicalSend) newRecord(state SendState) SendRecord {
 // ErrLookupUnbound. The batch also writes that lease again at the revision that the lookup followed.
 // So it fails where an import was committed since, or where the lookup read an old version of the
 // lease, and the send would store a second copy of a message that the import holds. A claim, a receipt
-// or another send of the role fails it too. After either refusal the caller reads the lease and looks
-// up again.
+// or another send of the role fails it too. An answer that names another holder than the lookup's
+// lease, or no holder where that lease has one, is ErrLookupUnbound as well, since the record would keep
+// it for every retry. After each of these refusals the caller reads the lease, selects the answer from
+// that read and looks up again.
 func AdmitSend(send CanonicalSend, lookup SendLookup, answer SelectedAnswer) (SendRecord, Batch, error) {
-	lease, err := lookup.showsNew(send)
+	lease, err := lookup.showsNew(send, answer)
 	if err != nil {
 		return SendRecord{}, Batch{}, err
 	}
@@ -275,14 +277,15 @@ func AdmitSend(send CanonicalSend, lookup SendLookup, answer SelectedAnswer) (Se
 }
 
 // AdmitRefusal records an admitted refusal as the record's first write: refused with answer, no
-// message and no copy. Under an Active lease it takes the lookup and the lease condition of AdmitSend,
-// since a refusal would hide an imported message's answer from every retry. A role with no lease takes
+// message and no copy. Under an Active lease it takes the lookup, the lease condition and the holder of
+// AdmitSend, since a refusal would hide an imported message's answer from every retry. A role with no
+// lease takes
 // route, by the rule of AdmitLegacyAction, beside a LookupNew.
 func AdmitRefusal(send CanonicalSend, lookup SendLookup, route *LegacyRoute, answer SelectedAnswer) (SendRecord, Batch, error) {
 	record := send.newRecord(SendRefused)
 	record.Answer = &answer
 	if route == nil || lookup.Lease.State == RecordActive {
-		lease, err := lookup.showsNew(send)
+		lease, err := lookup.showsNew(send, answer)
 		if err != nil {
 			return SendRecord{}, Batch{}, err
 		}
@@ -298,15 +301,26 @@ func AdmitRefusal(send CanonicalSend, lookup SendLookup, route *LegacyRoute, ans
 	return createSend(lookup.Key, record, guard)
 }
 
-func (l SendLookup) showsNew(send CanonicalSend) (KeyOp, error) {
+func (l SendLookup) showsNew(send CanonicalSend, answer SelectedAnswer) (KeyOp, error) {
 	lease, group, err := l.follows(send)
 	if err != nil {
 		return KeyOp{}, err
+	}
+	if !answer.isOf(*l.Lease.Lease.Active) {
+		return KeyOp{}, fmt.Errorf("%w: the answer %s %s was not selected from the lookup's lease, whose holder and pair it does not name", ErrLookupUnbound, answer.Outcome, answer.Reason)
 	}
 	if group != "" && (l.Join == nil || l.Join.Group != group || l.Join.Case != JoinNoGroup) {
 		return KeyOp{}, fmt.Errorf("%w: the keep-again send joined no lookup of %s that found no group", ErrLookupUnbound, group)
 	}
 	return lease, nil
+}
+
+func (a SelectedAnswer) isOf(lease Active) bool {
+	if a.Holder == nil {
+		return lease.Holder == nil || a.Reason != ReasonUnclaimed && a.Reason != ReasonSessionStopped
+	}
+	holder := SnapshotHolder(lease, a.Holder.State)
+	return holder != nil && *holder == *a.Holder
 }
 
 // follows checks that l is the LookupNew of send under its role's Active lease. It returns the write

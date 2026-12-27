@@ -135,8 +135,8 @@ func classS2(rec *classRecorder) s2Impl {
 			b, err := rolelease.ClearRefusal(read, project, r, p, decided)
 			return rec.batch(b), err
 		}
-		s.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
-			d, err := rolelease.DecideRetention(read, project, copies, records, now)
+		s.retention = func(_ *s2World, before, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			d, err := rolelease.DecideRetention(before, read, project, copies, records, now)
 			d.Write = rec.batch(d.Write)
 			return d, err
 		}
