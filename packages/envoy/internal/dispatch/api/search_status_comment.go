@@ -20,6 +20,10 @@ func searchStatusProjectFilterSQL(viewer string) string {
 		access.ViewerFlag(viewer, "open") + ` and not ` + access.ViewerFlag(viewer, "private") + `)))`
 }
 
+func searchStatusCommentWholeSQL(author, viewer string) string {
+	return `not case when ` + searchStatusProjectFilterSQL(viewer) + ` then ` + searchStatusCommentAuthorSQL(author) + ` else false end`
+}
+
 func searchStatusCommentBodySQL(body, author, viewer string) string {
 	return `(case when ` + searchStatusProjectFilterSQL(viewer) + ` and ` + searchStatusCommentAuthorSQL(author) +
 		` then ` + searchStatusProjectedBodySQL(body, viewer) + ` else ` + body + ` end)`
