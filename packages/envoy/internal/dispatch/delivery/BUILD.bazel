@@ -88,6 +88,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
@@ -125,7 +126,6 @@ go_library(
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
-        "//packages/envoy/prtext",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -369,6 +369,7 @@ go_test(
     ],  # keep
     tools = ["git"],  # keep
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
@@ -422,7 +423,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
-        "//packages/envoy/prtext",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
