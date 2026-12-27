@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // The check states settler decides ci-ok as the results route does, by the one selection
@@ -134,6 +136,106 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 		checks := []displaymodel.CheckBlock{stateCheckBlock("k-ci", row.runs[0].job)}
 		head := checkStateHead{repo: repo, sha: sha, checks: checks, pullRequests: prs}
 		answers, err := checkStatesCIAt(t.Context(), reader, cievents.DispatchChecks{}, head)
+		if err != nil {
+			t.Fatalf("%s: the read answered %v", row.name, err)
+		}
+		answer, proved := answers["k-ci"]
+		if got := stateOfCheck(checks[0], head, answer, proved); got.state != row.want.state || got.reason != row.want.reason ||
+			got.ciCase != row.want.ciCase || got.proved != row.want.proved || !slices.Equal(got.roles, row.want.roles) {
+			t.Fatalf("%s: k-ci is %+v, want %+v (the read: %+v)", row.name, got, row.want, answer.ci)
+		}
+	}
+}
+
+func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *testing.T) {
+	t.Parallel()
+	r := newListenerCIRig(t)
+	const owner, repo = "acme", "widgets"
+	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: ciCaseAbsent, proved: true}
+	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{ciResultRole}, proved: true}
+	fail := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonFail, ciCase: "failure", proved: true}
+	at := func(d time.Duration) string { return contracts.CIOKEvidenceEnd.Add(d).Format(time.RFC3339) }
+	type run struct {
+		number                   int
+		job, conclusion, observe string
+		id                       uint64
+		started                  string
+	}
+	for index, row := range []struct {
+		name string
+		runs []run
+		prs  []int
+		want ciStateWant
+	}{
+		{name: "a ci-ok success observed after the end", runs: []run{{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 1}}, want: absent},
+		{name: "a ci-ok success observed at the end", runs: []run{{job: "ci-ok", conclusion: "success", observe: at(0), id: 1}}, want: absent},
+		{name: "a ci-ok failure observed after the end", runs: []run{{job: "ci-ok", conclusion: "failure", observe: at(time.Minute), id: 1}}, want: absent},
+		{name: "a ci-ok success with no time", runs: []run{{job: "ci-ok", conclusion: "success", id: 1}}, want: absent},
+		{name: "a ci-ok success observed before the end", runs: []run{{job: "ci-ok", conclusion: "success", observe: at(-time.Second), id: 1}}, want: yes},
+		{name: "a ci-ok failure observed before the end", runs: []run{{job: "ci-ok", conclusion: "failure", observe: at(-time.Hour), id: 1}}, want: fail},
+		{name: "another job's success observed after the end", runs: []run{{job: "go-checks", conclusion: "success", observe: at(time.Hour), id: 1}}, want: yes},
+		{name: "a pass from before the end, then a later plain run", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 2},
+		}, want: yes},
+		{name: "a later plain run, then the pass from before the end arriving late", runs: []run{
+			{job: "ci-ok", conclusion: "failure", observe: at(time.Hour), id: 2},
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), id: 1},
+		}, want: yes},
+		{name: "a fail from before the end, then a later pass", runs: []run{
+			{job: "ci-ok", conclusion: "failure", observe: at(-time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 2},
+		}, want: fail},
+		{name: "two later runs after a pass from before the end", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 2},
+			{job: "ci-ok", conclusion: "failure", observe: at(2 * time.Hour), id: 3},
+		}, want: yes},
+		{name: "two runs after the end", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "success", observe: at(2 * time.Hour), id: 2},
+		}, want: absent},
+		{name: "the pass from before the end on one pull request, a later run on another at the commit", prs: []int{0, 1}, runs: []run{
+			{number: 0, job: "ci-ok", conclusion: "success", observe: at(-time.Hour), id: 1},
+			{number: 1, job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 2},
+		}, want: yes},
+		{name: "a pass from before the end, then a run that began before it and failed after it", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), started: at(-time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "failure", observe: at(time.Minute), started: at(-time.Minute), id: 2},
+		}, want: fail},
+		{name: "a pass from before the end, then a later run in progress", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), started: at(-time.Hour), id: 1},
+			{job: "ci-ok", observe: at(time.Hour), started: at(time.Hour), id: 2},
+		}, want: yes},
+	} {
+		base := 600 + 10*index
+		sha := ciRecordSHA(base)
+		prs := []checkStatePullRequest{{number: base}}
+		if row.prs != nil {
+			prs = nil
+			for _, offset := range row.prs {
+				prs = append(prs, checkStatePullRequest{number: base + offset})
+			}
+		}
+		for _, w := range row.runs {
+			status := "completed"
+			if w.conclusion == "" && w.observe != "" {
+				status = "in_progress"
+			}
+			number := base + w.number
+			id := uint64(base)*100 + w.id
+			if err := r.store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
+				SHA: sha, CheckName: contracts.CheckNameKey(w.job), CheckRunID: id,
+				URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+				Status: status, Conclusion: w.conclusion, ObservedAt: w.observe, StartedAt: w.started,
+				AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)}); err != nil {
+				t.Fatalf("%s: record run %d: %v", row.name, w.id, err)
+			}
+			r.workflowRun(owner, repo, number, sha, id, ciWorkflowPath, "pull_request", id, 1, ciAttemptStartedAt)
+		}
+		checks := []displaymodel.CheckBlock{stateCheckBlock("k-ci", row.runs[0].job)}
+		head := checkStateHead{repo: owner + "/" + repo, sha: sha, checks: checks, pullRequests: prs}
+		answers, _, _, err := checkStatesListenerCIAt(t.Context(), r.reader, head)
 		if err != nil {
 			t.Fatalf("%s: the read answered %v", row.name, err)
 		}

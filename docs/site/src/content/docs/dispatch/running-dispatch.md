@@ -506,10 +506,11 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
-  this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
-  build's receipt is missing), `pass parent-status-repair` (with a project in
+  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill` and
+  `pass version-counts-fill` (these two while this build's receipt is missing),
+  `pass issue-sessions-fill` (while its progress row remains or its table is missing, with or
+  without a dashboard build), `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -807,8 +808,9 @@ reading lists the App's installations, reads first the ones in a counter's last 
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
 suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
-text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
-one REST core call, and one more when the server lists the installation's repositories again: at
+text, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
+one REST core request; an unchanged answer returned as `304` costs no rate-limit point.
+It sends one more request when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
@@ -1386,7 +1388,8 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
+   `issue_last_event` fill, the `artifact_version_counts` fill, the `issue_sessions` fill, the
+   decisions step's first phase, the
    parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1431,6 +1434,12 @@ What the release passes leave, and how each one fails:
 - The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
   run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
   outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
+- The `issue_last_event` fill writes the row of each issue whose events were stored before the
+  table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
+  log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
+  rows. A later run finds no such issue and stops, but telling that looks at every issue, so the
+  pass records a receipt in `release_pass_receipts` for this build, as the
+  `artifact_version_counts` fill does.
 - The `artifact_version_counts` fill stores the version count of each document that has none, in
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made

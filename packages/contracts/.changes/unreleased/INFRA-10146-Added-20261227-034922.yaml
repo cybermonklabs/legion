@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `CommentWriteResponse` carries an optional `joined_thread`: the first comment of the thread the
+  write made the calling session follow.
+time: 2026-12-27T03:49:22Z
+custom:
+  Issue: INFRA-10146
