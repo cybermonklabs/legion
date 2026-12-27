@@ -29,8 +29,8 @@ func seedHolds(t *testing.T, st *Store) {
 			('legion-test-test-7-tester', 'controller', 'tester', now(), 'operator', '', 'resume-1')
 		) as h (token, class, role, consumed_at, consumed_by, consumed_by_session, consumption_id)
 		where c.state <> 'reversed'`,
-		`insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for, held_at)
-		select c.conversion_id, h.issue, h.generation, 1, h.task, h.reason, h.waits, now()
+		`insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for, held_at, captured_seq)
+		select c.conversion_id, h.issue, h.generation, 1, h.task, h.reason, h.waits, now(), 1
 		from upgrade_cutover c, (values
 			('TEST-7', 2, 'a', 'escalated', 'a person'),
 			('TEST-8', 2, '', '', '')

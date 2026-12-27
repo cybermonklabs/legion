@@ -285,6 +285,8 @@ type RequestEnd struct {
 	CutsTurn       bool
 	Release        bool
 	ProjectRelease bool
+	Incarnation    string
+	Suspend        bool
 }
 
 type RequestFreshSession struct {

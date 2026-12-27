@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -333,6 +336,183 @@ func TestAPersonHoldOfTheIssueRefusesEveryTaskAndEveryTake(t *testing.T) {
 	h.wantSpawns("after a person's todo released the hold", map[string]int{"build": 1, "check": 1})
 	if taken := h.client.taken(); len(taken) != 1 || taken[0] != "plan" {
 		t.Fatalf("Dispatch was asked to take %q after the release, want task plan once", taken)
+	}
+}
+
+func TestAPersonHoldOfOneTaskLeavesItsRunningSiblingRunning(t *testing.T) {
+	t.Parallel()
+	h := newHeldLaunchRig(t, "build", "check")
+	h.launch(h.runtime(), "check")
+	h.wantSpawns("before the hold", map[string]int{"check": 1})
+	worker, _ := h.worker("check")
+	m, unpin, found, err := h.issue.sup.MachineOf(t.Context(), worker)
+	if err != nil || !found {
+		t.Fatalf("the machine of task check's worker: found=%t, %v", found, err)
+	}
+	defer unpin()
+	running := m.View().Claim.Locator
+	if running == nil {
+		t.Fatal("task check's worker has no process before the hold")
+	}
+	seedPersonHold(t, h.st.Pool(), custodyTestIssue, 1, "build", "escalated")
+
+	w := h.rebooted()
+	h.launch(w, "build")
+	h.launch(w, "check")
+	h.wantSpawns("while task build is held for a person", map[string]int{"build": 0, "check": 1})
+	for _, method := range []string{"Stop", "Resume"} {
+		for _, call := range h.issue.rt.CallsOf(method) {
+			if call.Locator.Claim == worker || call.Spec.Claim == worker {
+				t.Fatalf("the runtime was asked to %s task check's worker while task build is held: %+v", method, call)
+			}
+		}
+	}
+	if c := m.View().Claim; c.Locator == nil || c.Locator.Incarnation != running.Incarnation || !c.ProcessEndedAt().IsZero() {
+		t.Fatalf("task check's worker after task build's hold = %+v, want its process %s still running", c.Locator, running.Incarnation)
+	}
+}
+
+func outsideLaunchUnderHold(t *testing.T, hold func(st *store.Store)) (spawns, confirmations int32) {
+	t.Helper()
+	const sourceIssue, attemptID = "LEGION-210", "5a78e32f-ff9c-40b2-a9df-3ab4b0dc6dda"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	rig := newIssueRig(t)
+	rig.sup.store, rig.sup.deps.Store = st, st
+	for _, statement := range []string{
+		`insert into slots (issue, index, admitted_at) values ('LEGION-209', 0, now())`,
+		`insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-210', 'LEGION', 'LEGION-210', 'The source', 'implementing', 1, 'in_progress', 'B', 1)`,
+	} {
+		if _, err := st.Pool().Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	team, err := st.ReserveTaskTake(ctx, custodyTestIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold(st)
+	teamJSON := fmt.Sprintf(`{"issue":"LEGION-209","project":"LEGION","open":true,"labeled":true,"status":"in_progress",
+		"plan_task":{"id":"@plan","key":"@plan","attempt":"plan-attempt","team_run":%[1]q},
+		"attempts":[{"id":"plan-attempt","task":"@plan","task_key":"@plan","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true}]}`, team.TeamRun)
+	sourceJSON := fmt.Sprintf(`{"issue":"LEGION-210","project":"LEGION","open":true,"status":"in_progress",
+		"repository":"example/project","plan":{"tasks":[{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}]},
+		"tasks":[{"id":"build","key":"build","role":"generator","attempt":%[2]q,"team_run":%[1]q,"readiness_revision":7,"launch_ready":true}],
+		"attempts":[{"id":%[2]q,"task":"build","task_key":"build","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true,"definition":{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}}]}`, team.TeamRun, attemptID)
+	var source dispatch.WorkflowSnapshot
+	if err := json.Unmarshal([]byte(sourceJSON), &source); err != nil {
+		t.Fatal(err)
+	}
+	var confirmed atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/issues/LEGION-209/workflow":
+			_, _ = fmt.Fprint(w, teamJSON)
+		case "GET /api/v2/issues/LEGION-210/workflow":
+			_, _ = fmt.Fprint(w, sourceJSON)
+		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1":
+			confirmed.Add(1)
+			_ = json.NewEncoder(w).Encode(report.Confirmation{Placement: &report.Placement{Repository: "example/project", Workspace: "issue", PlaceKey: sourceIssue}})
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
+	for range 2 {
+		if err := work.applyOutsideTasks(ctx, source, client); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return int32(len(rig.rt.CallsOf("Spawn"))), confirmed.Load()
+}
+
+func TestAPersonHoldRefusesTheLaunchOfAnOutsideTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		hold   func(st *store.Store)
+		spawns int32
+	}{
+		{name: "no hold", hold: func(*store.Store) {}, spawns: 1},
+		{name: "a hold of the team issue", hold: func(st *store.Store) { seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "", "") }},
+		{name: "a hold of the source task", hold: func(st *store.Store) { seedPersonHold(t, st.Pool(), "LEGION-210", 1, "build", "escalated") }},
+		{name: "a hold of the source issue", hold: func(st *store.Store) { seedPersonHold(t, st.Pool(), "LEGION-210", 1, "", "") }},
+		{name: "a hold of another task of the team issue", hold: func(st *store.Store) { seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "build", "") },
+			spawns: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spawns, confirmations := outsideLaunchUnderHold(t, tc.hold)
+			if spawns != tc.spawns || (spawns == 0) != (confirmations == 0) {
+				t.Fatalf("the outside task spawned %d processes after %d launch confirmations, want %d processes", spawns, confirmations, tc.spawns)
+			}
+		})
+	}
+}
+
+func TestAPersonHoldRefusesTheArchitectsTake(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		hold       func(st *store.Store)
+		refusal    string
+		freshness  int32
+		sourceRead int32
+	}{
+		{name: "no hold", hold: func(*store.Store) {}, refusal: "is not ready for this team", freshness: 1, sourceRead: 1},
+		{name: "a hold of the team issue", hold: func(st *store.Store) { seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "", "") },
+			refusal: "LEGION-209 waits for a person"},
+		{name: "a hold of the source task", hold: func(st *store.Store) { seedPersonHold(t, st.Pool(), "LEGION-210", 1, "build", "") },
+			refusal: `LEGION-210 task "build" waits for a person`, freshness: 1, sourceRead: 1},
+		{name: "a hold of another task of the team issue", hold: func(st *store.Store) { seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "build", "") },
+			refusal: "is not ready for this team", freshness: 1, sourceRead: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			for _, statement := range []string{
+				`insert into slots (issue, index, admitted_at) values ('LEGION-209', 0, now())`,
+				`insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+					values ('LEGION-210', 'LEGION', 'LEGION-210', 'The source', 'implementing', 1, 'in_progress', 'B', 1)`,
+			} {
+				if _, err := st.Pool().Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.hold(st)
+			var reads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method+" "+r.URL.Path != "GET /api/v2/issues/LEGION-210/workflow" {
+					t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				reads.Add(1)
+				writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: "LEGION-210", Project: "LEGION", Open: true,
+					Plan: &dispatch.WorkflowPlan{ID: "source-plan", Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer"}}}})
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", log: quietLogger()}
+			queue := &taskIssueQueue{work: w, client: client}
+			var fresh atomic.Int32
+			s := supervision{log: quietLogger()}
+			_, err := s.takeOriginalTask(ctx, queue, supervise.Claim{Project: "legion", Issue: custodyTestIssue, Session: "ses_architect",
+				Role: claim.RoleArchitect}, "LEGION-210", "build", func() error { fresh.Add(1); return nil })
+			if !errors.Is(err, api.ErrTaskTakeRefused) || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("the take = %v, want a refusal naming %q", err, tc.refusal)
+			}
+			if fresh.Load() != tc.freshness || reads.Load() != tc.sourceRead {
+				t.Fatalf("the take checked the architect's freshness %d times and read the source %d times, want %d and %d",
+					fresh.Load(), reads.Load(), tc.freshness, tc.sourceRead)
+			}
+		})
 	}
 }
 

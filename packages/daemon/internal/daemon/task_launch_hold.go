@@ -29,13 +29,30 @@ func (w *workflowRuntime) taskPersonHeld(ctx context.Context, issue, task string
 	}
 	for _, hold := range holds {
 		if hold.Task == "" || hold.Task == legacy {
-			w.log.Info("task queue: a person hold refuses the task's launch", "issue", issue, "task", task, "held_task", hold.Task,
-				"generation", hold.Generation, "hold_reason", hold.HoldReason, "waits_for", hold.WaitsFor, "hold", hold.ID,
-				"conversion", hold.ConversionID)
+			w.logPersonHold("task queue: a person hold refuses the task's launch", issue, task, hold)
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (w *workflowRuntime) issuePersonHeld(ctx context.Context, issue, refusal string) (bool, error) {
+	holds, err := store.ReadStandingPersonHolds(ctx, w.bootStore.Pool(), issue)
+	if err != nil {
+		return false, err
+	}
+	for _, hold := range holds {
+		if hold.Task == "" {
+			w.logPersonHold(refusal, issue, "", hold)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (w *workflowRuntime) logPersonHold(refusal, issue, task string, hold store.PersonHold) {
+	w.log.Info(refusal, "issue", issue, "task", task, "held_task", hold.Task, "generation", hold.Generation,
+		"hold_reason", hold.HoldReason, "waits_for", hold.WaitsFor, "hold", hold.ID, "conversion", hold.ConversionID)
 }
 
 func importedLegacyTask(stage store.TaskWorkflowImportStage, key string) (string, error) {

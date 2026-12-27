@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -25,8 +26,12 @@ import (
 
 func seedPersonHold(t *testing.T, pool *store.Pool, issue string, generation int, task, reason string) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for, held_at)
-		select c.conversion_id, $1, $2, 1, $3, $4, '', now() from upgrade_cutover c where c.state <> 'reversed'`,
+	if _, err := pool.Exec(t.Context(), `insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for,
+			held_at, captured_seq)
+		select c.conversion_id, $1, $2, 1, $3, $4, '', now(), greatest(
+			coalesce((select d.applied_seq from dispatch_issues d where d.key = $1), 0),
+			coalesce((select i.last_dispatch_seq from issues i where i.key = $1), 0))
+		from upgrade_cutover c where c.state <> 'reversed'`,
 		issue, generation, task, reason); err != nil {
 		t.Fatalf("record the person hold of %s task %q: %v", issue, task, err)
 	}
@@ -255,6 +260,77 @@ func TestATodoFromBeforeTheReadmissionConsumesNoHoldOfTheNewGeneration(t *testin
 	readPersonTodo(t, queue, events, 7, bob)
 	if got, want := personHoldsByConversion(t, st), []string{"native/2//dispatch-7", "native/2/build/dispatch-7"}; !slices.Equal(got, want) {
 		t.Fatalf("person holds after a todo after the re-admission = %q, want %q", got, want)
+	}
+}
+
+func TestATodoFromBeforeAGenerationWithNoReadmissionMarkConsumesNoHoldOfIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	if _, err := st.Pool().Exec(ctx, `update issues set generation = 2, last_dispatch_seq = 6 where key = $1`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+	issue, err := store.ReadOnly(ctx, st.Pool(), "read the issue", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return record.NewStore().Issue(ctx, tx, custodyTestIssue)
+	})
+	if err != nil || issue == nil || issue.Generation != 2 || issue.Readmitted() != nil {
+		t.Fatalf("the issue = %+v, %v; want generation 2 begun with no re-admission mark", issue, err)
+	}
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 2, "", "")
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 2, "build", "")
+	events := &lifecycleEvents{}
+	queue := lifecycleQueue(t, st, lifecycleServer(t, events))
+	const bob = `{"kind":"user","id":"bob"}`
+
+	readPersonTodo(t, queue, events, 3, bob)
+	if got, want := personHoldsByConversion(t, st), []string{"native/2//-", "native/2/build/-"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a todo of revision 3, from before generation 2 began at revision 6 = %q, want %q", got, want)
+	}
+
+	readPersonTodo(t, queue, events, 7, bob)
+	if got, want := personHoldsByConversion(t, st), []string{"native/2//dispatch-7", "native/2/build/dispatch-7"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a todo of revision 7 = %q, want %q", got, want)
+	}
+}
+
+func TestAnOlderOrRepeatedTodoConsumesNoPersonHoldCapturedAfterANewerOne(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "", "")
+	events := &lifecycleEvents{}
+	client := lifecycleServer(t, events)
+	mirrored := func() *taskIssueQueue {
+		queue := lifecycleQueue(t, st, client)
+		queue.lifecycleHandlers = []intake.Handler{blockers.NewMirror(record.NewStore(), "LEGION")}
+		return queue
+	}
+	holds := func() []string {
+		got := personHoldRows(t, st)
+		slices.Sort(got)
+		return got
+	}
+	const alice, bob = `{"kind":"user","id":"alice"}`, `{"kind":"user","id":"bob"}`
+	readPersonTodo(t, mirrored(), events, 6, alice)
+	if got, want := holds(), []string{"LEGION-209//person alice/dispatch-6"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a person's todo of revision 6 = %q, want %q", got, want)
+	}
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "", "")
+	later := []string{"LEGION-209//-/-", "LEGION-209//person alice/dispatch-6"}
+
+	if _, err := st.Pool().Exec(t.Context(), `delete from processed_events where source = 'dispatch' and event_id = 'dispatch-6'`); err != nil {
+		t.Fatal(err)
+	}
+	readPersonTodo(t, mirrored(), events, 6, alice)
+	if got := holds(); !slices.Equal(got, later) {
+		t.Fatalf("person holds after the todo of revision 6 again, with no mark of its first read = %q, want %q", got, later)
+	}
+	readPersonTodo(t, mirrored(), events, 5, bob)
+	if got := holds(); !slices.Equal(got, later) {
+		t.Fatalf("person holds after a todo of revision 5, never applied, from before the hold was captured = %q, want %q", got, later)
+	}
+	readPersonTodo(t, mirrored(), events, 7, bob)
+	if got, want := holds(), []string{"LEGION-209//person alice/dispatch-6", "LEGION-209//person bob/dispatch-7"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a todo of revision 7 = %q, want %q", got, want)
 	}
 }
 

@@ -9,8 +9,11 @@ body: |-
   `20261227105611`). A claim that `claims stop` stopped before the upgrade (its stop mark,
   `claims.stopped_start_row`) launches nothing automatically until a start newer than the stop is
   handed to it, or an operator's or the controller's retry or fresh session asks for it. A task or
-  issue a person holds launches nothing, while a sibling task still runs, and only a person's move
-  of the issue to `todo` releases the hold; a controller's `todo` releases none. Each
+  issue a person holds launches nothing, while a sibling task still runs; a hold of an issue also
+  refuses an outside task that issue's team launches and its architect's take of a task, and no
+  team takes a task a person holds. Only a person's move of the issue to `todo` that Dispatch sent
+  after the hold was captured releases the hold; an earlier or replayed `todo`, and a controller's
+  `todo`, release none. Each
   pause keeps the controller scope it began with: an operator's new pause stops the controller until
   its authorized resume, and the controller's own pause leaves it running. A pause open at the
   upgrade that a release which ran the controller under every pause opened leaves the controller

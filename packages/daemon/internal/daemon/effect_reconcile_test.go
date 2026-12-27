@@ -277,12 +277,12 @@ func TestASuspendEffectOnAProcessItsMachineHoldsStopsItThroughTheMachineOnceAndK
 	rig.sweep()
 
 	evidence := rig.wantSettled(id, "stopped")
-	released := rig.rt.CallsOf("Release")
-	if len(released) != 1 || released[0].Released.Locator == nil || released[0].Released.Locator.Incarnation != "31001:900001" {
-		t.Fatalf("the two sweeps released %+v, want the claim's machine to end incarnation 31001:900001 once", released)
+	stops := rig.rt.CallsOf("Stop")
+	if len(stops) != 1 || stops[0].Locator.Incarnation != "31001:900001" {
+		t.Fatalf("the two sweeps stopped %+v, want the claim's machine to suspend incarnation 31001:900001 once", stops)
 	}
-	if stops := rig.rt.CallsOf("Stop"); len(stops) != 0 {
-		t.Fatalf("the sweeps stopped %+v outside the claim's machine, want its process ended by its machine alone", stops)
+	if released := rig.rt.CallsOf("Release"); len(released) != 0 {
+		t.Fatalf("the sweeps released %+v, want the suspend completed with nothing released", released)
 	}
 	if spawned := rig.rt.CallsOf("Spawn"); len(spawned) != 0 {
 		t.Fatalf("the machine spawned %+v after the stop, want the stopped claim left without a process", spawned)
@@ -323,6 +323,67 @@ func seedHoldOf(t *testing.T, rig *effectRig, token claim.Token) {
 	}
 }
 
+func TestTheReconcilersStopOfAHeldTreeArchitectKeepsItsPhaseTaskAndItsHoldConsumable(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	ctx := context.Background()
+	token := rig.token(effectIssue, claim.RoleArchitect)
+	if _, err := rig.st.OpenTreeLifecycle(ctx, rig.claimProject, effectIssue, treelifecycle.AuthorityOperator); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := rig.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: rig.claimProject, Tree: effectIssue,
+		Issue: effectIssue, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking, Session: "ses_test-7",
+		BootTokenHash: supervise.HashBootToken("effects-" + string(token))}); err != nil {
+		t.Fatalf("put %s: %v", token, err)
+	}
+	locator, err := json.Marshal(effectLocator(token, "31001:900001", "%1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.st.Pool().Exec(ctx, "update claims set locator = $2::jsonb where token = $1", string(token), string(locator)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase,
+		generation, entry, queued_at, delivered_at, confirmed_at) values ($1, 'outbox:30', $2, $3, 1, 1, $4, $4, $4)`,
+		string(token), "Plan "+effectIssue+".", string(phase.Planning), now); err != nil {
+		t.Fatalf("seed the phase task: %v", err)
+	}
+	if _, err := rig.st.Pool().Exec(ctx, `insert into claim_holds (conversion_id, token, class, project, tree, issue, role,
+		tree_epoch, claim_generation, session, incarnation, delivery_id, held_at)
+		select c.conversion_id, $1, 'operator', $2, $3, $3, 'architect', 1, 1, 'ses_test-7', '31001:900001', 'outbox:30', now()
+		from upgrade_cutover c where c.state <> 'reversed'`, string(token), rig.project, effectIssue); err != nil {
+		t.Fatalf("seed the claim hold: %v", err)
+	}
+	rig.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Alive})
+	captured := effectLocator(token, "31001:900001", "%1")
+	id := rig.processEffect(store.EffectSuspend, token, effectIssue, &captured)
+	kept := func(when string) {
+		t.Helper()
+		var delivery, session string
+		if err := rig.st.Pool().QueryRow(ctx, `select coalesce(d.delivery_id, ''), c.session from claims c
+			left join pending_task_deliveries d on d.claim_token = c.token where c.token = $1`, string(token)).
+			Scan(&delivery, &session); err != nil {
+			t.Fatal(err)
+		}
+		if delivery != "outbox:30" || session != "ses_test-7" {
+			t.Fatalf("%s the tree architect holds delivery %q in session %q, want its phase task outbox:30 and session ses_test-7",
+				when, delivery, session)
+		}
+	}
+	kept("before the sweep")
+
+	rig.sweep()
+
+	rig.wantSettled(id, "stopped")
+	kept("after the sweep")
+	taken, err := store.ConsumeClaimHold(ctx, rig.st.Pool(), store.ConsumeClaimHoldRequest{Token: token, By: store.HoldByOperator,
+		Session: "ses_operator", ConsumptionID: "resume-after-sweep", IssueStands: func(string, string) bool { return true }})
+	if err != nil || !taken.Consumed {
+		t.Fatalf("the resume after the sweep = %+v, %v; want the hold consumed", taken, err)
+	}
+}
+
 func TestALaunchUncertainEffectAdoptsTheRegisteredIncarnationAndCallsAGoneOneAbsent(t *testing.T) {
 	t.Parallel()
 	rig := newEffectRig(t)
@@ -357,6 +418,27 @@ func TestAnUncertainProbeKeepsTheLaunchEffectPendingWithItsReason(t *testing.T) 
 	rig.sweep()
 
 	rig.wantPending(id, "uncertain")
+}
+
+func TestALaunchEffectWhoseRecordedProcessIsNotTheOneRunningSettlesAbsent(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	launched := rig.claim(effectIssue, claim.RoleImplementer, "")
+	started := rig.claim("TEST-8", claim.RoleTester, "")
+	other := fake.ProbeResult{Kind: runtime.NotRecordedProcess, Detail: "pod p is uid u2, not the recorded pod UID u1"}
+	rig.rt.ScriptProbeOf(launched, other)
+	rig.rt.ScriptProbeOf(started, other)
+	launchAt, startAt := effectLocator(launched, "31001:900001", "%1"), effectLocator(started, "31002:900002", "%1")
+	launch := rig.processEffect(store.EffectLaunchUncertain, launched, effectIssue, &launchAt)
+	start := rig.processEffect(store.EffectSuperviseStart, started, "TEST-8", &startAt)
+
+	rig.sweep()
+
+	for _, id := range []int64{launch, start} {
+		if evidence := rig.wantSettled(id, "absent"); !strings.Contains(evidence, string(runtime.NotRecordedProcess)) {
+			t.Fatalf("row %d settled absent with evidence %s, want the probe's %s named", id, evidence, runtime.NotRecordedProcess)
+		}
+	}
 }
 
 func TestASuperviseStartEffectSettlesOnItsRunningIncarnationAndWaitsOnAnUnreadOne(t *testing.T) {
@@ -498,6 +580,28 @@ func TestAReleaseTeardownOfAGonePodIsDone(t *testing.T) {
 	rig.sweep()
 
 	rig.wantSettled(id, "absent")
+	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
+		t.Fatalf("the sweep ended %+v, want no delete where there is no pod", ended)
+	}
+}
+
+func TestAReleaseTeardownWithNoRecordedTargetOfAnIssueWithNoPodIsDone(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	rig.rt.ScriptIssuePod(effectIssue, "")
+	owed := rig.obligation(55, "committed", "")
+	id := rig.seed(store.EffectReconciliation{Operation: store.EffectReleaseTeardown, Issue: effectIssue,
+		ReleaseID: 55, Payload: []byte(`{"tree": "TEST-7"}`)})
+
+	blocked := rig.sweep()
+
+	if blocked[effectIssue] {
+		t.Fatalf("the sweep blocked %v, want %s free: it has no pod, so its teardown is done", blocked, effectIssue)
+	}
+	rig.wantSettled(id, "absent")
+	if as := rig.obligationSettledAs(owed); as != "absent" {
+		t.Fatalf("the release obligation settled as %q, want absent", as)
+	}
 	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
 		t.Fatalf("the sweep ended %+v, want no delete where there is no pod", ended)
 	}

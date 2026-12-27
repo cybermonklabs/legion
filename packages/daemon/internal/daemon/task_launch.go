@@ -32,14 +32,14 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if allowed, err := w.taskLaunchAllowed(ctx, snapshot.Issue); !allowed || err != nil {
 		return err
 	}
-	if held, err := w.taskPersonHeld(ctx, snapshot.Issue, slot.Key); held || err != nil {
-		return err
-	}
 	saved, pending, err := w.bootStore.PendingTaskTake(ctx, snapshot.Issue, slot.Key)
 	if err != nil {
 		return err
 	}
 	if pending || slot.Ready {
+		if held, err := w.taskPersonHeld(ctx, snapshot.Issue, slot.Key); held || err != nil {
+			return err
+		}
 		if !pending {
 			var basis string
 			if len(slot.DependencyInputs) != 0 {
@@ -169,6 +169,9 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
+	if held, err := w.taskPersonHeld(ctx, snapshot.Issue, slot.Key); held || err != nil {
+		return err
+	}
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue

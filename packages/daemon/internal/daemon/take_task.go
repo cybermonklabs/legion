@@ -46,6 +46,13 @@ func (s *supervision) takeOriginalTask(ctx context.Context, queue *taskIssueQueu
 		if !ok {
 			return fmt.Errorf("%w: the project holds launches", api.ErrTaskTakeRefused)
 		}
+		held, err := w.issuePersonHeld(ctx, architect.Issue, "task queue: a person hold of the team issue refuses its architect's take")
+		if err != nil {
+			return err
+		}
+		if held {
+			return fmt.Errorf("%w: %s waits for a person", api.ErrTaskTakeRefused, architect.Issue)
+		}
 		return current()
 	}
 	if err := allowed(); err != nil {
@@ -63,6 +70,13 @@ func (s *supervision) takeOriginalTask(ctx context.Context, queue *taskIssueQueu
 		return api.TaskTakeResponse{}, fmt.Errorf("read the source workflow of %s: %w", issue, err)
 	}
 	key := originalTaskKey(source, task)
+	held, err := w.taskPersonHeld(ctx, source.Issue, key)
+	if err != nil {
+		return api.TaskTakeResponse{}, err
+	}
+	if held {
+		return api.TaskTakeResponse{}, fmt.Errorf("%w: %s task %q waits for a person", api.ErrTaskTakeRefused, issue, task)
+	}
 	grant, err := queue.takeOutsideTask(ctx, architect.Issue, teamRun, architect.Session, source, key, s.proveOutsideTaskCapability(w), allowed)
 	if err != nil {
 		if errors.Is(err, store.ErrTaskCustodyChanged) {

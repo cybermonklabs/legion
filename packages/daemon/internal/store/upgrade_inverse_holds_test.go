@@ -226,13 +226,26 @@ func decideHeldIssue(t *testing.T, st *Store, issue, consumption string) []Perso
 		if err := takeExclusiveForTest(ctx, tx); err != nil {
 			return err
 		}
-		var err error
-		released, err = ConsumePersonHoldsTx(ctx, tx, issue, "person alice", consumption)
+		seq, err := laterDispatchSeqForTest(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		released, err = ConsumePersonHoldsTx(ctx, tx, issue, "person alice", consumption, seq)
 		return err
 	}); err != nil {
 		t.Fatalf("the person's decision %s on %s: %v", consumption, issue, err)
 	}
 	return released
+}
+
+// laterDispatchSeqForTest is the sequence of a person's Dispatch event that comes after every fact
+// the store holds for the issue, so it releases every hold captured on that issue.
+func laterDispatchSeqForTest(ctx context.Context, tx pgx.Tx, issue string) (int64, error) {
+	var seq int64
+	err := tx.QueryRow(ctx, `select greatest(coalesce((select d.applied_seq from dispatch_issues d where d.key = $1), 0),
+		coalesce((select i.last_dispatch_seq from issues i where i.key = $1), 0),
+		coalesce((select max(h.captured_seq) from person_holds h where h.issue = $1), 0)) + 1`, issue).Scan(&seq)
+	return seq, err
 }
 
 const standingHoldsOfBothKinds = `select 'claim ' || token from claim_holds where consumed_at is null
@@ -518,7 +531,11 @@ func TestThePersonDecisionsIntakeAppliedOutliveTheDowngradeAndAnUpgradeAgain(t *
 		if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ('dispatch', 'dispatch-706')`); err != nil {
 			return err
 		}
-		released, err := ConsumePersonHoldsTx(ctx, tx, "LEGION-706", "person alice", "dispatch-706")
+		seq, err := laterDispatchSeqForTest(ctx, tx, "LEGION-706")
+		if err != nil {
+			return err
+		}
+		released, err := ConsumePersonHoldsTx(ctx, tx, "LEGION-706", "person alice", "dispatch-706", seq)
 		if err == nil && len(released) == 0 {
 			err = errors.New("it released no hold")
 		}

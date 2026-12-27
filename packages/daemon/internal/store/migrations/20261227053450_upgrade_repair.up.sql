@@ -10,10 +10,14 @@
 -- lossy version is pending, this migration writes a `native` one.
 --
 -- claim_holds keeps a claim's deliberate stop (class operator or controller) with the identity it
--- was captured under; person_holds keeps a task's, or an issue's own phase's, wait for a person.
--- A hold stands until consumed_at is set, once. project_pauses.holds_controller is each pause's
--- controller scope: a pause that began before 20261225235302 holds no controller, and later
--- operator pauses, or one with a stop row of the controller, hold it; every insert names it.
+-- was captured under; person_holds keeps a task's, or an issue's own phase's, wait for a person,
+-- with captured_seq, the greater of its issue's dispatch_issues.applied_seq and
+-- issues.last_dispatch_seq when the hold was captured: a release event of that sequence or an
+-- earlier one releases nothing. A hold an earlier run of this file wrote with no captured_seq takes
+-- its issue's sequence at this run. A hold stands until consumed_at is set, once.
+-- project_pauses.holds_controller is each pause's controller scope: a pause that began before
+-- 20261225235302 holds no controller, and later operator pauses, or one with a stop row of the
+-- controller, hold it; every insert names it.
 -- release_obligations keeps an idle or project release's owed work by stage, effect_reconciliations
 -- an external call that may have been sent, with its original lease and the evidence that settles
 -- it, and writer_retirements a project's fenced epoch at the retirement of its writer. The upgrade_*_rows,
@@ -118,6 +122,7 @@ create table if not exists person_holds (
     hold_reason text not null default '' check (hold_reason in ('', 'escalated')),
     waits_for text not null default '',
     held_at timestamptz not null,
+    captured_seq bigint not null,
     consumed_at timestamptz,
     consumed_by text,
     consumption_id text,
@@ -125,6 +130,18 @@ create table if not exists person_holds (
         (consumed_at is null) = (consumed_by is null) and (consumed_by is null) = (consumption_id is null))
 );
 create unique index if not exists person_holds_one_standing on person_holds (issue, generation, task) where consumed_at is null;
+
+do $person_holds$
+begin
+    alter table person_holds add column if not exists captured_seq bigint;
+    if exists (select 1 from person_holds where captured_seq is null) then
+        update person_holds h set captured_seq = greatest(
+                coalesce((select d.applied_seq from dispatch_issues d where d.key = h.issue), 0),
+                coalesce((select i.last_dispatch_seq from issues i where i.key = h.issue), 0))
+            where h.captured_seq is null;
+    end if;
+    alter table person_holds alter column captured_seq set not null;
+end $person_holds$;
 
 do $pauses$
 begin
@@ -185,7 +202,9 @@ create table if not exists effect_reconciliations (
     constraint effect_reconciliations_settled check (
         (state = 'settled') = (settled_at is not null) and (settled_at is null) = (outcome is null))
 );
+alter table effect_reconciliations add column if not exists locator jsonb;
 create index if not exists effect_reconciliations_pending on effect_reconciliations (project, id) where state = 'pending';
+create index if not exists effect_reconciliations_pending_claim on effect_reconciliations (claim_token) where state = 'pending';
 
 create table if not exists writer_retirements (
     project text not null,
