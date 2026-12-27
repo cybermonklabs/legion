@@ -105,29 +105,29 @@ func SignalDescendant(self, pid, steps int, sig syscall.Signal) error {
 		return nil
 	}
 	defer unix.Close(fd)
-	at := pid
-	matched := false
-	for range steps {
-		_, parent, ok := stat("/proc", at)
-		if !ok {
-			break
-		}
-		if parent == self {
-			matched = true
-			break
-		}
-		if parent <= 1 {
-			break
-		}
-		at = parent
-	}
-	if !matched {
+	if !descends("/proc", pid, self, steps) {
 		return nil
 	}
 	if f := fault.ProcError(fault.ProcSignal, unix.PidfdSendSignal(fd, sig, nil, 0)); f != nil && f.Class != fault.Gone {
 		return fmt.Errorf("signal role process %d: %w", pid, f.Err)
 	}
 	return nil
+}
+
+func descends(root string, pid, ancestor, steps int) bool {
+	for at := pid; steps > 0; steps-- {
+		_, parent, ok := stat(root, at)
+		switch {
+		case !ok:
+			return false
+		case parent == ancestor:
+			return true
+		case parent <= 1:
+			return false
+		}
+		at = parent
+	}
+	return false
 }
 
 func SignalDescendants(self int, sig syscall.Signal) error {

@@ -1,6 +1,8 @@
 package procreap
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -34,5 +36,22 @@ func TestDescendantsFollowTheirAncestors(t *testing.T) {
 	}
 	if got := descendantsIn(read, self); !slices.Equal(got, want) {
 		t.Fatalf("descendants = %+v, want %+v", got, want)
+	}
+}
+
+func TestAncestorCanBePIDOne(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "77"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "77", "stat"), []byte("77 (child) S 1 77\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !descends(root, 77, 1, 1) {
+		t.Fatal("a child of PID 1 was not attributed to PID 1")
+	}
+	if descends(root, 77, 2, 1) {
+		t.Fatal("a child of PID 1 was attributed to PID 2")
 	}
 }
