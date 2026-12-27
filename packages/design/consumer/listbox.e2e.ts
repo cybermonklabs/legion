@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { tapListbox } from "./listbox-taps";
 
 async function open(page: Page, width: number): Promise<void> {
   await page.setViewportSize({ width, height: 900 });
@@ -27,6 +28,11 @@ test("with a mouse the listbox's rows are 28 px", async ({ page }) => {
 
 test.describe("with a finger", () => {
   test.use({ hasTouch: true });
+
+  test("native caret, cancel and separate option and Clear taps at 390", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "Chromium's native search cancel uses this input layout");
+    await tapListbox(page, 390, false);
+  });
 
   test("the listbox's rows are 36 px under an app's 44 px floor on every button", async ({
     page,

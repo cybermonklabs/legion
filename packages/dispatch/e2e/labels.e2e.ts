@@ -280,6 +280,12 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await expect(labelSearch).toBeVisible();
     await expectTouchTarget(editLabels);
     await expectFieldRow(labelSearch);
+    await labelSearch.fill("Frontend");
+    await labelSearch.blur();
+    await labelSearch.tap({ position: { x: 12, y: 12 } });
+    await expect(labelSearch).toBeFocused();
+    expect(await labelSearch.evaluate(node => (node as HTMLInputElement).selectionStart)).toBeLessThan(4);
+    await labelSearch.clear();
     const shots = process.env.DISPATCH_LABEL_SCREENSHOT_DIR;
     if (shots !== undefined) {
       await page.screenshot({
@@ -295,6 +301,11 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await expectTouchTarget(filterPicker(page, "Labels"));
     await expectFieldRow(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
     await expectFieldRow(page.getByRole("button", { name: "Clear labels" }));
+    await page.getByRole("option", { exact: true, name: "docs, 1 issue" }).tap();
+    await expect(page.getByRole("option", { exact: true, name: "docs, 1 issue" })).toHaveAttribute("aria-selected", "false");
+    await page.getByRole("option", { exact: true, name: "docs, 1 issue" }).tap();
+    await page.getByRole("button", { name: "Clear labels" }).tap();
+    await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
     await expect(
       page.evaluate(
         () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
