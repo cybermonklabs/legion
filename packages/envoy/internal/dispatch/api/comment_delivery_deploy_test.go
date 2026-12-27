@@ -57,6 +57,7 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 		t.Fatal("the stopping process sent the mention itself, so the frame the previous build sent is not the test's")
 	}
 	handPreviousBuildsFrame(t, listener.URL, "s1", body, comment.ID+":session:s1:steer")
+	ageAttempts(t, database, comment.ID)
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
 	deployed := register(mux, next, deps)
@@ -72,14 +73,13 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 
 // A mention the previous build delivered is handed to its session once where this build resends the
 // attempt that build left behind: the resend goes under the key the frame that landed went under, so
-// the recipient's host drops it and the attempt records a duplicate.
+// the recipient's host drops it and the attempt records a duplicate. The attempt to adopt is old
+// before the outbox starts: an outbox adopts when it takes its hold, and then once a minute.
 func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *testing.T) {
 	t.Parallel()
 	const body = "The build that sent this one is gone."
 	deployed := aMentionThePreviousBuildDelivered(t, body)
 
-	ageAttempts(t, deployed.database, deployed.comment)
-	wakeTheRelay(t, deployed.database)
 	attempts := waitForCommentDeliveries(t, deployed.database, deployed.comment, "no attempt pending", attemptsSettled)
 
 	sends, keys, handedOver := framesOf(deployed.listener, "s1", body)

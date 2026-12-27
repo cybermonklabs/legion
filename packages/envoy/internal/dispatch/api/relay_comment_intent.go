@@ -23,7 +23,6 @@ type commentRelay struct {
 	s                    *server
 	intent               model.DeliveryIntent
 	comment              model.Comment
-	created              model.Event
 	read                 model.CommentDelivery
 	actor                model.Actor
 	superseded           bool
@@ -46,36 +45,8 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	created, err := c.s.loadCommentCreatedEvent(ctx, c.s.deps.Store.Pool, comment)
-	if errors.Is(err, pgx.ErrNoRows) {
-		created, err = c.s.carriedCreatedEvent(ctx, c.s.deps.Store.Pool, comment)
-	}
-	if err != nil {
-		return false, err
-	}
-	c.comment, c.created, c.actor = comment, created, comment.Author
+	c.comment, c.actor = comment, comment.Author
 	return true, nil
-}
-
-func (s *server) carriedCreatedEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
-	project := ""
-	if comment.IssueKey != nil {
-		if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, *comment.IssueKey).Scan(&project); err != nil {
-			return model.Event{}, fmt.Errorf("read the project of the carried post's issue: %w", err)
-		}
-	}
-	sides := []model.Comment{comment}
-	if _, err := hydrateCommentSides(ctx, q, nil, sides); err != nil {
-		return model.Event{}, fmt.Errorf("read the carried post's mentions and attempts: %w", err)
-	}
-	var payload any = model.CommentEventPayload{Comment: sides[0]}
-	if comment.IssueKey == nil && comment.ArtifactID == nil {
-		payload = directPostPayloadOf(sides[0])
-	}
-	return model.Event{
-		Type: "comment.created", IssueKey: comment.IssueKey, Project: project,
-		Actor: comment.Author, CreatedAt: comment.CreatedAt, Payload: payload,
-	}, nil
 }
 
 func isSessionSwitchComment(comment model.Comment, delivery string) bool {
@@ -188,6 +159,10 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	c.comment = comment
+	created, err := c.s.commentFrameEvent(ctx, c.s.deps.Store.Pool, comment)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	resolveFrom := &c.read
 	if c.intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
@@ -243,13 +218,13 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	if err := hydrateCommentReplyBlocks(ctx, c.s.deps.Store.Pool, everyReader, &comment); err != nil {
 		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
 	}
-	event := mentionFrameEvent(c.created, comment)
+	event := mentionFrameEvent(created, comment)
 	if comment.IssueKey == nil && comment.ArtifactID == nil {
 		sides := []model.Comment{comment}
 		if _, err := hydrateCommentSides(ctx, c.s.deps.Store.Pool, nil, sides); err != nil {
 			return resolvedDelivery{}, nil, fmt.Errorf("read the direct post's attempts for its frame: %w", err)
 		}
-		if event, err = directPostFrame(c.created, comment, sides[0].Deliveries); err != nil {
+		if event, err = directPostFrame(created, comment, sides[0].Deliveries); err != nil {
 			return resolvedDelivery{}, nil, err
 		}
 	}
@@ -522,6 +497,23 @@ func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledA
 		createdAt: row.CreatedAt, receipt: receipt, reached: reached,
 		unowned: carriedWithNoOwner(c.comment),
 	}
+}
+
+func (c *commentRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	err = tx.QueryRow(ctx, `
+		with ended as (
+			update comment_deliveries
+			set state = 'failed', error = $2, claimed_at = null
+			where comment_id = $3 and target = $4 and attempt = $5 and state = 'pending' and `+intentClaimHeldHere("$1")+`
+			returning state, error
+		)
+		select state, error from ended
+		union all
+		select state, error from comment_deliveries
+		where comment_id = $3 and target = $4 and attempt = $5 and not exists (select 1 from ended)
+	`,
+		c.intent.ID, failure, c.intent.PostID, c.intent.Target, c.intent.Attempt).Scan(&state, &lastError)
+	return state, lastError, err
 }
 
 func (s *server) recordCommentIntentResolution(

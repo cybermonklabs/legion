@@ -593,6 +593,58 @@ func (s *server) loadDirectPostCreatedEvent(ctx context.Context, q queryer, id s
 	return event, nil
 }
 
+// commentFrameEvent is the comment.created that a frame of comment carries. The log holds none for
+// an answer, whose event is a comment.answered, nor for a carried post, whose event is a message's,
+// so theirs is built from the comment as the create route builds one.
+func (s *server) commentFrameEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
+	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return created, err
+	}
+	mentions, err := s.loadCommentMentions(ctx, q, []string{comment.ID})
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the mentions of comment %s: %w", comment.ID, err)
+	}
+	comment.Mentions = mentions[comment.ID]
+	if comment.IssueKey == nil && comment.ArtifactID == nil {
+		return model.Event{
+			Type: "comment.created", Actor: comment.Author, CreatedAt: comment.CreatedAt, Payload: directPostPayloadOf(comment),
+		}, nil
+	}
+	artifactName, err := s.commentArtifactName(ctx, q, comment)
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the document comment %s is anchored in: %w", comment.ID, err)
+	}
+	owner := ownerOf(comment.IssueKey, comment.ArtifactID)
+	thread := commentThreadTarget{ReplyTo: comment.ReplyTo}
+	var waitingOn string
+	var sessions []string
+	if comment.AskID != nil {
+		if thread, err = s.describeAsk(ctx, q, owner, comment.AskID); err != nil {
+			return model.Event{}, fmt.Errorf("load the ask comment %s is in the thread of: %w", comment.ID, err)
+		}
+		followers, err := asks.Followers(ctx, q, *comment.AskID)
+		if err != nil {
+			return model.Event{}, err
+		}
+		sessions = askSessions(followers, thread.AskAuthorSession, comment.Author)
+		if thread.AskMoved || comment.Turn != nil {
+			waitingOn = thread.waitingOnAfter(comment.Turn)
+		}
+	}
+	payload, err := s.commentEventPayload(ctx, q, &comment, artifactName, thread.eventThread(waitingOn), model.ReferenceChanges{})
+	if err != nil {
+		return model.Event{}, err
+	}
+	payload.AskSessions = sessions
+	event := owner.event("comment.created", comment.Author, payload)
+	event.CreatedAt = comment.CreatedAt
+	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
+		return model.Event{}, err
+	}
+	return event, nil
+}
+
 func commentEventOwner(comment model.Comment) (column, id string) {
 	switch {
 	case comment.IssueKey != nil:
@@ -681,11 +733,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	created, err := s.loadCommentCreatedEvent(r.Context(), s.deps.Store.Pool, comment)
-	eventID, eventSeq := &created.ID, int64(created.Seq)
-	if errors.Is(err, pgx.ErrNoRows) {
-		eventID, eventSeq, err = loadMessageFirstEvent(r.Context(), s.deps.Store.Pool, comment.ID)
-	}
+	eventID, eventSeq, err := s.loadMentionRetryEvent(r.Context(), s.deps.Store.Pool, comment, target)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

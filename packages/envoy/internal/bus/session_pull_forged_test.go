@@ -41,18 +41,10 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
-	deadline, bounded := t.Deadline()
-	if !bounded {
-		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
-		t.Cleanup(cancel)
-		return ctx
+	if _, bounded := t.Deadline(); bounded {
+		return testwait.Context(t)
 	}
-	margin := testwait.Margin()
-	if time.Until(deadline) <= margin {
-		t.Fatalf("the test binary's deadline leaves %s, not more than testwait's margin (%s): raise -timeout",
-			time.Until(deadline).Round(time.Millisecond), margin)
-	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-margin))
+	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	t.Cleanup(cancel)
 	return ctx
 }
