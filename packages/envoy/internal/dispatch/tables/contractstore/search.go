@@ -25,6 +25,7 @@ type sourceParts struct {
 	tokens         []sourceToken
 	scripts        []*shellScript
 	sealed         bool
+	header         *goHeader
 }
 
 type sourceFile struct {
@@ -251,6 +252,7 @@ func (f *sourceFile) read() {
 		f.formats()
 	case "go":
 		f.texts, f.tokens = goTexts(f.text)
+		f.header = readHeader(f.name, f.text)
 	case "jq":
 		f.texts = jqTexts(f.text)
 	case "build":
@@ -312,8 +314,14 @@ func (f *sourceFile) read() {
 		script := &shellScript{source: f.name, values: map[string][]shellBinding{}, functions: map[string][]*shellCall{}, calls: []*shellCall{call}}
 		f.scripts = append(f.scripts, script)
 	}
+	if f.language != "unknown" && f.language != "yaml" {
+		f.inner()
+	}
+}
+
+func (f *sourceFile) inner() {
 	for _, text := range f.texts {
-		if f.language != "unknown" && f.language != "yaml" && (strings.Contains(text.text, "psql") || strings.Contains(text.text, "pg")) && strings.ContainsAny(strings.TrimSpace(text.text), " \n") && clientCommand.MatchString(text.text) {
+		if (strings.Contains(text.text, "psql") || strings.Contains(text.text, "pg")) && strings.ContainsAny(strings.TrimSpace(text.text), " \n") && clientCommand.MatchString(text.text) {
 			f.script(text.shell())
 		}
 	}

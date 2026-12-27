@@ -240,6 +240,8 @@ const (
 	reachAfter  = 120
 )
 
+var classWords = []string{"regclass", "grant", "revoke"}
+
 func textPlaces(lower, mark string, patterns ...*regexp.Regexp) []textPlace {
 	var places []textPlace
 	for at := strings.Index(lower, mark); at >= 0; {
@@ -257,6 +259,9 @@ func textPlaces(lower, mark string, patterns ...*regexp.Regexp) []textPlace {
 		}
 		last := min(end+reachAfter, len(lower))
 		for _, pattern := range patterns {
+			if pattern == openClass && !slices.ContainsFunc(classWords, func(word string) bool { return strings.Contains(lower[start:last], word) }) {
+				continue
+			}
 			for _, match := range pattern.FindAllStringSubmatchIndex(lower[start:last], -1) {
 				for index := range match {
 					if match[index] >= 0 {
@@ -346,7 +351,7 @@ func (t *sourceTree) other(origin *origins, file *sourceFile) {
 			}
 		}
 		for _, client := range clientCalls(origin, script) {
-			if client.client != "psql" || !slices.ContainsFunc(client.words, func(word sourceText) bool {
+			if client.client != "psql" || !file.ownBroker() || !slices.ContainsFunc(client.words, func(word sourceText) bool {
 				return word.alone() && word.holes[0].name == brokerDatabase && word.holes[0].script != nil && len(origin.bindings(word.holes[0].script, word.holes[0].function, brokerDatabase)) == 0
 			}) {
 				continue

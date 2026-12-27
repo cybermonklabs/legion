@@ -510,7 +510,7 @@ with_tools_test(
     ],
     deadline = 60,
     tags = [
-        "cpu:2",
+        "cpu:4",
         "resources:memory:5632",
         "x86_64",
     ],

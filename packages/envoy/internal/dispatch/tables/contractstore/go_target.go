@@ -2,7 +2,6 @@ package contractstore
 
 import (
 	"fmt"
-	"go/ast"
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
@@ -149,9 +148,28 @@ func reachedPackages(packages map[string]*goPackage, main string) (reached []str
 	return reached, opens, makes
 }
 
+type goHeader struct {
+	name    string
+	imports []string
+}
+
+func readHeader(name, text string) *goHeader {
+	syntax, err := parser.ParseFile(token.NewFileSet(), name, text, parser.ImportsOnly)
+	if err != nil {
+		return nil
+	}
+	header := &goHeader{name: syntax.Name.Name}
+	for _, imported := range syntax.Imports {
+		if name, err := strconv.Unquote(imported.Path.Value); err == nil {
+			header.imports = append(header.imports, name)
+		}
+	}
+	return header
+}
+
 func (t *sourceTree) goPackages() map[string]*goPackage {
 	modules, names := map[string]string{}, map[string]map[string]bool{}
-	parsed := map[string]*ast.File{}
+	parsed := map[string]*goHeader{}
 	for _, name := range t.names {
 		file := t.files[name]
 		if path.Base(name) == "go.mod" {
@@ -162,19 +180,16 @@ func (t *sourceTree) goPackages() map[string]*goPackage {
 		if file.language != "go" || file.exclusion != "" || file.independent {
 			continue
 		}
-		syntax, err := parser.ParseFile(token.NewFileSet(), name, file.text, parser.ImportsOnly)
-		if err != nil {
-			syntax = nil
-		} else {
+		if file.header != nil {
 			if names[path.Dir(name)] == nil {
 				names[path.Dir(name)] = map[string]bool{}
 			}
-			names[path.Dir(name)][syntax.Name.Name] = true
+			names[path.Dir(name)][file.header.name] = true
 		}
-		parsed[name] = syntax
+		parsed[name] = file.header
 	}
 	packages := map[string]*goPackage{}
-	for name, syntax := range parsed {
+	for name, header := range parsed {
 		file, key := t.files[name], path.Dir(name)
 		if len(names[key]) > 1 {
 			key = name
@@ -185,18 +200,16 @@ func (t *sourceTree) goPackages() map[string]*goPackage {
 			packages[key] = held
 		}
 		held.files = append(held.files, file)
-		if syntax == nil {
+		if header == nil {
 			held.hands = true
 			continue
 		}
-		held.main = held.main || syntax.Name.Name == "main"
-		for _, imported := range syntax.Imports {
-			if name, err := strconv.Unquote(imported.Path.Value); err == nil {
-				held.opens = held.opens || strings.HasSuffix(name, dispatchStore)
-				held.makes = held.makes || strings.HasSuffix(name, testDatabase)
-				held.hands = held.hands || name == "os/exec"
-				held.imports = append(held.imports, localPackage(modules, name))
-			}
+		held.main = held.main || header.name == "main"
+		for _, name := range header.imports {
+			held.opens = held.opens || strings.HasSuffix(name, dispatchStore)
+			held.makes = held.makes || strings.HasSuffix(name, testDatabase)
+			held.hands = held.hands || name == "os/exec"
+			held.imports = append(held.imports, localPackage(modules, name))
 		}
 		for _, part := range file.tokens {
 			if part.string {
