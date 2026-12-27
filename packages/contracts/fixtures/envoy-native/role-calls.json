@@ -153,9 +153,7 @@
       "reason": "not UTF-8",
       "splice": {
         "at": "@@",
-        "bytes": [
-          255
-        ]
+        "bytes": [255]
       }
     },
     {
@@ -958,10 +956,7 @@
       "reason": "not UTF-8",
       "splice": {
         "at": "@@",
-        "bytes": [
-          195,
-          40
-        ]
+        "bytes": [195, 40]
       }
     },
     {
