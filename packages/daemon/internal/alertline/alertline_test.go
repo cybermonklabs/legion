@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -122,17 +123,28 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 	if want := "POST /v1/projects/scratch-project/topics/alerts-to-slack:publish"; len(paths) != 2 || paths[0] != want || paths[1] != want {
 		t.Fatalf("the route sent %v, want two publishes, each %s", paths, want)
 	}
+	if len(messages) != 2 {
+		t.Fatalf("the topic took %d messages, want one per alert", len(messages))
+	}
 	for i, want := range []map[string]string{
 		{"origin": "legion", "level": "notification", "subject": "Legion daemon of LEGION: workflow-run-failed on LEGION: acme/gadgets/nightly.yaml",
 			"url": runURL, "program": "Legion daemon of LEGION", "key": "legion/LEGION/run/acme/gadgets/41/1",
 			"state": "firing", "summary": "workflow-run-failed on LEGION: acme/gadgets/nightly.yaml", "instructions": text},
 		{"origin": "legion", "level": "notification", "subject": "Legion daemon of LEGION: provider-errors on LEGION-208, role planner",
-			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
+			"program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
 			"state": "firing", "summary": "provider-errors on LEGION-208, role planner", "instructions": "the model answered 529 six turns in a row"},
 	} {
 		var got map[string]string
 		if err := json.Unmarshal(messages[i], &got); err != nil {
 			t.Fatalf("message %d is %q, want one JSON object of strings: %v", i, messages[i], err)
+		}
+		if _, hasRun := want["url"]; !hasRun {
+			link, err := url.Parse(got["url"])
+			if err != nil || link.Scheme != "https" || link.Host != "cybermonklabs.github.io" || link.User != nil ||
+				link.RequestURI() != "/legion/legion/running-legion/" || link.EscapedFragment() != "alerts" || link.String() != got["url"] {
+				t.Errorf("alert without a run link points to %q, want the Alerts section of the Legion operator guide", got["url"])
+			}
+			delete(got, "url")
 		}
 		if len(got) != len(want) {
 			t.Errorf("message %d is %v, want exactly %v", i, got, want)
@@ -143,7 +155,7 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 			}
 		}
 	}
-	if lines := strings.Count(logged.String(), `"msg":"`+Message+`"`); lines != 2 {
+	if lines := strings.Count(logged.String(), `"msg":"legion alert"`); lines != 2 {
 		t.Errorf("the route wrote %d alert lines, want one for each alert: %s", lines, logged.String())
 	}
 }
