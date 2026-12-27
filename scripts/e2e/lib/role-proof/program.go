@@ -355,28 +355,29 @@ type addresses struct {
 }
 
 type program struct {
-	readVars      sync.Map
-	unnamedFields sync.Map
-	l             *listing
-	fset          *token.FileSet
-	prog          *ssa.Program
-	repo          map[*types.Package]*typedPkg
-	pkgs          map[*typedPkg]*ssa.Package
-	decls         map[*types.Func]*funcNode
-	lits          map[litKey]*funcNode
-	byFn          map[*ssa.Function]*funcNode
-	instances     map[*ssa.Function]*funcNode
-	synth         map[synthKey]*funcNode
-	methods       map[methodKey]methodTarget
-	unnamedIn     map[methodKey][]*typedPkg
-	instVars      map[instVarKey]*types.Var
-	roots         map[*typedPkg][]*funcNode
-	specs         map[*typedPkg][]*funcNode
-	taken         map[*typedPkg]addresses
-	calls         map[token.Pos]*ast.CallExpr
-	cases         map[token.Pos]bool
-	locals        map[localKey][]*types.Var
-	ids           typeutil.Map
+	readVars    sync.Map
+	fieldOwners sync.Map
+	l           *listing
+	fset        *token.FileSet
+	prog        *ssa.Program
+	repo        map[*types.Package]*typedPkg
+	pkgs        map[*typedPkg]*ssa.Package
+	decls       map[*types.Func]*funcNode
+	lits        map[litKey]*funcNode
+	byFn        map[*ssa.Function]*funcNode
+	instances   map[*ssa.Function]*funcNode
+	synth       map[synthKey]*funcNode
+	methods     map[methodKey]methodTarget
+	unnamedIn   map[methodKey][]*typedPkg
+	ownVars     map[ownVarKey]*types.Var
+	fields      map[fieldKey]*types.Var
+	roots       map[*typedPkg][]*funcNode
+	specs       map[*typedPkg][]*funcNode
+	taken       map[*typedPkg]addresses
+	calls       map[token.Pos]*ast.CallExpr
+	cases       map[token.Pos]bool
+	locals      map[localKey][]*types.Var
+	ids         typeutil.Map
 
 	vars        map[*types.Var]*node
 	elems       map[types.Type]*node
@@ -521,7 +522,7 @@ func (p *program) setResults(n *funcNode) {
 		if !p.tracked(v.Type()) {
 			continue
 		}
-		if v.Name() != "" && v.Name() != "_" && n.fn.Origin() == nil {
+		if v.Name() != "" && v.Name() != "_" && !n.copied() {
 			n.results[i] = p.varNode(v)
 		} else {
 			n.results[i] = p.newNode(v.Type())
@@ -545,7 +546,7 @@ func (p *program) varNode(v *types.Var) *node {
 		return n
 	}
 	socketOnly := !p.follows(v.Type())
-	outside := v.Pkg() != nil && p.outsideVar(v) && (v.IsField() || v.Parent() == v.Pkg().Scope())
+	outside := v.Pkg() != nil && p.ownerOf(v).outside && (v.IsField() || v.Parent() == v.Pkg().Scope())
 	p.nodesMu.Lock()
 	defer p.nodesMu.Unlock()
 	n, ok := p.vars[v]
@@ -617,26 +618,33 @@ func containerElem(t types.Type) types.Type {
 	return nil
 }
 
+type fieldKey struct {
+	st types.Type
+	i  int
+}
+
+type fieldOwner struct{ unnamed, outside bool }
+
 func (p *program) field(st types.Type, i int) *types.Var {
 	if ptr, ok := st.Underlying().(*types.Pointer); ok {
 		st = ptr.Elem()
 	}
-	st = types.Unalias(st)
+	st = types.Unalias(p.intern(types.Unalias(st)))
 	s, ok := st.Underlying().(*types.Struct)
 	if !ok {
 		defect("the field selection %d of %s names no field of a struct", i, st)
 	}
-	if named, ok := st.(*types.Named); ok && named.TypeArgs().Len() == 0 {
-		return s.Field(i).Origin()
-	}
-	canonical := p.intern(st)
-	f := canonical.Underlying().(*types.Struct).Field(i)
-	if s, unnamed := canonical.(*types.Struct); unnamed {
-		if _, known := p.unnamedFields.Load(f); !known {
-			p.unnamedFields.Store(f, p.sealedOutside(s))
+	return cached(&p.memoMu, p.fields, fieldKey{st, i}, func() *types.Var {
+		f := s.Field(i)
+		own := types.NewField(f.Pos(), f.Pkg(), f.Name(), f.Type(), f.Embedded())
+		_, unnamed := st.(*types.Struct)
+		outside := !p.inRepo(f.Pkg())
+		if unnamed {
+			outside = p.sealedOutside(s)
 		}
-	}
-	return f
+		p.fieldOwners.Store(own, fieldOwner{unnamed, outside})
+		return own
+	})
 }
 
 func (p *program) sealedOutside(s *types.Struct) bool {
@@ -648,11 +656,11 @@ func (p *program) sealedOutside(s *types.Struct) bool {
 	return false
 }
 
-func (p *program) outsideVar(v *types.Var) bool {
-	if sealed, unnamed := p.unnamedFields.Load(v); unnamed {
-		return sealed.(bool)
+func (p *program) ownerOf(v *types.Var) fieldOwner {
+	if owner, ok := p.fieldOwners.Load(v); ok {
+		return owner.(fieldOwner)
 	}
-	return !p.inRepo(v.Pkg())
+	return fieldOwner{outside: !p.inRepo(v.Pkg())}
 }
 
 func (p *program) obj(k objKey) *object {

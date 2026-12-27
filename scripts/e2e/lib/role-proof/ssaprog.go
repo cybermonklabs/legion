@@ -52,7 +52,8 @@ func newProgram(l *listing) *program {
 		synth:       map[synthKey]*funcNode{},
 		methods:     map[methodKey]methodTarget{},
 		unnamedIn:   map[methodKey][]*typedPkg{},
-		instVars:    map[instVarKey]*types.Var{},
+		ownVars:     map[ownVarKey]*types.Var{},
+		fields:      map[fieldKey]*types.Var{},
 		roots:       map[*typedPkg][]*funcNode{},
 		specs:       map[*typedPkg][]*funcNode{},
 		taken:       map[*typedPkg]addresses{},
@@ -486,40 +487,28 @@ func (p *program) targetObj(t methodTarget) *object {
 	return nil
 }
 
-type instVarKey struct {
-	fn *ssa.Function
-	v  *types.Var
-	i  int
+type ownVarKey struct {
+	body  *funcNode
+	param int
+	root  *ssa.Function
+	local *types.Var
+	t     types.Type
 }
 
-func (p *program) instVar(fn *ssa.Function, v *types.Var, i int, name string, pos token.Pos, t types.Type) *types.Var {
-	key := instVarKey{fn, v, i}
-	p.memoMu.RLock()
-	iv := p.instVars[key]
-	p.memoMu.RUnlock()
-	if iv != nil {
-		return iv
-	}
-	var pkg *types.Package
-	if v != nil {
-		pkg = v.Pkg()
-	}
-	p.memoMu.Lock()
-	defer p.memoMu.Unlock()
-	if iv = p.instVars[key]; iv == nil {
-		iv = types.NewParam(pos, pkg, name, t)
-		p.instVars[key] = iv
-	}
-	return iv
+func (p *program) ownVar(key ownVarKey, pos token.Pos, pkg *types.Package, name string, t types.Type) *types.Var {
+	return cached(&p.memoMu, p.ownVars, key, func() *types.Var { return types.NewParam(pos, pkg, name, t) })
 }
 
-func (p *program) paramVar(fn *ssa.Function, i int) *types.Var {
-	prm := fn.Params[i]
-	v, _ := prm.Object().(*types.Var)
-	if v != nil && types.Identical(v.Type(), prm.Type()) {
+func (n *funcNode) copied() bool {
+	return n.fn != nil && (n.wrapper || n.yield != nil || rootOf(n.fn).Origin() != nil)
+}
+
+func (p *program) paramVar(n *funcNode, i int) *types.Var {
+	prm := n.fn.Params[i]
+	if v, ok := prm.Object().(*types.Var); ok && !n.copied() {
 		return v
 	}
-	return p.instVar(fn, nil, i, prm.Name(), prm.Pos(), prm.Type())
+	return p.ownVar(ownVarKey{body: n, param: i}, prm.Pos(), nil, prm.Name(), prm.Type())
 }
 
 func rootOf(fn *ssa.Function) *ssa.Function {
@@ -558,24 +547,17 @@ func (p *program) localVars(pos token.Pos, t types.Type, fn *ssa.Function) []*ty
 			continue
 		}
 		switch {
+		case root.Origin() != nil:
+			vars = append(vars, p.ownLocal(root, v, elem))
 		case types.Identical(v.Type(), elem):
 			vars = append(vars, v)
-		case root.Origin() != nil:
-			vars = append(vars, p.instVar(root, v, 0, v.Name(), v.Pos(), elem))
 		}
 	}
-	if len(vars) > 0 {
-		return vars
-	}
-	for f := fn; f != nil; f = f.Parent() {
-		results := f.Signature.Results()
-		for i := range results.Len() {
-			if r := results.At(i); r.Pos() == pos && types.Identical(r.Type(), elem) {
-				return []*types.Var{r}
-			}
-		}
-	}
-	return nil
+	return vars
+}
+
+func (p *program) ownLocal(root *ssa.Function, v *types.Var, t types.Type) *types.Var {
+	return p.ownVar(ownVarKey{root: root, local: v, t: p.intern(t)}, v.Pos(), v.Pkg(), v.Name(), t)
 }
 
 func (p *program) markAddresses() {
@@ -679,6 +661,7 @@ func (p *program) initTemplates(t *typedPkg) {
 		owner = p.specs[t][0]
 	}
 	for _, b := range init.Blocks {
+		added := addedToSelect(b)
 		for _, instr := range b.Instrs {
 			if call, ok := instr.(*ssa.Call); ok {
 				if fn := call.Call.StaticCallee(); fn != nil && fn.Pkg == init.Pkg && fn.Object() != nil && fn.Object().Name() == "init" {
@@ -697,7 +680,7 @@ func (p *program) initTemplates(t *typedPkg) {
 			} else if owned(instr) {
 				defect("the initializer of %s has an instruction %T with no position, whose specification it cannot tell", t.id, instr)
 			}
-			if owner == nil {
+			if owner == nil || added[instr] {
 				continue
 			}
 			g.node = owner

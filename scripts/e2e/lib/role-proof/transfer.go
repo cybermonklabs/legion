@@ -221,21 +221,26 @@ func (g *generator) useValue(instr ssa.Instruction, fn *ssa.Function) {
 
 func (g *generator) body() {
 	for _, b := range g.fn.Blocks {
-		added := map[ssa.Instruction]bool{}
-		for _, instr := range b.Instrs {
-			if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn.(*ssa.Function).Parent() == nil {
-				_, parts := selectedFrom(mc)
-				for _, part := range parts {
-					added[part] = true
-				}
-			}
-		}
+		added := addedToSelect(b)
 		for _, instr := range b.Instrs {
 			if !added[instr] {
 				g.transfer(instr)
 			}
 		}
 	}
+}
+
+func addedToSelect(b *ssa.BasicBlock) map[ssa.Instruction]bool {
+	added := map[ssa.Instruction]bool{}
+	for _, instr := range b.Instrs {
+		if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn.(*ssa.Function).Parent() == nil {
+			_, parts := selectedFrom(mc)
+			for _, part := range parts {
+				added[part] = true
+			}
+		}
+	}
+	return added
 }
 
 func (g *generator) transfer(instr ssa.Instruction) {
@@ -354,7 +359,7 @@ func (g *generator) read(v ssa.Value) []source {
 		if !g.p.tracked(x.Type()) {
 			return nil
 		}
-		return nodeSource(g.p.varNode(g.p.paramVar(g.fn, slices.Index(g.fn.Params, x))))
+		return nodeSource(g.p.varNode(g.p.paramVar(g.node, slices.Index(g.fn.Params, x))))
 	case *ssa.UnOp:
 		switch x.Op {
 		case token.MUL:
@@ -617,7 +622,7 @@ func (g *generator) fieldValue(f *types.Var, t types.Type, base func() []source,
 	if !g.p.tracked(f.Type()) {
 		return nil
 	}
-	if g.p.outsideVar(f) {
+	if g.p.ownerOf(f).outside {
 		n := g.p.varNode(f)
 		nats := isNATS(f.Type()) && !isFunc(f.Type())
 		switch {

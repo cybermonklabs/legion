@@ -1339,7 +1339,7 @@ func (b *binary) reachedFields(t types.Type, seen map[types.Type]bool, out map[*
 }
 
 func (b *binary) zeroVar(v *types.Var) bool {
-	if _, unnamed := b.p.unnamedFields.Load(v); unnamed || b.zero == nil || !b.p.inRepo(v.Pkg()) || b.taken.vars[v] {
+	if owner := b.p.ownerOf(v); owner.unnamed || owner.outside || b.zero == nil || b.taken.vars[v] {
 		return false
 	}
 	n := b.p.varNodeOf(v)

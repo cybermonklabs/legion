@@ -335,6 +335,8 @@ A call resolves through these rules, and through nothing else:
 - A function or method the type checker names, or SSA's instance of a generic one.
   A callee of the repository joins the reach, with its parameters and receiver taking the call's arguments and receiver; one outside the repository is classified, as the clock and boundary rows say, and not entered.
   An instance's parameters, results, variables and the fields of a generic type's instance are locations of their own, typed by the instance, and its findings are named by its generic declaration, so a call in it reads as one call however many instances hold it.
+  So are the parameters and results of SSA's wrappers, thunks and bound methods, and the parameters of the body of a loop over a function.
+  Each struct type has fields of its own, by its identity and not its spelling, also where Go gives two types one field, as it gives `type B A` the fields of `A` and `G[int]` and `G[string]` a field whose type names no type parameter.
 
 - A function value, through each value its location holds.
   A parameter holds the arguments of each call site of its function in the call graph as the fixpoint builds it, calls through values and interfaces included, and a variadic one each of its arguments.

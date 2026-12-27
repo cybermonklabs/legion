@@ -765,7 +765,7 @@ func writesTo(st writeFacts, places map[place]bool) []string {
 				}
 				params := f.fn.Signature.Params()
 				for i := range params.Len() {
-					pn := p.varNodeOf(p.paramVar(f.fn, i+off))
+					pn := p.varNodeOf(p.paramVar(f, i+off))
 					if pn == nil || i >= len(site.args) {
 						continue
 					}

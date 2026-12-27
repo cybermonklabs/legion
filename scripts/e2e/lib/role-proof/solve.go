@@ -791,7 +791,7 @@ func (s *state) bindReceiver(body *funcNode, recv []source) {
 	if fn == nil || fn.Signature.Recv() == nil || len(fn.Params) == 0 {
 		return
 	}
-	v := s.p.paramVar(fn, 0)
+	v := s.p.paramVar(body, 0)
 	if !s.p.tracked(v.Type()) {
 		return
 	}
@@ -858,7 +858,7 @@ func (s *state) enter(site *callSite, body *funcNode, bound *node) {
 	}
 	last := len(fn.Params) - 1
 	for i := range fn.Params {
-		v := s.p.paramVar(fn, i)
+		v := s.p.paramVar(body, i)
 		if fn.Signature.Variadic() && i == last {
 			if site.ellipsis {
 				if i < len(all) && s.p.tracked(v.Type()) {
@@ -1107,7 +1107,7 @@ func (s *state) escape(o *object, to escapeTo) {
 	params := body.sig.Params().Len()
 	receivers := len(body.fn.Params) - params
 	for i := range params {
-		v := s.p.paramVar(body.fn, receivers+i)
+		v := s.p.paramVar(body, receivers+i)
 		var target *node
 		switch {
 		case body.sig.Variadic() && i == params-1:
