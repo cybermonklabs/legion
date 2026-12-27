@@ -32,9 +32,7 @@ func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	requests := *system
-	requests.Pool = pool
-	return &requests, nil
+	return system.RequestStore(pool), nil
 }
 
 // OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.

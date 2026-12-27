@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,29 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
+	ranking                        atomic.Pointer[SearchRanking]
+	system                         *Store
+}
+
+// RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
+// It holds no copy of how keyword search ranks: s changes that while it serves, once a build of the
+// search indexes ends (EndSearchMove).
+func (s *Store) RequestStore(pool *Pool) *Store {
+	return &Store{
+		Pool:                    pool,
+		TextVersionsReachMargin: s.TextVersionsReachMargin,
+		IssueSessionsFillRows:   s.IssueSessionsFillRows,
+		CursorFillBatchSize:     s.CursorFillBatchSize,
+		locking:                 s.locking,
+		system:                  s,
+	}
+}
+
+func (s *Store) decidedRanking() *atomic.Pointer[SearchRanking] {
+	if s.system != nil {
+		return s.system.decidedRanking()
+	}
+	return &s.ranking
 }
 
 func (s *Store) clk() clock.Clock {
@@ -456,6 +480,13 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
+	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return selected(m.Version) && createsTextsearch(m) }) {
+		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+			return nil, err
+		}
+		migrations = withoutTextsearchCreation(migrations)
+	}
+	migrations = withVectorUpdateWhereAllowed(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {
