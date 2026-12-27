@@ -177,6 +177,9 @@ func Start(t testing.TB, options Options) *Store {
 
 func startStore(t testing.TB, options Options, started helper.StartReply) *Store {
 	t.Helper()
+	t.Cleanup(func() { scratchServerStatements(options.ClickHouseURL) })
+	t.Cleanup(telemetry.ScratchPhase("PHASE whole test body and its cleanups"))
+	defer telemetry.ScratchPhase("PHASE start the store in the test")()
 	ctx := t.Context()
 	replicas := replicasOf(t, options)
 	clickHouse, natsURL := options.ClickHouseURL, options.NATSURL
@@ -452,8 +455,35 @@ func (s *Store) SettleBy(t testing.TB, deadline time.Time) {
 	s.settle(t, deadline)
 }
 
+// scratchServerStatements prints the server's longest statements that no client of this package sent.
+func scratchServerStatements(url string) {
+	if url == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	admin := telemetry.NewClient(url, Admin)
+	if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+		fmt.Fprintln(os.Stderr, "TIMING-SERVER", err)
+		return
+	}
+	for _, order := range []string{"query_duration_ms DESC", "event_time_microseconds"} {
+		answer, err := admin.Query(ctx, "SELECT formatDateTime(query_start_time_microseconds, '%H:%i:%S.%f'), query_duration_ms, is_initial_query, query_kind, "+
+			"substring(replaceRegexpAll(query, '\\s+', ' '), 1, 130) FROM system.query_log WHERE type = 'QueryFinish' "+
+			"AND (NOT is_initial_query OR query_kind IN ('Create', 'Restore', 'Alter')) AND query_duration_ms >= 5 ORDER BY "+order+" LIMIT 150 FORMAT TabSeparated")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "TIMING-SERVER", err)
+			return
+		}
+		for line := range strings.Lines(answer) {
+			fmt.Fprint(os.Stderr, "TIMING-SERVER by "+strings.Fields(order)[0]+"\t"+line)
+		}
+	}
+}
+
 func (s *Store) settle(t testing.TB, deadline time.Time) {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE settle: the reader takes and acknowledges every message")()
 	for stream, name := range s.durables {
 		info := testwait.Until(t, "the reader to take and acknowledge every message of "+name, func() (*nats.ConsumerInfo, bool) {
 			info, err := s.JS.ConsumerInfo(stream, name)

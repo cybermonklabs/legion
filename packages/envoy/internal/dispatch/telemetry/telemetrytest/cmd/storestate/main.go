@@ -44,9 +44,12 @@ func run() error {
 		if *endpoint == "" {
 			return errors.New("-url is required with -restore")
 		}
+		answered := telemetry.ScratchPhase("PHASE wait for the server to answer")
 		if err := awaitServer(*endpoint, nil); err != nil {
 			return err
 		}
+		answered()
+		defer telemetry.ScratchPhase("PHASE whole restore")()
 		return restoreBackup(context.Background(), *endpoint, *restore)
 	}
 	buildStart := time.Now().Unix()
