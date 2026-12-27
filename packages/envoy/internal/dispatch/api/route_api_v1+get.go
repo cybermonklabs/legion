@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1",
-	Auth:        authPublic,
+	Caller:      callerRule{Kind: callerNone},
 	Sight:       sightDeployment,
 	Description: "This index: every route with its method, auth, and purpose. Its docs member names the guide to the routes, " + routeIndexDocs + ".",
 	Handler:     (*server).getRouteIndex,
