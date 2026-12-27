@@ -28,6 +28,11 @@ func correctiveState(fixChecker string, fixPassed bool) (State, Task) {
 // independent pass of a is present, and fix holds no pass at all, so a decision that asked "does
 // some independent pass exist" would release it. It must be refused. The author's own pass of fix
 // must be refused too, and only an independent pass of fix itself releases the merge.
+//
+// Two checks refuse the original pass, and each masks the other: it is a pass of another task, and
+// it is not current for fix's head. Removing only the task filter leaves this test green because
+// the head check still refuses it; only a decision that drops both goes red. Do not simplify the
+// head check away on the belief that the task filter carries this case.
 func TestACorrectiveMergeRechecksIndependenceOnTheWorkItIncludes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

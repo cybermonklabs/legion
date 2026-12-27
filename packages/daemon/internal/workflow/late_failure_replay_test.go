@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +17,12 @@ import (
 // failure and let the reporter proceed; do not count it as a pass; it must not undo the delivery,
 // strand the reporter, or verify a close. Replaying the report — the same fact again, then again —
 // must leave exactly the one defect, still no pass of a, a still not done, and the issue not done.
+//
+// What this proves, measured: the defect count is read in full (a planted second PutDefect in
+// Engine.RecordDefect turns it red). The open-defect fence in RecordDefect is NOT what keeps the
+// count at one on these replays: with the fence removed the test stays green, because none of
+// these replays — the same fact again, a new key, two settles — reaches RecordDefect a second
+// time. They are stopped before it.
 func TestALateFailureOfDeliveredWorkRecordsOneDefectOnReplay(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -35,11 +43,22 @@ func TestALateFailureOfDeliveredWorkRecordsOneDefectOnReplay(t *testing.T) {
 	one := mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
 		text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
 			"Its report (record review-report): done"}
-	for _, replay := range []string{"after the report", "after one replay", "after a second replay", "after a redelivery under a new key"} {
+	settles := 0
+	settle := func() {
+		t.Helper()
+		settles++
+		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, fmt.Sprintf("settle:replay:%d", settles))
+		})
+	}
+	for _, replay := range []string{"after the report", "after one replay", "after a second replay", "after a redelivery under a new key",
+		"after a settle", "after a second settle"} {
 		switch replay {
 		case "after the report":
 		case "after a redelivery under a new key":
 			completeRaw(t, f.pool, f.engine, report.HandoffRecord+"-redelivered", report)
+		case "after a settle", "after a second settle":
+			settle()
 		default:
 			completeRaw(t, f.pool, f.engine, report.HandoffRecord, report)
 		}
