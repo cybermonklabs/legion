@@ -1389,7 +1389,10 @@ _CROSS_BUILD_PARTITIONS = [
     bun_script_test(
         name = "e2e_cross_build_previous_" + partition.replace("-", "_"),
         size = "small",
-        command = _BUILT + ["e2e/cross-build-run.sh", partition],
+        command = _BUILT + [
+            "e2e/cross-build-run.sh",
+            partition,
+        ],
         data = _BUILT_DATA + _REAL_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
             ":e2e_group_inputs",

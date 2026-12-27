@@ -62,10 +62,12 @@ So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms de
 For the whole local suite, run `bun run test`.
 
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
-API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommands`
-runs focused command cases such as artifact uploads and historical reads.
-`:bun_test_device_login` runs the device sign-in and cross-process credential
-refresh tests.
+API over HTTP and the command's subprocess cases outside config.
+`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
+config subprocess file, so their combined process starts share no target deadline.
+`:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
+and historical reads.
+`:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row

@@ -11,6 +11,7 @@ body: |-
   Attribution proofs keep pushed fixture heads current and report failed delivery prerequisites before dependent checks.
   Two-process browser runs premigrate a shared current server even when their web builds differ.
   Bazel's built-input browser adapter supplies Chromium's network-isolation library without runtime compilation.
+  Scroll-box browser sweeps retain every page and accessibility assertion in independent route groups.
 time: 2026-12-26T02:06:00Z
 custom:
   Issue: INFRA-9886

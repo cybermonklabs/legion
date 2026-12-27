@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Config CLI and config-shape subprocess tests run in separate small Bazel targets,
+  preserving their real CLI assertions without sharing the Dispatch I/O target's deadline.
+time: 2026-12-27T01:33:00Z
+custom:
+  Issue: INFRA-9886
