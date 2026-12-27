@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -13,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -260,7 +259,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		forward *roleForward
 		answer  <-chan error
 	}
-	sender := deps.Publisher.WindowUntil(hold.Deadline)
+	sender := deps.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
 	var sent []sentKeep
 	for _, held := range claimed {
@@ -337,7 +336,7 @@ type cannotKeep struct {
 }
 
 func readExpiredCopy(ctx context.Context, deps Deps, held expiredCopy) (contracts.Envelope, bool, error) {
-	read, err := laneCopyAt(ctx, deps.KeptLanes, held.role, held.sequence, bus.KeptCopyOutbox, strconv.FormatInt(held.eventID, 10), held.dedupeKey)
+	read, err := laneCopyAt(ctx, deps.KeptLanes, held.role, held.sequence, envoybus.KeptCopyOutbox, strconv.FormatInt(held.eventID, 10), held.dedupeKey)
 	if err != nil {
 		return contracts.Envelope{}, false, err
 	}
@@ -374,7 +373,7 @@ func rebuildControllerFeedCopy(ctx context.Context, deps Deps, held expiredCopy)
 	if err != nil {
 		return contracts.Envelope{}, err
 	}
-	item.Topic = contracts.RoleTopicPrefix + held.role
+	item.Topic = contracts.RoleSubject(contracts.RoleProject(held.role), held.role)
 	item.DedupeKey = held.dedupeKey
 	return item, nil
 }

@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -175,7 +176,8 @@ var groupCancelProcesses = []string{"p1", "p2"}
 type groupCancelHarness struct {
 	github    *groupCancelGitHub
 	database  *store.Store
-	publisher *bus.Client
+	publisher *envoybus.Publisher
+	stream    *publishertest.Stream
 	names     []string
 	processes map[string]*dispatchProcess
 }
@@ -212,10 +214,11 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	for _, name := range names {
 		run.processes[name].waitHealthy(t)
 	}
-	publisher := connectEventPublisher(t, natsURL)
+	publisher := publishertest.ConnectEventPublisher(t, natsURL)
 	run.publisher = publisher
+	run.stream = publishertest.StreamOf(t, publisher)
 	testwait.Until(t, "a process to bind the delivery intake", func() (withOutput[string], bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := run.stream.ReadConsumer(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return readWith(err.Error(), run.outputs()), false
 		}

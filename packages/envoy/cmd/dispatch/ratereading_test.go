@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1442,11 +1443,12 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if intake := ownCounts(first)[intakeKind]; intake != 0 {
 		t.Errorf("the reading at start counts %v calls of the intakes, which have read nothing yet: %v", intake, first)
 	}
-	publisher := connectEventPublisher(t, natsURL)
-	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
+	publisher := publishertest.ConnectEventPublisher(t, natsURL)
+	stream := publishertest.StreamOf(t, publisher)
+	durables := []string{envoybus.DispatchDeliveryDurable, envoybus.DispatchJobDurable}
 	testwait.Until(t, "both intakes' durables bound", func() (string, bool) {
 		for _, durable := range durables {
-			info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
+			info, err := stream.ReadConsumer(envoybus.Stream, durable)
 			if err != nil {
 				return fmt.Sprintf("%s: %v", durable, err), false
 			}
@@ -1473,7 +1475,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		return pulls + jobs, pulls > 0 && jobs > 0
 	})
 	testwait.Until(t, "the delivery intake to acknowledge the PR event", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := stream.ReadConsumer(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -1570,7 +1572,9 @@ func ownCounts(reading map[string]any) map[string]float64 {
 	return own
 }
 
-func publishGitHubEvent(t *testing.T, publisher *bus.Client, subject string, payload map[string]string) {
+func publishGitHubEvent(t *testing.T, publisher interface {
+	Publish(contracts.Envelope) error
+}, subject string, payload map[string]string) {
 	t.Helper()
 	encoded, err := json.Marshal(payload)
 	if err != nil {

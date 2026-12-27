@@ -11,5 +11,6 @@ import (
 func TestOnlyTheGuardedBuilderMakesDirectAgentSubjects(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), sessiontopics.Analyzer,
-		"github.com/sjawhar/envoy/internal/dispatch/outbox")
+		"github.com/sjawhar/envoy/internal/dispatch/outbox",
+		"github.com/sjawhar/envoy/cmd/dispatch")
 }

@@ -2,12 +2,10 @@ package redeliver_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"slices"
@@ -15,13 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -29,16 +25,8 @@ func TestRedeliveryStateOpensWithThreeReplicas(t *testing.T) {
 	t.Parallel()
 	const copies = 3
 	cluster := testnats.StartCluster(t, copies)
-	conn := testnats.Connect(t, cluster.URL())
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := redeliver.OpenState(t.Context(), conn, js, copies); err != nil {
-		t.Fatal(err)
-	}
-	testnats.AwaitStreamCopies(t, js, "KV_"+bus.WebhookRedeliveryBucket, copies)
+	state := publishertest.OpenRedeliveryState(t, []string{cluster.URL()}, nil, "", copies, redeliver.Retention)
+	state.AwaitReplicas(t, copies)
 }
 
 var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-golden.json from the bucket TestTheRedeliveryBucketKeepsItsFormat builds")
@@ -220,14 +208,7 @@ func requireGoldenOutcomes(t *testing.T, step string, report redeliver.Report, w
 
 func (h *harness) bucketValues() map[string][]byte {
 	h.t.Helper()
-	held := map[string][]byte{}
-	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
-		held[entry.Key] = slices.Clone(entry.Value)
-		return nil
-	}); err != nil {
-		h.t.Fatalf("read the state bucket: %v", err)
-	}
-	return held
+	return h.state.Values(h.t)
 }
 
 func (h *harness) requireGoldenStates(got map[string]any) {

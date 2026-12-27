@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -19,15 +20,15 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 	_, server := testnats.Start(t)
 	hold := testnats.StartReplyHold(t, server)
 	t.Cleanup(hold.Restore)
-	publisher := connectDispatchPublisher(t, server, hold.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
-	held := hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
+	publisher := connectDispatchPublisherEvery(t, server, hold.URL(), publishertest.ServerIntervals{SubjectsRefresh: time.Hour})
+	held := hold.Hold("$JS.API.STREAM.INFO." + envoybus.Stream)
 	log := &logtest.Recorder{}
 	answer := make(chan streamState, 1)
 	go func() { answer <- checkStreamAtStart(testwait.Context(t), publisher, clock.Real(), slog.New(log)) }()
 	testwait.Receive(t, "the hold to withhold the start's stream read", held.Withheld())
 	hold.Cut()
 	state := testwait.Receive(t, "the start check whose read the drop lost", answer)
-	if publisher.Connection().IsConnected() {
+	if publisher.ConnectionUp() {
 		t.Fatalf("the start check answered %v only once the publisher was connected again, want it answered while the connection was down", state)
 	}
 	if state != streamUnknown {
@@ -43,8 +44,8 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 			return true
 		})
 	}
-	if !errors.Is(logged, bus.ErrRequestLostWithConnection) {
-		t.Fatalf("the start check logged %v, want one WARN whose error is bus.ErrRequestLostWithConnection", records)
+	if !errors.Is(logged, envoybus.ErrLostWithConnection) {
+		t.Fatalf("the start check logged %v, want one WARN whose error is envoybus.ErrLostWithConnection", records)
 	}
 
 	hold.Restore()

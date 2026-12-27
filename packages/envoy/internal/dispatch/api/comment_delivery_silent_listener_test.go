@@ -104,7 +104,7 @@ func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: acceptingPublisher{}, Broker: deps.Events,
+			Store: deps.Store, Publisher: acceptingPublisher{}, WindowUntil: acceptingPublisher{}.WindowUntil, Broker: deps.Events,
 			Listen: deps.Store.Pool.Listener, Clock: timers, Intents: relayOf(deps),
 		}).Run(ctx)
 	}()

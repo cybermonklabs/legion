@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
@@ -7,9 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 )
 
 type streamEnds struct {
@@ -17,14 +13,12 @@ type streamEnds struct {
 }
 
 func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
-	stream, err := readHeld(ctx, d, func(call context.Context) (*natsgo.StreamInfo, error) {
-		return d.nats.JS().StreamInfo(bus.Stream, natsgo.Context(call))
-	})
+	first, last, err := d.consumer.StreamBoundsWhileHeld(ctx)
 	if err != nil {
 		d.tuning.log.Error("dispatch delivery: read the stream's ends to take NATS consumer over", "name", d.name, "error", err)
 		return streamEnds{}, false
 	}
-	return streamEnds{first: stream.State.FirstSeq, last: stream.State.LastSeq}, true
+	return streamEnds{first: first, last: last}, true
 }
 
 type startPlan struct {
@@ -32,18 +26,18 @@ type startPlan struct {
 	keep           bool
 }
 
-func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
+func takeOverConfig(deployed *envoybus.ConsumerInfo, wanted envoybus.ConsumerConfig, start uint64) envoybus.ConsumerConfig {
 	config := wanted
-	if bus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) > consumerConfigGeneration {
+	if envoybus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) > consumerConfigGeneration {
 		config = deployed.Config
 		config.DeliverSubject = wanted.DeliverSubject
 		config.OptStartTime = nil
-		config.Metadata = bus.OwnMetadata(deployed.Config.Metadata, 0)
+		config.Metadata = envoybus.OwnMetadata(deployed.Config.Metadata, 0)
 	}
 	return startingAt(config, start)
 }
 
-func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (natsgo.ConsumerConfig, bool) {
+func keptConfig(deployed *envoybus.ConsumerInfo, wanted envoybus.ConsumerConfig) (envoybus.ConsumerConfig, bool) {
 	was := deployed.Config
 	config := takeOverConfig(deployed, wanted, 0)
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = was.DeliverPolicy, was.OptStartSeq, was.OptStartTime
@@ -55,18 +49,18 @@ func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (na
 		slices.Equal(config.FilterSubjects, was.FilterSubjects)
 }
 
-func filterOf(config natsgo.ConsumerConfig) string {
+func filterOf(config envoybus.ConsumerConfig) string {
 	if len(config.FilterSubjects) == 0 {
 		return config.FilterSubject
 	}
 	return strings.Join(config.FilterSubjects, ",")
 }
 
-func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
+func takeOverStart(deployed *envoybus.ConsumerInfo, ends streamEnds) startPlan {
 	if startsAtTheTip(deployed) {
 		return startPlan{start: ends.last + 1}
 	}
-	floor := bus.AckFloor(consumerPosition(deployed))
+	floor := deployed.AcknowledgedThrough()
 	plan := withinStream(floor+1, ends)
 	delivered := deployed.Delivered.Stream
 	plan.keep = plan.pastEnd == 0 && delivered > floor+intakeMaxAckPending && delivered <= ends.last
@@ -87,25 +81,17 @@ func withinStream(start uint64, ends streamEnds) startPlan {
 	return startPlan{start: min(max(ends.first, 1), ends.last+1), pastEnd: start}
 }
 
-func startsAtTheTip(deployed *natsgo.ConsumerInfo) bool {
-	return deployed.Config.DeliverPolicy == natsgo.DeliverAllPolicy && deployed.Config.OptStartSeq == 0 &&
+func startsAtTheTip(deployed *envoybus.ConsumerInfo) bool {
+	return deployed.Config.DeliverPolicy == envoybus.DeliverAllPolicy && deployed.Config.OptStartSeq == 0 &&
 		deliveredNothing(deployed)
 }
 
-func deliveredNothing(info *natsgo.ConsumerInfo) bool {
+func deliveredNothing(info *envoybus.ConsumerInfo) bool {
 	return info.Delivered.Consumer == 0 && info.AckFloor.Consumer == 0
 }
 
-func consumerPosition(info *natsgo.ConsumerInfo) bus.ConsumerPosition {
-	return bus.ConsumerPosition{
-		AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
-		OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,
-		NumAckPending: info.NumAckPending,
-	}
-}
-
-func startingAt(config natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
-	config.DeliverPolicy = natsgo.DeliverByStartSequencePolicy
+func startingAt(config envoybus.ConsumerConfig, start uint64) envoybus.ConsumerConfig {
+	config.DeliverPolicy = envoybus.DeliverByStartSequencePolicy
 	config.OptStartSeq = start
 	return config
 }

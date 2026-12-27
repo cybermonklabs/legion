@@ -57,6 +57,15 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch asks Envoy's role service through `envoybus.RoleService`, which takes the `send` and `read` endpoints alone, refuses any other subject before it connects and reads neither body.
   `envoy-dispatch nats-request` is that operation as a command, not a general request under Dispatch's credential.
 
+- `envoybus.Publisher` owns a hub connection behind named publication and read capabilities.
+  CI reads return undecoded leader records and their expiry facts; Dispatch decodes and folds them through the CI record owner's pure functions.
+  The public role reader resolves a claim and its holder without exposing either bucket.
+  Redelivery reads and scans use the publisher's existing connection and retain the bucket's create-or-raise-replicas operation.
+  Merge-state passes run through `envoybus.MergeStateReader` on the server's publisher connection without exposing the bucket or `internal/mergestate` to Dispatch.
+  The delivery, job and Legion-state push consumers share one private binding and lifecycle implementation.
+  It drops a delivery whose reply subject lacks the named consumer's acknowledgement prefix before any Dispatch callback runs; Dispatch keeps its holds, take-over positions, fencing and settlement policy.
+  The CI and runner pull intakes use public delivery and consumer values on their owning publisher connection.
+
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
@@ -65,7 +74,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
-- The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
+- The listener owns `internal/mergestate` and Dispatch reaches it through `envoybus.MergeStateReader`, keeping the merge-state reads owed to pull requests with a subscribed session in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
@@ -96,6 +105,12 @@ The three share one module, which pins their dependency versions, and one image;
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+
+- Dispatch's outbox sends through the public `envoybus.Publisher` and its publication windows; only `internal/publishertest` adapts private transport fixtures for these tests.
+  Stored publications require a nonempty publication id before they send.
+  Issue events publish one project-token copy, while role destinations use the role's own project and keep their claim-key lane and publication, matching and order identities.
+  Readers interpret both historical destination forms; session publications retain the base release's subjects.
+  The redelivery sweep and its fault-injecting test fixtures share the key and scan operations in `internal/redeliverystate`, so tests observe the production error wrapping and wait for the same watch shutdown.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

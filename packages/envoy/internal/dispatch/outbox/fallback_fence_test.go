@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +31,7 @@ func (p *deadlinePassingOnTopic) Deadline() time.Time {
 	return openDeadline
 }
 
-func (p *deadlinePassingOnTopic) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *deadlinePassingOnTopic) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -61,7 +60,7 @@ func TestAFallbackPassRecordsACopyWhoseAnswerOutlastedTheHoldsDeadline(t *testin
 		t.Fatalf("the pass sent nothing to %s, so the hold's deadline never passed during an answer and the test holds nothing; the pass logged:\n%s",
 			sessionTopic, logged.String())
 	}
-	copies := topicsOf(publisher.all())[2:]
+	copies := topicsOf(publisher.all())[1:]
 	if len(copies) != 1 || copies[0] != sessionTopic {
 		t.Fatalf("the pass published %#v, want s1's copy alone: the window took it before the deadline passed; the pass logged:\n%s",
 			copies, logged.String())
@@ -153,7 +152,7 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookBeforeItsClaimRecordsNothing(t 
 	bareOutbox(deps, stale).publishFallbackCopies(ctx, unfenced{})
 	after := databaseNow(t, database)
 
-	if copies := topicsOf(publisher.all())[2:]; len(copies) != 1 || copies[0] != sessionTopic {
+	if copies := topicsOf(publisher.all())[1:]; len(copies) != 1 || copies[0] != sessionTopic {
 		t.Fatalf("the pass published %#v, want s1's copy alone: the pass whose record the guard must refuse is one "+
 			"that claimed and sent; the pass logged:\n%s", copies, logged.String())
 	}
@@ -197,7 +196,7 @@ func TestAFallbackPassResumedPastItsHoldsDeadlineClaimsNothing(t *testing.T) {
 		t.Fatalf("the pass reports full=%v failed=%v, want neither: it claimed no row and no statement of it failed",
 			full, failed)
 	}
-	if copies := topicsOf(publisher.all())[2:]; len(copies) != 0 {
+	if copies := topicsOf(publisher.all())[1:]; len(copies) != 0 {
 		t.Fatalf("the pass published %#v past its hold's deadline, want nothing sent: the window refuses every one "+
 			"of them anyway; the pass logged:\n%s", copies, logged.String())
 	}

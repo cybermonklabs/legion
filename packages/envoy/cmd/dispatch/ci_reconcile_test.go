@@ -1,26 +1,40 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -260,4 +274,167 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	})
 	return githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+}
+
+func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	listener := makeCIStateBucket(t, natsURL)
+	t.Cleanup(listener.StopWatch)
+	client := connectReconcilerClient(t, natsURL, natsURL)
+	bucket := ciStateBucket(t, natsURL)
+	_, pemText := githubtest.Key(t)
+	const windowApp = 4242
+	app := &auth.AppConfig{ID: windowApp, ClientID: "Iv1.cireconcile", PEM: pemText}
+	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp,
+		time.Minute, &registeredInstance{}, nil, newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+	if err != nil || reconciler == nil {
+		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
+	}
+	writer, err := reconciler.Open()
+	if err != nil {
+		t.Fatalf("bind the reconciler's CI record writer: %v", err)
+	}
+	completed := time.Now().UTC().Truncate(time.Second)
+	for i, row := range []struct{ name, app string }{
+		{checknames.MergeWindowCheck, strconv.Itoa(windowApp)},
+		{checknames.MergeBotCheck, strconv.FormatInt(mergewindow.MergeBotApp, 10)},
+	} {
+		number := strconv.Itoa(i + 1)
+		run := func(id uint64, app, conclusion string, at time.Time) contracts.CIObservation {
+			return contracts.CIObservation{
+				Owner: ciReconcileOwner, Repo: ciReconcileName, Number: number, SHA: ciReconcileHeadSHA,
+				AppID: app, CheckName: row.name, CheckRunID: id, Status: "completed", Conclusion: conclusion,
+				ObservedAt: at.Format(time.RFC3339), CompletedAt: at.Format(time.RFC3339),
+			}
+		}
+		own := run(100, row.app, "failure", completed)
+		foreign := run(101, "15368", "success", completed.Add(time.Minute))
+		if _, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{own, foreign}); err != nil {
+			t.Fatalf("record App %s's %s run beside another App's newer run: %v", row.app, row.name, err)
+		}
+		entry, err := bucket.Get(cistore.Key(ciReconcileOwner, ciReconcileName, number, ciReconcileHeadSHA))
+		if err != nil {
+			t.Fatalf("read the record of %s: %v", row.name, err)
+		}
+		var state cistore.State
+		if err := json.Unmarshal(entry.Value(), &state); err != nil {
+			t.Fatalf("decode the record of %s: %v", row.name, err)
+		}
+		if primary := state.Checks[row.name]; uint64(primary.CheckRunID) != foreign.CheckRunID {
+			t.Fatalf("the record's %s check is run %d, want the other App's newer run %d", row.name, primary.CheckRunID, foreign.CheckRunID)
+		}
+		for filed, held := range state.ChecksByApp[row.name] {
+			if filed == row.app || uint64(held.CheckRunID) == own.CheckRunID {
+				t.Errorf("the reconciler's writer filed App %s's own %s run %d among the other Apps' runs under App %s: %+v",
+					row.app, row.name, own.CheckRunID, filed, state.ChecksByApp)
+			}
+		}
+	}
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	_, url := testnats.Start(t)
+	makeCIStateBucket(t, url)
+	hold := testnats.StartHandshakeHold(t, url)
+	publisher := connectReconcilerClient(t, url, hold.URL())
+	conn := publisher.Connection()
+
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	logger := logging.NewWithWriter("dispatch", &logged)
+	requests := cistore.NewVerifyWatch(logger)
+	writer, err := cistore.OpenWriter(conn, publisher.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("open the CI writer on Dispatch's publisher: %v", err)
+	}
+	if _, err := writer.VerifyRequests(t.Context()); err != nil {
+		t.Fatalf("start and follow the real CI verify requests watch: %v", err)
+	}
+	hold.HoldStalledWrite(t, conn)
+	if t.Failed() {
+		return
+	}
+
+	fake := clocktest.New(time.Time{})
+	reserveAt := fake.Now().Add(time.Second)
+	entered, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		endCIVerifyWatch(fake, func(ctx context.Context) {
+			close(entered)
+			requests.End(ctx)
+		}, reserveAt)
+	}()
+	testwait.Receive(t, "CI verify watch to start ending", entered)
+	reachExitBound(t, fake, reserveAt, ended)
+	testnats.RequireLockHeld(t, conn)
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
+	release, entered := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	var logged logtest.Recorder
+	logtest.SetDefault(t, &logged)
+	fake := clocktest.New(time.Time{})
+	due := fake.Now().Add(time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		endCIVerifyWatch(fake, func(context.Context) {
+			close(entered)
+			<-release
+		}, due)
+	}()
+	testwait.Receive(t, "the watch's still-blocked End call to begin", entered)
+	reachExitBound(t, fake, due, done)
+	cause, _ := oneShutdownWarning(t, &logged)["error"].Any().(error)
+	if !errors.Is(cause, context.DeadlineExceeded) {
+		t.Errorf("watch timeout cause = %v, want context deadline exceeded", cause)
+	}
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline(t *testing.T) {
+	var logged logtest.Recorder
+	logtest.SetDefault(t, &logged)
+	fake := clocktest.New(time.Time{})
+	deadline := fake.Now().Add(-time.Second)
+	entered := make(chan struct{})
+	endCIVerifyWatch(fake, func(context.Context) { close(entered) }, deadline)
+	select {
+	case <-entered:
+		t.Fatal("Dispatch tried to end the watch after the exit deadline")
+	default:
+	}
+	warning := oneShutdownWarning(t, &logged)
+	if value := warning["deadline"]; value.Kind() != slog.KindTime || !value.Time().Equal(deadline) {
+		t.Fatalf("watch skip deadline = %v, want %v", value, deadline)
+	}
+}
+
+func connectReconcilerClient(t *testing.T, server, via string) *bus.Client {
+	t.Helper()
+	publishertest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
+	logged := &logtest.Buffer{}
+	client, err := bus.Connect([]string{via}, (bootConfig{}).serverClient(bus.WithEnvironment(bootEnvironment(nil).lookup), bus.WithName("dispatch"),
+		bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
+	if err != nil {
+		t.Fatalf("connect Dispatch's publisher: %v", err)
+	}
+	t.Cleanup(client.Close)
+	testwait.Until(t, "Dispatch's publisher to connect and read the deployed subjects", func() (string, bool) {
+		if client.Connected() && client.HookedConnectionEvents() >= 1 {
+			return "", true
+		}
+		return fmt.Sprintf("connected %t, hooked events %d, logged %s", client.Connected(), client.HookedConnectionEvents(), logged.String()), false
+	})
+	if exists, err := client.StreamExists(testnats.Context(t)); err != nil || !exists {
+		t.Fatalf("Dispatch's publisher read %s: exists %t, %v; want it there", bus.Stream, exists, err)
+	}
+	return client
 }

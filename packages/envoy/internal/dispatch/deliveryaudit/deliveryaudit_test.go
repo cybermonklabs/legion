@@ -22,7 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -36,9 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 )
 
 func TestMain(m *testing.M) {
@@ -62,7 +59,7 @@ type recorder struct {
 	topics map[string][]string
 }
 
-func (r *recorder) WindowUntil(func() time.Time) bus.Sender { return r }
+func (r *recorder) WindowUntil(func() time.Time) outbox.Sender { return r }
 
 func (r *recorder) Connected() bool { return true }
 
@@ -79,7 +76,7 @@ func (r *recorder) PublishAsync(item contracts.Envelope) <-chan error {
 
 // Request takes a role forward to the role's holder, recording the envelope, whose topic is still
 // the role's.
-func (r *recorder) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (r *recorder) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return r.PublishAsync(item)
 }
 
@@ -101,17 +98,11 @@ func (r *recorder) sent(eventID string) []string {
 // (outbox.Deps.RoleClaims and Sessions): every role is held by s-heard, a live self-subscribed
 // session, so a role route is forwarded to it with a Request the recorder takes. It judges that
 // session on the package's own windows, as roles.Buckets does (roles.Windows).
-type heldRoles struct{ roles.Windows }
+type heldRoles struct{}
 
-func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: "s-heard"}, nil
+func (heldRoles) Resolve(context.Context, string) (envoybus.RoleResolution, error) {
+	return envoybus.RoleResolution{State: envoybus.RoleLive, Holder: "s-heard"}, nil
 }
-
-func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
-}
-
-func (heldRoles) LastSeen(string) int64 { return 0 }
 
 // heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
 const heardEnvelope = "envelope-heard-1"
@@ -277,8 +268,8 @@ func (r *rig) publishAll(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
-			RoleClaims: heldRoles{}, Sessions: heldRoles{},
+			Store: r.database, Publisher: r.sent, WindowUntil: r.sent.WindowUntil, Broker: r.broker, Listen: r.database.Pool.Listener,
+			Roles:   heldRoles{},
 			Intents: r.relay,
 		}).Run(ctx)
 	}()
@@ -501,7 +492,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
 		subject = contracts.LegacyAgentSubject(session)
 	} else if role, ok := strings.CutPrefix(row["target"], "role:"); ok {
-		subject = contracts.RoleTopicPrefix + role
+		subject = contracts.RoleSubject(contracts.RoleProject(role), role)
 	}
 	want := fmt.Sprint(subject != "" && slices.Contains(recorded, subject))
 	if row["addressed"] != want {

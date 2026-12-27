@@ -201,6 +201,9 @@ func New(deps Deps) *Outbox {
 	if err != nil {
 		host = "unknown-host"
 	}
+	if deps.Publisher != nil && deps.WindowUntil == nil {
+		panic("outbox: publisher requires WindowUntil")
+	}
 	if deps.held == nil {
 		deps.held = newHeldCopies(clock.Real())
 	}
@@ -432,7 +435,7 @@ func (o *Outbox) answering() bool {
 	if !o.probeBeforeHold {
 		return true
 	}
-	if err := o.deps.Publisher.WindowUntil(nil).Probe(probeTimeout); err != nil {
+	if err := o.deps.WindowUntil(nil).Probe(probeTimeout); err != nil {
 		return false
 	}
 	o.probeBeforeHold = false

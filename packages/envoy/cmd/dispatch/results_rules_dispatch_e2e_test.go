@@ -20,7 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -284,7 +284,7 @@ func (s *rulesServer) mergedPullRequest(t *testing.T, issue, repo string, number
 func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time, fields map[string]string) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's delivery intake to hold its durable", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := s.stream.ReadConsumer(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	})
 	owner, name, _ := strings.Cut(repo, "/")

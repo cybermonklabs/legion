@@ -11,12 +11,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -158,12 +158,8 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(fake))
-	if err != nil {
-		t.Fatalf("connect the outbox's NATS client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{Window: fake})
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	database, move := databaseMoment(t, rig.database, fake)
 	record := &backendPID{matches: func(sql string) bool {
@@ -178,7 +174,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	deps := rig.deps()
 	var finalLock atomic.Bool
 	deps.holdLocked = func() { finalLock.Store(true) }
-	outbox := New(deps)
+	outbox := New(windowed(deps))
 	outbox.holdClock = fake
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {

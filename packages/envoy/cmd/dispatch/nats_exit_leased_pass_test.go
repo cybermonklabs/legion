@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -33,6 +33,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	publisher := connectDispatchPublisher(t, url, hold.URL())
+	transport := testnats.TransportOf(t, publisher)
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -41,19 +42,19 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	if err != nil {
 		t.Fatalf("reserve the delivery reconcile pass's lease connection: %v", err)
 	}
-	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher, RawStream: bus.Stream}, slog.Default())
+	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher, RawStream: envoybus.Stream}, slog.Default())
 	stream, err := publisher.NotificationStreamInfo(t.Context())
 	if err != nil || stream.Epoch == 0 || stream.Now.IsZero() {
 		t.Fatalf("read the notification stream for the loss fixture: %+v (%v)", stream, err)
 	}
 	stream.FirstSeq, stream.LastSeq = 3, 3
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := cievents.CaptureCILoss(t.Context(), tx, bus.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
+		_, err := cievents.CaptureCILoss(t.Context(), tx, envoybus.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
 		return err
 	}); err != nil {
 		t.Fatalf("record the lost CI prefix: %v", err)
 	}
-	hold.HoldStalledWrite(t, publisher.Connection())
+	transport.HoldStalledWrite(t, hold)
 	if t.Failed() {
 		return
 	}
@@ -78,7 +79,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		waiting := traceOf(goroutinetest.Traces(), pass)
 		return waiting, strings.Contains(waiting, "bus.(*Client).CIStreamInfo")
 	})
-	testnats.RequireLockHeld(t, publisher.Connection())
+	transport.RequireLockHeld(t)
 	if held, err := duty.LeaseHeld(t.Context(), database.Pool, deliveryReconcileLeaseName); err != nil || !held {
 		t.Fatalf("the delivery reconcile pass's lease held = %t, %v; want it held while the pass runs", held, err)
 	}

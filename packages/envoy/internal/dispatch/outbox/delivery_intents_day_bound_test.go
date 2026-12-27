@@ -59,7 +59,7 @@ func TestAnIntentPastItsDayGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 
 	timers := clocktest.New(time.Time{})
 	var arms atomic.Int64
-	outbox := New(rig.deps(t))
+	outbox := New(windowed(rig.deps(t)))
 	outbox.clock = timers
 	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
 	t.Cleanup(runOn(t, outbox))

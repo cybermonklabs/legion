@@ -8,17 +8,16 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
 const (
 	feedRole   = "legion-tt-controller"
-	feedTopic  = "notifications.role.legion-tt-controller"
+	feedTopic  = "notifications.role.TT.legion-tt-controller"
 	feedHolder = "ses_feed_controller"
 	feedText   = "Created TT-1: Test issue\nTT-1 now serves board"
 )
@@ -288,13 +287,12 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	outbox.scan(t.Context(), unfenced{})
 	controlKey := fmt.Sprintf("dispatch-%d", control.ID)
 	subjects := []string{
-		"notifications.dispatch.issue.TT-1.ask.answered",
 		"notifications.dispatch.issue.TT.TT-1.ask.answered",
 		contracts.LegacyAgentSubject(route),
 		contracts.LegacyAgentSubject(follower),
 	}
 	for _, subject := range subjects {
-		if want := bus.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
+		if want := envoybus.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
 			t.Fatalf("ordinary-route control on %s did not store exactly the answer %s", subject, controlKey)
 		}
 	}
@@ -306,8 +304,8 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	outbox.scan(t.Context(), unfenced{})
 
 	requireOneFeedForward(t, rig, recv, event)
-	for _, subject := range subjects[2:] {
-		if want := bus.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
+	for _, subject := range subjects[1:] {
+		if want := envoybus.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
 			t.Errorf("%s did not store only the ordinary answer %s", subject, controlKey)
 		}
 	}
@@ -332,7 +330,7 @@ func TestAFeedCopyCausedByTheControllerReachesIt(t *testing.T) {
 	if !payload.Write.Actor.SameAs(actor) {
 		t.Fatalf("recorded write actor = %+v, want the controller %+v", payload.Write.Actor, actor)
 	}
-	if got, want := storedMsgIDs(t, rig.conn, recv.subject), bus.ForwardMsgID(item.DedupeKey, recv.subject); !slices.Equal(got, []string{want}) {
+	if got, want := storedMsgIDs(t, rig.conn, recv.subject), envoybus.ForwardMsgID(item.DedupeKey, recv.subject); !slices.Equal(got, []string{want}) {
 		t.Fatalf("forward message IDs = %v, want only %s", got, want)
 	}
 }
@@ -354,9 +352,7 @@ func TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy(t *testing.T) {
 			notice := expiryNoticeOf(t, feedRole, lane[len(lane)-1])
 			notice.KeptAt = now.Add(-time.Hour).UnixMilli()
 			notice.DroppedAt = now.UnixMilli()
-			if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
-				t.Fatalf("expire controller feed at hour %d: %v", hour, err)
-			}
+			publishertest.StreamOf(t, rig.client).PublishKeptExpiry(t, ctx, notice)
 			outbox.passKeptExpiries(ctx, unfenced{})
 		}
 		dueNow(t, rig.database, event.ID)
@@ -395,11 +391,10 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	}
 	rig.claimRegisteredAt(t, feedRole, previous, session.GoneHorizon+time.Minute)
 	taken.DedupeKey = "agent.takeover.0123456789abcdef0123456789abcdef"
-	if err := rig.client.PublishStoredAs(ctx, bus.KeptRoleSubject(feedRole), taken, "feed-takeover-copy"); err != nil {
-		t.Fatalf("store the listener's unread takeover copy: %v", err)
-	}
+	stream := publishertest.StreamOf(t, rig.client)
+	stream.PublishStoredAs(t, ctx, envoybus.KeptRoleSubject(feedRole), taken, "feed-takeover-copy")
 	now := event.CreatedAt
-	var unreadExpiry bus.KeptCopyExpiry
+	var unreadExpiry envoybus.KeptCopyExpiry
 	for hour := 1; hour <= 4; hour++ {
 		now = now.Add(time.Hour)
 		if lane := keptLane(t, rig.client, feedRole); len(lane) == hour {
@@ -409,9 +404,7 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 			if hour == 1 {
 				unreadExpiry = notice
 			}
-			if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
-				t.Fatalf("expire the takeover copy at hour %d: %v", hour, err)
-			}
+			stream.PublishKeptExpiry(t, ctx, notice)
 		}
 		outbox.passKeptExpiries(ctx, unfenced{})
 	}
@@ -422,16 +415,12 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the repeated expiry notice: %v", err)
 	}
-	if _, err := rig.client.JS().Publish(bus.KeptExpiredSubject(feedRole), data, natsgo.MsgId("another-listener-reports-the-same-feed-expiry")); err != nil {
-		t.Fatalf("publish the same notice under a distinct message identity: %v", err)
-	}
+	stream.PublishRaw(t, envoybus.KeptExpiredSubject(feedRole), data, "another-listener-reports-the-same-feed-expiry")
 	outbox.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, feedRole); len(rows) != 1 || rows[0].settled {
 		t.Fatalf("the same unread copy produced expiry debt %+v, want one pending row", rows)
 	}
-	if err := rig.client.JS().DeleteMsg(bus.Stream, unreadExpiry.Sequence); err != nil {
-		t.Fatalf("let the stream lose the verified takeover frame: %v", err)
-	}
+	stream.DeleteMsg(t, unreadExpiry.Sequence)
 
 	recv := rig.receiver(t, feedHolder)
 	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
@@ -487,7 +476,7 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 	}
 	const subject = "notifications.dispatch.project.TT.project.updated"
 	key := fmt.Sprintf("dispatch-%d", control.ID)
-	if got := storedMsgIDs(t, rig.conn, subject); !slices.Equal(got, []string{bus.ForwardMsgID(key, subject)}) {
+	if got := storedMsgIDs(t, rig.conn, subject); !slices.Equal(got, []string{envoybus.ForwardMsgID(key, subject)}) {
 		t.Fatalf("ordinary project event %s stored %v on %s; want exactly its ordinary copy", key, got, subject)
 	}
 }

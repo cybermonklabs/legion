@@ -20,12 +20,12 @@ import (
 	"unicode/utf8"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -163,48 +163,14 @@ func (h *harness) requireNoneWhole(texts ...string) {
 	}
 }
 
-func (h *harness) sweeperOver(legacy natsgo.KeyValue) (*redeliver.Sweeper, bus.KeyValue) {
-	kv := bus.NewKeyValue(legacy, h.state.WatchHandle(), h.state.Streams())
-	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return kv, nil }
-	return sweeper, kv
-}
-
-type refusingCall struct {
-	natsgo.KeyValue
-	call, prefix string
-	when         func() bool
-}
-
-func (r refusingCall) refuses(call, key string) bool {
-	return call == r.call && strings.HasPrefix(key, r.prefix) && (r.when == nil || r.when())
-}
-
-func (r refusingCall) Get(key string) (natsgo.KeyValueEntry, error) {
-	if r.refuses("Get", key) {
-		return nil, natsgo.ErrInvalidKey
-	}
-	return r.KeyValue.Get(key)
-}
-
-func (r refusingCall) Update(key string, value []byte, last uint64) (uint64, error) {
-	if r.refuses("Update", key) {
-		return 0, natsgo.ErrInvalidKey
-	}
-	return r.KeyValue.Update(key, value, last)
-}
-
-func (r refusingCall) Delete(key string, opts ...natsgo.DeleteOpt) error {
-	if r.refuses("Delete", key) {
-		return natsgo.ErrInvalidKey
-	}
-	return r.KeyValue.Delete(key, opts...)
+func (h *harness) sweeperOver(state *publishertest.RedeliveryState) (*redeliver.Sweeper, *publishertest.RedeliveryState) {
+	return sweeperWithState(h, state), state
 }
 
 func (h *harness) sealBucketOnRedelivery(status int) {
 	ctx := testwait.Context(h.t)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
-		if err := testnats.SealStream(ctx, h.state.Streams(), "KV_"+h.state.Bucket()); err != nil {
+		if err := h.state.Seal(ctx); err != nil {
 			h.t.Errorf("seal the sweep's bucket while GitHub redelivers: %v", err)
 		}
 		return status
@@ -346,10 +312,9 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		{"a claim not undone, whose refusal quotes the record's key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
-			sweeper, kv := h.sweeperOver(refusingCall{
-				KeyValue: h.state.Legacy(), call: "Update", prefix: "guid.",
-				when: func() bool { return len(h.requests()) > 0 },
-			})
+			sweeper, kv := h.sweeperOver(h.state.Refuse("Update", "guid.", natsgo.ErrInvalidKey, func() bool {
+				return len(h.requests()) > 0
+			}))
 			report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 			if err != nil {
 				t.Fatalf("the sweep at the rate limit: %.200v", err)
@@ -382,7 +347,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			if _, err := h.state.Create("guid."+texts.guid, claimed); err != nil {
 				t.Fatalf("write the claimed record: %v", err)
 			}
-			sweeper, _ := h.sweeperOver(refusingPending{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")})
+			sweeper, _ := h.sweeperOver(h.state.Refuse("Put", redeliver.PendingPrefix, errors.New("nats: no responders available for request"), nil))
 			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 				t.Fatalf("the sweep whose back-fill entry was refused: %.200v", err)
 			}
@@ -404,7 +369,8 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			if _, err := h.state.Create("guid."+texts.guid, recordWithoutPending(t, now, failed)); err != nil {
 				t.Fatalf("write the record an older build wrote: %v", err)
 			}
-			sweeper, _ := h.sweeperOver(refusingRecord{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")})
+			refused := errors.New("nats: no responders available for request")
+			sweeper, _ := h.sweeperOver(h.state.Refuse("Create", "guid.", refused, nil).Refuse("Update", "guid.", refused, nil))
 			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 				t.Fatalf("the sweep whose back-fill record write was refused: %.200v", err)
 			}
@@ -419,7 +385,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			if _, err := h.state.Put(stray, nil); err != nil {
 				t.Fatalf("write the stray index entry: %v", err)
 			}
-			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Delete", prefix: redeliver.PendingPrefix})
+			sweeper, kv := h.sweeperOver(h.state.Refuse("Delete", redeliver.PendingPrefix, natsgo.ErrInvalidKey, nil))
 			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 				t.Fatalf("the sweep whose delete of a stray entry was refused: %.200v", err)
 			}
@@ -456,13 +422,13 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		}},
 		{"a listed delivery whose record read is refused, the refusal quoting its key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
-			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Get", prefix: "guid."})
+			sweeper, kv := h.sweeperOver(h.state.Refuse("Get", "guid.", natsgo.ErrInvalidKey, nil))
 			_, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 			if err == nil {
 				t.Fatalf("the sweep whose record read was refused answered no error")
 			}
-			if !errors.Is(err, bus.ErrInvalidKey) || !errors.Is(err, natsgo.ErrInvalidKey) {
-				t.Fatalf("the error the sweep answered, %.200v, is not a bus.ErrInvalidKey and a nats.ErrInvalidKey", err)
+			if !errors.Is(err, envoybus.ErrInvalidKey) || !errors.Is(err, natsgo.ErrInvalidKey) {
+				t.Fatalf("the error the sweep answered, %.200v, is not an envoybus.ErrInvalidKey and a nats.ErrInvalidKey", err)
 			}
 			_, refused := kv.Get("guid." + texts.guid)
 			if refused == nil || !strings.Contains(refused.Error(), texts.guid) {
@@ -493,7 +459,7 @@ func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
 		check func(t *testing.T, h *harness, guid string)
 	}{
 		{"a GUID holding a space", longText("guid with a space-"), func(t *testing.T, h *harness, guid string) {
-			if err := h.state.RefusesRead("guid." + guid); !errors.Is(err, bus.ErrInvalidSubject) {
+			if err := h.state.RefusesRead("guid." + guid); !errors.Is(err, envoybus.ErrInvalidSubject) {
 				t.Fatalf("a read of the record's key is refused with %.80v; the case needs a key no read takes", err)
 			}
 		}},
@@ -501,7 +467,7 @@ func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
 			if err := h.state.RefusesRead("guid." + guid); err != nil {
 				t.Fatalf("a read of the record's key is refused with %.80v; the case needs a key a read takes", err)
 			}
-			if _, err := h.state.Put(redeliver.PendingKey(h.clock.Now(), guid), nil); !errors.Is(err, bus.ErrTooLarge) {
+			if _, err := h.state.Put(redeliver.PendingKey(h.clock.Now(), guid), nil); !errors.Is(err, envoybus.ErrTooLarge) {
 				t.Fatalf("a write of the index entry's key answered %.80v; the case needs a key the bucket refuses as too long", err)
 			}
 		}},

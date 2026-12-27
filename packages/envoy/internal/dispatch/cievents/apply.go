@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -13,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -107,14 +106,14 @@ func subjectKind(raw Raw) string {
 		}
 		return ""
 	}
-	if raw.Stream != "" && raw.Stream != bus.Stream {
+	if raw.Stream != "" && raw.Stream != envoybus.Stream {
 		return ""
 	}
 	tokens := strings.Split(raw.Subject, ".")
 	if (len(tokens) == 6 || len(tokens) == 7) && tokens[0] == "notifications" && tokens[1] == "github" &&
 		tokens[2] != "" && tokens[3] != "" && tokens[4] == "ci" {
 		if len(tokens) == 6 && (tokens[5] == contracts.GithubCIRepair ||
-			raw.Stream == bus.Stream && tokens[5] == contracts.GitHubCIReceiptKind) {
+			raw.Stream == envoybus.Stream && tokens[5] == contracts.GitHubCIReceiptKind) {
 			return tokens[5]
 		}
 		if len(tokens) == 7 && tokens[6] != "" && ciCopyKind(tokens[5]) {
@@ -133,7 +132,7 @@ func parkedStream(subject string) string {
 	case strings.HasPrefix(subject, cievidence.ReceiptsSubjectPrefix):
 		return cievidence.ReceiptsStream
 	default:
-		return bus.Stream
+		return envoybus.Stream
 	}
 }
 
@@ -207,8 +206,7 @@ func Decode(raw Raw) (Message, error) {
 			if r.RawStream != cievidence.CopiesStream || r.RawEpoch <= 0 {
 				return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("receipt has no CI copy stream incarnation")}
 			}
-		case bus.Stream:
-			// A legacy fixture stores both messages in the notification stream.
+		case envoybus.Stream:
 			if r.RawStream != "" || r.RawEpoch != 0 || r.RawSequence >= msg.StreamSeq {
 				return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("legacy receipt does not follow its raw copy")}
 			}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -78,7 +79,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				t.Fatalf("seed the mention's settled intent: %v", err)
 			}
 			event := model.Event{
-				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: eventID, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: map[string]any{
 					"id":       comment,
 					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
@@ -111,14 +112,14 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			var route *destination
 			for index := range to.list {
-				if to.list[index].subject == contracts.RoleTopicPrefix+role {
+				if to.list[index].subject == contracts.RoleSubject(contracts.RoleProject(role), role) {
 					route = &to.list[index]
 				}
 			}
 			if route == nil || route.postIntentComment == "" {
 				t.Fatalf("the event's destinations hold no route copy decided by the comment's intents: %+v", to.list)
 			}
-			route.forward = forwardOf(role, item, roles.Resolution{State: roles.Unclaimed}, nil, time.Now())
+			route.forward = forwardOf(role, item, envoybus.RoleResolution{State: roles.Unclaimed}, nil, time.Now())
 			if route.forward.keptFor != role {
 				t.Fatalf("the route's forward for an unclaimed role keeps for %q, want %q", route.forward.keptFor, role)
 			}

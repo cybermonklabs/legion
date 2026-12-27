@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -24,14 +24,14 @@ func TestRunnerConsumerChecksEachMessagesStream(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	oldStream := streamIdentity(t, r.js)
-	bustest.RemoveStream(t, r.js)
-	bustest.ProvisionStream(t, []string{r.url}, testnatsstream.Settings{})
+	oldStream := streamIdentity(t, r.hub)
+	r.hub.RemoveStream(t)
+	publishertest.ProvisionRunnerStream(t, []string{r.url}, testnatsstream.Settings{})
 	b := r.consumer(t, "acme/widgets")
 	if err := b.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	newStream := streamIdentity(t, r.js)
+	newStream := streamIdentity(t, r.hub)
 	if ack := r.publish(t, "started", "run-new"); ack.Sequence != 1 {
 		t.Fatalf("run-new is at sequence %d of the stream created again, want 1", ack.Sequence)
 	}
@@ -61,7 +61,7 @@ func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range 20 {
-		if _, err := r.js.Publish("notifications.legion.infra.filler", []byte(strconv.Itoa(i))); err != nil {
+		if _, err := r.hub.Publish("notifications.legion.infra.filler", []byte(strconv.Itoa(i)), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -71,14 +71,14 @@ func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
 	if err := c.ReadOne(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	first := streamIdentity(t, r.js)
+	first := streamIdentity(t, r.hub)
 	if sequence, stream := r.position(t); sequence != 21 || stream != first {
 		t.Fatalf("the position is %d in %q, want 21 in %q", sequence, stream, first)
 	}
 
-	bustest.RemoveStream(t, r.js)
-	bustest.ProvisionStream(t, []string{r.url}, testnatsstream.Settings{})
-	second := streamIdentity(t, r.js)
+	r.hub.RemoveStream(t)
+	publishertest.ProvisionRunnerStream(t, []string{r.url}, testnatsstream.Settings{})
+	second := streamIdentity(t, r.hub)
 	if second == first {
 		t.Fatalf("the stream created again kept the identity %q", first)
 	}
@@ -104,16 +104,16 @@ func TestRunnerConsumerRunBindsAgainToAStreamCreatedAgain(t *testing.T) {
 	r := newReconnectingRunnerConsumerRig(t, []string{url}, url, testnatsstream.Settings{})
 	running := r.run(t, r.consumer(t, "acme/widgets"))
 	for i := range 5 {
-		if _, err := r.js.Publish("notifications.legion.infra.filler", []byte(strconv.Itoa(i))); err != nil {
+		if _, err := r.hub.Publish("notifications.legion.infra.filler", []byte(strconv.Itoa(i)), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r.publish(t, "started", "run-a")
 	r.awaitWrites(t, 1, running)
-	first := streamIdentity(t, r.js)
-	bustest.RemoveStream(t, r.js)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	second := streamIdentity(t, r.js)
+	first := streamIdentity(t, r.hub)
+	r.hub.RemoveStream(t)
+	publishertest.ProvisionRunnerStream(t, []string{url}, testnatsstream.Settings{})
+	second := streamIdentity(t, r.hub)
 	if second == first {
 		t.Fatalf("the stream created again kept the identity %q", first)
 	}

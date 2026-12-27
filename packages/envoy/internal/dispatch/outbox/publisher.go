@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package outbox
 
 import (
@@ -18,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -28,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -38,8 +35,8 @@ const (
 	// and a project's events are published under it. It is Dispatch's lane, which only Dispatch's
 	// own NATS user may publish on directly. A session on a host user it shares with the host's
 	// listener can still have a message stored there by a stream update, until the host's
-	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
-	dispatchTopicPrefix = bus.DispatchTopicPrefix
+	// sessions connect through the auth service (dispatch://INFRA-840; envoybus.DispatchTopicPrefix).
+	dispatchTopicPrefix = envoybus.DispatchTopicPrefix
 	documentTopicPrefix = dispatchTopicPrefix + "document."
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention whose send is still undecided - a session route's own copy
@@ -65,18 +62,29 @@ const (
 	claimTimeout = recordTimeout
 )
 
+// Sender is one batch's sends (envoybus.PublishWindow): each is sent without waiting for NATS's
+// answer, all on one connection or not at all, in no order of its own, and none written at or past
+// the window's deadline, which a send past it answers envoybus.ErrWindowDeadline.
+type Sender interface {
+	PublishAsync(item contracts.Envelope) <-chan error
+	PublishStoredAsync(subject string, item contracts.Envelope, publicationID string) <-chan error
+	ForwardToSession(session string, item contracts.Envelope, options envoybus.ForwardOptions) <-chan error
+	Probe(timeout time.Duration) error
+}
+
+// RoleResolver resolves a role's holder: the role's claim and its holder's session, neither of
+// which the resolution writes to (envoybus.RoleReads).
+type RoleResolver interface {
+	Resolve(ctx context.Context, role string) (envoybus.RoleResolution, error)
+}
+
 type Publisher interface {
-	// WindowUntil starts one batch's sends: each is sent without waiting for NATS's answer, all on
-	// one connection or not at all, in no order of its own, and none written at or past deadline,
-	// which a send past it answers bus.ErrWindowDeadline (bus.Client.WindowUntil); sendChains keeps
-	// the order per owner and destination. A nil deadline is none.
-	WindowUntil(deadline func() time.Time) bus.Sender
 	// Connected reports whether the client has a live connection now. A standby takes the
 	// publisher hold only while it does, and a holder whose client has not for natsLossGrace
 	// releases the hold.
 	Connected() bool
 	// ConnectionChanged returns a channel closed at the client's next connection event
-	// (bus.Client.ConnectionChanged).
+	// (envoybus.Publisher.ConnectionChanged).
 	ConnectionChanged() <-chan struct{}
 }
 
@@ -87,6 +95,9 @@ type Deps struct {
 	// renewal back.
 	Store     *store.Store
 	Publisher Publisher
+	// WindowUntil starts one batch's sends on Publisher's connection; sendChains keeps the order
+	// per owner and destination. A nil deadline is none. New requires it beside Publisher.
+	WindowUntil func(deadline func() time.Time) Sender
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
@@ -95,12 +106,9 @@ type Deps struct {
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
 	StoodBy func()
-	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
-	// resolveRoleHolders): role claims read from the role bucket and holders read from the
-	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
-	// roles.Buckets for both, reading on Publisher's connection.
-	RoleClaims        roles.ClaimStore
-	Sessions          roles.SessionLookup
+	// Roles is where a role route's holder is resolved (resolveRoleHolders). cmd/dispatch passes
+	// the reads of Publisher's connection (envoybus.Publisher.RoleReads).
+	Roles             RoleResolver
 	KeptLanes         KeptLaneReader
 	KeptExpiryNotices KeptExpiryNoticeReader
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
@@ -406,7 +414,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	chains := planChains(events)
 
 	changed := deps.Publisher.ConnectionChanged()
-	window := deps.Publisher.WindowUntil(hold.Deadline)
+	window := deps.WindowUntil(hold.Deadline)
 	result.started = time.Now()
 	settled := map[string]struct{}{}
 	var recordErr error
@@ -1592,7 +1600,7 @@ func addRoute(d *destinations, route *string) error {
 
 func (d *destinations) addRole(role, label, id string) {
 	dest := destination{
-		subject: contracts.RoleTopicPrefix + role, label: label, id: id,
+		subject: contracts.RoleSubject(contracts.RoleProject(role), role), label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
 		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
 	}
@@ -2172,10 +2180,6 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 	return item, ownerSubjects(event, item), nil
 }
 
-// ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
-// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
-// names its project, the project's form of the issue's subject too. A row without a stored
-// project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
@@ -2188,9 +2192,6 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 		if sourceType == model.ControllerFeedEventType {
 			return nil
 		}
-	}
-	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
 }
@@ -2272,7 +2273,15 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		}
 		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
 	} else if event.IssueKey != nil {
-		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
+		project := event.Project
+		if project == "" {
+			var valid bool
+			project, valid = contracts.IssueProject(*event.IssueKey)
+			if !valid {
+				return contracts.Envelope{}, fmt.Errorf("issue event requires a stored project or a project in its issue key")
+			}
+		}
+		topic = contracts.DispatchIssueSubject(project, *event.IssueKey, event.Type)
 	} else if event.Project != "" {
 		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
 	} else {

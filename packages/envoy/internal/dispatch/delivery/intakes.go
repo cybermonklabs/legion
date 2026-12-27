@@ -1,15 +1,13 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
 	"context"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -22,7 +20,7 @@ const (
 	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
 )
 
-const IntakeWriteDeadline = 5 * time.Second
+const IntakeWriteDeadline = envoybus.IntakeWriteDeadline
 
 type IntakeLeases struct {
 	events DurableLeases
@@ -30,11 +28,11 @@ type IntakeLeases struct {
 }
 
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
-	events, err := ReserveDurableLeases(callers, bus.DispatchDeliveryDurable)
+	events, err := ReserveDurableLeases(callers, envoybus.DispatchDeliveryDurable)
 	if err != nil {
 		return IntakeLeases{}, err
 	}
-	jobs, err := ReserveDurableLeases(callers, bus.DispatchJobDurable)
+	jobs, err := ReserveDurableLeases(callers, envoybus.DispatchJobDurable)
 	if err != nil {
 		return IntakeLeases{}, err
 	}
@@ -49,11 +47,11 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 	return leases, nil
 }
 
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
+func StartIntakes(ctx context.Context, connect func(name string) (*envoybus.Publisher, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
 	return startIntakes(ctx, tunedBy(options), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
 }
 
-func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
+func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*envoybus.Publisher, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
 	if github == nil {
 		if connect == nil || pool == nil {
 			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
@@ -86,7 +84,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	}), nil
 }
 
-func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, attributor *Attributor) (stop func(), err error) {
+func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect func(name string) (*envoybus.Publisher, error), pool *store.Pool, leases IntakeLeases, attributor *Attributor) (stop func(), err error) {
 	client, err := connect(ciRecordWatchConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI record watch: %w", err)

@@ -1268,12 +1268,12 @@ func failCreatesWhile(t *testing.T, failing func() bool) *atomic.Int32 {
 	attempts := &atomic.Int32{}
 	tuning := tuningFor(t)
 	create := tuning.createDurable
-	tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+	tuning.createDurable = func(ctx context.Context, durable *bus.DispatchDurable, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 		attempts.Add(1)
 		if failing() {
 			return nil, errors.New("the test fails the create: JetStream API timed out")
 		}
-		return create(js, config, opts...)
+		return create(ctx, durable, config)
 	}
 	return attempts
 }

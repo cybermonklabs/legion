@@ -1,15 +1,13 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
+	"context"
 	"log/slog"
 	"sync/atomic"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 )
 
 type intakeTuning struct {
@@ -25,7 +23,7 @@ type intakeTuning struct {
 	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
-	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
+	createDurable           func(context.Context, *envoybus.PushConsumer, *envoybus.ConsumerConfig) (*envoybus.ConsumerInfo, error)
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
 	drainWait               atomic.Int64
@@ -55,13 +53,13 @@ func newIntakeTuning() *intakeTuning {
 		fallbackRetry:           intakeFallbackRetry,
 		log:                     slog.Default(),
 	}
-	tuning.callWait.Store(int64(bus.ConnLockWait))
-	tuning.drainWait.Store(int64(natsgo.DefaultDrainTimeout))
+	tuning.callWait.Store(int64(envoybus.ConnLockWait))
+	tuning.drainWait.Store(int64(envoybus.DefaultDrainTimeout))
 	return tuning
 }
 
-func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
-	return js.AddConsumer(bus.Stream, config, opts...)
+func addDurable(ctx context.Context, durable *envoybus.PushConsumer, config *envoybus.ConsumerConfig) (*envoybus.ConsumerInfo, error) {
+	return durable.Create(ctx, *config)
 }
 
 // IntakeOption sets a part of an intake's tuning a caller outside this package may set:

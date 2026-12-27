@@ -394,7 +394,7 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	}
 	routed := 0
 	for _, topic := range topics {
-		if topic == "notifications.role.reviewer" {
+		if topic == "notifications.role._.reviewer" {
 			routed++
 		}
 		if strings.Contains(topic, alice.ID) {

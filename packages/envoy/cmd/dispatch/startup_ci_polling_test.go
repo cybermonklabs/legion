@@ -12,12 +12,14 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,6 +34,14 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		ci := makeCIStateBucket(t, natsURL)
 		t.Cleanup(ci.StopWatch)
 		client := connectDispatchPublisher(t, natsURL, natsURL)
+		stream := publishertest.StreamOf(t, client)
+		pub, err := envoybus.ConnectCommand(t.Name(), []string{natsURL}, bootEnvironment(nil).lookup, "")
+		if err != nil {
+			t.Fatalf("connect Dispatch's public publisher: %v", err)
+		}
+		t.Cleanup(pub.Close)
+		envoyCfg := &config.EnvoyConfig{}
+		envoyCfg.Envoy.NatsURLs = []string{natsURL}
 		github := startCIReconcileGitHub(t)
 		_, pem := githubtest.Key(t)
 		boot := bootConfig{
@@ -41,8 +51,10 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			VerdictAppID:            ciReconcileVerdictApp,
 		}
 		s := &startupState{
+			env:                 bootEnvironment(nil),
+			envoyConfig:         envoyCfg,
 			database:            database,
-			natsClient:          client,
+			natsClient:          pub,
 			appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
 			ciReconcileInterval: 3 * time.Second,
 			ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
@@ -69,13 +81,13 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 		awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), key)
 		testwait.Until(t, "the legacy verify loop to start its request watch", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), client.Connection(), "KV_"+bus.CIStateBucket)
+			consumers, err := stream.ConsumerFilters(t.Context(), "KV_"+envoybus.CIStateBucket)
 			if err != nil {
 				return err.Error(), false
 			}
-			for _, consumer := range consumers {
-				if strings.HasSuffix(consumer.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*") {
-					return consumer.Name, true
+			for name, filter := range consumers {
+				if strings.HasSuffix(filter, "."+envoybus.CIStateBucket+".verify.*.*.*.*") {
+					return name, true
 				}
 			}
 			return "no verify-request consumer", false

@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7349
 package delivery
 
 import (
@@ -12,10 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -23,10 +19,10 @@ import (
 )
 
 type intakeDelivery struct {
-	nats      *bus.Client
-	sub       *natsgo.Subscription
+	nats      *envoybus.PushConsumer
+	sub       *envoybus.DurableSubscription
 	keys      *keyedRunner[intakeMessage]
-	key       func(*natsgo.Msg) (string, *contracts.Envelope, bool)
+	key       func(*envoybus.DurableMessage) (string, *contracts.Envelope, bool)
 	hold      *duty.Hold
 	holdClock clock.Clock
 	subject   string
@@ -37,7 +33,7 @@ type intakeDelivery struct {
 	stopped   sync.Once
 
 	mu              sync.Mutex
-	held            []*natsgo.Msg
+	held            []*envoybus.DurableMessage
 	released        bool
 	handBackAllowed bool
 	publishing      int
@@ -55,16 +51,16 @@ type intakeDelivery struct {
 }
 
 type intakeMessage struct {
-	msg      *natsgo.Msg
+	msg      *envoybus.DurableMessage
 	envelope *contracts.Envelope
 	key      string
 	work     func(context.Context)
 }
 
-func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
+func (d *heldDurable) subscribe(deliverSubject string) (*envoybus.DurableSubscription, error) {
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
-		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
+		nats: d.consumer, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
@@ -78,10 +74,10 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 	if d.subscribing != nil {
 		d.subscribing()
 	}
-	sub, err := subscribeDurable(d.nats, wanted, deliverSubject, delivery.receive)
+	sub, err := d.consumer.Bind(wanted.FilterSubject, deliverSubject, delivery.receive)
 	if err != nil {
 		abandon()
-		d.nats.ReleaseFailed(wanted.FilterSubject)
+		d.consumer.ReleaseFailed(wanted.FilterSubject)
 		return nil, err
 	}
 	delivery.sub = sub
@@ -104,16 +100,6 @@ func (d *intakeDelivery) markSettled() {
 
 func (d *intakeDelivery) settledBeforeRelease() bool {
 	return d.settled != nil && d.settled.Load()
-}
-
-func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
-	options := []natsgo.SubOpt{
-		natsgo.Bind(bus.Stream, wanted.Durable),
-		natsgo.ManualAck(),
-		natsgo.DeliverSubject(deliverSubject),
-		natsgo.SkipConsumerLookup(),
-	}
-	return client.Subscribe(wanted.FilterSubject, deliver, options...)
 }
 
 const intakeStopBudget = 15 * time.Second
@@ -150,8 +136,8 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 		(*armed)()
 	}
 	d.stopped.Do(func() {
-		draining, answered := callNATS(d.tuning, "drain the intake's subscription", func() (*natsgo.Subscription, error) {
-			return d.nats.DrainSubscription(d.sub)
+		draining, answered := callNATS(d.tuning, "drain the intake's subscription", func() (*envoybus.DurableSubscription, error) {
+			return d.nats.Drain(d.sub)
 		})
 		d.mu.Lock()
 		if answered && draining != nil {
@@ -175,9 +161,9 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 	})
 }
 
-func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
+func (d *intakeDelivery) awaitDrain(draining *envoybus.DurableSubscription) {
 	waitedFrom := d.clock.Now()
-	drained := draining.StatusChanged(natsgo.SubscriptionClosed)
+	drained := draining.Closed()
 	bound := d.clock.NewTimer(time.Duration(d.tuning.drainWait.Load()))
 	defer bound.Stop()
 	expired := false
@@ -217,9 +203,9 @@ func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), 
 		v, err := call()
 		switch {
 		case err == nil:
-		case errors.Is(err, natsgo.ErrConnectionClosed):
+		case errors.Is(err, envoybus.ErrConnectionClosed):
 			tuning.log.Info("dispatch delivery: "+what+": the connection had closed", append(attrs, "error", err)...)
-		case errors.Is(err, natsgo.ErrReconnectBufExceeded):
+		case errors.Is(err, envoybus.ErrReconnectBufExceeded):
 			tuning.log.Info("dispatch delivery: "+what+": the connection is reconnecting, so the message is left with the durable for its ack wait", append(attrs, "error", err)...)
 		default:
 			tuning.log.Error("dispatch delivery: "+what, append(attrs, "error", err)...)
@@ -240,7 +226,7 @@ func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), 
 
 const callLeftRunning = "dispatch delivery: NATS did not answer a call in time, so it goes on without waiting for it"
 
-func (d *intakeDelivery) giveBack(msg *natsgo.Msg) {
+func (d *intakeDelivery) giveBack(msg *envoybus.DurableMessage) {
 	d.mu.Lock()
 	if !d.released {
 		d.held = append(d.held, msg)
@@ -251,7 +237,7 @@ func (d *intakeDelivery) giveBack(msg *natsgo.Msg) {
 	d.handBack(msg)
 }
 
-func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
+func (d *intakeDelivery) handBack(msg *envoybus.DurableMessage) {
 	if !d.holdCovers() {
 		d.tuning.log.Warn("dispatch delivery: the hold no longer covers this delivery, so the message is left with the durable for the next holder's take-over",
 			"subject", msg.Subject)
@@ -264,7 +250,7 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 	d.publishHandBack(msg, 0)
 }
 
-func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool {
+func (d *intakeDelivery) handBackOwn(msg *envoybus.DurableMessage, after time.Duration) bool {
 	if !d.mayAnswer() {
 		d.tuning.log.Warn("dispatch delivery: a stop began or the hold lapsed, so the message is left with the durable for the next holder's take-over",
 			"subject", msg.Subject)
@@ -278,7 +264,7 @@ func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool 
 	return d.publishHandBack(msg, after)
 }
 
-func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) bool {
+func (d *intakeDelivery) publishHandBack(msg *envoybus.DurableMessage, after time.Duration) bool {
 	if hook := d.beforeHandBackPublish.Load(); hook != nil {
 		(*hook)()
 	}
@@ -374,10 +360,10 @@ func (d *intakeDelivery) mayHandBack() bool {
 }
 
 func (d *intakeDelivery) natsConnected() bool {
-	return bus.ConnectionUp(d.nats.Connection())
+	return d.nats.ConnectionUp()
 }
 
-func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
+func (d *intakeDelivery) acknowledge(msg *envoybus.DurableMessage) {
 	failed, answered := callNATS(d.tuning, "acknowledge message", func() (bool, error) {
 		err := msg.Ack()
 		return err != nil, err
@@ -387,7 +373,7 @@ func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
 	}
 }
 
-func (d *intakeDelivery) receive(msg *natsgo.Msg) {
+func (d *intakeDelivery) receive(msg *envoybus.DurableMessage) {
 	d.checkMissed(msg)
 	if d.stopping.Load() || !d.holdCovers() {
 		d.giveBack(msg)
@@ -403,7 +389,7 @@ func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 	}
 }
 
-func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
+func (d *intakeDelivery) checkMissed(msg *envoybus.DurableMessage) {
 	if d.missed == nil {
 		return
 	}
@@ -425,7 +411,7 @@ func (d *intakeDelivery) mayAnswer() bool {
 	return !d.stopping.Load() && d.holdCovers()
 }
 
-func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (key string, envelope *contracts.Envelope, wanted bool) {
+func intakeKey(msg *envoybus.DurableMessage, windowRepos []string, cancels []cancel.Entry) (key string, envelope *contracts.Envelope, wanted bool) {
 	tokens := strings.Split(msg.Subject, ".")
 	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
 		return "", nil, false

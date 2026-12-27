@@ -10,30 +10,28 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type keepingListener struct {
 	*httptest.Server
 	mu   sync.Mutex
-	kept []bus.StoredMessage
+	kept []envoybus.StoredMessage
 }
 
-func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
+func newKeepingListener(t *testing.T, client *envoybus.Publisher) *keepingListener {
 	t.Helper()
 	listener := &keepingListener{}
 	listener.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,23 +47,17 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			role := strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix)
+			role, _ := subjectnames.RoleClaim(input.Topic)
 			item := contracts.MessageEnvelope(contracts.Message{Source: input.Source, Text: input.Message},
-				input.Topic, bus.PublishDedupePrefix+input.IdempotencyKey)
-			item.SourceEventID = bus.DispatchPostEventID(*input.DispatchPost)
-			data, err := json.Marshal(item)
-			if err != nil {
-				t.Errorf("encode the kept copy: %v", err)
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			ack, err := client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+				input.Topic, envoybus.PublishDedupePrefix+input.IdempotencyKey)
+			item.SourceEventID = envoybus.DispatchPostEventID(*input.DispatchPost)
+			ack, err := client.PublishStoredAck(r.Context(), envoybus.KeptRoleSubject(role), item, envoybus.KeptMsgID(item.DedupeKey, role))
 			if err != nil {
 				t.Errorf("keep the copy on role %s's kept lane: %v", role, err)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			stored, err := client.NextStoredMessage(r.Context(), bus.KeptRoleSubject(role), ack.Sequence)
+			stored, err := client.NextStoredKeptRole(r.Context(), role, ack.Sequence)
 			if err != nil {
 				t.Errorf("read the kept copy at %d back: %v", ack.Sequence, err)
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -87,10 +79,10 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 	return listener
 }
 
-func (l *keepingListener) copies() []bus.StoredMessage {
+func (l *keepingListener) copies() []envoybus.StoredMessage {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([]bus.StoredMessage{}, l.kept...)
+	return append([]envoybus.StoredMessage{}, l.kept...)
 }
 
 // TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed holds the architect's conditions 1
@@ -109,11 +101,8 @@ func (l *keepingListener) copies() []bus.StoredMessage {
 func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
-	if err != nil {
-		t.Fatalf("connect the bus client: %v", err)
-	}
-	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 	listener := newKeepingListener(t, client)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	notices, err := envoybus.ConnectKeptExpiries("first-message-mention-test", []string{url}, func(string) (string, bool) { return "", false }, "")
@@ -123,12 +112,19 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	testcleanup.Add(t, notices.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	holders := roles.NewBuckets(client, roles.Windows{})
+	publisher, err := envoybus.ConnectPublisher("first-message-mention-outbox", []string{url}, func(string) (string, bool) { return "", false }, "", envoybus.PublisherClocks{})
+	if err != nil {
+		t.Fatalf("connect the outbox publisher: %v", err)
+	}
+	testcleanup.Add(t, publisher.Close)
+	testwait.Eventually(t, "the outbox publisher connection", publisher.Connected)
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: client, KeptExpiryNotices: notices,
+			Store: database, Publisher: publisher,
+			WindowUntil: func(deadline func() time.Time) outbox.Sender { return publisher.WindowUntil(deadline) },
+			Broker:      events.NewBroker(), Listen: database.Pool.Listener,
+			Roles: publisher.RoleReads(0, 0), KeptLanes: publisher, KeptExpiryNotices: notices,
 			Intents: served.background().RelayIntent,
 		}).Run(ctx)
 	}()
@@ -152,7 +148,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("decode the kept copy: %v", err)
 	}
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-	if item.Topic != contracts.RoleTopicPrefix+role || item.Source != "dispatch" || item.SourceEventID != bus.DispatchPostEventID(post) {
+	if item.Topic != contracts.RoleSubject(contracts.RoleProject(role), role) || item.Source != "dispatch" || item.SourceEventID != envoybus.DispatchPostEventID(post) {
 		t.Fatalf("the kept copy = topic %q, source %q, source event %q; want Dispatch's delivery of comment %s on %s's topic",
 			item.Topic, item.Source, item.SourceEventID, comment.ID, role)
 	}
@@ -163,14 +159,12 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}
 
 	stored := copies[0]
-	if err := client.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
+	publishertest.StreamOf(t, client).PublishKeptExpiry(t, testwait.Context(t), envoybus.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
+		Attempt:   envoybus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
 		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
 		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatalf("store the expiry notice of the kept copy: %v", err)
-	}
+	})
 	failure := model.KeptDeliveryExpiredError(false)
 	testwait.Until(t, "the outbox to settle the mention's attempt failed at its copy's expiry", func() ([]model.CommentDelivery, bool) {
 		settled := settledCommentDeliveries(t, database, comment.ID)

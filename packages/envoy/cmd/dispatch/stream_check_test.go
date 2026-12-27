@@ -14,12 +14,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,7 +76,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged("level=ERROR", "dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream="+bus.Stream) {
+			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged("level=ERROR", "dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream="+envoybus.Stream) {
 				t.Errorf("exit code %d, want exit 1 naming the missing stream:\n%s", p.Cmd.ProcessState.ExitCode(), out)
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
@@ -158,8 +158,8 @@ func TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt(t *testing.T) {
 	srv.Stop(t)
 	p := checkDispatchStartsWithoutNATS(t, url)
 	srv.Start(t)
-	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	waitForStreamHealthAndMetric(t, p, []string{envoybus.Stream}, 1)
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
 }
@@ -188,8 +188,8 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || len(*health.MissingStreams) != 0 {
 		t.Fatalf("/healthz after a good start = %d %+v, want 200, ok true, nats true and missing_streams []", status, health)
 	}
-	bustest.RemoveStream(t, js)
-	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
+	removeStream(t, js, envoybus.Stream)
+	waitForStreamHealthAndMetric(t, p, []string{envoybus.Stream}, 1)
 
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "no responders")
@@ -236,10 +236,10 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
-	wantBothIssueStreamCopies(t, js, key, issue.id)
+	wantOneIssueCopyOnItsProjectSubject(t, js, key, issue.id)
 	if after := readStreamCheckEvent(t, database, key, "subscription.remove_requested"); after != removal {
 		t.Errorf("processing resumed but the pending unsubscribe changed: before %+v, after %+v", removal, after)
 	}
@@ -252,21 +252,28 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	conn, js := streamCheckBus(t, url)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url})
 	p.waitHealthy(t)
-	bustest.RemoveStream(t, js)
+	removeStream(t, js, envoybus.Stream)
 	testnats.AwaitStreamDeleteCleanups(t)
 	const other = "OTHER_DISPATCH_ISSUES"
-	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
+	testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: other, Subjects: []string{"notifications.dispatch.issue.>"}})
 	key, _ := p.createIssue(t)
-	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
+	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(envoybus.Stream))
 	info, err := js.StreamInfo(other)
 	if err != nil || info.State.Msgs != 0 {
 		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)
 	}
-	bustest.RemoveStreamNamed(t, js, other)
+	removeStream(t, js, other)
 	testnats.AwaitStreamDeleteCleanups(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
-	wantBothIssueStreamCopies(t, js, key, issue.id)
+	wantOneIssueCopyOnItsProjectSubject(t, js, key, issue.id)
+}
+
+func removeStream(t *testing.T, js natsgo.JetStreamContext, name string) {
+	t.Helper()
+	if err := js.DeleteStream(name); err != nil {
+		t.Fatalf("remove stream %s: %v", name, err)
+	}
 }
 
 func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamContext) {
@@ -282,7 +289,7 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
-	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", bus.Stream, gauge)
+	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", envoybus.Stream, gauge)
 	var last string
 	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
 		status, health := p.health(t)
@@ -342,9 +349,13 @@ func waitForStreamCheckSettlement(t *testing.T, database *store.Store, issue, ki
 	return row
 }
 
-func wantBothIssueStreamCopies(t *testing.T, js natsgo.JetStreamContext, key string, id int64) {
+func wantOneIssueCopyOnItsProjectSubject(t *testing.T, js natsgo.JetStreamContext, key string, id int64) {
 	t.Helper()
-	forms := contracts.TopicForms(contracts.LegacyDispatchIssueSubject(key, "issue.created"))
+	project, ok := contracts.IssueProject(key)
+	if !ok {
+		t.Fatalf("issue key %q names no project", key)
+	}
+	want := contracts.DispatchIssueSubject(project, key, "issue.created")
 	eventID := fmt.Sprintf("dispatch-%d", id)
 	var got []string
 	for _, msg := range readStreamMessagesFrom(t, js, 0) {
@@ -352,9 +363,7 @@ func wantBothIssueStreamCopies(t *testing.T, js natsgo.JetStreamContext, key str
 			got = append(got, msg.subject)
 		}
 	}
-	slices.Sort(got)
-	slices.Sort(forms)
-	if len(forms) != 2 || !slices.Equal(got, forms) {
-		t.Fatalf("issue event %d stored on %v, want exactly one copy on each issue subject %v", id, got, forms)
+	if !slices.Equal(got, []string{want}) {
+		t.Fatalf("issue event %d stored on %v, want exactly one copy, on %s, and none on %s", id, got, want, contracts.LegacyDispatchIssueSubject(key, "issue.created"))
 	}
 }

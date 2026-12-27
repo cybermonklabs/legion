@@ -10,14 +10,14 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -49,6 +49,8 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		{sessionForms[1], graphstore.KindSession, namedSession},
 		{contracts.RoleTopicPrefix + namedLegion, graphstore.KindRole, namedLegion},
 		{contracts.RoleSubject("TEST", namedLegion), graphstore.KindRole, namedLegion},
+		{contracts.RoleTopicPrefix + namedFreeForm, graphstore.KindRole, namedFreeForm},
+		{contracts.RoleSubject(contracts.NoProject, namedFreeForm), graphstore.KindRole, namedFreeForm},
 		{contracts.RoleSubject("PRIV", namedFreeForm), graphstore.KindRole, "PRIV." + namedFreeForm},
 	}
 	at := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
@@ -108,13 +110,56 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 
 	t.Run("a fallback copy of a role topic forwards to the role's claim", func(t *testing.T) {
 		t.Parallel()
-		deps := Deps{RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
-		for _, form := range []string{contracts.RoleTopicPrefix + namedLegion, contracts.RoleSubject("TEST", namedLegion)} {
+		deps := Deps{Roles: resolving(unclaimedRoles, unclaimedRoles)}
+		for _, row := range []struct{ form, claim string }{
+			{contracts.RoleTopicPrefix + namedLegion, namedLegion},
+			{contracts.RoleSubject("TEST", namedLegion), namedLegion},
+			{contracts.RoleTopicPrefix + namedFreeForm, namedFreeForm},
+			{contracts.RoleSubject(contracts.NoProject, namedFreeForm), namedFreeForm},
+			{contracts.RoleSubject("PRIV", namedFreeForm), "PRIV." + namedFreeForm},
+		} {
+			form, want := row.form, row.claim
 			forward := fallbackRoleForward(context.Background(), deps, contracts.Envelope{Topic: form}, form)
-			if forward == nil || forward.keptFor != namedLegion {
+			if forward == nil || forward.keptFor != want {
 				t.Errorf("a fallback copy of %s forwards as %+v, want it kept for %s, the role's claim, which no session holds",
-					form, forward, namedLegion)
+					form, forward, want)
 			}
+		}
+	})
+
+	t.Run("a private role fallback copy is kept again on its claim lane", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		rig := newRoleRig(t)
+		event := rig.routedEvent(t, "T-1", namedFreeForm, model.Actor{Kind: "user", ID: "alice"})
+		const claim = "PRIV.lead-reviewer"
+		form := contracts.RoleSubject("PRIV", namedFreeForm)
+		if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now(), published_destinations = array[$2::text] where id = $1`, event.ID, form); err != nil {
+			t.Fatal(err)
+		}
+		item, _, err := Envelope(event, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		item.Topic = form
+		outbox := holding(t, rig.deps())
+		forward := fallbackRoleForward(ctx, outbox.deps, item, form)
+		if forward == nil || forward.keptFor != claim {
+			t.Fatalf("private fallback forward = %+v, want claim %s", forward, claim)
+		}
+		if err := <-forward.send(ctx, outbox.deps, outbox.deps.WindowUntil(nil), item, newKeptHandovers()); err != nil {
+			t.Fatal(err)
+		}
+		lane := keptLane(t, rig.client, claim)
+		if len(lane) != 1 {
+			t.Fatalf("private claim lane has %d copies, want one", len(lane))
+		}
+		expire(t, rig.client, claim, lane[0])
+		outbox.passKeptExpiries(ctx, unfenced{})
+		lane = keptLane(t, rig.client, claim)
+		wantID := envoybus.KeptAttemptMsgID(item.DedupeKey, claim, 2)
+		if len(lane) != 2 || lane[1].MsgID != wantID {
+			t.Fatalf("private claim lane after expiry = %+v, want its second copy under %s", lane, wantID)
 		}
 	})
 
@@ -227,7 +272,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Run("the delivery intents' copy rule reads the session either form of a lane's key names", func(t *testing.T) {
 		t.Parallel()
 		held := liveClaim(namedSession)
-		deps := Deps{RoleClaims: held, Sessions: held}
+		deps := Deps{Roles: resolving(held, held)}
 		for _, form := range sessionForms {
 			holds := sessionHoldsRole(deps, form)
 			if holds == nil || !holds(context.Background(), namedLegion) {
@@ -274,31 +319,18 @@ func seedNamedComment(t *testing.T) (*store.Store, namedComment) {
 }
 
 type storedCopyRig struct {
-	client *bus.Client
+	client *envoybus.Publisher
 	reader *natsgo.Conn
 }
 
 func newStoredCopyRig(t *testing.T) storedCopyRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 	return storedCopyRig{client: client, reader: testnats.Connect(t, url)}
 }
 
-// TestAStoredCopyKeepsTheOldFormsIdAndOrder holds each copy the outbox stores on a session's agent
-// subject to the publication id and the order key of the subject's old form, whichever form the
-// copy names: the fallback pass stores the copy to the old form under the old form's id and settles
-// a copy to the session's form under a project or under NoProject unsent, as the stack refuses
-// that address; a batch's send to either form is stored under the old form's id; both forms of one
-// session's destination go on one chain; and what an event owes names the old form. An issue event
-// keeps one copy under each form of the issue's name, each under its own name's id, so a
-// subscriber of the project's issues receives it; and an event whose project-form copy was not
-// recorded reached sends that copy again.
 func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -329,7 +361,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				t.Fatalf("plant the fallback row of %s: %v", form, err)
 			}
 		}
-		stop := runOutbox(t, database, rig.client, broker)
+		stop := runOn(t, New(windowed(Deps{Store: database, Publisher: rig.client, Broker: broker, Listen: database.Pool.Listener, Roles: rig.client.RoleReads(0, 0)})))
 		defer stop()
 		waitFor(t, "the fallback pass to settle every row", func() bool {
 			var settled int
@@ -345,7 +377,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			}
 			var want []string
 			if old {
-				want = []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", eventOf[form]), sessionForms[0])}
+				want = []string{envoybus.ForwardMsgID(fmt.Sprintf("dispatch-%d", eventOf[form]), sessionForms[0])}
 			}
 			if got := storedMsgIDs(t, rig.reader, form); !slices.Equal(got, want) {
 				t.Errorf("the stream holds the fallback copy of %s under %q, want %q", form, got, want)
@@ -379,14 +411,14 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)
 			}
-			want := []string{bus.ForwardMsgID(batch[index].item.DedupeKey, sessionForms[0])}
+			want := []string{envoybus.ForwardMsgID(batch[index].item.DedupeKey, sessionForms[0])}
 			if got := storedMsgIDs(t, rig.reader, form); !slices.Equal(got, want) {
 				t.Errorf("the stream holds the batch's copy to %s under %q, want %q", form, got, want)
 			}
 		}
 	})
 
-	t.Run("an issue event keeps a copy under each form of the issue's name", func(t *testing.T) {
+	t.Run("an issue event keeps only the project form under its own id", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoredCopyRig(t)
 		database := storetest.Open(t)
@@ -397,7 +429,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			t.Fatalf("open the project's follower stream: %v", err)
 		}
 		follower, err := js.SubscribeSync(contracts.DispatchIssueTopicPrefix+"TT.>",
-			natsgo.BindStream(bus.Stream), natsgo.Durable("project-form-follower"),
+			natsgo.BindStream(publishertest.StreamName), natsgo.Durable("project-form-follower"),
 			natsgo.DeliverNew(), natsgo.ManualAck(), natsgo.AckExplicit())
 		if err != nil {
 			t.Fatalf("subscribe to the project's stored issues: %v", err)
@@ -411,16 +443,17 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
 		})
-		stop := runOutbox(t, database, rig.client, broker)
+		stop := runOn(t, New(windowed(Deps{Store: database, Publisher: rig.client, Broker: broker, Listen: database.Pool.Listener, Roles: rig.client.RoleReads(0, 0)})))
 		defer stop()
 		waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
 		key := fmt.Sprintf("dispatch-%d", event.ID)
-		for _, subject := range []string{
-			contracts.LegacyDispatchIssueSubject("TT-1", event.Type), contracts.DispatchIssueSubject("TT", "TT-1", event.Type),
-		} {
-			if got, want := storedMsgIDs(t, rig.reader, subject), []string{bus.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
+		for _, subject := range []string{contracts.DispatchIssueSubject("TT", "TT-1", event.Type)} {
+			if got, want := storedMsgIDs(t, rig.reader, subject), []string{envoybus.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
 				t.Errorf("the stream holds the issue's copy on %s under %q, want %q", subject, got, want)
 			}
+		}
+		if old := contracts.LegacyDispatchIssueSubject("TT-1", event.Type); len(storedMsgIDs(t, rig.reader, old)) != 0 {
+			t.Errorf("the stream holds an obsolete issue copy on %s", old)
 		}
 		received, err := follower.NextMsgWithContext(testwait.Context(t))
 		if err != nil || received.Subject != contracts.DispatchIssueSubject("TT", "TT-1", event.Type) {
@@ -449,7 +482,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		`, event.ID, old); err != nil {
 			t.Fatalf("record the old-form copy reached alone: %v", err)
 		}
-		stop := runOutbox(t, database, rig.client, broker)
+		stop := runOn(t, New(windowed(Deps{Store: database, Publisher: rig.client, Broker: broker, Listen: database.Pool.Listener, Roles: rig.client.RoleReads(0, 0)})))
 		defer stop()
 		waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
 		if reached, _ := publishedDestinations(t, database, event.ID); !slices.Equal(reached, []string{old, project}) {
@@ -458,7 +491,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		if got := storedMsgIDs(t, rig.reader, old); len(got) != 0 {
 			t.Errorf("the stream holds %d copies on %s, which was reached before, want none", len(got), old)
 		}
-		if got, want := storedMsgIDs(t, rig.reader, project), []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), project)}; !slices.Equal(got, want) {
+		if got, want := storedMsgIDs(t, rig.reader, project), []string{envoybus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), project)}; !slices.Equal(got, want) {
 			t.Errorf("the stream holds the project-form copy under %q, want %q", got, want)
 		}
 	})

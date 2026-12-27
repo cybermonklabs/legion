@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
@@ -8,31 +6,17 @@ import (
 	"fmt"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 )
 
-func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
-	return d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
-}
-
-func onConnection[T any](ctx context.Context, client *bus.Client, request func(context.Context) (T, error)) (T, error) {
-	return bus.RequestOnConnection(ctx, client, request)
-}
-
-func (d *heldDurable) readDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	return readHeld(ctx, d, d.consumerInfo)
-}
-
-func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Context) (T, error)) (T, error) {
-	return bus.RequestOnConnectionWithoutWait(ctx, d.nats, read)
+func (d *heldDurable) readDurable(ctx context.Context) (*envoybus.ConsumerInfo, error) {
+	return d.consumer.InfoWhileHeld(ctx)
 }
 
 func (d *heldDurable) takeOver(ctx context.Context) {
 	wanted := d.config(d.tuning)
-	wanted.DeliverSubject = d.nats.NewInbox()
+	wanted.DeliverSubject = d.consumer.NewInbox()
 	if d.refusalFresh() {
 		wanted = d.fallback(wanted)
 	}
@@ -42,7 +26,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	var plan startPlan
 	info, err := d.readDurable(ctx)
 	switch {
-	case errors.Is(err, natsgo.ErrConsumerNotFound):
+	case errors.Is(err, envoybus.ErrConsumerNotFound):
 		ends, read := d.readStreamEnds(ctx)
 		if !read {
 			return
@@ -113,12 +97,10 @@ const (
 	takeOverLastRetry    = 2 * time.Second
 )
 
-func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
+func (d *heldDurable) finishTakeOver(create envoybus.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
 	deleteDurable := func(call context.Context) error {
-		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
-			return struct{}{}, d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
-		})
-		if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		err := d.consumer.Delete(call)
+		if err != nil && !errors.Is(err, envoybus.ErrConsumerNotFound) {
 			return err
 		}
 		return nil
@@ -135,7 +117,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	}
 	if d.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
 		created, err := d.createOn(call, &create)
-		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(create) {
+		if errors.Is(err, envoybus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(create) {
 			d.refused(err, create)
 			create = d.fallback(create)
 			created, err = d.createOn(call, &create)
@@ -160,7 +142,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
 }
 
-func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64) {
+func (d *heldDurable) keepDurable(kept envoybus.ConsumerConfig, deployed *envoybus.ConsumerInfo, resumeAt uint64) {
 	finish, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), takeOverFinishWithin)
 	defer cancel()
 	if !d.subscribeHeld(finish, kept) {
@@ -168,10 +150,8 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 	}
 	floor := resumeAt - 1
 	if d.retryHeld(finish, "update NATS consumer to take it over", func(call context.Context) error {
-		_, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
-			return d.updateDurable(request, kept)
-		})
-		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(kept) {
+		_, err := d.updateDurable(call, kept)
+		if errors.Is(err, envoybus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(kept) {
 			d.refused(err, kept)
 		}
 		return err
@@ -182,18 +162,18 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 	d.recordBound(finish, kept, resumeAt, "kept", true, "ack_floor", floor, "delivered_stream", deployed.Delivered.Stream)
 }
 
-func (d *heldDurable) updateDurable(call context.Context, config natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
-	return d.nats.UpdateExistingConsumer(call, bus.Stream, config)
+func (d *heldDurable) updateDurable(call context.Context, config envoybus.ConsumerConfig) (*envoybus.ConsumerInfo, error) {
+	return d.consumer.Update(call, config)
 }
 
-func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
+func (d *heldDurable) subscribeHeld(finish context.Context, config envoybus.ConsumerConfig) bool {
 	return d.retryHeld(finish, "bind NATS consumer", func(context.Context) error {
 		_, err := d.subscribe(config.DeliverSubject)
 		return err
 	}, "subject", filterOf(config)) == nil
 }
 
-func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
+func (d *heldDurable) recordBound(finish context.Context, config envoybus.ConsumerConfig, resumeAt uint64, attributes ...any) {
 	bound := intakeHoldToken{subject: config.DeliverSubject}
 	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
 		return d.hold.SetToken(call, bound.String())
@@ -204,7 +184,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 	d.recorded, d.subject, d.resumeAt = bound, config.DeliverSubject, resumeAt
 	d.onFallback = d.fallback != nil && isFallbackConfig(config)
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", append(append([]any{"name", d.name, "subject", filterOf(config)}, attributes...),
-		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey))...)
+		"generation", envoybus.MetadataGeneration(config.Metadata, consumerGenerationKey))...)
 	if d.bound != nil {
 		d.bound()
 	}
@@ -213,21 +193,19 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 	}
 }
 
-func (d *heldDurable) createOn(call context.Context, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
-	return onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
-		return d.tuning.createDurable(d.nats.JS(), config, natsgo.Context(request))
-	})
+func (d *heldDurable) createOn(call context.Context, config *envoybus.ConsumerConfig) (*envoybus.ConsumerInfo, error) {
+	return d.tuning.createDurable(call, d.consumer, config)
 }
 
 const grantRefusesConfig = "dispatch delivery: the NATS grant refuses this config of the consumer; the intake uses the fallback config until retry_in has passed"
 
 const fallbackRetried = "dispatch delivery: the NATS consumer has the fallback config; the next take-over tries this build's config again"
 
-func (d *heldDurable) refused(err error, config natsgo.ConsumerConfig) {
+func (d *heldDurable) refused(err error, config envoybus.ConsumerConfig) {
 	d.refusedAt = d.holdClock.Now()
 	d.tuning.log.Warn(grantRefusesConfig, "name", d.name,
-		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey),
-		"fallback_generation", bus.MetadataGeneration(d.fallback(config).Metadata, consumerGenerationKey),
+		"generation", envoybus.MetadataGeneration(config.Metadata, consumerGenerationKey),
+		"fallback_generation", envoybus.MetadataGeneration(d.fallback(config).Metadata, consumerGenerationKey),
 		"retry_in", d.tuning.fallbackRetry, "error", err)
 }
 
@@ -235,8 +213,8 @@ func (d *heldDurable) refusalFresh() bool {
 	return d.fallback != nil && !d.refusedAt.IsZero() && d.holdClock.Now().Before(d.refusedAt.Add(d.tuning.fallbackRetry))
 }
 
-func isFallbackConfig(config natsgo.ConsumerConfig) bool {
-	return bus.MetadataGeneration(config.Metadata, consumerGenerationKey) < consumerConfigGeneration
+func isFallbackConfig(config envoybus.ConsumerConfig) bool {
+	return envoybus.MetadataGeneration(config.Metadata, consumerGenerationKey) < consumerConfigGeneration
 }
 
 var errHoldNotHeld = errors.New("the intake no longer holds its hold")
@@ -253,10 +231,10 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, bus.ErrPublishDenied) {
+		if errors.Is(err, envoybus.ErrPublishDenied) {
 			return d.failedStep(doing, err, attributes)
 		}
-		if errors.Is(err, bus.ErrRequestLostWithConnection) {
+		if errors.Is(err, envoybus.ErrLostWithConnection) {
 			d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_at", "reconnect", "error", err)
 			if d.reconnected(finish, err) {
 				continue
@@ -277,7 +255,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 func (d *heldDurable) reconnected(finish context.Context, lost error) bool {
 	wait, cancel := d.holdClock.WithDeadline(finish, d.hold.Deadline())
 	defer cancel()
-	return bus.Reconnected(wait, lost)
+	return envoybus.Reconnected(wait, lost)
 }
 
 func (d *heldDurable) failedStep(doing string, err error, attributes []any) error {

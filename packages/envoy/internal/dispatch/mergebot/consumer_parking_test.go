@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -25,24 +25,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// redeliverRunnerEvent checks the requested delay, then lets the real server
-// redeliver without waiting for its wall clock.
-func redeliverRunnerEvent(t *testing.T, advance func(time.Duration)) func(*natsgo.Msg, time.Duration, ...natsgo.AckOpt) error {
+func redeliverRunnerEvent(t *testing.T, advance func(time.Duration)) func(*envoybus.DurableMessage, time.Duration) error {
 	t.Helper()
-	return func(msg *natsgo.Msg, delay time.Duration, opts ...natsgo.AckOpt) error {
+	return func(msg *envoybus.DurableMessage, delay time.Duration) error {
 		if delay != 10*time.Second {
 			t.Errorf("runner event retry delay = %s, want 10s", delay)
 		}
 		if advance != nil {
 			advance(delay)
 		}
-		return msg.Nak(opts...)
+		return msg.Nak()
 	}
 }
 
-// The poison bound is 3 failed applies however many readers share the durable, as Dispatch's two
-// replicas do: the count lives in the store. With one reader and with two readers taking turns, the
-// poisoned event is parked at its third failed apply. Regression test from Review11351Final's probe.
 func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 	t.Parallel()
 	for _, readers := range []int{1, 2} {
@@ -54,7 +49,7 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 			t.Parallel()
 			r := newRunnerConsumerRig(t)
 			reader := func() *mergebot.RunnerConsumer {
-				c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+				c, err := mergebot.NewRunnerConsumer(r.publisher, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 					ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 				})
 				if err != nil {
@@ -96,14 +91,10 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 	}
 }
 
-// A handler whose Postgres connection is lost while it runs, as a database restart or failover ends
-// every live backend, three times on one event: the loss is the store's, not the event's, so it never
-// counts toward the bound, and the event applies on the fourth delivery with nothing parked.
-// Regression test from Review11351Deep's probe.
 func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.publisher, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {
@@ -113,7 +104,6 @@ func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
 	var attempts atomic.Int32
 	if err := c.Register("started", func(ctx context.Context, tx pgx.Tx, event mergebot.RunnerConsumerEvent) error {
 		if attempts.Add(1) <= 3 {
-			// The server ends this backend, as it ends every backend when it restarts.
 			_, err := tx.Exec(ctx, `select pg_terminate_backend(pg_backend_pid())`)
 			if err == nil {
 				return fmt.Errorf("the planted connection loss did not fail the handler's statement")
@@ -144,16 +134,12 @@ func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
 	}
 }
 
-// The handler times out after 20 s and the durable redelivers after 10 s, not
-// after the two-minute acknowledgement wait. Three failed applies park the
-// event and let the next event apply within the 90 s bound. Replay removes the
-// parked event and applies it through the same handler.
 func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	registry := metrics.New()
 	const counter = "envoy_dispatch_merge_bot_runner_events_parked_total"
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.publisher, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 		Parked: registry.NewCounter(counter, "Runner events parked after their last failed apply"),
 	})
@@ -209,7 +195,7 @@ func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
 	if total := virtual + time.Since(wallStart); total > 90*time.Second {
 		t.Fatalf("the unavailable event took %s including the simulated waits, want at most 90s", total)
 	}
-	streamID := streamIdentity(t, r.js)
+	streamID := streamIdentity(t, r.hub)
 	var stream, subject, lastError string
 	var payload []byte
 	var sequence, deliveries, parked int64
@@ -244,13 +230,11 @@ func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
 	}
 }
 
-// An unreachable database fails three applies without using the poison bound.
-// After the connection returns, the same event applies and nothing is parked.
 func TestRunnerConsumerParksNothingForADatabaseOutage(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	database, link := cuttableDatabase(t, r.pool)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(database.Pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.publisher, mergebotstore.New(database.Pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {
@@ -282,9 +266,6 @@ func TestRunnerConsumerParksNothingForADatabaseOutage(t *testing.T) {
 	}
 }
 
-// databaseLink is the network between a store cuttableDatabase opened and its database: cut closes
-// every connection the store holds and refuses every dial, as a database that stopped does, until
-// restore.
 type databaseLink struct {
 	mu    sync.Mutex
 	down  bool
@@ -307,7 +288,6 @@ func (l *databaseLink) restore() {
 	l.down = false
 }
 
-// cuttableDatabase is a store on pool's database whose connections cross a databaseLink.
 func cuttableDatabase(t *testing.T, pool *store.Pool) (*store.Store, *databaseLink) {
 	t.Helper()
 	link := &databaseLink{}

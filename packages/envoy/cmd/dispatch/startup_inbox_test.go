@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,7 +30,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	admin := testnats.Connect(t, hub.AdminURL)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	stream := nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}
+	stream := nats.StreamConfig{Name: envoybus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}
 	_, err = js.AddStream(&stream)
 	require.NoError(t, err)
 	env := bootEnvironment(map[string]string{"NATS_NKEY_SEED": seed, "ENVOY_MACHINE_ID": "host.example", "DISPATCH_INBOX_PREFIX": prefix})
@@ -50,7 +49,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	require.NoError(t, err)
 	for _, connect := range []struct {
 		name string
-		open func(string) (*bus.Client, error)
+		open func(string) (*envoybus.Publisher, error)
 	}{{"delivery", state.connectIntake}, {"jobs", state.connectIntake}, {"legion", state.connectIntake}, {"dedicated-ci", state.connectCIIntake}} {
 		t.Run(connect.name, func(t *testing.T) {
 			client, err := connect.open(connect.name)
@@ -65,7 +64,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	defer expiry.Close()
 	_, err = expiry.Next(read, 1)
 	require.ErrorIs(t, err, nats.ErrMsgNotFound)
-	_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: nats.MemoryStorage})
+	_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: envoybus.PrivateProjectsBucket, Storage: nats.MemoryStorage})
 	require.NoError(t, err)
 	private, err := state.connectPrivateProjects()
 	require.NoError(t, err)
@@ -120,7 +119,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &health))
 	require.Equal(t, prefix, health["inbox_prefix"])
 	require.Equal(t, "prefix-proof", health["commit"])
-	control, err := bus.Connect([]string{hub.URL()}, bus.WithEnvironment(env.lookup), bus.WithConnectInBackground())
+	control, err := envoybus.ConnectPublisher(t.Name(), []string{hub.URL()}, env.lookup, "", envoybus.PublisherClocks{})
 	require.NoError(t, err)
 	defer control.Close()
 	request, done := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
@@ -128,7 +127,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	_, err = control.NotificationStreamInfo(request)
 	require.Error(t, err, "the same credential without the prefix must not receive its replies")
 	state.boot.NATSInboxPrefix = ""
-	for _, connect := range []func(string) (*bus.Client, error){state.connectIntake, state.connectCIIntake} {
+	for _, connect := range []func(string) (*envoybus.Publisher, error){state.connectIntake, state.connectCIIntake} {
 		client, err := connect("control")
 		require.NoError(t, err)
 		defer client.Close()

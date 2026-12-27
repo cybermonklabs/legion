@@ -13,7 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -68,9 +68,9 @@ func (r *laneRig) controls() []laneRow {
 func (r *laneRig) published() uint64 {
 	r.t.Helper()
 	subject := contracts.CILaneControlSubject()
-	info, err := r.js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+	info, err := r.js.StreamInfo(envoybus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
-		r.t.Fatalf("read %s's subjects: %v", bus.Stream, err)
+		r.t.Fatalf("read %s's subjects: %v", envoybus.Stream, err)
 	}
 	return info.State.Subjects[subject]
 }

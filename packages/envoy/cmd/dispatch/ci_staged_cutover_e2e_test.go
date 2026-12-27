@@ -17,13 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -106,22 +107,21 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 			return fmt.Sprintf("%d passes, was %d", n, before), n > before
 		})
 	}
-	conn := testnats.Connect(t, s.natsURL)
-	t.Cleanup(conn.Close)
+	admin := publishertest.OpenStream(t, []string{s.natsURL}, nil)
 	wantVerify := func(want bool) {
 		t.Helper()
-		const stream = "KV_" + bus.CIStateBucket
+		const stream = "KV_" + envoybus.CIStateBucket
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
 		bootReadsAwait(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), conn, stream)
+			filters, err := admin.ConsumerFilters(t.Context(), stream)
 			if err != nil {
 				return err.Error(), false
 			}
 			found := false
-			for _, info := range consumers {
-				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*")
+			for _, filter := range filters {
+				found = found || strings.HasSuffix(filter, "."+envoybus.CIStateBucket+".verify.*.*.*.*")
 			}
 			return fmt.Sprintf("verify-request consumer present=%t, want %t", found, want), found == want
 		})
@@ -202,7 +202,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
 	const ttl = 8 * time.Second
-	info, err := s.lane.js.StreamInfo("KV_" + bus.CIStateBucket)
+	info, err := s.lane.js.StreamInfo("KV_" + envoybus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("read the legacy CI bucket's stream: %v", err)
 	}

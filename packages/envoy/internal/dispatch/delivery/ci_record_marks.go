@@ -1,13 +1,8 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7401
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7401
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7401
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7401
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7180
 package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -15,13 +10,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 const ciRecordWatchHoldName = "dispatch-ci-record-watch"
@@ -34,7 +27,7 @@ const (
 )
 
 type recordWatch struct {
-	nats    *bus.Client
+	nats    *envoybus.Publisher
 	pool    *store.Pool
 	markAll bool
 	tuning  *intakeTuning
@@ -72,61 +65,21 @@ func (w *recordWatch) run(ctx context.Context) {
 	}
 }
 
-var errRecordWatchNotConnected = errors.New("the NATS client is not connected")
-
-func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error {
-	conn := w.nats.Connection()
-	if conn == nil || !conn.IsConnected() {
-		return errRecordWatchNotConnected
-	}
-	opening, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
-	kv, err := bus.OpenKeyValue(opening, conn, w.nats.JS(), bus.CIStateBucket)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("open the CI bucket %s: %w", bus.CIStateBucket, err)
-	}
-	state, err := kv.ReadStreamState(ctx)
-	if err != nil {
-		return fmt.Errorf("read the age limit of the CI bucket: %w", err)
-	}
-	watching, stop := context.WithCancel(ctx)
-	defer stop()
-	watcher, err := kv.WatchKeys(watching, recordWatchKeys, jetstream.UpdatesOnly(), jetstream.IgnoreDeletes())
-	if err != nil {
-		return fmt.Errorf("watch the CI records: %w", err)
-	}
-	defer func() {
-		_ = watcher.Stop()
-		go bus.DrainWatcher(watcher)
-	}()
-	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
-		(*hook)()
-	}
-	if err := markOpenHeadsOwed(ctx, w.pool); err != nil {
-		return err
-	}
-	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-changed:
-			changed = w.nats.ConnectionChanged()
-			if w.nats.Connection() != conn {
-				return nil
-			}
-		case entry, open := <-watcher.Updates():
-			if !open {
-				return nil
-			}
-			if entry == nil {
-				continue
-			}
-			if err := w.apply(ctx, entry, state.MaxAge); err != nil {
-				return err
-			}
+func (w *recordWatch) watch(ctx context.Context, _ <-chan struct{}) error {
+	var maxAge time.Duration
+	return w.nats.WatchCIRecords(ctx, func(age time.Duration) error {
+		maxAge = age
+		if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
+			(*hook)()
 		}
-	}
+		if err := markOpenHeadsOwed(ctx, w.pool); err != nil {
+			return err
+		}
+		w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
+		return nil
+	}, func(entry envoybus.CIRecordWrite) error {
+		return w.apply(ctx, entry, maxAge)
+	})
 }
 
 var recordWatchWrite = `
@@ -146,10 +99,10 @@ func recordedPullRequestOwed(gate string) string {
 	) owed`
 }
 
-func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration) error {
-	st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry))
+func (w *recordWatch) apply(ctx context.Context, entry envoybus.CIRecordWrite, maxAge time.Duration) error {
+	st, kept, err := cistore.DecodeState(entry.Key, entry.Value)
 	if err != nil {
-		w.tuning.log.Warn("dispatch delivery: the CI record watch skipped a record that does not decode", "key", entry.Key(), "error", err)
+		w.tuning.log.Warn("dispatch delivery: the CI record watch skipped a record that does not decode", "key", entry.Key, "error", err)
 		return nil
 	}
 	if !kept {
@@ -161,7 +114,7 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	}
 	expires := pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
 	if maxAge > 0 {
-		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
+		expires = pgtype.Timestamptz{Time: entry.Created.Add(maxAge), Valid: true}
 	}
 	repo := st.Owner + "/" + st.Repo
 	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll)); err != nil {

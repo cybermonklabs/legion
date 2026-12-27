@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -9,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -23,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-const notificationStreamName = bus.Stream
+const notificationStreamName = envoybus.Stream
 
 type natsHealth struct {
-	client      *bus.Client
+	client      interface{ Connected() bool }
 	inboxPrefix string
 	presence    *streamPresence
 }

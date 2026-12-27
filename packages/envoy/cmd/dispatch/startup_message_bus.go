@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -27,17 +26,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}()
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
-	var natsClient *bus.Client
+	var natsClient *envoybus.Publisher
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		options := boot.serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
-		if boot.StreamKeepPeriod > 0 {
-			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
-		}
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
+		natsClient, err = envoybus.ConnectPublisher("dispatch", envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSInboxPrefix, envoybus.PublisherClocks{})
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -109,13 +104,12 @@ func (state *startupState) connectRelay() (*envoybus.SessionReplies, error) {
 	return envoybus.ConnectSessionReplies("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
 }
 
-func (state *startupState) connectIntake(name string) (*bus.Client, error) {
-	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, state.boot.serverClient(bus.WithEnvironment(state.env.lookup), bus.WithName(name),
-		bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+func (state *startupState) connectIntake(name string) (*envoybus.Publisher, error) {
+	return envoybus.ConnectIntake(name, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
 }
 
-func (state *startupState) connectCIIntake(name string) (*bus.Client, error) {
-	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, state.boot.serverClient(bus.WithEnvironment(state.env.lookup), bus.WithName(name))...)
+func (state *startupState) connectCIIntake(name string) (*envoybus.Publisher, error) {
+	return envoybus.ConnectPublisher(name, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix, envoybus.PublisherClocks{})
 }
 
 func (state *startupState) connectKeptExpiries() (*envoybus.KeptExpiries, error) {
@@ -126,13 +120,13 @@ func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, 
 	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
 }
 
-func busGitHubRate(client *bus.Client) githubRateStore {
+func busGitHubRate(client *envoybus.Publisher) githubRateStore {
 	return func(ctx context.Context, envelope listenerwire.Envelope) (bool, error) {
 		ack, err := client.PublishGithubRate(ctx, envelope)
 		return ack.Duplicate, err
 	}
 }
 
-func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
+func busGitHubRateReady(client *envoybus.Publisher) githubrateevents.Ready {
 	return client.ClickHouseDurableReads
 }

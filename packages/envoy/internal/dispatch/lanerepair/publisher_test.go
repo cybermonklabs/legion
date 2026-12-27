@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -44,7 +45,8 @@ type repairRig struct {
 
 func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -95,7 +97,12 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
-	rig.publisher = &Publisher{GitHub: gh, Bus: client, Readers: map[string]Reader{contracts.GithubCheckRun: ReadCheckRun}}
+	pub, err := envoybus.ConnectCommand(t.Name(), []string{url}, func(string) (string, bool) { return "", false }, "")
+	if err != nil {
+		t.Fatalf("connect the public publisher: %v", err)
+	}
+	t.Cleanup(pub.Close)
+	rig.publisher = &Publisher{GitHub: gh, Bus: pub, Readers: map[string]Reader{contracts.GithubCheckRun: ReadCheckRun}}
 	return rig
 }
 
@@ -379,7 +386,7 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 		rig := newRepairRig(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = 50, nats.DiscardNew })
 		read := listing(120)
 		type result struct {
-			acks []bus.StoredAck
+			acks []envoybus.StoredAck
 			err  error
 		}
 		done := make(chan result, 1)

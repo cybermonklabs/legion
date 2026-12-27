@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -67,8 +67,6 @@ func applyCIEnvelopes(t *testing.T, pool *store.Pool, epoch int64, seq *atomic.U
 	cieventstest.Apply(t, pool, raws...)
 }
 
-// ciStreamOf names the stream a CI message is published on: the intake takes a subject only from
-// its own stream (cievents' subjectKind).
 func ciStreamOf(subject string) string {
 	switch {
 	case strings.HasPrefix(subject, cievidence.CopiesSubjectPrefix):
@@ -76,7 +74,7 @@ func ciStreamOf(subject string) string {
 	case strings.HasPrefix(subject, cievidence.ReceiptsSubjectPrefix):
 		return cievidence.ReceiptsStream
 	default:
-		return bus.Stream
+		return envoybus.Stream
 	}
 }
 

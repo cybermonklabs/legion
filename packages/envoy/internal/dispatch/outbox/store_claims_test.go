@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -191,9 +192,9 @@ func recordResolution(t *testing.T, deps Deps, role string, event int64, holder 
 }
 
 func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.Time) graphWrite {
-	resolution := roles.Resolution{State: roles.Unclaimed}
+	resolution := envoybus.RoleResolution{State: roles.Unclaimed}
 	if holder != "" {
-		resolution = roles.Resolution{State: roles.Live, Holder: holder}
+		resolution = envoybus.RoleResolution{State: roles.Live, Holder: holder}
 	}
 	routed := &batchEvent{
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},

@@ -297,7 +297,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 		_, url := testnats.Start(t)
-		client := connectSettingsBus(t, url)
+		client := connectSettingsPublisher(t, url)
 		database := storetest.Open(t)
 		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: "Iv1.hooked", PEM: pemText}
@@ -305,7 +305,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil || sweeper.Hook != "other-app" {
 			t.Fatalf("the server's sweep keeps the hook %q (%v), want other-app", sweeper.Hook, err)
 		}
-		state, err := redeliver.OpenState(t.Context(), client.Conn, client.JS(), 1)
+		state, err := client.OpenRedeliveryState(t.Context(), 1, redeliver.Retention)
 		if err != nil {
 			t.Fatalf("open the redelivery bucket: %v", err)
 		}

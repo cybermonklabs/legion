@@ -185,7 +185,7 @@ func checkEventHeldForItsMention(t *testing.T, database *store.Store, event mode
 	t.Helper()
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+	if _, err := scanBatch(context.Background(), windowed(deps), unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
 	if at := publishedAt(t, database, event.ID); at != nil {
@@ -228,7 +228,7 @@ func TestACreditThisReadResolvedTheRoleMentionToKeepsItsCopy(t *testing.T) {
 	})
 
 	deps := rig.publisherOn(&recordingPublisher{})
-	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+	if _, err := scanBatch(context.Background(), windowed(deps), unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
 

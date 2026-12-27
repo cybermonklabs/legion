@@ -35,7 +35,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 	held := liveClaim(holder)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: held, Sessions: held}
+		Roles: resolving(held, held)}
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f10", IssueKey: new(key), Body: "for the role"},
@@ -53,7 +53,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		graphstore.KindRole, role, true)
 
 	deps = Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+		Roles: resolving(unclaimedRoles, unclaimedRoles)}
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f11", IssueKey: new(key), Body: "for a role nobody holds"},

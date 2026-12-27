@@ -12,14 +12,14 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -38,11 +38,12 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	fixture := bustest.Connect(t, natsURL)
+	publishertest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	fixture := testnats.Connect(t, natsURL)
+	publishertest.MarkFixture(fixture)
 	listenertest.OpenRoleRegistry(t, fixture)
 	listenertest.OpenSessionRegistry(t, fixture)
-	client := bustest.Client(t, natsURL)
+	client := publishertest.OpenStream(t, []string{natsURL}, nil)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, SkipProvision: true})
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -71,8 +72,8 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 		t.Fatalf("create the issues: %v", err)
 	}
 	routed := appendMessage(t, database, "TT-1")
-	kept := testwait.Until(t, "the outbox keeping the routed event's copy on role "+role+"'s kept lane", func() (bus.StoredMessage, bool) {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
+	kept := testwait.Until(t, "the outbox keeping the routed event's copy on role "+role+"'s kept lane", func() (envoybus.StoredMessage, bool) {
+		stored, err := client.NextStored(t, ctx, envoybus.KeptRoleSubject(role), 1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return stored, false
 		}
@@ -88,9 +89,9 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 	if item.SourceEventID != fmt.Sprint(routed.ID) {
 		t.Fatalf("role %s's kept lane holds event %q, want the routed event %d", role, item.SourceEventID, routed.ID)
 	}
-	notice, err := json.Marshal(bus.KeptCopyExpiry{
+	notice, err := json.Marshal(envoybus.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   bus.KeptCopyAttempt(kept.MsgID, item.DedupeKey, role),
+		Attempt:   envoybus.KeptCopyAttempt(kept.MsgID, item.DedupeKey, role),
 		DedupeKey: item.DedupeKey, Sequence: kept.Sequence,
 		KeptAt: kept.Time.UnixMilli(), DroppedAt: kept.Time.Add(time.Hour).UnixMilli(),
 	})
@@ -98,9 +99,7 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliveryID := "role-expired:" + kept.MsgID + ":startup-reader"
-	if _, err := client.JS().Publish(bus.KeptExpiredSubject(role), notice, natsgo.MsgId(deliveryID)); err != nil {
-		t.Fatalf("store the copy's expiry notice: %v", err)
-	}
+	client.PublishRaw(t, envoybus.KeptExpiredSubject(role), notice, deliveryID)
 	appendMessage(t, database, "TT-2")
 
 	type recorded struct{ expiries, marks int }

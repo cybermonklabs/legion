@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -7,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
@@ -43,11 +42,11 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
-	case errors.Is(err, bus.ErrWindowDeadline):
+	case errors.Is(err, envoybus.ErrWindowDeadline):
 		return sendVerdict{outcome: sendReleased}
-	case errors.Is(err, bus.ErrPublishDenied):
+	case errors.Is(err, envoybus.ErrPublishDenied):
 		deps.countPublishFailure("denied")
-	case errors.Is(err, bus.ErrRefused):
+	case errors.Is(err, envoybus.ErrPublicationRefused):
 		deps.countPublishFailure("refused")
 		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", err)...)
 		return sendVerdict{outcome: sendRefused}
@@ -59,7 +58,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 		deps.countPublishFailure("failed")
 	}
 	slog.Error("dispatch outbox: publish "+what, append(attrs, "error", err)...)
-	if errors.Is(err, bus.ErrUnavailable) {
+	if errors.Is(err, envoybus.ErrUnavailable) {
 		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
 	}
 	return sendVerdict{outcome: sendFailed}

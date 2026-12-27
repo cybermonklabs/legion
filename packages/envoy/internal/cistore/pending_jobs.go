@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 const pendingJobsKind = "pending-jobs"
@@ -194,7 +193,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 		if err != nil {
 			return nil, err
 		}
-		st, kept, err := DecodeState(kvwatch.Entry{Key: key, Value: entry.Value()})
+		st, kept, err := DecodeState(key, entry.Value())
 		if err != nil || !kept || !strings.EqualFold(st.Owner, owner) || !strings.EqualFold(st.Repo, repo) || st.SHA != sha {
 			continue
 		}

@@ -99,7 +99,7 @@ func TestARoleMentionPastItsLeaseLeavesTheCreditsOfAClaimedIssuesDocumentOut(t *
 
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher}
-	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+	if _, err := scanBatch(context.Background(), windowed(deps), unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
 

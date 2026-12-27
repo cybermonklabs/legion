@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -10,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -159,7 +158,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		return ciGapFinding{}, nil, err
 	}
 	finding := findCIGaps(stored, reading, now)
-	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
+	watchLoss := positionKey == envoybus.DispatchCIDurable || positionKey == envoybus.DispatchCICopiesPosition
 	if !watchLoss {
 		finding.gaps = nil
 	}
@@ -170,8 +169,8 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		finding.position.lastAppliedPublishedAt = reading.now
 	}
 	if watchLoss && stored.stored {
-		finding.recoveryUnknown, err = cievents.CaptureCILoss(ctx, tx, bus.DispatchCIDurable, stored.epoch,
-			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, bus.NotificationStreamState{
+		finding.recoveryUnknown, err = cievents.CaptureCILoss(ctx, tx, envoybus.DispatchCIDurable, stored.epoch,
+			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, envoybus.NotificationStreamState{
 				Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
 			})
 		if err != nil {
@@ -184,7 +183,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	var counted []ciGap
 	// Count and close only the dedicated copy stream's gaps, including its replaced epoch.
 	var gapEpochs []int64
-	if positionKey == bus.DispatchCICopiesPosition {
+	if positionKey == envoybus.DispatchCICopiesPosition {
 		gapEpochs = []int64{reading.epoch}
 		if finding.recreated && stored.epoch != reading.epoch {
 			gapEpochs = append(gapEpochs, stored.epoch)

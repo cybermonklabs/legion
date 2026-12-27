@@ -8,10 +8,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/publishertest"
 )
 
 func TestTheExpiryThatRecordsAnEventUndeliveredSettlesItsEarlierOwedKeeps(t *testing.T) {
@@ -27,9 +28,7 @@ func TestTheExpiryThatRecordsAnEventUndeliveredSettlesItsEarlierOwedKeeps(t *tes
 	}
 	taken := envelopeOf(t, lane[1])
 	taken.DedupeKey = "agent.takeover.fedcba9876543210fedcba9876543210"
-	if err := rig.client.PublishStoredAs(ctx, bus.KeptRoleSubject(role), taken, "takeover-copy"); err != nil {
-		t.Fatalf("store the takeover's copy: %v", err)
-	}
+	publishertest.StreamOf(t, rig.client).PublishStoredAs(t, ctx, envoybus.KeptRoleSubject(role), taken, "takeover-copy")
 	lane = keptLane(t, rig.client, role)
 	expire(t, rig.client, role, lane[1])
 	expire(t, rig.client, role, lane[2])
@@ -108,7 +107,7 @@ func TestAnOutboxTheHoldDoesNotNameWritesNothingOfTheExpiries(t *testing.T) {
 	const role = "expiry-not-the-holder"
 	deps := rig.withIssueMessages(t, rig.deps())
 	holder := holding(t, deps)
-	other := New(deps)
+	other := New(windowed(deps))
 	event := expiredOnce(t, rig, holder, role)
 
 	other.passKeptExpiries(ctx, unfenced{})

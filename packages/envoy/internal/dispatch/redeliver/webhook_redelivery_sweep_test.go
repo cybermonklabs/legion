@@ -6,7 +6,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,29 +15,25 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	t.Cleanup(publisher.Close)
-	handler := webhooktest.GitHubHandler(redeliverySecret, "@legion", "", publisher, refusingRecorder{t})
+	publishertest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{Replicas: 1})
+	publisher := publishertest.Connect(t, []string{uri}, nil, envoybus.PublisherClocks{})
+	handler := webhooktest.GitHubHandler(redeliverySecret, "@legion", "", publishertest.WebhookPublisher(t, publisher), refusingRecorder{t})
 	var started, refusing atomic.Bool
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !started.Load() {
@@ -98,22 +93,13 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	rejected := github.Record(unreadable, "submitted", 7, http.StatusBadRequest, time.Now().Add(-time.Minute))
 	refusing.Store(false)
 
-	stateConn := testnats.Connect(t, uri)
-	t.Cleanup(stateConn.Close)
-	js, err := stateConn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("JetStream: %v", err)
-	}
-	state, err := redeliver.OpenState(t.Context(), stateConn, js, 1)
-	if err != nil {
-		t.Fatalf("open redelivery state: %v", err)
-	}
+	state := publishertest.OpenRedeliveryState(t, []string{uri}, nil, "", 1, redeliver.Retention)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.integration", PEM: pemText}, github.URL())
 	if err != nil {
 		t.Fatalf("App client: %v", err)
 	}
 	var logs logtest.Buffer
-	sweeper := &redeliver.Sweeper{GitHub: client, Open: opened(state), Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	sweeper := &redeliver.Sweeper{GitHub: client, Open: func(context.Context) (redeliver.State, error) { return state, nil }, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -121,7 +107,7 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	if got, want := slices.Sorted(slices.Values(github.Requests())), slices.Sorted(slices.Values([]int64{refused.ID, late.ID, rejected.ID})); !slices.Equal(got, want) {
 		t.Fatalf("redelivery requests %v, want every failed delivery %v", got, want)
 	}
-	got := slices.Sorted(slices.Values(streamDedupeKeys(t, publisher, "notifications.github.acme.widgets.pr.7.review")))
+	got := slices.Sorted(slices.Values(publishertest.StoredDedupeKeys(t, publisher, "notifications.github.acme.widgets.pr.7.review")))
 	if want := []string{"github.delivery-refused", "github.delivery-too-late", "github.delivery-while-starting"}; !slices.Equal(got, want) {
 		t.Fatalf("stream holds %v on the review topic, want %v", got, want)
 	}
@@ -140,10 +126,6 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 }
 
 const redeliverySecret = "redelivery-secret"
-
-func opened[KV any](state KV) func(context.Context) (KV, error) {
-	return func(context.Context) (KV, error) { return state, nil }
-}
 
 type refusingRecorder struct{ t *testing.T }
 
@@ -181,35 +163,4 @@ func hmacHex(secret, message string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(message))
 	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func streamDedupeKeys(t *testing.T, client *bus.Client, subject string) []string {
-	t.Helper()
-	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
-	if err != nil {
-		t.Fatalf("stream info for %s: %v", subject, err)
-	}
-	held := int(info.State.Subjects[subject])
-	keys := make([]string, 0, held)
-	if held == 0 {
-		return keys
-	}
-	sub, err := client.JS().SubscribeSync(subject, natsgo.BindStream(bus.Stream), natsgo.OrderedConsumer(), natsgo.DeliverAll())
-	if err != nil {
-		t.Fatalf("read %s: %v", subject, err)
-	}
-	defer func() { _ = sub.Unsubscribe() }()
-	ctx := testwait.Context(t)
-	for range held {
-		msg, err := sub.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatalf("read message %d of %d on %s: %v", len(keys)+1, held, subject, err)
-		}
-		var item contracts.Envelope
-		if err := json.Unmarshal(msg.Data, &item); err != nil {
-			t.Fatalf("decode message on %s: %v", subject, err)
-		}
-		keys = append(keys, item.DedupeKey)
-	}
-	return keys
 }

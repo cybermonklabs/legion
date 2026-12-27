@@ -24,9 +24,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -41,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -167,7 +167,7 @@ type mergeBotRuntime struct {
 	process                                                          *dispatchProcess
 	worker                                                           *cmdtest.Process
 	broker                                                           *accountsessiontest.Rig
-	publisher                                                        *bus.Client
+	publisher                                                        *envoybus.Publisher
 	processes                                                        []*dispatchProcess
 	pulls                                                            []runtimePull
 	jobNames                                                         []string
@@ -498,10 +498,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if scenario.BeforePublish != nil {
 		scenario.BeforePublish(h)
 	}
-	publisher := connectEventPublisher(t, h.nats)
+	publisher := publishertest.ConnectEventPublisher(t, h.nats)
 	h.publisher = publisher
+	stream := publishertest.StreamOf(t, publisher)
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := stream.ReadConsumer(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -511,7 +512,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.publishPull(p)
 	}
 	testwait.Until(t, "all initial pull-request events to be acknowledged", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := stream.ReadConsumer(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -535,21 +536,19 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 	t := h.t
 	var record *cieventstest.Writer
 	if h.scenario.EventCI {
-		bustest.ProvisionURL(t, h.nats, 1)
+		publishertest.ProvisionListenerBuckets(t, h.nats, 1)
 		conn := testnats.Connect(t, h.nats)
 		defer conn.Close()
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
-			t.Fatalf("provision CI evidence streams: %v", err)
-		}
+		publishertest.ProvisionCIEvidence(t, h.nats)
 		stream, err := js.StreamInfo(cievidence.CopiesStream)
 		if err != nil {
 			t.Fatal(err)
 		}
-		record = cieventstest.New(t, h.database.Pool).OnStream(bus.StreamEpoch(stream.Created))
+		record = cieventstest.New(t, h.database.Pool).OnStream(envoybus.StreamEpoch(stream.Created))
 		cieventstest.ServeForTest(t, h.database.Pool)
 	}
 	for _, p := range h.pulls {

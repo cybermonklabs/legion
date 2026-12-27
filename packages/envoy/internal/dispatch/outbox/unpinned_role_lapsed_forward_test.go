@@ -17,7 +17,7 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 	const first = "mentioned-first-whose-attempt-is-past-its-lease"
 	const second = "mentioned-second-whose-attempt-is-past-its-lease"
 	const holder = "ses_holds_the_routed_role"
-	const issueTopic = "notifications.dispatch.issue.T-1.comment.created"
+	const issueTopic = "notifications.dispatch.issue.TT.T-1.comment.created"
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	route := "role:" + routed
@@ -63,7 +63,7 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 		t.Fatalf("the comment reached %v, want %s among them: the forward's wait is the one copy it holds, and costs the comment's own response nothing",
 			reached, issueTopic)
 	}
-	if slices.Contains(reached, contracts.LegacyAgentSubject(holder)) || slices.Contains(reached, contracts.RoleTopicPrefix+routed) {
+	if slices.Contains(reached, contracts.LegacyAgentSubject(holder)) || slices.Contains(reached, contracts.RoleSubject(contracts.RoleProject(routed), routed)) {
 		t.Fatalf("the comment reached %v, want neither the route %s nor %s among them: the forward waits for the comment's unpinned mentions",
 			reached, route, contracts.LegacyAgentSubject(holder))
 	}

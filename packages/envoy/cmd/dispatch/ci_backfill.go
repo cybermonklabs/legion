@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -12,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -91,7 +90,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return 1
 	}
 	defer database.Pool.Close()
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-backfill"), bus.WithInboxPrefix(inboxPrefix))
+	natsClient, err := envoybus.ConnectCommand("dispatch-ci-backfill", envoyConfig.Envoy.NatsURLs, env.lookup, inboxPrefix)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1
@@ -120,7 +119,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
 		readings: readings, statusesOnly: *statusesOnly, calls: calls.Load, out: out, err: errOut,
 		lane: backfillLane{
-			durable: bus.DispatchCINotificationsDurable,
+			durable: envoybus.DispatchCINotificationsDurable,
 			copyBoundary: func(ctx context.Context) (uint64, int64, error) {
 				stream, err := natsClient.CIStreamInfo(ctx, cievidence.CopiesStream)
 				return stream.LastSeq, stream.Epoch, err

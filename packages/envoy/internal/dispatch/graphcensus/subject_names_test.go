@@ -25,7 +25,13 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	ctx := context.Background()
 	const session = "session-named"
 	at := time.Now().Add(-time.Hour)
-	for _, form := range []string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session)} {
+	forms := []string{
+		contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session),
+		contracts.RoleTopicPrefix + "legion-test-x-planner", contracts.RoleSubject("TEST", "legion-test-x-planner"),
+		contracts.RoleTopicPrefix + "lead-reviewer", contracts.RoleSubject(contracts.NoProject, "lead-reviewer"),
+		contracts.RoleSubject("PRIV", "lead-reviewer"),
+	}
+	for _, form := range forms {
 		comment := uuid.NewString()
 		var eventID int64
 		if err := database.Pool.QueryRow(ctx, `
@@ -71,8 +77,8 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select `+kind.count).Scan(&counted); err != nil {
 			t.Fatalf("count the %s term: %v", kind.Name, err)
 		}
-		if counted != 2 {
-			t.Errorf("the %s term counts %d copies, want both forms' 2", kind.Name, counted)
+		if counted != len(forms) {
+			t.Errorf("the %s term counts %d copies, want all %d historical session and role forms", kind.Name, counted, len(forms))
 		}
 	}
 }

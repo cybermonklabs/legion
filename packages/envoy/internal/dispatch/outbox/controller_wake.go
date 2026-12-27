@@ -39,7 +39,7 @@ func (w *controllerWakes) take() []string {
 }
 
 func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, func()) {
-	watcher, ok := o.deps.RoleClaims.(controllerClaimsWatcher)
+	watcher, ok := o.deps.Roles.(controllerClaimsWatcher)
 	if !ok {
 		return &controllerWakes{}, func() {}
 	}

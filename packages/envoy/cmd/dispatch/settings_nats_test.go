@@ -11,13 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -35,10 +36,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"ENVOY_ALLOW_REMOTE_NATS": func(t *testing.T) {
 		const remote = "nats://nats.example:4222"
-		if err := natsConnect(nil, remote); !errors.Is(err, bus.ErrRemoteNATS) {
+		if err := natsConnect(nil, remote); !errors.Is(err, natsurl.ErrRemoteNATS) {
 			t.Errorf("unset: connect %s = %v, want a refusal", remote, err)
 		}
-		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "NATS_NKEY_SEED": "not a seed"}, remote); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "NATS_NKEY_SEED") {
+		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "NATS_NKEY_SEED": "not a seed"}, remote); err == nil || errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), "NATS_NKEY_SEED") {
 			t.Errorf("ENVOY_ALLOW_REMOTE_NATS=1: connect %s = %v, want it past the refusal", remote, err)
 		}
 		if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"})); err == nil || !strings.Contains(err.Error(), "ENVOY_ALLOW_REMOTE_NATS") {
@@ -46,7 +47,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"ENVOY_NATS_SOCKS5_PROXY": func(t *testing.T) {
-		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
+		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
 			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
 		}
 	},
@@ -62,7 +63,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		_, url := testnats.Start(t)
 		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
-		client := connectSettingsBus(t, url)
+		client := connectSettingsPublisher(t, url)
 		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 		database := storetest.Open(t)
@@ -155,12 +156,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
-func connectSettingsBus(t *testing.T, url string) *bus.Client {
+func connectSettingsPublisher(t *testing.T, url string) *envoybus.Publisher {
 	t.Helper()
 	urls := []string{url}
 	env := bootEnvironment(nil)
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
-	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup))
+	publishertest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
+	client, err := envoybus.ConnectCommand(t.Name(), urls, env.lookup, "")
 	if err != nil {
 		t.Fatalf("connect to the provisioned test bus: %v", err)
 	}

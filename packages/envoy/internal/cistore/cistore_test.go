@@ -224,7 +224,7 @@ func TestDecodeStateSeparatesRetiredHeadsFromCommitRecords(t *testing.T) {
 				Key:   Key("example-org", "example-repo", "42", "abc"),
 				Value: []byte(`{` + identity + `,` + tc.fields + `}`),
 			}
-			got, keep, err := DecodeState(entry)
+			got, keep, err := DecodeState(entry.Key, entry.Value)
 			if keep != tc.keep || (err != nil) != tc.bad {
 				t.Fatalf("DecodeState kept = %t, error = %v; want kept = %t, error present = %t", keep, err, tc.keep, tc.bad)
 			}

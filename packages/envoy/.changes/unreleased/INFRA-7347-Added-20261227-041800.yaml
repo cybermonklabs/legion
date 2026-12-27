@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Envoy exposes purpose-specific Dispatch connection status, stream and CI consumer reads,
+  kept-lane reads, CI-record bytes and watches, merge-state passes, GitHub rate reports,
+  role-holder reads, and redelivery bucket operations through envoybus without returning
+  raw NATS handles. Dispatch's server publisher, merge-state loop, CI repair/backfill,
+  CI record readers, and webhook redelivery production paths use envoybus.
+  Dispatch's delivery, job and Legion-state intakes bind and manage their durables through one
+  Envoy implementation, which drops a delivery that carries another consumer's reply subject.
+  The CI intake and merge-bot runner also use public consumer lifecycle and delivery values;
+  runner restarts and takeovers retain the durable, stream position and transaction-first settlement.
+  Webhook redelivery tests use behavior-level fixtures over the same key and scan
+  implementation as the public publisher, including connection-loss failures and
+  waiting for filtered scans to stop.
+time: 2026-12-27T04:18:00Z
+custom:
+    Issue: INFRA-7347

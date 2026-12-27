@@ -16,13 +16,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -58,7 +58,8 @@ type rulesServer struct {
 	github    *rulesGitHub
 	listener  *rulesListener
 	natsURL   string
-	publisher *bus.Client
+	publisher *envoybus.Publisher
+	stream    *publishertest.Stream
 	leases    *pgx.Conn
 	env       map[string]string
 	bun, cli  string
@@ -109,7 +110,7 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	}
 	leases := holdBackgroundLeases(t, databaseURL)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	publishertest.ProvisionListenerBuckets(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKey})
@@ -132,16 +133,16 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	if dispatchBinary == "" {
 		listener = startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
 	} else {
-		listener = startRulesListenerOn(t, natsURL, listenerBinary, "results-rules", bus.Stream)
+		listener = startRulesListenerOn(t, natsURL, listenerBinary, "results-rules", envoybus.Stream)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
+	publisher, err := envoybus.ConnectCommand(t.Name(), []string{natsURL}, bootEnvironment(nil).lookup, "")
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
 	return &rulesServer{
 		process: process, database: database, github: github, listener: listener, natsURL: natsURL,
-		publisher: publisher, leases: leases, env: env, bun: bun, cli: cli,
+		publisher: publisher, stream: publishertest.StreamOf(t, publisher), leases: leases, env: env, bun: bun, cli: cli,
 	}
 }
 

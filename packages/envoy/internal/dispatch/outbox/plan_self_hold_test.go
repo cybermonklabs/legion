@@ -23,7 +23,7 @@ func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	const holder = "ses_holds_the_routed_role_and_wrote_the_root"
 	const first = "role:unanswered-first-when-the-comment-was-written"
 	const second = "role:unanswered-second-when-the-comment-was-written"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	holderSubject := contracts.LegacyAgentSubject(holder)
 
 	rig := newRoleRig(t)

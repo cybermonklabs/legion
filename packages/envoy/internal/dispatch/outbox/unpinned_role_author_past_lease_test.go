@@ -15,7 +15,7 @@ func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 	t.Parallel()
 	const role = "mentioned-and-held-by-nobody-this-read-can-name"
 	const author = "ses_wrote_the_thread_root"
-	const issueTopic = "notifications.dispatch.issue.T-1.comment.created"
+	const issueTopic = "notifications.dispatch.issue.TT.T-1.comment.created"
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 

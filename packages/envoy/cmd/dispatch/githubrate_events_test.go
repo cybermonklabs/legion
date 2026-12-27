@@ -21,9 +21,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/contractshape"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -38,29 +39,35 @@ import (
 
 var rfc3339UTC = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
 
-func githubRateHub(t *testing.T, duplicates time.Duration) (*bus.Client, natsgo.JetStreamContext) {
+func githubRateHub(t *testing.T, duplicates time.Duration) (*envoybus.Publisher, natsgo.JetStreamContext) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	return githubRateHubAt(t, url, duplicates)
 }
 
-func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*bus.Client, natsgo.JetStreamContext) {
+func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*envoybus.Publisher, natsgo.JetStreamContext) {
 	t.Helper()
-	client, err := bus.Connect([]string{url})
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	config := natsgo.StreamConfig{Name: envoybus.Stream, Subjects: publishertest.StreamCarriedSubjects(), Duplicates: cmp.Or(duplicates, time.Hour),
+		Replicas: 1, MaxBytes: 64 << 20}
+	if _, err := js.AddStream(&config); err != nil {
+		t.Fatalf("make %s: %v", envoybus.Stream, err)
+	}
+	durable := publishertest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(envoybus.Stream, &durable); err != nil {
+		t.Fatalf("declare ClickHouse's durable: %v", err)
+	}
+	client, err := envoybus.ConnectCommand(t.Name(), []string{url}, bootEnvironment(nil).lookup, "")
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
 	t.Cleanup(client.Close)
-	config := natsgo.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Duplicates: cmp.Or(duplicates, time.Hour),
-		Replicas: 1, MaxBytes: 64 << 20}
-	if _, err := client.JS().AddStream(&config); err != nil {
-		t.Fatalf("make %s: %v", bus.Stream, err)
-	}
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := client.JS().AddConsumer(bus.Stream, &durable); err != nil {
-		t.Fatalf("declare ClickHouse's durable: %v", err)
-	}
-	return client, client.JS()
+	return client, js
 }
 
 type storedGitHubRate struct {
@@ -73,15 +80,15 @@ type storedGitHubRate struct {
 
 func storedGitHubRates(t *testing.T, js natsgo.JetStreamContext) []storedGitHubRate {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
+	info, err := js.StreamInfo(envoybus.Stream, testnats.MaxWait(t))
 	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
+		t.Fatalf("read %s: %v", envoybus.Stream, err)
 	}
 	var stored []storedGitHubRate
 	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
-		msg, err := js.GetMsg(bus.Stream, seq, testnats.MaxWait(t))
+		msg, err := js.GetMsg(envoybus.Stream, seq, testnats.MaxWait(t))
 		if err != nil {
-			t.Fatalf("read message %d of %s: %v", seq, bus.Stream, err)
+			t.Fatalf("read message %d of %s: %v", seq, envoybus.Stream, err)
 		}
 		if !strings.HasPrefix(msg.Subject, contracts.GithubRateTopicPrefix) {
 			continue
@@ -203,7 +210,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		fake.AwaitArmedAt(t, fmt.Sprintf("the pass's wait for minute %d", minute), at)
 		fake.Set(at)
 		testwait.Until(t, fmt.Sprintf("%d messages after minute %d", want, minute), func() (int, bool) {
-			info, err := js.StreamInfo(bus.Stream)
+			info, err := js.StreamInfo(envoybus.Stream)
 			if err != nil {
 				return 0, false
 			}
@@ -394,12 +401,12 @@ func TestGithubRatePublicationsAreCountedApart(t *testing.T) {
 func TestDispatchPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 	t.Parallel()
 	client, js := githubRateHub(t, 0)
-	durable := bus.ClickHouseDurableConfig()
+	durable := publishertest.ClickHouseDurableConfig()
 	full := durable.FilterSubjects
 	durable.FilterSubjects = slices.DeleteFunc(slices.Clone(full), func(filter string) bool {
 		return filter == contracts.GithubRateTopicPrefix+">"
 	})
-	if _, err := js.UpdateConsumer(bus.Stream, &durable); err != nil {
+	if _, err := js.UpdateConsumer(envoybus.Stream, &durable); err != nil {
 		t.Fatalf("take the lane's filter off ClickHouse's durable: %v", err)
 	}
 	counter := githubrate.NewCounter()
@@ -412,7 +419,7 @@ func TestDispatchPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 		t.Fatalf("a pass published %d message(s) while ClickHouse's durable did not read the lane, want none", len(held))
 	}
 	durable.FilterSubjects = full
-	if _, err := js.UpdateConsumer(bus.Stream, &durable); err != nil {
+	if _, err := js.UpdateConsumer(envoybus.Stream, &durable); err != nil {
 		t.Fatalf("give ClickHouse's durable this build's filters: %v", err)
 	}
 	pass.Once(t.Context(), time.Now().Add(time.Minute))

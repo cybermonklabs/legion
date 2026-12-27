@@ -13,8 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,15 +27,21 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	srv, url := multiprocessNATS(t)
 	urls := []string{url}
 	_, js := streamCheckBus(t, url)
-	if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+	if err := js.DeleteKeyValue(envoybus.PrivateProjectsBucket); err != nil {
 		t.Fatalf("remove the fixture's private-projects bucket: %v", err)
 	}
-	if _, err := js.StreamInfo("KV_" + bus.PrivateProjectsBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+	if _, err := js.StreamInfo("KV_" + envoybus.PrivateProjectsBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("private-projects stream before Dispatch starts: %v, want missing", err)
 	}
 	const shortWindow = time.Minute
 	const keeperPeriod = 2 * time.Second
-	original := bustest.SetStreamDuplicateWindow(t, js, shortWindow)
+	provisioned, err := js.StreamInfo(envoybus.Stream)
+	if err != nil {
+		t.Fatalf("read the provisioned notification stream: %v", err)
+	}
+	original, drifted := provisioned.Config, provisioned.Config
+	drifted.Duplicates = shortWindow
+	testnats.UpdateStream(t, js, drifted)
 	before := logStreamWitnessConfig(t, js, "before Dispatch starts")
 	if before.Config.Duplicates != shortWindow || original.Duplicates <= shortWindow {
 		t.Fatalf("duplicate window drift: got %s from %s, want a decrease to %s", before.Config.Duplicates, original.Duplicates, shortWindow)
@@ -83,17 +88,20 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 		t.Errorf("Dispatch did not leave the stream configuration and creation time unchanged")
 	}
 	for _, subject := range second.Take(t) {
-		if strings.HasSuffix(subject, "."+bus.Stream) {
+		if strings.HasSuffix(subject, "."+envoybus.Stream) {
 			t.Errorf("Dispatch wrote the notification stream after reconnect: %s", subject)
 		}
 	}
 
-	repaired := bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	repaired, err := testnatsstream.Provision(urls, testnatsstream.Settings{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if repaired.Duplicates != original.Duplicates {
 		t.Errorf("the listener's provisioner left the duplicate window at %s, want %s", repaired.Duplicates, original.Duplicates)
 	}
 	got := second.Take(t)
-	if want := "$JS.API.STREAM.UPDATE." + bus.Stream; !slices.Contains(got, want) {
+	if want := "$JS.API.STREAM.UPDATE." + envoybus.Stream; !slices.Contains(got, want) {
 		t.Fatalf("the second observer recorded %v, want the listener's provisioner to send %s", got, want)
 	}
 	t.Logf("the second observer recorded the listener's provisioner repairing the drift: %v", got)
@@ -101,7 +109,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 
 func logStreamWitnessConfig(t *testing.T, js natsgo.JetStreamContext, when string) *natsgo.StreamInfo {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(envoybus.Stream)
 	if err != nil {
 		t.Fatalf("read the notification stream %s: %v", when, err)
 	}
@@ -109,7 +117,7 @@ func logStreamWitnessConfig(t *testing.T, js natsgo.JetStreamContext, when strin
 	if err != nil {
 		t.Fatalf("encode the notification stream configuration %s: %v", when, err)
 	}
-	t.Logf("%s %s: created %s, .config %s", bus.Stream, when, info.Created.Format(time.RFC3339Nano), config)
+	t.Logf("%s %s: created %s, .config %s", envoybus.Stream, when, info.Created.Format(time.RFC3339Nano), config)
 	return info
 }
 

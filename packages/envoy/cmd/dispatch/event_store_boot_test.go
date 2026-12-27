@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -326,13 +326,13 @@ func requireOneRowPerEvent(t *testing.T, store *telemetrytest.Store, database *p
 		var want []string
 		switch {
 		case e.issue != "" && !e.document:
-			want = []string{contracts.LegacyDispatchIssueSubject(e.issue, e.kind), contracts.DispatchIssueSubject(project, e.issue, e.kind)}
+			want = []string{contracts.DispatchIssueSubject(project, e.issue, e.kind)}
 		case e.document:
-			if len(subjects) == 1 && strings.HasPrefix(subjects[0], bus.DispatchTopicPrefix+"document."+project+".") {
+			if len(subjects) == 1 && strings.HasPrefix(subjects[0], envoybus.DispatchTopicPrefix+"document."+project+".") {
 				want = subjects
 			}
 		default:
-			want = []string{bus.DispatchTopicPrefix + "project." + project + "." + e.kind}
+			want = []string{envoybus.DispatchTopicPrefix + "project." + project + "." + e.kind}
 		}
 		slices.Sort(want)
 		final := storeCount(t, store, "SELECT count() FROM events.dispatch_events FINAL WHERE event_id = "+id)
@@ -512,7 +512,7 @@ func (d *dispatchSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 	var copies []telemetrytest.Message
 	var ids []string
 	for _, subject := range subjects {
-		stored, err := s.JS.GetLastMsg(bus.Stream, subject)
+		stored, err := s.JS.GetLastMsg(envoybus.Stream, subject)
 		if err != nil {
 			t.Fatalf("%s: read back the outbox's copy on %s: %v", publish.Path, subject, err)
 		}
@@ -533,9 +533,9 @@ func subjectCounts(t testing.TB, js natsgo.JetStreamContext, subjects []string) 
 	t.Helper()
 	counts := map[string]uint64{}
 	for _, subject := range subjects {
-		info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		info, err := js.StreamInfo(envoybus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 		if err != nil {
-			t.Fatalf("read %s's messages on %s: %v", bus.Stream, subject, err)
+			t.Fatalf("read %s's messages on %s: %v", envoybus.Stream, subject, err)
 		}
 		counts[subject] = info.State.Subjects[subject]
 	}

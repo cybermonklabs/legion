@@ -22,8 +22,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -31,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -43,7 +43,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	srv, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	srv.Stop(t)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -76,7 +76,11 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 		t.Fatalf("JetStream context: %v", err)
 	}
 	key, _ := process.createIssue(t)
-	issueTopic := "notifications.dispatch.issue." + key + "."
+	project, ok := contracts.IssueProject(key)
+	if !ok {
+		t.Fatalf("issue key %q names no project", key)
+	}
+	issueTopic, oldIssueTopic := contracts.DispatchIssueSubject(project, key, ""), contracts.LegacyDispatchIssueSubject(key, "")
 	waitUntil(t, 30*time.Second, "the issue's event and the build's announcement on the stream", func() bool {
 		var issued, announced bool
 		for _, item := range readStreamFrom(t, js, 0) {
@@ -90,6 +94,11 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 		}
 		return issued && announced
 	})
+	for _, message := range readStreamMessagesFrom(t, js, 0) {
+		if strings.HasPrefix(message.subject, oldIssueTopic) {
+			t.Errorf("the issue's event is also stored on %s, want it under %s alone", message.subject, issueTopic)
+		}
+	}
 	for _, durable := range deliveryDurables {
 		process.waitForLog(t, 30*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
@@ -364,13 +373,13 @@ type streamMessage struct {
 
 func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []streamMessage {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(envoybus.Stream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
 	var messages []streamMessage
 	for seq := head + 1; seq <= info.State.LastSeq; seq++ {
-		msg, err := js.GetMsg(bus.Stream, seq)
+		msg, err := js.GetMsg(envoybus.Stream, seq)
 		if err != nil {
 			if errors.Is(err, natsgo.ErrMsgNotFound) {
 				continue

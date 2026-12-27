@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -17,9 +18,9 @@ func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool)
 	creates := &atomic.Int32{}
 	tuning := tuningFor(t)
 	create := tuning.createDurable
-	tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+	tuning.createDurable = func(ctx context.Context, durable *bus.DispatchDurable, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 		if !resuming() || creates.Add(1) > 1 {
-			return create(js, config, opts...)
+			return create(ctx, durable, config)
 		}
 		fail := func(format string, args ...any) (*natsgo.ConsumerInfo, error) {
 			err := fmt.Errorf(format, args...)
@@ -33,13 +34,13 @@ func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool)
 			return fail("subscribe the resumed durable's deliver subject: %w", err)
 		}
 		defer func() { _ = sub.Unsubscribe() }()
-		if _, err := create(js, &resumed, opts...); err != nil {
+		if _, err := create(ctx, durable, &resumed); err != nil {
 			return fail("create the resumed durable: %w", err)
 		}
 		if _, err := sub.NextMsgWithContext(testwait.Context(t)); err != nil {
 			return fail("wait for the resumed durable's first delivery: %w", err)
 		}
-		info, err := create(js, &resumed, opts...)
+		info, err := create(ctx, durable, &resumed)
 		if err != nil {
 			return fail("create the resumed durable again for its answer: %w", err)
 		}

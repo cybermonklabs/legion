@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +46,7 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	switch item.Topic {
 	case p.refuse:
 		return fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
-			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload)
+			envoybus.ErrTooLarge, len(item.Payload), refusedMaxPayload)
 	case p.fail:
 		return fmt.Errorf("bus: publish %q: %w", item.Topic, p.failure)
 	}
@@ -54,7 +54,7 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	return nil
 }
 
-func (p *refusingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *refusingPublisher) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -62,7 +62,7 @@ func (p *refusingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *refusingPublisher) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
@@ -138,9 +138,8 @@ func countingRefusals(deps Deps) (Deps, *metrics.Registry) {
 
 func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 	const (
-		issueTopic   = "notifications.dispatch.issue.T-1.message.created"
 		projectTopic = "notifications.dispatch.issue.TT.T-1.message.created"
-		roleTopic    = "notifications.role.reviewer"
+		roleTopic    = "notifications.role._.reviewer"
 	)
 	message := func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 		t.Helper()
@@ -158,28 +157,28 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		route := "role:reviewer"
 		seedIssue(t, database, "T-1", &route)
 		event := message(t, database, broker)
-		publisher := &refusingPublisher{refuse: issueTopic, attempts: map[string]int{}}
+		publisher := &refusingPublisher{refuse: projectTopic, attempts: map[string]int{}}
 		deps, registry := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker}))
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
 		attempts, published := publisher.snapshot()
-		if attempts[issueTopic] != 2 {
-			t.Errorf("the refused destination was attempted %d times, want twice: the event, then its stand-in", attempts[issueTopic])
+		if attempts[projectTopic] != 2 {
+			t.Errorf("the refused destination was attempted %d times, want twice: the event, then its stand-in", attempts[projectTopic])
 		}
-		if !slices.Equal(published, []string{roleTopic, projectTopic}) {
-			t.Errorf("NATS took %v, want the role route and the project subject", published)
+		if !slices.Equal(published, []string{roleTopic}) {
+			t.Errorf("NATS took %v, want only the role route", published)
 		}
 		row := readRefusedRow(t, database, event.ID)
-		if slices.Contains(row.destinations, issueTopic) {
-			t.Errorf("published_destinations %v holds %s, which NATS refused: a reader takes it for delivered", row.destinations, issueTopic)
+		if slices.Contains(row.destinations, projectTopic) {
+			t.Errorf("published_destinations %v holds %s, which NATS refused: a reader takes it for delivered", row.destinations, projectTopic)
 		}
-		if !slices.Equal(row.destinations, []string{projectTopic, roleTopic}) {
-			t.Errorf("published_destinations = %v, want the project subject and the role route", row.destinations)
+		if !slices.Equal(row.destinations, []string{roleTopic}) {
+			t.Errorf("published_destinations = %v, want only the role route", row.destinations)
 		}
-		reason, stored := row.refused[issueTopic]
-		if !stored || !strings.Contains(reason, bus.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
-			t.Errorf("refused_destinations = %v, want %s with the refusal naming the size", row.refused, issueTopic)
+		reason, stored := row.refused[projectTopic]
+		if !stored || !strings.Contains(reason, envoybus.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
+			t.Errorf("refused_destinations = %v, want %s with the refusal naming the size", row.refused, projectTopic)
 		}
 		if len(row.refused) != 1 {
 			t.Errorf("refused_destinations = %v, want the one refused subject", row.refused)
@@ -188,7 +187,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Errorf("the event has published_at %v, attempt_count %d, next_attempt_at %v and publish_error %s, want it finished: set, 0, none and none",
 				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure))
 		}
-		eventAttr, topicAttr := fmt.Sprintf("event_id=%d", event.ID), "topic="+issueTopic
+		eventAttr, topicAttr := fmt.Sprintf("event_id=%d", event.ID), "topic="+projectTopic
 		refusals := loggedLines(&logged, "ERROR", "dispatch outbox: destination refused", eventAttr, topicAttr, "error=")
 		standInRefusals := loggedLines(&logged, "ERROR", "dispatch outbox: the stand-in was refused too", eventAttr, topicAttr, "error=")
 		standInsOut := loggedLines(&logged, "WARN", standInOutLine, eventAttr)
@@ -208,7 +207,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		seedIssue(t, database, "T-1", &route)
 		event := message(t, database, broker)
 		publisher := &refusingPublisher{
-			refuse: issueTopic, fail: roleTopic, failure: errors.New("the server answered with an error"),
+			refuse: projectTopic, fail: roleTopic, failure: errors.New("the server answered with an error"),
 			attempts: map[string]int{},
 		}
 		shifted, _ := frozenDatabaseClock(t, database)
@@ -221,11 +220,11 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Fatalf("the event has published_at %v, attempt_count %d, next_attempt_at %v and publish_error %s, want it backed off for its failed role route",
 				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure))
 		}
-		if !slices.Equal(row.destinations, []string{projectTopic}) {
-			t.Errorf("published_destinations = %v, want only the project subject: the legacy subject was refused and the role route failed", row.destinations)
+		if len(row.destinations) != 0 {
+			t.Errorf("published_destinations = %v, want none: the project subject was refused and the role route failed", row.destinations)
 		}
-		if _, stored := row.refused[issueTopic]; !stored {
-			t.Errorf("refused_destinations = %v, want %s stored while the event backs off", row.refused, issueTopic)
+		if _, stored := row.refused[projectTopic]; !stored {
+			t.Errorf("refused_destinations = %v, want %s stored while the event backs off", row.refused, projectTopic)
 		}
 
 		publisher.allow()
@@ -233,19 +232,19 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		holding(t, deps).scan(context.Background(), unfenced{})
 
 		attempts, published := publisher.snapshot()
-		if attempts[issueTopic] != 2 {
-			t.Errorf("the refused destination was attempted %d times, want twice, both in the first attempt: the retry sends it no more", attempts[issueTopic])
+		if attempts[projectTopic] != 2 {
+			t.Errorf("the refused destination was attempted %d times, want twice, both in the first attempt: the retry sends it no more", attempts[projectTopic])
 		}
-		if !slices.Equal(published, []string{projectTopic, roleTopic}) {
-			t.Errorf("NATS took %v, want the project subject on the first attempt and the role route on the retry", published)
+		if !slices.Equal(published, []string{roleTopic}) {
+			t.Errorf("NATS took %v, want only the role route on the retry", published)
 		}
 		row = readRefusedRow(t, database, event.ID)
-		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{projectTopic, roleTopic}) {
-			t.Errorf("after the retry the event has published_at %v and published_destinations %v, want the project subject and the role route",
+		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{roleTopic}) {
+			t.Errorf("after the retry the event has published_at %v and published_destinations %v, want only the role route",
 				row.publishedAt, row.destinations)
 		}
-		if _, stored := row.refused[issueTopic]; !stored || len(row.refused) != 1 {
-			t.Errorf("after the retry refused_destinations = %v, want %s alone", row.refused, issueTopic)
+		if _, stored := row.refused[projectTopic]; !stored || len(row.refused) != 1 {
+			t.Errorf("after the retry refused_destinations = %v, want %s alone", row.refused, projectTopic)
 		}
 		if body := failureReasons(t, registry); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="refused"} 1`) {
 			t.Errorf("/metrics body = %q, want the refusal counted once across both attempts", body)
@@ -259,7 +258,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		broker := events.NewBroker()
 		seedIssue(t, database, "T-1", nil)
 		event := message(t, database, broker)
-		publisher := &refusingPublisher{fail: issueTopic, failure: bus.ErrStreamFull, attempts: map[string]int{}}
+		publisher := &refusingPublisher{fail: projectTopic, failure: envoybus.ErrStreamFull, attempts: map[string]int{}}
 		shifted, _ := frozenDatabaseClock(t, database)
 		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
 
@@ -267,9 +266,9 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 
 		row := readRefusedRow(t, database, event.ID)
 		if row.publishedAt != nil || row.attempts != 1 || row.nextAttempt == nil || row.failure == nil ||
-			!strings.Contains(*row.failure, bus.ErrStreamFull.Error()) {
+			!strings.Contains(*row.failure, envoybus.ErrStreamFull.Error()) {
 			t.Fatalf("the event has published_at %v, attempt_count %d, next_attempt_at %v and publish_error %s, want it backed off naming %v",
-				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure), bus.ErrStreamFull)
+				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure), envoybus.ErrStreamFull)
 		}
 		if len(row.destinations) != 0 || len(row.refused) != 0 {
 			t.Errorf("published_destinations = %v and refused_destinations = %v, want neither to hold the full stream's topic",
@@ -288,8 +287,8 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		holding(t, deps).scan(context.Background(), unfenced{})
 
 		row = readRefusedRow(t, database, event.ID)
-		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{issueTopic, projectTopic}) || len(row.refused) != 0 {
-			t.Errorf("after the retry the event has published_at %v, published_destinations %v and refused_destinations %v, want it published to both issue subjects",
+		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{projectTopic}) || len(row.refused) != 0 {
+			t.Errorf("after the retry the event has published_at %v, published_destinations %v and refused_destinations %v, want it published to the project subject",
 				row.publishedAt, row.destinations, row.refused)
 		}
 	})
@@ -360,7 +359,7 @@ type standInRecorder struct {
 	standIns map[[2]string][]contracts.Envelope
 }
 
-func (p *standInRecorder) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *standInRecorder) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -371,7 +370,7 @@ func (p *standInRecorder) PublishAsync(item contracts.Envelope) <-chan error {
 	if _, seen := p.refused[key]; !seen {
 		p.refused[key] = item
 		return answered(fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
-			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload))
+			envoybus.ErrTooLarge, len(item.Payload), refusedMaxPayload))
 	}
 	p.standIns[key] = append(p.standIns[key], item)
 	return answered(nil)
@@ -385,7 +384,7 @@ func (p *standInRecorder) sent(eventID, topic string) (contracts.Envelope, []con
 }
 
 func TestAStandInIsAlwaysMade(t *testing.T) {
-	topics := []string{"notifications.dispatch.issue.T-1.issue.updated", "notifications.dispatch.issue.TT.T-1.issue.updated"}
+	topics := []string{"notifications.dispatch.issue.TT.T-1.issue.updated"}
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	database := storetest.Open(t)

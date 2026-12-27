@@ -18,7 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -476,10 +476,10 @@ type recipientPublisher struct {
 	changed  chan struct{}
 }
 
-func (p *recipientPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
-func (p *recipientPublisher) Connected() bool                         { return true }
-func (p *recipientPublisher) ConnectionChanged() <-chan struct{}      { return p.changed }
-func (p *recipientPublisher) Probe(time.Duration) error               { return nil }
+func (p *recipientPublisher) WindowUntil(func() time.Time) outbox.Sender { return p }
+func (p *recipientPublisher) Connected() bool                            { return true }
+func (p *recipientPublisher) ConnectionChanged() <-chan struct{}         { return p.changed }
+func (p *recipientPublisher) Probe(time.Duration) error                  { return nil }
 func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	p.subjects[item.SourceEventID] = append(p.subjects[item.SourceEventID], subject)
@@ -495,8 +495,8 @@ func (p *recipientPublisher) PublishAsync(item contracts.Envelope) <-chan error 
 func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string) <-chan error {
 	return p.record(subject, item)
 }
-func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	return p.record(subject, item)
+func (p *recipientPublisher) ForwardToSession(session string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
+	return p.record(contracts.LegacyAgentSubject(session), item)
 }
 
 func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRecipients, stable ...bool) {
@@ -508,7 +508,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	publisher := &recipientPublisher{subjects: map[string][]string{}, actors: map[string]string{}, changed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: f.db.Pool.Listener, Intents: f.relay})
+	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, WindowUntil: publisher.WindowUntil, Listen: f.db.Pool.Listener, Intents: f.relay})
 	go func() { defer close(done); box.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {
@@ -648,7 +648,8 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !slices.Contains(f.subjects, base+".comment.created") || slices.Contains(f.subjects, base+".marker") {
+	projectBase := "notifications.dispatch.issue.RECIP." + f.issue
+	if !slices.Contains(f.subjects, projectBase+".comment.created") || slices.Contains(f.subjects, projectBase+".marker") {
 		t.Fatalf("ListInterests subjects = %v", f.subjects)
 	}
 }

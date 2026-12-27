@@ -47,7 +47,7 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 
 	// The earlier event's first batch, which fails its copy to s-order and backs it off, and then
 	// the outbox run resting on a timer clock nothing moves until the test does.
-	outbox := New(rig.deps(t))
+	outbox := New(windowed(rig.deps(t)))
 	check := recordAttemptMoment(t, rig.database)
 	holdRow(t, rig.database, outbox.instance)
 	outbox.scan(ctx, unfenced{})
@@ -61,7 +61,7 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 	waitFor(t, "the comment's event on the issue's topic family", func() bool {
-		return rig.published.tookOn(contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created"), created)
+		return rig.published.tookOn(contracts.DispatchIssueSubject("TT", relayIssue, "comment.created"), created)
 	})
 	atRest("the holder resting after reading the comment against the earlier event's back-off")
 	key := model.CommentMentionIdempotencyKey(comment, "session:s-order", "steer")

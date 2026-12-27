@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
 type mergeQueryRequest struct {
@@ -171,7 +171,7 @@ func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 	installed = append(installed, fmt.Sprintf(installation, 9, "acme-two"))
 	mu.Unlock()
 	installations, err := catalog.ReadInstallations(ctx)
-	want := []mergestate.Installation{{ID: 7, AccountLogin: "acme"}, {ID: 9, AccountLogin: "acme-two"}}
+	want := []envoybus.MergeStateInstallation{{ID: 7, AccountLogin: "acme"}, {ID: 9, AccountLogin: "acme-two"}}
 	if err != nil || !slices.Equal(installations, want) {
 		t.Fatalf("the catalog answered installations %+v, %v; want %+v read fresh, not the cached list", installations, err, want)
 	}

@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/publishertest"
 )
 
 const ciRepairCensusRepo = "acme/repaired"
@@ -28,14 +29,12 @@ func (c *ciRepairCensus) record(r *http.Request) {
 	}
 }
 
-func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
+func (c *ciRepairCensus) drive(t *testing.T, natsClient, publicClient *envoybus.Publisher, database *store.Store, app *auth.AppConfig, apiBase string,
 	counted *githubrate.Counter) {
 	sha := strings.Repeat("e", 40)
-	if err := natsClient.CreateCIDurable(t.Context(), bus.DispatchCIDurableConfig()); err != nil {
-		t.Fatalf("create %s: %v", bus.DispatchCIDurable, err)
-	}
+	publishertest.CreateCIDurable(t, natsClient)
 	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
-	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, bus.Stream)
+	step, err := ciRepairStep(publicClient, database, app, apiBase, counted, envoybus.Stream)
 	if err != nil || step == nil {
 		t.Fatalf("build the CI repair step: %v, %v", step, err)
 	}
@@ -53,12 +52,11 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *s
 	}
 }
 
-func seedCIRepairReceipts(t *testing.T, client *bus.Client, pool *store.Pool, sha string) {
+func seedCIRepairReceipts(t *testing.T, client *envoybus.Publisher, pool *store.Pool, sha string) {
 	t.Helper()
+	fixture := publishertest.StreamOf(t, client)
 	for range 5 {
-		if _, err := client.JS().Publish(contracts.GithubSubject("acme", "repaired", "ci.check_run.completed"), []byte("{}")); err != nil {
-			t.Fatal(err)
-		}
+		fixture.PublishRaw(t, contracts.GithubSubject("acme", "repaired", "ci.check_run.completed"), []byte("{}"), "")
 	}
 	stream, err := client.NotificationStreamInfo(t.Context())
 	if err != nil || stream.LastSeq < 5 {
@@ -66,7 +64,7 @@ func seedCIRepairReceipts(t *testing.T, client *bus.Client, pool *store.Pool, sh
 	}
 	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions
 		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, $2, 0, $3, $3)`, bus.DispatchCIDurable, stream.Epoch, stream.Now); err != nil {
+		values ($1, 0, $2, 0, $3, $3)`, envoybus.DispatchCIDurable, stream.Epoch, stream.Now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery

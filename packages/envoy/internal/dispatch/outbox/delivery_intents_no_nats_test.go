@@ -35,7 +35,7 @@ func TestARelayWithNoNATSDeliversIntents(t *testing.T) {
 	// the API server has a relay, since a loop with no publisher is the relay's (W4).
 	deps := rig.deps(t)
 	deps.Publisher = nil
-	outbox := New(deps)
+	outbox := New(windowed(deps))
 	t.Cleanup(runOn(t, outbox))
 	for _, intent := range intents {
 		if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentSent {

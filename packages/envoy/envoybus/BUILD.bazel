@@ -22,11 +22,13 @@ go_test(
         "private_projects_inbox_test.go",
         "private_projects_test.go",
         "recorder_test.go",
+        "requests_test.go",
         "rooms_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":envoybus"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",

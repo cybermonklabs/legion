@@ -50,7 +50,7 @@ func TestAForwardPastItsBoundIsHeldAsARowAndStopsHoldingTheHoldersLaterEvents(t 
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	route := "role:" + routed
-	roleTopic := contracts.RoleTopicPrefix + routed
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(routed), routed)
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)
