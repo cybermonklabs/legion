@@ -163,11 +163,11 @@ const inboxRoot = ${JSON.stringify(ENVOY_INBOX_ROOT)}
 // identity for which the reply subject of a chain request fits SubjectMaxBytes, and the PUB and
 // HPUB lines a caller sends with its request subject and that reply subject, measured whole (the
 // verb, spaces and closing CRLF), fit NatsMaxControlLineBytes. The HPUB line sets it:
-// HPUB <subject> <reply> <header size> <total size>\\r\\n with the request subject, 34 bytes besides
-// the identity (envoy.roles.v1.successors.catchup.), the reply subject, 87
-// besides it (_INBOX_envoy.catchup. and NativeReplySuffixMaxBytes), and both sizes at
-// NatsSizeFieldMaxDigits: 4 + 1 + (34 + id) + 1 + (87 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 149 ≤
-// 4,096, so id ≤ 1,973. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
+// HPUB <subject> <reply> <header size> <total size>\\r\\n with the request subject, 35 bytes besides
+// the identity (envoy.roles.v1.successors.listener.), the reply subject, 88
+// besides it (_INBOX_envoy.listener. and NativeReplySuffixMaxBytes), and both sizes at
+// NatsSizeFieldMaxDigits: 4 + 1 + (35 + id) + 1 + (88 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 151 ≤
+// 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
 const RoleChainIdentityMaxBytes = ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES}
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
