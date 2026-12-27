@@ -192,6 +192,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pmezard_go_difflib//difflib",
         "@org_golang_x_oauth2//google",
     ],
@@ -516,6 +517,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -654,6 +656,7 @@ go_test(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

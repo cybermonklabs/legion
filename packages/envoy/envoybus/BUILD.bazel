@@ -19,13 +19,14 @@ go_test(
     srcs = [
         "api_test.go",
         "kept_expiries_test.go",
+        "private_projects_inbox_test.go",
         "private_projects_test.go",
         "recorder_test.go",
         "rooms_test.go",
     ],
     data = glob(["testdata/**"]),
+    embed = [":envoybus"],
     deps = [
-        ":envoybus",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
