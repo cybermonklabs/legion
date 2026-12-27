@@ -320,3 +320,29 @@ EOF
   fi
   grep -F '(pass) read after that limit' "$scratch/limit.log" || { cat "$scratch/limit.log" >&2; exit 1; }
 done
+
+# A bun test that a row starts inherits the runner's LEGION_BUN_TIMEOUT_MS (200 here) but names a
+# --timeout of its own (6000), and is neither the runner's Bun nor one of its workers, so its
+# limit is unknown: its hanging row stays listed past 5 s, where the inherited 200 ms would have
+# unlisted it.
+cat > "$runfiles/_main/held/nested.test.ts" <<'EOF'
+import { expect, test } from 'bun:test';
+const titles = () => [...((globalThis as Record<symbol, Set<{ title: string }> | undefined>)[Symbol.for('legion.runningRowTitles')] ?? [])].map((row) => row.title);
+test.concurrent('hangs', () => new Promise(() => {}));
+test.concurrent('reads its neighbour', async () => {
+  await Bun.sleep(5_200);
+  expect(titles()).toContain('hangs');
+}, 10_000);
+EOF
+cat > "$runfiles/_main/held/outer.test.ts" <<'EOF'
+import { expect, test } from 'bun:test';
+test('a nested bun test keeps its hanging row listed', async () => {
+  const child = Bun.spawn([process.execPath, 'test', '--timeout', '6000', '--preload', process.env.CASE_CAPS_PATH!, './nested.test.ts'], { stdout: 'pipe', stderr: 'pipe' });
+  const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  console.log(out + err);
+  expect(out + err).toContain('(pass) reads its neighbour');
+}, 20_000);
+EOF
+budget nested TEST_TIMEOUT=60 CASE_CAPS_PATH="$runfiles/_main/bazel/bun/case-caps.ts" "${capped[@]}" bun test --timeout 200 outer.test.ts > "$scratch/nested.log" 2>&1 ||
+  { cat "$scratch/nested.log" >&2; exit 1; }
+grep -F '(pass) reads its neighbour' "$scratch/nested.log"

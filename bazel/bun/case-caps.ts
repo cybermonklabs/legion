@@ -120,10 +120,9 @@ function runningRows(): Set<RunningRow> {
 }
 
 // Bun's limit for a row that gives none: the --timeout bazel/bun/runner.sh passed, which it
-// exports as LEGION_BUN_TIMEOUT_MS (a --parallel worker inherits it), raised by any
-// setDefaultTimeout a test file calls through this module. A preload of the package's bunfig.toml
-// runs before this file and could have raised it unseen, so there the limit is unknown, as it is
-// where no runner set the variable.
+// exports as LEGION_BUN_TIMEOUT_MS, raised by any setDefaultTimeout a test file calls through this
+// module. A preload of the package's bunfig.toml runs before this file and could have raised it
+// unseen, so there the limit is unknown, as it is where no runner set the variable.
 function bunfigPreloads(): boolean {
   if (!existsSync("bunfig.toml")) return false;
   const config = Bun.TOML.parse(readFileSync("bunfig.toml", "utf8")) as {
@@ -133,9 +132,30 @@ function bunfigPreloads(): boolean {
   return typeof preload === "string" || (Array.isArray(preload) && preload.length > 0);
 }
 
+// Every process below the runner inherits the variable, and a bun test that a test starts names a
+// --timeout of its own, so the figure is this process's only in the Bun the runner started, whose
+// PID it exports as LEGION_BUN_TIMEOUT_PID, and in that Bun's --parallel workers, whose parent it
+// is and whose command line holds --test-worker. A bun test a test starts in the runner's Bun has
+// that parent too, but not that argument.
+function runnersOwnFigure(): boolean {
+  const pid = Number(process.env.LEGION_BUN_TIMEOUT_PID);
+  if (!Number.isInteger(pid)) return false;
+  if (process.pid === pid) return true;
+  if (process.ppid !== pid) return false;
+  const words = existsSync("/proc/self/cmdline")
+    ? readFileSync("/proc/self/cmdline", "utf8").split("\0")
+    : Bun.spawnSync(["ps", "-ww", "-o", "args=", "-p", String(process.pid)])
+        .stdout.toString()
+        .trim()
+        .split(/\s+/);
+  return words.includes("--test-worker");
+}
+
 const RUNNER_TIMEOUT = process.env.LEGION_BUN_TIMEOUT_MS ?? "";
 let defaultLimit: number | undefined =
-  /^[0-9]+$/.test(RUNNER_TIMEOUT) && !bunfigPreloads() ? Number(RUNNER_TIMEOUT) : undefined;
+  /^[0-9]+$/.test(RUNNER_TIMEOUT) && runnersOwnFigure() && !bunfigPreloads()
+    ? Number(RUNNER_TIMEOUT)
+    : undefined;
 
 function rowLimit(options: unknown): number | undefined {
   if (typeof options === "number") return options;

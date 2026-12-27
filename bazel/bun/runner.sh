@@ -300,7 +300,12 @@ fi
 trap '' TERM INT HUP
 status=0
 if [ "$junit" = true ]; then
-  XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
+  # The subshell becomes Bun by exec, so its PID, exported here, is Bun's own: case-caps.ts trusts
+  # LEGION_BUN_TIMEOUT_MS only in that process and in its --parallel workers.
+  (
+    export LEGION_BUN_TIMEOUT_PID=$BASHPID
+    XML_OUTPUT_FILE="$report" exec env --default-signal=TERM,INT,HUP "${command[@]}"
+  ) || status=$?
 else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
