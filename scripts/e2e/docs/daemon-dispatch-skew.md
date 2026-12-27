@@ -22,11 +22,14 @@ In the `packages/daemon` of the daemon worktree it runs `go test ./internal/daem
 `LEGION_E2E_REPO_ROOT` names the Dispatch worktree, so `testbuild` builds every Envoy command that the tests start from the `packages/envoy` of that worktree (`RootEnv` in `packages/daemon/internal/testbuild/testbuild.go`).
 The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
 
-It needs git, go, python3, psql, curl and Docker.
+It needs git, go, python3, psql, curl and a Docker that shares this machine's network, such as a rootful Docker on this Linux machine.
 It starts its own PostgreSQL from the pinned pgvector-textsearch image with a 1 GiB `/dev/shm`.
-It names that server in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
+The container publishes no port ([A container a test starts publishes no host port that Docker chooses](../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)):
+the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
+A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.
 The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, and the default prefix is `daemon-dispatch-skew`.
-The tests' `testnats` starts NATS containers of its own, as under Bazel, unless `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server.
+The tests' `testnats` takes its pool's server from `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`, which the script passes on from the caller's environment, and fails each test that takes one where they are unset; [`README.md`](../../../README.md) says how to start such a server.
+A test of a published release also needs `LEGION_TEST_NATS_IMAGE_HELPER` and `TESTNATS_SERVER_<release>` ([A Go test that opens a NATS client](../../../docs/testing/a-go-test-that-opens-a-nats-client.md)).
 The tests that run the real Oh My Pi skip without `LEGION_TEST_OMP`.
 Unless the caller sets that variable, the script downloads the build from the daemon commit's `.omp-pin` and checks it against `ARG OMP_SHA256` in that commit's worker Dockerfile.
 
@@ -41,9 +44,8 @@ When the Dispatch commit is another commit, the script puts the whole tree of th
 The patch copies each file that the daemon tree already holds (`git diff --find-copies-harder`) and carries the other files whole.
 Before the Job starts, the script applies the patch to an index of the daemon commit.
 It refuses the patch unless `.skew-dispatch/` then lists every mode, blob and path of the Dispatch commit.
-The worker image holds no Docker, so a test that starts a NATS container of its own through `testnats` fails in a Job with `exec: "docker": executable file not found in $PATH`, whatever the two commits are.
-Group 1 holds two such tests, `TestDaemonPermissionsOnRealServers` and `TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved`, so `--job --group 1` always ends `SKEW FAIL`.
-Run such a group locally, or name the group's other tests with `--run`.
+The worker image holds no Docker.
+A test of a published release runs on the Job's own image helper, which runs the nats-server the Job staged and refuses, by name, a request for any other release ([`daemon-go-job.sh`](daemon-go-job.md)).
 
 ## Output and exit status
 

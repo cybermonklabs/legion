@@ -147,6 +147,9 @@ func oneRecordThroughTheListener(t *testing.T, part int) {
 	store.Migrate(t)
 	store.GrantReaders(t)
 	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on")
+	for name, value := range store.NATSEnv() {
+		env = append(env, name+"="+value)
+	}
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), env...)
 	listener.waitHealthy(t)
 	t.Cleanup(func() {

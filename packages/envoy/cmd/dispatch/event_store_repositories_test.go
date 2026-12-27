@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -259,11 +260,13 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility) values ($1, 'At boot', 'olga@example.com', 'olga@example.com', 'public')`, booted); err != nil {
 		t.Fatalf("seed a project before Dispatch boots: %v", err)
 	}
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: eventStore.NATSURL, SkipProvision: true, Env: map[string]string{
+	env := map[string]string{
 		"DISPATCH_CLICKHOUSE_URL":             eventStore.URL,
 		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
-	}})
+	}
+	maps.Copy(env, eventStore.NATSEnv())
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: eventStore.NATSURL, SkipProvision: true, Env: env})
 	process.waitHealthy(t)
 	process.awaitLog(t, "msg="+strconv.Quote(telemetry.SnapshotLine))
 	if snapshot := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+booted+"'"); snapshot == "0" {
