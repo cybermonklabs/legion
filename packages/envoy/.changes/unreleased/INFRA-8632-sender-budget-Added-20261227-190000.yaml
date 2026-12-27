@@ -5,7 +5,9 @@ body: |-
   spend one message twice, and a restart keeps the balance. `topology.SenderBudgetFixedSettings`
   declares the bucket, which production does not provision yet, and no service charges it yet.
   `listenerwire/native` reads and writes the stored record and the wire form of a charge
-  (`CatchupBudgetRecord`, `CatchupChargeRequest`, `CatchupChargeAnswer` and its `CatchupRefusal`).
+  (`CatchupBudgetRecord`, `CatchupChargeRequest`, `CatchupChargeAnswer` and its `CatchupRefusal`). A
+  reader keeps a refusal whose reason it does not know, so that a reason added later costs no
+  released reader the time to wait.
   In `internal/bus`, `LastBySubject` reads a subject's newest message from its stream's leader, and
   `PublishIfLastSubjectSequence` stores a message, with any headers such as a TTL, only at the last
   sequence of its subject.

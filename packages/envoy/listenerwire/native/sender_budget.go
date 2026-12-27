@@ -1,6 +1,7 @@
 package native
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 )
@@ -26,14 +27,13 @@ type CatchupChargeResult struct {
 }
 
 // CatchupRefusal is a refusal with the fields its code carries: RetryAfterMs, which unavailable and
-// transfer_pending require, Reason on unavailable, RetirementSeq, which retired requires, and Subject
-// on restricted_lane. No other code carries any of them.
+// transfer_pending require, and Reason on unavailable. No other code carries either. A Reason that is
+// none of the CatchupReason constants comes from a service of a later release, and says no more than an
+// empty one.
 type CatchupRefusal struct {
-	Code          CatchupRefusalCode
-	RetryAfterMs  *uint64
-	Reason        CatchupRefusalReason
-	RetirementSeq *uint64
-	Subject       string
+	Code         CatchupRefusalCode
+	RetryAfterMs *uint64
+	Reason       CatchupRefusalReason
 }
 
 // CatchupChargeAnswer is the answer to the charge request that RequestID names: Result or Refusal, and
@@ -114,27 +114,20 @@ func (r *recordReader) catchupRefusal() *CatchupRefusal {
 	if r.decode("code", &refusal.Code, "a string") && !slices.Contains(catchupRefusalCodes, refusal.Code) {
 		r.fail("code %q is none of %v", refusal.Code, catchupRefusalCodes)
 	}
-	unavailable, retired := refusal.Code == CatchupRefusalUnavailable, refusal.Code == CatchupRefusalRetired
+	unavailable := refusal.Code == CatchupRefusalUnavailable
 	retry := unavailable || refusal.Code == CatchupRefusalTransferPending
 	if r.carries("retry_after_ms", retry, retry) {
 		after := r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
 		refusal.RetryAfterMs = &after
 	}
-	if r.carries("reason", unavailable, false) &&
-		r.decode("reason", &refusal.Reason, "a string") && !slices.Contains(catchupRefusalReasons, refusal.Reason) {
-		r.fail("reason %q is none of %v", refusal.Reason, catchupRefusalReasons)
-	}
-	if r.carries("retirement_seq", retired, retired) {
-		sequence := r.integerWithin("retirement_seq", 1, JSONSequenceMax)
-		refusal.RetirementSeq = &sequence
-	}
-	if r.carries("subject", refusal.Code == CatchupRefusalRestrictedLane, false) {
-		refusal.Subject = r.matching("subject", validFollowedSubject, "a followed subject")
+	if r.carries("reason", unavailable, false) {
+		refusal.Reason = CatchupRefusalReason(r.matching("reason", catchupReasonPattern.MatchString, "one lowercase word of at most 64 bytes"))
 	}
 	return refusal
 }
 
-// DecodeCatchupChargeAnswer reads the answer to a charge and ignores a field it does not know.
+// DecodeCatchupChargeAnswer reads the answer to a charge, ignores a field it does not know and keeps a
+// reason it does not know.
 func DecodeCatchupChargeAnswer(raw []byte) (CatchupChargeAnswer, error) {
 	r := readRecord("sender budget charge answer", raw, 0)
 	answer := CatchupChargeAnswer{RequestID: r.requestID()}
@@ -160,18 +153,15 @@ func appendCatchupRefusal(out []byte, refusal CatchupRefusal) []byte {
 	if refusal.Reason != "" {
 		out = appendJSONString(append(out, `,"reason":`...), string(refusal.Reason))
 	}
-	if refusal.RetirementSeq != nil {
-		out = strconv.AppendUint(append(out, `,"retirement_seq":`...), *refusal.RetirementSeq, 10)
-	}
-	if refusal.Subject != "" {
-		out = appendJSONString(append(out, `,"subject":`...), refusal.Subject)
-	}
 	return append(out, '}')
 }
 
-// EncodeCatchupChargeAnswer writes the answer to a charge and refuses what DecodeCatchupChargeAnswer
-// refuses.
+// EncodeCatchupChargeAnswer writes the answer to a charge. It refuses what DecodeCatchupChargeAnswer
+// refuses, and a reason that is none of the CatchupReason constants.
 func EncodeCatchupChargeAnswer(answer CatchupChargeAnswer) ([]byte, error) {
+	if refusal := answer.Refusal; refusal != nil && refusal.Reason != "" && !slices.Contains(catchupRefusalReasons, refusal.Reason) {
+		return nil, fmt.Errorf("native: sender budget charge answer: reason %q is none of %v", refusal.Reason, catchupRefusalReasons)
+	}
 	out := appendJSONString([]byte(`{"request_id":`), answer.RequestID)
 	if answer.Result != nil {
 		out = strconv.AppendBool(append(out, `,"result":{"counted":`...), answer.Result.Counted)

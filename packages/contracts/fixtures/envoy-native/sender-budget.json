@@ -71,44 +71,12 @@
     ]
   },
   {
-    "description": "Each refusal code with the fields it carries, beside packages/envoy/listenerwire/testdata/catchup/CatchupChargeAnswer.json.",
+    "description": "Each refusal code with the fields it carries, and in read_only the reasons that a later release may add, which a decoder keeps and no encoder writes, beside packages/envoy/listenerwire/testdata/catchup/CatchupChargeAnswer.json.",
     "type": "CatchupChargeAnswer",
     "valid": [
       {
-        "name": "retired with its retirement sequence",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\",\"retirement_seq\":4}}"
-      },
-      {
-        "name": "unknown",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\"}}"
-      },
-      {
-        "name": "restricted_lane",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\"}}"
-      },
-      {
-        "name": "restricted_lane naming its subject",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"notifications.ci.\\\"x\\\".>\"}}"
-      },
-      {
-        "name": "subject_not_visible",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"subject_not_visible\"}}"
-      },
-      {
-        "name": "other_project",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"other_project\"}}"
-      },
-      {
-        "name": "copy_not_found",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"copy_not_found\"}}"
-      },
-      {
         "name": "bad_request",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
-      },
-      {
-        "name": "not_native",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"not_native\"}}"
       },
       {
         "name": "fields the decoder does not know in the answer and its result",
@@ -121,7 +89,39 @@
         "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":9007199254740991,\"reason\":\"sender_rate_limited\"}}"
       }
     ],
+    "read_only": [
+      {
+        "name": "a reason that this release does not declare",
+        "reason": "store_busy",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"store_busy\"}}"
+      },
+      {
+        "name": "an undeclared reason at its bound",
+        "reason": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-9",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-9\"}}"
+      }
+    ],
     "refused": [
+      {
+        "name": "a reason past its bound",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-90\"}}"
+      },
+      {
+        "name": "an empty reason",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"\"}}"
+      },
+      {
+        "name": "a reason in upper case",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"Store_busy\"}}"
+      },
+      {
+        "name": "a reason with a space",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"store busy\"}}"
+      },
+      {
+        "name": "a reason that ends in a line feed",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"store_busy\\n\"}}"
+      },
       {
         "name": "a result of null",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":null}"
@@ -153,18 +153,6 @@
       {
         "name": "a reason of null",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1,\"reason\":null}}"
-      },
-      {
-        "name": "an empty subject",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"\"}}"
-      },
-      {
-        "name": "a subject outside notifications.",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"envoy.ci.x\"}}"
-      },
-      {
-        "name": "a subject with a wildcard inside a token",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"notifications.ci.x*\"}}"
       }
     ]
   }

@@ -1,6 +1,5 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
-import { isFollowedSubject } from "./envoy-native-records";
 import { isRandomId } from "./envoy-native-text";
 
 /** The version `v` a sender's budget record carries first; a decoder refuses any other. */
@@ -14,28 +13,22 @@ export const CATCHUP_BUDGET_RECORD_MAX_BYTES = 50;
 export const CATCHUP_SOURCE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /**
- * Why a request is refused. A charge meets `unavailable`, when the charge cannot be decided now or
- * the sender's budget is empty, `transfer_pending`, for a sender whose profile is `legacy`, and
- * `bad_request`; every other answer of the same form shares the list.
+ * Why a charge is refused: `unavailable`, when it cannot be decided now or the sender's budget is
+ * empty, `transfer_pending`, for a sender whose profile is `legacy`, and `bad_request`.
  */
-export const CATCHUP_REFUSAL_CODES = [
-  "unavailable",
-  "transfer_pending",
-  "retired",
-  "unknown",
-  "restricted_lane",
-  "subject_not_visible",
-  "other_project",
-  "copy_not_found",
-  "bad_request",
-  "not_native",
-] as const;
+export const CATCHUP_REFUSAL_CODES = ["unavailable", "transfer_pending", "bad_request"] as const;
 export type CatchupRefusalCode = (typeof CATCHUP_REFUSAL_CODES)[number];
 
 /** Why an `unavailable` refusal is answered, where a word names its cause: `sender_rate_limited` for
- *  a sender whose budget is empty. */
+ *  a sender whose budget is empty. An encoder writes no other. */
 export const CATCHUP_REFUSAL_REASONS = ["sender_rate_limited"] as const;
-export type CatchupRefusalReason = (typeof CATCHUP_REFUSAL_REASONS)[number];
+
+/**
+ * The form of a reason. A decoder keeps any word of it, declared or not: a service deployed later can
+ * answer a reason that a released reader does not know, and a reader that refused it would lose
+ * `retry_after_ms` with it and ask again too early.
+ */
+export const CATCHUP_REASON_PATTERN = /^[a-z0-9_-]{1,64}$/;
 
 /** One sender's stored budget: `b` messages at the time `t`, in microseconds since 1970 UTC. */
 export interface CatchupBudgetRecord {
@@ -57,15 +50,13 @@ export interface CatchupChargeResult {
 
 /**
  * A refusal with the fields its code carries: `retry_after_ms`, which `unavailable` and
- * `transfer_pending` require, `reason` on `unavailable`, `retirement_seq`, which `retired` requires,
- * and `subject` on `restricted_lane`. No other code carries any of them.
+ * `transfer_pending` require, and `reason` on `unavailable`. No other code carries either. A `reason`
+ * that is none of `CATCHUP_REFUSAL_REASONS` says no more than a missing one.
  */
 export interface CatchupRefusal {
   readonly code: CatchupRefusalCode;
   readonly retry_after_ms?: number;
-  readonly reason?: CatchupRefusalReason;
-  readonly retirement_seq?: number;
-  readonly subject?: string;
+  readonly reason?: string;
 }
 
 /** The answer to the charge request that `request_id` names: its result or one refusal. */
@@ -122,20 +113,19 @@ function readRefusal(reader: RecordReader): CatchupRefusal {
     return held;
   };
   const retry = code === "unavailable" || code === "transfer_pending";
-  const retired = code === "retired";
   return {
     code,
     ...(carries("retry_after_ms", retry, retry)
       ? { retry_after_ms: reader.integer("retry_after_ms", JSON_SEQUENCE_MAX, 1) }
       : {}),
     ...(carries("reason", code === "unavailable", false)
-      ? { reason: reader.oneOf("reason", CATCHUP_REFUSAL_REASONS) }
-      : {}),
-    ...(carries("retirement_seq", retired, retired)
-      ? { retirement_seq: reader.integer("retirement_seq", JSON_SEQUENCE_MAX, 1) }
-      : {}),
-    ...(carries("subject", code === "restricted_lane", false)
-      ? { subject: reader.matching("subject", isFollowedSubject, "a followed subject") }
+      ? {
+          reason: reader.matching(
+            "reason",
+            (value) => CATCHUP_REASON_PATTERN.test(value),
+            "one lowercase word of at most 64 bytes"
+          ),
+        }
       : {}),
   };
 }
@@ -152,8 +142,15 @@ export function decodeCatchupChargeAnswer(body: string | Uint8Array): CatchupCha
     : { request_id, refusal: readRefusal(reader.object("refusal")) };
 }
 
-/** Writes the answer to a charge, refusing what `decodeCatchupChargeAnswer` refuses. */
+/** Writes the answer to a charge, refusing what `decodeCatchupChargeAnswer` refuses and a reason that
+ *  is none of CATCHUP_REFUSAL_REASONS. */
 export function encodeCatchupChargeAnswer(answer: CatchupChargeAnswer): string {
+  const reason = "refusal" in answer ? answer.refusal.reason : undefined;
+  if (reason !== undefined && !CATCHUP_REFUSAL_REASONS.some((declared) => declared === reason)) {
+    throw new Error(
+      `${CHARGE_ANSWER}: reason ${JSON.stringify(reason)} is none of ${CATCHUP_REFUSAL_REASONS.join(", ")}`
+    );
+  }
   const text = encodeRecord({
     request_id: answer.request_id,
     ...("result" in answer ? { result: { counted: answer.result.counted } } : {}),
@@ -163,8 +160,6 @@ export function encodeCatchupChargeAnswer(answer: CatchupChargeAnswer): string {
             code: answer.refusal.code,
             retry_after_ms: answer.refusal.retry_after_ms,
             reason: answer.refusal.reason,
-            retirement_seq: answer.refusal.retirement_seq,
-            subject: answer.refusal.subject,
           },
         }
       : {}),

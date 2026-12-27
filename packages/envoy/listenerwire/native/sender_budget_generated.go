@@ -15,29 +15,25 @@ const (
 // catchupSourcePattern is a charge's message source. Generated from CATCHUP_SOURCE_PATTERN.
 var catchupSourcePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
-// CatchupRefusalCode is why a request is refused. Generated from CATCHUP_REFUSAL_CODES, whose
-// comment says which of them a charge meets.
+// CatchupRefusalCode is why a charge is refused. Generated from CATCHUP_REFUSAL_CODES.
 type CatchupRefusalCode string
 
 const (
-	CatchupRefusalUnavailable       CatchupRefusalCode = "unavailable"
-	CatchupRefusalTransferPending   CatchupRefusalCode = "transfer_pending"
-	CatchupRefusalRetired           CatchupRefusalCode = "retired"
-	CatchupRefusalUnknown           CatchupRefusalCode = "unknown"
-	CatchupRefusalRestrictedLane    CatchupRefusalCode = "restricted_lane"
-	CatchupRefusalSubjectNotVisible CatchupRefusalCode = "subject_not_visible"
-	CatchupRefusalOtherProject      CatchupRefusalCode = "other_project"
-	CatchupRefusalCopyNotFound      CatchupRefusalCode = "copy_not_found"
-	CatchupRefusalBadRequest        CatchupRefusalCode = "bad_request"
-	CatchupRefusalNotNative         CatchupRefusalCode = "not_native"
+	CatchupRefusalUnavailable     CatchupRefusalCode = "unavailable"
+	CatchupRefusalTransferPending CatchupRefusalCode = "transfer_pending"
+	CatchupRefusalBadRequest      CatchupRefusalCode = "bad_request"
 )
 
 // catchupRefusalCodes is every code, in CATCHUP_REFUSAL_CODES's order.
-var catchupRefusalCodes = []CatchupRefusalCode{CatchupRefusalUnavailable, CatchupRefusalTransferPending, CatchupRefusalRetired, CatchupRefusalUnknown, CatchupRefusalRestrictedLane, CatchupRefusalSubjectNotVisible, CatchupRefusalOtherProject, CatchupRefusalCopyNotFound, CatchupRefusalBadRequest, CatchupRefusalNotNative}
+var catchupRefusalCodes = []CatchupRefusalCode{CatchupRefusalUnavailable, CatchupRefusalTransferPending, CatchupRefusalBadRequest}
 
 // CatchupRefusalReason is why an unavailable refusal is answered, where a word names its cause.
-// Generated from CATCHUP_REFUSAL_REASONS.
+// Generated from CATCHUP_REFUSAL_REASONS. A decoder keeps a reason that is none of these, as
+// CATCHUP_REASON_PATTERN's comment says, and an encoder refuses it.
 type CatchupRefusalReason string
+
+// catchupReasonPattern is the form of a reason. Generated from CATCHUP_REASON_PATTERN.
+var catchupReasonPattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 
 const (
 	CatchupReasonSenderRateLimited CatchupRefusalReason = "sender_rate_limited"

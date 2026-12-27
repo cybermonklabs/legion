@@ -1,6 +1,7 @@
 import {
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_VERSION,
+  CATCHUP_REASON_PATTERN,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
   CATCHUP_SOURCE_PATTERN,
@@ -25,15 +26,18 @@ const (
 // catchupSourcePattern is a charge's message source. Generated from CATCHUP_SOURCE_PATTERN.
 var catchupSourcePattern = ${goRegexp(CATCHUP_SOURCE_PATTERN)}
 
-// CatchupRefusalCode is why a request is refused. Generated from CATCHUP_REFUSAL_CODES, whose
-// comment says which of them a charge meets.
+// CatchupRefusalCode is why a charge is refused. Generated from CATCHUP_REFUSAL_CODES.
 type CatchupRefusalCode string
 
 ${goWordList("CatchupRefusal", "catchupRefusalCodes", "code", "CATCHUP_REFUSAL_CODES", CATCHUP_REFUSAL_CODES, "CatchupRefusalCode")}
 
 // CatchupRefusalReason is why an unavailable refusal is answered, where a word names its cause.
-// Generated from CATCHUP_REFUSAL_REASONS.
+// Generated from CATCHUP_REFUSAL_REASONS. A decoder keeps a reason that is none of these, as
+// CATCHUP_REASON_PATTERN's comment says, and an encoder refuses it.
 type CatchupRefusalReason string
+
+// catchupReasonPattern is the form of a reason. Generated from CATCHUP_REASON_PATTERN.
+var catchupReasonPattern = ${goRegexp(CATCHUP_REASON_PATTERN)}
 
 ${goWordList("CatchupReason", "catchupRefusalReasons", "reason", "CATCHUP_REFUSAL_REASONS", CATCHUP_REFUSAL_REASONS, "CatchupRefusalReason")}
 `;

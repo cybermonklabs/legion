@@ -3,7 +3,8 @@ body: |-
   `@legion/contracts/envoy-native` declares the stored record of an agent session's message budget and
   the wire form of a charge to it (`src/envoy-native-sender-budget.ts`): the record, the request, and
   the answer with its result or its refusal, each with a decoder and an encoder. The Go codecs of
-  `packages/envoy/listenerwire/native` run the same vectors.
+  `packages/envoy/listenerwire/native` run the same vectors. A decoder keeps a refusal's reason that it
+  does not know, where it has the form of a word, and an encoder writes the declared ones alone.
 time: 2026-12-27T19:00:00Z
 custom:
   Issue: INFRA-8632

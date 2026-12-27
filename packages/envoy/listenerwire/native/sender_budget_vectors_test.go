@@ -18,6 +18,11 @@ type senderBudgetVectors struct {
 		Value   string `json:"value"`
 		Encoded string `json:"encoded"`
 	} `json:"valid"`
+	ReadOnly []struct {
+		Name   string `json:"name"`
+		Reason string `json:"reason"`
+		Value  string `json:"value"`
+	} `json:"read_only"`
 	Refused []struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
@@ -88,6 +93,17 @@ func TestSenderBudgetVectors(t *testing.T) {
 				}
 			})
 		}
+		for _, row := range file.ReadOnly {
+			t.Run(file.Type+"/reads alone "+row.Name, func(t *testing.T) {
+				answer, err := native.DecodeCatchupChargeAnswer([]byte(row.Value))
+				if err != nil || answer.Refusal == nil || string(answer.Refusal.Reason) != row.Reason || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != 2000 {
+					t.Fatalf("%s is read as %+v (%v), want the reason %s and a retry after 2000 ms", row.Value, answer.Refusal, err, row.Reason)
+				}
+				if raw, err := native.EncodeCatchupChargeAnswer(answer); err == nil || !strings.HasPrefix(err.Error(), "native: sender budget ") {
+					t.Errorf("the undeclared reason %s is encoded as %s (%v), want it refused", row.Reason, raw, err)
+				}
+			})
+		}
 		for _, row := range file.Refused {
 			t.Run(file.Type+"/refuses "+row.Name, func(t *testing.T) {
 				if err := codec.decode([]byte(row.Value)); err == nil || !strings.HasPrefix(err.Error(), "native: sender budget ") {
@@ -114,7 +130,7 @@ func TestEachSenderBudgetDecoderRefusesABodyThatIsNotUTF8(t *testing.T) {
 func TestEachSenderBudgetEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	t.Parallel()
 	const id = "0123456789abcdef0123456789abcdef"
-	zero := uint64(0)
+	zero, one := uint64(0), uint64(1)
 	record := func(balance, refilled uint64) func() ([]byte, error) {
 		return func() ([]byte, error) {
 			return native.EncodeCatchupBudgetRecord(native.CatchupBudgetRecord{Balance: balance, RefilledMicros: refilled})
@@ -137,14 +153,14 @@ func TestEachSenderBudgetEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"an answer with no id":                  answer(native.CatchupChargeAnswer{Result: &native.CatchupChargeResult{Counted: true}}),
 		"an answer of neither":                  answer(native.CatchupChargeAnswer{RequestID: id}),
 		"an answer of both": answer(native.CatchupChargeAnswer{
-			RequestID: id, Result: &native.CatchupChargeResult{Counted: true}, Refusal: &native.CatchupRefusal{Code: native.CatchupRefusalUnknown},
+			RequestID: id, Result: &native.CatchupChargeResult{Counted: true}, Refusal: &native.CatchupRefusal{Code: native.CatchupRefusalBadRequest},
 		}),
 		"unavailable with no retry interval": answer(native.CatchupChargeAnswer{RequestID: id, Refusal: &native.CatchupRefusal{Code: native.CatchupRefusalUnavailable}}),
 		"unavailable with a retry interval of 0": answer(native.CatchupChargeAnswer{
 			RequestID: id, Refusal: &native.CatchupRefusal{Code: native.CatchupRefusalUnavailable, RetryAfterMs: &zero},
 		}),
-		"unknown naming a subject": answer(native.CatchupChargeAnswer{
-			RequestID: id, Refusal: &native.CatchupRefusal{Code: native.CatchupRefusalUnknown, Subject: "notifications.ci.x"},
+		"bad_request with a retry interval": answer(native.CatchupChargeAnswer{
+			RequestID: id, Refusal: &native.CatchupRefusal{Code: native.CatchupRefusalBadRequest, RetryAfterMs: &one},
 		}),
 	} {
 		if raw, err := encode(); err == nil {

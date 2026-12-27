@@ -14,6 +14,7 @@ import { textBytes } from "./envoy-native-text";
 interface VectorFile {
   type: string;
   valid: { name: string; value: string; encoded?: string }[];
+  read_only?: { name: string; reason: string; value: string }[];
   refused: { name: string; value: string }[];
 }
 
@@ -56,6 +57,16 @@ for (const vectors of VECTORS) {
         expect(codec.roundTrip(textBytes(row.value))).toBe(want);
       });
     }
+    for (const row of vectors.read_only ?? []) {
+      test(`reads alone ${row.name}`, () => {
+        const answer = decodeCatchupChargeAnswer(row.value);
+        expect(answer).toEqual({
+          request_id: "0123456789abcdef0123456789abcdef",
+          refusal: { code: "unavailable", retry_after_ms: 2000, reason: row.reason },
+        });
+        expect(() => encodeCatchupChargeAnswer(answer)).toThrow(/^sender budget/);
+      });
+    }
     for (const row of vectors.refused) {
       test(`refuses ${row.name}`, () => {
         expect(() => codec.decode(row.value)).toThrow(/^sender budget/);
@@ -93,17 +104,16 @@ test("each encoder refuses a value its decoder refuses", () => {
     () => encodeCatchupChargeRequest({ request_id, source: "\ud800" }),
     () => encodeCatchupChargeAnswer({ request_id: "x", result: { counted: true } }),
     () => encodeCatchupChargeAnswer({ request_id, refusal: { code: "unavailable" } }),
-    () => encodeCatchupChargeAnswer({ request_id, refusal: { code: "retired" } }),
     () =>
       encodeCatchupChargeAnswer({
         request_id,
         result: { counted: true },
-        refusal: { code: "unknown" },
+        refusal: { code: "bad_request" },
       }),
     () =>
       encodeCatchupChargeAnswer({
         request_id,
-        refusal: { code: "unknown", subject: "notifications.ci.x" },
+        refusal: { code: "bad_request", retry_after_ms: 1 },
       }),
   ]) {
     expect(encode).toThrow(/^sender budget/);
