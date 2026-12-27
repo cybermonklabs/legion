@@ -69,8 +69,9 @@ def main (args : List String) : IO UInt32 := do
       let t ← ofExcept s!"the trace of {m}" (Trace.decode? (← IO.FS.readBinFile (file m)))
       -- as `Project.compile` does, for a module that is not strict, which the capture does not say
       let flags := (private% Lake.Build.Usage.Decide Lake.Usage.refusingFlags) false t
+      let below ← w.below m
       return {
         identity := ← identity m
         questions := t.questions, texts := #[("olean", (tree.getD m {}).olean)]
-        below? := if flags.any (lostImports ·.1) then some (← w.below m).deep else none
+        below? := if flags.any (lostImports ·.1) then some below.deep else none
         missing := flags.filter (!lostImports ·.1) |>.map fun (f, why) => s!"{f.label}: {why}" } }

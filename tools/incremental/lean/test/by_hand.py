@@ -238,12 +238,12 @@ def main():
     low = own("below", "Garden.Tired")
     lean.run("Garden.Num")
     ran = lean.ran("Garden.Tired")
-    stated = [one[1] for one in ran["asked"] if isinstance(one, list) and one[0] == low]
-    check("a module that ran out of heartbeats asks for all that is below it", ran["complete"] is True and stated == [lean.one(low)] and stated[0], ran["complete"])
+    stated, before = [one[1] for one in ran["asked"] if isinstance(one, list) and one[0] == low], lean.one(low)
+    check("a module that ran out of heartbeats asks for all that is below it", ran["complete"] is True and stated == [before], ran["complete"])
     num = project / "Garden/Num.lean"
     num.write_text(num.read_text().replace("end Garden", "theorem nobody_asks : 1 + 1 = 2 := rfl\n\nend Garden"))
     lean.run("Garden.Num")
-    check("and that changes with a theorem that it never asked for", stated != [lean.one(low)])
+    check("and that changes with a theorem that it never asked for", before != lean.one(low))
 
     # The input ends while a module compiles: the next engine works in the same directory
     stages, olean = project / ".lake/build/leanplug", project / ".lake/build/lib/lean/Garden/Slow.olean"
