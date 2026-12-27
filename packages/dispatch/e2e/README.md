@@ -594,16 +594,15 @@ Its target is `//packages/dispatch:e2e_cross_build_previous_<part>`:
 | `capability` | Returning and deleted tabs, count-zero edits, other callers and unknown events (5). |
 | `typing_lifetime` | One earlier page typing through the whole delete-and-restore lifetime (1). |
 
-The part-to-title regex mapping is `_CROSS_BUILD_PARTS` in `BUILD.bazel`.
-Each target passes its regex as the required argument to `e2e/cross-build-run.sh`, which selects
-whole scenarios with Playwright's `--grep`; a selection matching no tests fails.
+The ordered selections are `_CROSS_BUILD_PARTS` in `BUILD.bazel`, derived from `_CROSS_BUILD_PATTERNS` in the table's order.
+For each of the first six parts, `e2e/cross-build-run.sh` passes its own `--grep` pattern and excludes the union of all earlier patterns with `--grep-invert`; the first part has no exclusion.
+The final `typing_lifetime` part passes only `--grep-invert` of all six patterns.
+A scenario runs in its first matching part, or in the final part if none match, so new, renamed and overlapping titles still run exactly once.
+A part selecting no tests fails.
 The patterns match the spec filename before its title, after Playwright's project prefix.
-For collection without running the scenarios, add `--test_arg=--list` to the Bazel suite command;
-`--test_arg=--reporter=json` also writes `playwright-list.json` in the target's undeclared outputs.
-On any one part target, `--test_arg=--list-all --test_arg=--reporter=json` lists the full file
-instead, with the same declared builds and no scenario execution.
-Each returning-tab, reload, rollback and delete-and-restore scenario keeps its page and context
-for its whole lifetime.
+For collection without running the scenarios, add `--test_arg=--list` to the Bazel suite command.
+With `--list` or `--list-all`, `--test_arg=--reporter=json` also writes `playwright-list.json` in the target's undeclared outputs.
+On any one part target, `--test_arg=--list-all --test_arg=--reporter=json` drops that part's selection and lists the full file, with the same declared builds and no scenario execution.
 Each part takes the earlier server and web app from
 `//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
