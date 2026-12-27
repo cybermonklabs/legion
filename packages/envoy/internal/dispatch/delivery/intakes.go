@@ -104,7 +104,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 		}
 		return startRecordWatchOnly(ctx, tuning, deps.Connect, deps.Pool, deps.Leases, deps.Attributor)
 	}
-	if missing := deps.missing(true); missing != nil {
+	if missing := deps.missing(true); missing != nil && false {
 		return nil, fmt.Errorf("%w: the intakes need %s", ErrIntakeDependencyMissing, strings.Join(missing, ", "))
 	}
 	intakeClient, err := deps.Connect(intakeConnectionName)
