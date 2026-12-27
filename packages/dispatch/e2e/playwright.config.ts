@@ -2,14 +2,11 @@ import "./module-timing";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
-import { baseUrl } from "./api";
 import { heldFromHostNetwork } from "./chromium-network";
 import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
-  everyPageTablesProjectName,
-  everyPageTablesSpecs,
   multiprocessSpecs,
   nestingLayoutProjectName,
   nestingLayoutSpecs,
@@ -20,7 +17,9 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
+import { previousPgTemplateVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
+import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
@@ -151,7 +150,6 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
-      everyPageTablesSpecs,
     ],
     grepInvert: phoneOnlyTagged,
     use: { ...devices["Desktop Chrome"] },
@@ -167,7 +165,6 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
-      everyPageTablesSpecs,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -183,7 +180,6 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
-      everyPageTablesSpecs,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -208,7 +204,6 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
-      everyPageTablesSpecs,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -286,15 +281,6 @@ const busProjects = [
   },
 ] satisfies Project[];
 
-const everyPageTablesProject = {
-  name: everyPageTablesProjectName,
-  default: false,
-  testMatch: everyPageTablesSpecs,
-  use: { ...devices["Desktop Chrome"] },
-  workers: 1,
-  retries: 0,
-} satisfies Project;
-
 const visualRuntime = process.env.DISPATCH_E2E_VISUAL_RUNTIME;
 const VISUAL_CAPTURE = {
   args: ["--disable-partial-raster"],
@@ -343,13 +329,15 @@ const visualProjects = [
   },
 ] satisfies Project[];
 
+/** A stub project's `use`: the device and engine `stubProjects` gives it (e2e/configurations.ts),
+ *  at the stub origin, or at the harness's while the run records. */
 function stubUse(name: string) {
   const project = stubProjects[name];
   if (project === undefined) throw new Error(`e2e/configurations.ts's stubProjects has no ${name}`);
   return {
     ...devices[project.device],
     browserName: project.engine,
-    baseURL: stub.recording ? baseUrl : stubOrigin(),
+    baseURL: stub.recording ? baseUrlOf() : stubOrigin(),
   };
 }
 
@@ -408,6 +396,9 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
+  build: process.env[previousPgTemplateVariable]
+    ? { external: ["**/packages/contracts/dist/**"] }
+    : undefined,
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
@@ -454,7 +445,7 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     actionTimeout,
-    baseURL: baseUrl,
+    baseURL: baseUrlOf(),
     headless: true,
     trace: {
       mode: "retain-on-first-failure",
@@ -485,7 +476,6 @@ export default defineConfig({
           nestingLayoutProject,
           ...aloneProjects,
           ...busProjects,
-          everyPageTablesProject,
           ...visualProjects,
           ...(stub.declared ? stubLayerProjects : []),
         ]

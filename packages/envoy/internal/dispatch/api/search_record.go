@@ -386,7 +386,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
-	s.goFollowed(storing, &s.detached, func() {
+	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {

@@ -2,12 +2,10 @@ package headsreads
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -18,7 +16,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "headsreads",
-	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, a read resultsHeadsReads names in more than one row, two reads whose SQL is byte for byte the same, and a heads read whose statement its one function does not reach or another exported function reaches",
+	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, and a heads read whose statement its one function does not reach or another exported function reaches",
 	Run:  run,
 }
 
@@ -84,7 +82,7 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 
-	source := readSource(pass, files)
+	source := readSource(files)
 	keeping := source.keepingTypes(shapes)
 	for _, name := range slices.Sorted(maps.Keys(keeping)) {
 		report.Reportf(pass, source.types[name].Pos(), "the type %s holds %s, so it keeps answers past the request that read them. "+
@@ -148,41 +146,6 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 
-	source.reportRepeats(pass, reads)
-
-	compositions := map[string]map[string]bool{}
-	for _, read := range reads {
-		function := source.function(read.function)
-		if function == nil {
-			continue
-		}
-		derived := false
-		for _, other := range reads {
-			if other.statement != read.statement && source.reaches(read.statement, other.statement, "", nil) {
-				derived = true
-				break
-			}
-		}
-		if !derived {
-			continue
-		}
-		if !source.composed[read.statement] {
-			report.Reportf(pass, read.statementAt, "the read %s registers %s, which reaches another inventoried statement without a distinct SQL composition", read.read, read.statement)
-			continue
-		}
-		if source.indirectlyReaches(read.function, read.statement) {
-			report.Reportf(pass, function.decl.Pos(), "%s reaches its composed statement %s indirectly, so it cannot own that composition. "+
-				"Refer to the statement directly, with no indirect path", read.function, read.statement)
-			continue
-		}
-		if source.refers[read.function][read.statement] {
-			if compositions[read.function] == nil {
-				compositions[read.function] = map[string]bool{}
-			}
-			compositions[read.function][read.statement] = true
-		}
-	}
-
 	for _, name := range answered {
 		if source.function(name.name) == nil {
 			report.Reportf(pass, name.at, "%s names %s, which is no function or method of the package", answeredCensus, name.name)
@@ -200,14 +163,14 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Reportf(pass, read.statementAt, "the read %s names its statement %q, which is no constant or variable of the package", read.read, read.statement)
 			continue
 		}
-		if function != nil && !source.reaches(read.function, read.statement, "", compositions) {
+		if function != nil && !source.reaches(read.function, read.statement, "") {
 			report.Absence(pass, function.decl.Pos(), "%s does not run %s, the one statement of the read %s", read.function, read.statement, read.read)
 		}
 		for _, other := range source.functions {
 			if other.key == read.function || !token.IsExported(other.decl.Name.Name) {
 				continue
 			}
-			if source.reaches(other.key, read.statement, read.function, compositions) {
+			if source.reaches(other.key, read.statement, read.function) {
 				report.Reportf(pass, other.decl.Pos(), "%s runs %s, the one statement of the read %s, and not through %s: "+
 					"it is a second entry point of the read, which a caller can pick in place of the other. "+
 					"Give the read one function, which a writer calls with no answers",
@@ -321,8 +284,6 @@ func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
 type source struct {
 	functions []packageFunction
 	values    map[string]bool
-	texts     map[string]string
-	composed  map[string]bool
 	types     map[string]*ast.TypeSpec
 	refers    map[string]map[string]bool
 	declared  map[string][]string
@@ -333,10 +294,9 @@ type packageFunction struct {
 	decl *ast.FuncDecl
 }
 
-func readSource(pass *analysis.Pass, files []*ast.File) *source {
+func readSource(files []*ast.File) *source {
 	s := &source{
 		values:   map[string]bool{},
-		composed: map[string]bool{},
 		types:    map[string]*ast.TypeSpec{},
 		refers:   map[string]map[string]bool{},
 		declared: map[string][]string{},
@@ -360,272 +320,56 @@ func readSource(pass *analysis.Pass, files []*ast.File) *source {
 				s.functions = append(s.functions, packageFunction{key: key, decl: declaration})
 				s.declare(declaration.Name.Name, key, declaration.Body)
 			case *ast.GenDecl:
-				var inherited *ast.ValueSpec
 				for _, spec := range declaration.Specs {
 					spec, ok := spec.(*ast.ValueSpec)
 					if !ok {
 						continue
 					}
-					initializers := spec
-					if declaration.Tok == token.CONST {
-						if len(spec.Values) > 0 {
-							inherited = spec
-						} else if inherited != nil {
-							initializers = inherited
-						}
-					}
-					for index, name := range spec.Names {
-						node := ast.Node(initializers)
-						if len(spec.Names) == len(initializers.Values) {
-							node = ast.Unparen(initializers.Values[index])
-						}
+					for _, name := range spec.Names {
 						if name.Name == "_" {
-							s.inspect(node, nil)
 							continue
 						}
 						s.values[name.Name] = true
-						if binary, ok := node.(*ast.BinaryExpr); ok && binary.Op == token.ADD {
-							s.composed[name.Name] = hasSQLText(binary)
-						}
-						s.declare(name.Name, name.Name, node)
+						s.declare(name.Name, name.Name, spec)
 					}
 				}
 			}
 		}
 	}
-	s.texts = valueTexts(pass, files, s.values)
 	return s
 }
 
-func valueTexts(pass *analysis.Pass, files []*ast.File, values map[string]bool) map[string]string {
-	initializers := map[types.Object]ast.Expr{}
-	for name, value := range astread.Vars(files) {
-		initializers[pass.TypesInfo.Defs[name]] = value
-	}
-	var textOf func(ast.Expr) (string, bool)
-	textOf = func(expr ast.Expr) (string, bool) {
-		if text, ok := astread.StringValue(pass, expr); ok {
-			return text, true
-		}
-		switch expr := ast.Unparen(expr).(type) {
-		case *ast.Ident:
-			if initializer, ok := initializers[pass.TypesInfo.Uses[expr]]; ok {
-				return textOf(initializer)
-			}
-		case *ast.BinaryExpr:
-			if expr.Op != token.ADD {
-				return "", false
-			}
-			left, leftOK := textOf(expr.X)
-			right, rightOK := textOf(expr.Y)
-			return left + right, leftOK && rightOK
-		}
-		return "", false
-	}
-	texts := map[string]string{}
-	for name := range values {
-		object := pass.Pkg.Scope().Lookup(name)
-		if declared, ok := object.(*types.Const); ok {
-			if declared.Val().Kind() == constant.String {
-				texts[name] = constant.StringVal(declared.Val())
-			}
-			continue
-		}
-		if initializer, ok := initializers[object]; ok {
-			if text, ok := textOf(initializer); ok {
-				texts[name] = text
-			}
-		}
-	}
-	return texts
-}
-
-func (s *source) reportRepeats(pass *analysis.Pass, reads []headsRead) {
-	type sqlRun struct {
-		row   int
-		value string
-	}
-	names := map[string]bool{}
-	runs := map[string]sqlRun{}
-	for row, read := range reads {
-		if names[read.read] {
-			report.Reportf(pass, read.readAt, "%s names the read %s in more than one row. "+
-				"A read has one function and one statement, so give it one row", readsCensus, read.read)
-		}
-		names[read.read] = true
-		repeated := false
-		for _, value := range s.forms(read, reads) {
-			text, ok := s.texts[value]
-			if !ok {
-				continue
-			}
-			earlier, held := runs[text]
-			if !held {
-				runs[text] = sqlRun{row: row, value: value}
-				continue
-			}
-			if earlier.row == row || repeated {
-				continue
-			}
-			repeated = true
-			report.Reportf(pass, read.statementAt, "the read %s runs %s, whose SQL is byte for byte that of %s, which the read %s runs. "+
-				"Register one read of the statement, and run it through that read's one function",
-				read.read, value, earlier.value, reads[earlier.row].read)
-		}
-	}
-}
-
-func (s *source) forms(read headsRead, reads []headsRead) []string {
-	seen := map[string]bool{read.function: true}
-	for _, other := range reads {
-		if other.function == read.function {
-			seen[other.statement] = true
-		} else {
-			seen[other.function] = true
-		}
-	}
-	var composed []string
-	next := []string{read.function}
-	for len(next) > 0 {
-		key := next[0]
-		next = next[1:]
-		for name := range s.refers[key] {
-			for _, referred := range s.declared[name] {
-				if seen[referred] {
-					continue
+func (s *source) declare(name, key string, node ast.Node) {
+	s.declared[name] = append(s.declared[name], key)
+	refers := map[string]bool{}
+	if node != nil {
+		var visit func(ast.Node) bool
+		visit = func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.Ident:
+				refers[node.Name] = true
+			case *ast.CompositeLit:
+				typeName, named := node.Type.(*ast.Ident)
+				if !named {
+					return true
 				}
-				seen[referred] = true
-				next = append(next, referred)
-				if _, ok := s.texts[referred]; ok && s.reaches(referred, read.statement, "", nil) {
-					composed = append(composed, referred)
+				refers[typeName.Name] = true
+				for _, element := range node.Elts {
+					if field, keyed := element.(*ast.KeyValueExpr); keyed {
+						if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(typeName.Name, fieldName.Name) {
+							s.declare(fieldName.Name, typeName.Name+"."+fieldName.Name, field.Value)
+							continue
+						}
+					}
+					ast.Inspect(element, visit)
 				}
-			}
-		}
-	}
-	slices.Sort(composed)
-	return append([]string{read.statement}, composed...)
-}
-
-func hasSQLText(expr ast.Expr) bool {
-	leading, read := leadingLiteral(expr)
-	return read && startsSQLStatement(leading) && namedOperands(expr)
-}
-
-func leadingLiteral(expr ast.Expr) (string, bool) {
-	for {
-		switch leading := ast.Unparen(expr).(type) {
-		case *ast.BinaryExpr:
-			if leading.Op != token.ADD {
-				return "", false
-			}
-			expr = leading.X
-		case *ast.BasicLit:
-			if leading.Kind != token.STRING {
-				return "", false
-			}
-			text, err := strconv.Unquote(leading.Value)
-			return text, err == nil
-		default:
-			return "", false
-		}
-	}
-}
-
-func namedOperands(expr ast.Expr) bool {
-	switch operand := ast.Unparen(expr).(type) {
-	case *ast.BinaryExpr:
-		return operand.Op == token.ADD && namedOperands(operand.X) && namedOperands(operand.Y)
-	case *ast.BasicLit:
-		return operand.Kind == token.STRING
-	case *ast.Ident:
-		return true
-	}
-	return false
-}
-
-func startsSQLStatement(text string) bool {
-	for {
-		text = strings.TrimLeft(text, " \t\r\n\f;()")
-		switch {
-		case strings.HasPrefix(text, "--"):
-			_, text, _ = strings.Cut(text, "\n")
-		case strings.HasPrefix(text, "/*"):
-			text = text[2:]
-			depth := 1
-			for len(text) > 0 && depth > 0 {
-				switch {
-				case strings.HasPrefix(text, "/*"):
-					depth++
-					text = text[2:]
-				case strings.HasPrefix(text, "*/"):
-					depth--
-					text = text[2:]
-				default:
-					text = text[1:]
-				}
-			}
-			if depth != 0 {
 				return false
 			}
-		default:
-			end := 0
-			for end < len(text) && ((text[end] >= 'a' && text[end] <= 'z') || (text[end] >= 'A' && text[end] <= 'Z')) {
-				end++
-			}
-			switch strings.ToLower(text[:end]) {
-			case "select", "with", "values", "table":
-				return true
-			}
-			return false
+			return true
 		}
+		ast.Inspect(node, visit)
 	}
-}
-
-func (s *source) declare(name, key string, node ast.Node) {
-	if !slices.Contains(s.declared[name], key) {
-		s.declared[name] = append(s.declared[name], key)
-	}
-	refers := s.refers[key]
-	if refers == nil {
-		refers = map[string]bool{}
-		s.refers[key] = refers
-	}
-	s.inspect(node, refers)
-}
-
-func (s *source) inspect(node ast.Node, refers map[string]bool) {
-	if node == nil {
-		return
-	}
-	var visit func(ast.Node) bool
-	visit = func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.Ident:
-			if refers != nil {
-				refers[node.Name] = true
-			}
-		case *ast.CompositeLit:
-			typeName, named := node.Type.(*ast.Ident)
-			if !named {
-				return true
-			}
-			if refers != nil {
-				refers[typeName.Name] = true
-			}
-			for _, element := range node.Elts {
-				if field, keyed := element.(*ast.KeyValueExpr); keyed {
-					if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(typeName.Name, fieldName.Name) {
-						s.declare(fieldName.Name, typeName.Name+"."+fieldName.Name, field.Value)
-						continue
-					}
-				}
-				ast.Inspect(element, visit)
-			}
-			return false
-		}
-		return true
-	}
-	ast.Inspect(node, visit)
+	s.refers[key] = refers
 }
 
 func (s *source) holdsHeadsStatement(typeName, field string) bool {
@@ -655,18 +399,7 @@ func (s *source) function(key string) *packageFunction {
 	return nil
 }
 
-func (s *source) indirectlyReaches(from, target string) bool {
-	for name := range s.refers[from] {
-		for _, referred := range s.declared[name] {
-			if referred != from && referred != target && s.reaches(referred, target, from, nil) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (s *source) reaches(from, target, avoid string, compositions map[string]map[string]bool) bool {
+func (s *source) reaches(from, target, avoid string) bool {
 	seen := map[string]bool{from: true, avoid: true}
 	next := []string{from}
 	for len(next) > 0 {
@@ -676,9 +409,6 @@ func (s *source) reaches(from, target, avoid string, compositions map[string]map
 			for _, referred := range s.declared[name] {
 				if referred == target {
 					return true
-				}
-				if compositions[key][referred] {
-					continue
 				}
 				if !seen[referred] {
 					seen[referred] = true

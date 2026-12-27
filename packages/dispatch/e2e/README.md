@@ -30,16 +30,15 @@ makes none.
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
-The hook does not build it and cannot. Playwright loads
-`e2e/playwright.config.ts` before it runs any hook, and that config imports the
-package, so a run that has not built it is already dead when the hook is
-reached. The Bazel full shards take `//packages/contracts:dist` as a declared
+Playwright's hooks and tests load the built contracts; they do not build them.
+The Bazel full shards take `//packages/contracts:dist` as a declared
 input and load it through their private workspace's `node_modules`.
 `bun run e2e` and the other local e2e scripts run `build:contracts` first.
 Before running Playwright directly, run `bun run build:contracts` once.
-The hook refuses the run before it starts a
-harness or a Postgres when Playwright has not downloaded a browser the run
-needs, naming `bun run e2e:install` and how large that download is.
+If Playwright has not downloaded a browser the run needs, the hook names
+`bun run e2e:install` and the download size. For a normal local run this check
+precedes stack startup. The Bazel cross-build launcher stops its private stack
+if the browser check fails.
 `e2e/run-server.sh` builds the server
 with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
 SIGTERM to the pid it hands its caller stops the server. It pins every server
@@ -109,7 +108,7 @@ Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2
 starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
 them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
 Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
-bus, stub, nesting-layout or every-page-tables project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
+bus, stub or nesting-layout project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
 alone builds no broker. The runner decides once, from its own command line, and hands the answer
 to its workers and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start
 with no `playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`,
@@ -260,38 +259,6 @@ Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
 Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
 The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
-
-`//packages/dispatch:e2e_every_page_tables` runs `e2e/every-page-tables.e2e.ts` alone, small so that CI runs it on each pull request that reaches it; no shard holds that file.
-The target uses this tree's `//packages/dispatch:web_dist` and prebuilt Dispatch server with an isolated PostgreSQL 18 database copied from `:layout_postgres_template`, which that same server migrates at build time.
-The harness still resets the database and the row seeds it before discovery.
-It selects the non-default `chromium-every-page-tables` project, which runs only this spec with one Chromium worker and no retries; the target has no `requires-userns` tag.
-The ordinary local `bun run e2e` and deployed `bun run e2e:deployed` selections leave this spec out, including when they name `--project=chromium`.
-`e2e/every-page-tables-selection.test.ts` lists this fixture and an ordinary smoke row through Playwright for each local/deployed default and explicit-project selection, without starting a browser or server.
-The target selects the server's stored-roster path with `DISPATCH_E2E_ROSTER_UNCACHED=0`; the rest of the local suite and the deployed acceptance server keep the uncached listener default.
-The pinned issue has a route, and its captured pinned-issues replay must read `route_roster`.
-The row discovers the requests shared by two pages at desktop and compact widths, checks them against a shell-only page, and replays each through `POST /api/v1/statements/_test/read`.
-The replay uses the discovering browser context's cookie, the dashboard origin, and the captured `Dispatch-Trees` and `Dispatch-Web-Build` headers.
-Its log maps each request to its relations and retains the full `EVERY-PAGE-REPLAYS` JSON, including SQL, reasons, safe replay headers and cold/warm Inbox captures.
-The `every-page requests` attachment holds the same captures.
-The cold/warm text capture uses a request from a separately opened Inbox page; the log keeps those auxiliary replays apart from the shell's common requests.
-An unlisted relation of a discovered shell request fails with its request and table name.
-Auxiliary Inbox captures must resolve without fallback and retain their cold/warm tree checks, but contribute no relation to the shell's subset assertion.
-Attribution and subset failures are collected without stopping later captures, so a failed request still leaves the other requests and the auxiliary cold/warm evidence in the report.
-Run this target alone from the repository root:
-
-```bash
-bazel test --config=ci //packages/dispatch:e2e_every_page_tables --nocache_test_results --test_output=streamed
-```
-
-Outside Bazel, after building the contracts and test web app and preparing the isolated PostgreSQL provider, select the same fixture explicitly from `packages/dispatch`:
-
-```bash
-DISPATCH_E2E_ROSTER_UNCACHED=0 bunx playwright test --config e2e/playwright.config.ts \
-  --project=chromium-every-page-tables --workers=1 --retries=0 e2e/every-page-tables.e2e.ts
-```
-
-For a server you started yourself, configure its stored-roster path before starting it; the Playwright command cannot change a deployed server's roster mode.
-The ordinary acceptance Compose server uses `DISPATCH_TEST_ROSTER_UNCACHED=1` and is not this standalone fixture.
 
 Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
@@ -541,7 +508,8 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
-The dashboard tests set up the disk stall that the read-mark test needs.
+Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets and the cross-build targets below.
+`//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -611,8 +579,22 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+The cross-build comparison runs in these targets under `//packages/dispatch`:
+
+| Target | Rows |
+| --- | --- |
+| `e2e_cross_build_previous` | Rollback, saved-edit Pages, and the unknown event type |
+| `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the other saved-edit compatibility rows |
+| `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
+| `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
+| `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
+| `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
+| `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
+| `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
+| `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
+
+All take the earlier server and web app from
+`//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
 To supply B yourself outside Bazel:
@@ -626,14 +608,21 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-netlink.c` so
-address changes do not interrupt page requests.
+The Bazel comparison runs in the test sandbox. Chromium preloads a library built from
+`e2e/chromium-netlink.c` so address changes do not interrupt page requests. A build action boots the
+selected B release on an empty PostgreSQL database, stops both processes, and archives the database.
+Each target restores its own copy, starts B, then runs A's migrations while B is live. Playwright
+loads in parallel, imports the built contracts without transforming them again, and runs its
+normal preflight against that target's stack. The launcher stops the stack on exit. Runs outside
+Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+served by this tree's server. The walk opens the search bar's answer card, which needs the stand-in
+answer model that `DISPATCH_E2E_MODELS=fake` turns on. To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
+  bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
@@ -840,6 +829,7 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
+  DISPATCH_E2E_MODELS=fake \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess
@@ -1091,7 +1081,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, every-page-tables, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
+In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows.
 
 The push specs select full Chromium in the `chromium` project because Chromium's headless shell cannot display persistent notifications.
@@ -1166,12 +1156,12 @@ above the composer can trigger native scroll anchoring at the narrow layout.
 Both send timings run: after the sending state renders, and before that render.
 These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
 
-`bun run e2e:deployed` leaves out the recorded-response projects and the non-default clock, bus and every-page-tables projects. To select the clock projects against the same deployed base URL, run:
+`bun run e2e:deployed` leaves out the recorded-response projects and the non-default clock and bus projects. To select the clock projects against the same deployed base URL, run:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
 no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`command -v
 playwright` in this package exits 1), and `build:contracts` because a fresh checkout has no
-`@legion/contracts` build for the configuration to load - the same build `bun run e2e:deployed`
+`@legion/contracts` build for the hooks and specs to load - the same build `bun run e2e:deployed`
 runs before its own Playwright command. The stubbed layer is left out of a deployed run because
 it replays a recording
 against a build this checkout made, which says nothing about a deployed image, and because that
@@ -1437,12 +1427,10 @@ no stack - is the hook's, and it reads the variable itself, by then knowing that
 "1" or nothing.
 
 `stub`:
-THE PORTS ARE UNSET WHEN THIS EVALUATES, AND THAT IS THE DESIGN. Playwright loads `e2e/playwright.config.ts`
-before it runs `globalSetup`, which is what starts the stacks (e2e/global-setup.ts), so in this
-process every harness port is unset and `harnessPorts()` answers 0 for each of them - no
-refusal, no listener addressed, nothing read from them here. Every worker process re-evaluates
-`e2e/playwright.config.ts` AFTER `globalSetup`, with the manifest that hook wrote in its environment, and it is
-that evaluation which decides the worker's `use.baseURL` and every import-time origin beside it
+Playwright first evaluates `e2e/playwright.config.ts` without a stack's ports.
+The setup hook starts the stacks, or receives the private stack from the Bazel cross-build
+launcher, checks them, and writes their ports to the worker environment. Each worker then
+re-evaluates the configuration to set `use.baseURL` and the other import-time origins
 (e2e/api.ts, e2e/plain-http-origin.ts). The four refusals `e2e/playwright.config.ts` used to make - the unset
 ports, the missing `DISPATCH_E2E_REUSE_SERVERS`, a `--workers` that disagreed with the number
 of harnesses the wrapper had started and a worker count it had started none for - were all
@@ -2104,13 +2092,6 @@ from a second attempt, because a threshold that a regression misses half the tim
 the first attempt, pass the retry, be reported `flaky`, and leave the run green where it
 should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) sets the same value on a different argument.
 
-`everyPageTablesProject`:
-The non-default `chromium-every-page-tables` project selects only `e2e/every-page-tables.e2e.ts`.
-The general Chromium, phone, WebKit and Firefox projects ignore that file in both local and deployed runs.
-Its stored-roster fixture needs a server started with `DISPATCH_E2E_ROSTER_UNCACHED=0` through the local harness, or `DISPATCH_TEST_ROSTER_UNCACHED=0` when configuring the test server directly.
-The dedicated target's launcher sets the local variable; neither project selection nor the spec changes a server's cache mode.
-One worker and no retries keep one fixture and its first result.
-
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
 claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS.
@@ -2249,7 +2230,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, `chromium-every-page-tables`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
+none of its own: the three `-alone` projects, `chromium-bus`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
 `retries: 0`, each for a reason its own paragraph gives.
 
 `reporter`:
@@ -2323,18 +2304,18 @@ then. So a passing row still pays one picture for each page open at each context
 and keeps none of them.
 
 `globalSetup`:
-Starts this run's stacks and checks each of them before any row (e2e/global-setup.ts), and
-stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for every run,
-including the two that start nothing - the stubbed layer alone, and a run against servers a
-person started - because that decision is the hook's own, which is where a reader now finds
-it. A deployed run starts a stack of the fakes alone, and the hook says why.
+The setup hook checks the stacks before any row (e2e/global-setup.ts). It normally starts them,
+and the teardown hook stops them (e2e/global-teardown.ts). The Bazel cross-build launcher owns
+its stack; the hook checks that stack but does not manage its lifetime. A stub-only run and a
+run that reuses servers start no stack. A deployed run starts only its local fake services.
 Before any of that, in every run, it builds the library every Chromium preloads (`projects`
 below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
 which this user alone reads and no other run names; the teardown removes it. A machine without
 `cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
 builds and removes nothing, and stops there only if it cannot read that file:
 `e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only.
+`cc`, and mounts it into the container read-only, and `e2e/multiprocess-run.sh` names the one
+Bazel built.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the

@@ -42,17 +42,12 @@ The three share one module, which pins their dependency versions, and one image;
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
+- Migration CI executes the ordinary store runner on exact comparison-base schemas and obtains lock and wait facts from PostgreSQL rather than reconstructing SQL effects.
+  Test-only observations expose the effective lock and statement timeouts and the transaction's locks after deferred constraints and version recording, plus foreign-key catalog changes; absent observations change no production settings or retry policy.
+  Syntax guards refuse work whose locks or timeouts that boundary cannot establish, while separate full-cluster copies isolate successful capture and contention scenarios.
+
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
-
-- The migration-lock check observes an instrumented runner, not a deployed server.
-  Its test harness snapshots a checker-owned cluster only after a successful fast shutdown, because role settings cross database boundaries.
-  Each run owns a writable cluster copy through its observations, failed retry and fresh restart, so another migration cannot change the prefix it tests.
-  Its invocation-owned connection ledger establishes ownership before SQL; independently bracketed database reads establish execution, locks and version coverage.
-  Registration published during an independently bracketed read can establish final backend identity only through the successful child's exact version-commit audit; it supplies no live lock or transaction evidence.
-  Missing or conflicting identity stays unresolved through live probes and hold reduction, and cannot prove a transaction ended or a retry succeeded.
-  A lock or wait withheld only because its transaction began inside the read can be settled by independent bounds of at most 500 ms; it still starts no live action or holder release.
-  The hooks are opt-in and leave ordinary store connections and migration behavior unchanged.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
@@ -82,6 +77,10 @@ The three share one module, which pins their dependency versions, and one image;
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
+
+- A results read discovers whole-read requests before persisting them in one conditional batch.
+  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
+  Dry-run, read-only and at-cut reads add no refresh writes.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.

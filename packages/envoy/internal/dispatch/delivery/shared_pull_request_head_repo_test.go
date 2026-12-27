@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -130,7 +129,7 @@ func TestSharedPullRequestHeadRepoReturnsQueryErrors(t *testing.T) {
 	traced := storetest.Traced(t, pool, recorder, nil)
 	repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, foldIssue, sha("1"), sha("2"))
 	var databaseError *pgconn.PgError
-	if repo != "" || !errors.As(err, &databaseError) || databaseError.Code != pgerrcode.UndefinedTable {
+	if repo != "" || !errors.As(err, &databaseError) || databaseError.Code != "42P01" {
 		t.Errorf("shared head repository with former heads unavailable = %q, %v; want empty repository and PostgreSQL undefined-table error", repo, err)
 	}
 	if sent := recorder.Statements(); len(sent) != 1 || !strings.HasSuffix(sent[0], sharedPullRequestHeadRepoQuery) {

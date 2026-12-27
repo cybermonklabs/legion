@@ -99,20 +99,6 @@ const lockNotAvailable = "55P03"
 
 const queryCanceled = "57014"
 
-type WatchDialForTest func(watchCtx, dialCtx context.Context, direct bool, dial func(context.Context) (*pgx.Conn, func(), error)) (*pgx.Conn, func(), error)
-
-type watchDialObservation struct {
-	hook   WatchDialForTest
-	direct bool
-}
-
-func (o watchDialObservation) connect(watchCtx, dialCtx context.Context, dial func(context.Context) (*pgx.Conn, func(), error)) (*pgx.Conn, func(), error) {
-	if o.hook != nil {
-		return o.hook(watchCtx, dialCtx, o.direct, dial)
-	}
-	return dial(dialCtx)
-}
-
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -120,9 +106,10 @@ type Locking struct {
 	Deadline          clock.Deadline
 	Clock             clock.Clock
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
-	WatchDialForTest  WatchDialForTest
 	run               *runBudget
 	cuttingBound      watchOption
+
+	AfterStatementsForTest func(ctx context.Context, tx pgx.Tx, migration Migration) error
 }
 
 type runBudget struct {
@@ -278,6 +265,8 @@ const deadlineCancelTimeout = 1 * time.Second
 
 const deadlineInterval = 100 * time.Millisecond
 
+const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
+
 var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for LockTimeoutRetryBudget, or positive")
 
 func (l Locking) retryBudgetRefusal(what, name string) error {
@@ -364,21 +353,18 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		}
 		spent := run.spend(c.Now().Sub(began))
 		bound := l.timeoutSetting()
-		logged := []any{key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget}
 		var lockTimeout *LockTimeoutError
 		if errors.As(err, &lockTimeout) {
 			bound = millisecondsSetting(lockTimeout.Timeout)
-			logged = append(logged, "phase", lockTimeout.Phase())
 		}
-		logged = append(logged, "lock_timeout", bound, "reason", err.Error())
 		giveUp := func(why string) error {
-			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; "+why+", so the runner fails", logged...)
+			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
 		}
 		if !triesAgain(spent, pause, budget) {
 			return giveUp("the next pause would take the run's timed-out attempts and pauses past its retry budget")
 		}
-		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", append(logged, "pause", pause)...)
+		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
 		paused := c.Now()
 		if c.Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
@@ -564,6 +550,11 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
 		return err
 	}
+	if l.AfterStatementsForTest != nil {
+		if err := l.AfterStatementsForTest(ctx, tx, migration); err != nil {
+			return fmt.Errorf("migration %s: observe its statements: %w", migration.Name, err)
+		}
+	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
 	}
@@ -655,10 +646,6 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if l.cuttingBound != nil {
 		opts = append(slices.Clip(opts), l.cuttingBound)
 	}
-	observation := watchDialObservation{hook: l.WatchDialForTest, direct: l.WatchConn == nil}
-	if observation.hook != nil {
-		opts = append(slices.Clip(opts), func(w *watch) { w.dialObservation = observation })
-	}
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop(err)
@@ -680,7 +667,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 			if outlives {
 				ctx = context.WithoutCancel(ctx)
 			}
-			return diagnoseHolders(ctx, c, d, dial, holders, observation)
+			return diagnoseHolders(ctx, c, d, dial, holders)
 		}
 	}
 	return timedOut
@@ -703,14 +690,13 @@ func DiagnoseLockTimeout(ctx context.Context, err error) {
 
 const notCollected = " not collected: "
 
-func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session, observation watchDialObservation) []string {
+func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session) []string {
 	if len(holders) == 0 {
 		return nil
 	}
-	lifetime := ctx
 	ctx, cancel := d.WithTimeout(c, ctx, LockTimeout)
 	defer cancel()
-	conn, release, err := observation.connect(lifetime, ctx, dial)
+	conn, release, err := dial(ctx)
 	if err != nil {
 		return []string{"diagnosis" + notCollected + err.Error()}
 	}
@@ -904,21 +890,6 @@ type LockTimeoutError struct {
 	diagnose         func(context.Context) []string
 }
 
-// Phase returns the lock-wait phase that timed out: "first-lock", "concurrent-drop",
-// "index-build", or "migration-SQL".
-func (e *LockTimeoutError) Phase() string {
-	switch {
-	case e.FirstLock:
-		return "first-lock"
-	case e.NonTransactional && e.Drop:
-		return "concurrent-drop"
-	case e.NonTransactional:
-		return "index-build"
-	default:
-		return "migration-SQL"
-	}
-}
-
 func (e *LockTimeoutError) Error() string {
 	var b strings.Builder
 	next := "the next attempt"
@@ -1043,7 +1014,6 @@ type watch struct {
 	cuttingBound     func() time.Duration
 	stopDecided      func()
 	waitingMigration string
-	dialObservation  watchDialObservation
 }
 
 type watchOption func(*watch)
@@ -1175,7 +1145,7 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		if conn != nil {
 			return true
 		}
-		dialed, given, err := w.dialObservation.connect(ctx, dialCtx, dial)
+		dialed, given, err := dial(dialCtx)
 		if err != nil {
 			if ctx.Err() == nil && dialCtx.Err() == nil {
 				w.err = err

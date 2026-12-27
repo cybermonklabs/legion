@@ -403,8 +403,9 @@ type Deps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for verified fallback decisions and for check
-	// settlement before cutover or after rollback. It is nil where the process has no NATS.
+	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
+	// settler, the results routes and the merge bot gate before cutover or after rollback.
+	// It is nil where the process has no NATS, and none of these readers writes it.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
@@ -1136,7 +1137,6 @@ func (s *server) background() Background {
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
-		ReplayThrough:             s.keepReplayRouter,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
@@ -1200,12 +1200,6 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler resolves no credential (TimeSignIn) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc
-	// ReplayThrough hands the statements test hook (POST /api/v1/statements/_test/read) the whole
-	// router that serves this server's routes, which it replays each GET through, so a replay
-	// meets every layer the request it replays met, GET /auth/whoami's among them. routes.New
-	// calls it once, with the router it built, before that router serves, and only under
-	// Deps.TestHooksEnabled; a server it was never called on refuses every replay.
-	ReplayThrough func(router http.Handler)
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -1251,8 +1245,14 @@ func detachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
-func (s *server) goReadWorker(ctx context.Context, work func()) {
-	s.goFollowed(ctx, s.readWorkers, work)
+// goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
+// and starts the same goroutine without a counter.
+func (s *server) goReadWorker(work func()) {
+	if workers := s.readWorkers; workers != nil {
+		workers.Go(work)
+		return
+	}
+	go work()
 }
 
 const meaningSearchLimit = 4
@@ -2023,7 +2023,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				closeConnection(nil)
 			}
 		}
-		s.goFollowed(ctx, nil, func() {
+		go func() {
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
 			if recorded := socketAdmissionRecorded(check); recorded != nil {
@@ -2105,7 +2105,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					wakeAtKeptEnd()
 				}
 			}
-		})
+		}()
 		handler(w, r.WithContext(ctx))
 	}
 }
@@ -2123,9 +2123,7 @@ func (s *server) boundedCheck(r *http.Request, check func(*http.Request) error) 
 	ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.socketCheckBound, defaultSocketCheckBound), errCheckPastBound)
 	defer cancel()
 	answer := make(chan error, 1)
-	s.goFollowed(ctx, nil, func() {
-		answer <- check(r.WithContext(ctx))
-	})
+	go func() { answer <- check(r.WithContext(ctx)) }()
 	select {
 	case err := <-answer:
 		if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {
@@ -3140,7 +3138,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		query, undecodable := url.ParseQuery(r.URL.RawQuery)
 		values, sent := query[asOfParameter]
 		if undecodable != nil && !sent {
-			sent = queryNamesAsOf(r.URL.RawQuery)
+			sent = queryNames(r.URL.RawQuery, asOfParameter)
 		}
 		if !sent {
 			next(w, r)
@@ -3188,18 +3186,18 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 // asOfParameter is the query parameter that asks a read for what existed at a past time.
 const asOfParameter = "as_of"
 
-// queryNamesAsOf reports whether a pair of the raw query raw names as_of: its key, as sent or
-// decoded, is as_of. It reads the pairs that url.ParseQuery drops too. url.ParseQuery splits the
-// pairs at & and drops each pair that holds a semicolon, so each part of such a pair between its
-// semicolons is read as a pair here.
-func queryNamesAsOf(raw string) bool {
+// queryNames reports whether a pair of the raw query raw names key: its key, as sent or decoded, is
+// key. It reads the pairs that url.ParseQuery drops too. url.ParseQuery splits the pairs at & and
+// drops each pair that holds a semicolon, so each part of such a pair between its semicolons is
+// read as a pair here.
+func queryNames(raw, key string) bool {
 	for pair := range strings.SplitSeq(raw, "&") {
 		for part := range strings.SplitSeq(pair, ";") {
-			key, _, _ := strings.Cut(part, "=")
-			if key == asOfParameter {
+			sent, _, _ := strings.Cut(part, "=")
+			if sent == key {
 				return true
 			}
-			if decoded, err := url.QueryUnescape(key); err == nil && decoded == asOfParameter {
+			if decoded, err := url.QueryUnescape(sent); err == nil && decoded == key {
 				return true
 			}
 		}

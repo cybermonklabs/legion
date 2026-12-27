@@ -175,7 +175,7 @@ type Querier interface {
 
 func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	var table string
-	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_catalog.pg_index where indexrelid = pg_catalog.to_regclass($1)", index).Scan(&table)
+	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", index).Scan(&table)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -183,15 +183,6 @@ func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 		return "", fmt.Errorf("resolve index %s: %w", index, err)
 	}
 	return strings.TrimPrefix(table, "public."), nil
-}
-
-func catalogIndexTable(ctx context.Context, q Querier, index string) (string, error) {
-	var table string
-	err := q.QueryRow(ctx, `select pg_catalog.format('%I.%I',n.nspname,c.relname) from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid OPERATOR(pg_catalog.=) i.indrelid join pg_catalog.pg_namespace n on n.oid OPERATOR(pg_catalog.=) c.relnamespace where i.indexrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1)::pg_catalog.oid`, index).Scan(&table)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return canonicalRelationIdentity(table), err
 }
 
 func dropsTables(matches []touch) bool {
@@ -205,7 +196,7 @@ type foreignKey struct {
 func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	rows, err := q.Query(ctx, `
 		select conrelid::regclass::text, confrelid::regclass::text
-		from pg_catalog.pg_constraint where contype = 'f'
+		from pg_constraint where contype = 'f'
 		order by 1, 2, conname`)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)

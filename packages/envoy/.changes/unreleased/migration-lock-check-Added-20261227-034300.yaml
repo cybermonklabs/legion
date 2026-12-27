@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Migration CI checks each added Dispatch migration on its comparison-base schema with
+  the ordinary runner, real reader and writer sessions, and PostgreSQL lock evidence.
+  It refuses unsupported statement forms, overlong waits and holds, multiple strong-locked
+  tables outside one changed foreign-key pair, and writer-blocking locks without a 1 s statement bound.
+time: 2026-12-27T03:43:00Z
+custom:
+  Issue: pr7789

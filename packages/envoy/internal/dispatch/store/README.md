@@ -69,6 +69,365 @@ The seed logs growth in logical tables as `seeded rows: <table> <count>` and req
 `TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and its control checks that the earlier build refuses the applied edit on a database the newer build migrated from empty.
 A migration that cannot run over the rows production holds, such as a `not null` column with no default on a table the seed fills, fails the lane.
 
+## Migration lock check
+
+The required `ci` check selects the migration-lock Bazel targets when a pull request or a staged merge group adds a forward migration.
+The checker builds the comparison base's schema on an empty PostgreSQL 18, using the base's exact migration files as setup.
+Each addition runs through `Store.MigrateSet` on the base plus its preceding additions.
+An added baseline is recorded without executing its body and is not judged for locks.
+A missing comparison base fails the check.
+
+The checker saves relation identities before each addition, so drops, renames and new objects that reuse names cannot hide existing tables.
+Each touched existing user table gets its own reader and writer holders, in READ COMMITTED transactions with ACCESS SHARE and ROW EXCLUSIVE locks.
+For an index-local strong lock, a separate SELECT scenario opens the saved owner table's indexes without treating the index lock as a table lock.
+A materialized view has a SELECT holder and reader probe, but no ordinary writer: PostgreSQL refuses INSERT and LOCK TABLE on it.
+The report marks that writer as not applicable; its static request-bound and granted-hold checks still apply.
+Successful capture, queued attempts and released attempts use separate full copies of the same frozen PostgreSQL cluster.
+The check reads no production data or deployed schema and predicts no production-sized duration.
+Production can lag the comparison base, drift from it or serve another build, and those stay the rollout's checks.
+
+It reports four rules and the granted-hold component separately:
+
+- One transaction may hold SHARE or stronger on at most one existing table, except for the two tables of one foreign key that the transaction adds or drops, where every table it locks so is one of those two and every other key that it adds or drops joins the same two tables.
+  The checker reads `pg_constraint` before and after the migration, so an unchanged shared key or a key both added and dropped in one file grants no exception; replacing one key with another between the same two tables stays inside the exception.
+  SHARE UPDATE EXCLUSIVE is not SHARE or stronger.
+
+- A request that blocks writers of an existing table (SHARE, SHARE ROW EXCLUSIVE, EXCLUSIVE or ACCESS EXCLUSIVE on the table itself, not an index-local lock) must run under a positive `statement_timeout` of at most 1 s (`set local statement_timeout = '1s'`).
+  Zero means unlimited and fails; a file-declared `-- pgmigrate:statement-timeout` counts toward the effective bound and never excuses a limit above 1 s.
+  Both `set local lock_timeout = '500ms';` and `set local statement_timeout = '1s';` belong together, with `lock_timeout` shorter than `statement_timeout`, because the runner retries lock timeouts (`55P03`) and fails without retrying on statement timeouts (`57014`).
+  After a statement timeout, `envoy-dispatch migrate` exits 1; with `migrateStep` on, Kubernetes runs the command again in the migrate Job's pod, within the Job's `backoffLimit` of 2 and its deadline (`migrateDeadlineSeconds`, 30 minutes by default).
+  Because `statement_timeout` bounds one statement rather than the whole transaction, several statements, deferred constraints and the runner's own bookkeeping after `Locking.Exec` resets settings before version recording can add on top, and the 500 ms hold check measures only the fixture.
+
+- A new reader may wait at most the migration request's effective lock bound plus 500 ms.
+
+- A request that blocks writers must have a lock bound of at most 500 ms, and a new writer may not wait past 500 ms.
+  Set the bound as a leading statement: `set local lock_timeout = '500ms'`.
+  A foreign-key change holds its first table while waiting for the second, so passing the 500 ms hold bound can require a shorter `lock_timeout`.
+
+- A granted lock that blocks a release's reads or writes may last at most 500 ms.
+  Acquisition wait is not granted-hold time.
+  A same-run SQL-start-to-transaction-end interval proves safety only when it is within 500 ms.
+  Missing grant or completion evidence fails as incomplete judging; another run's shorter hold does not erase it.
+
+The ordinary runner exposes test-only observations before resetting the migration's timeouts and after recording its version, before commit.
+The latter drains deferred constraints before reading raw locks and post-migration foreign keys; `Locking.Exec` resets settings before version recording, so a runner-owned pre-SQL lock request requires its own setting evidence rather than borrowing the later SQL value.
+The checker also checks the non-extension routine catalog before and after the migration's SQL.
+Concurrent index operations are observed outside the later version-record transaction; an index-local lock is not relabeled as its table's lock.
+No observer changes a production timeout or retry policy when it is absent.
+
+A held scenario ends after its first attempt's evidence, without waiting for the runner's retry budget.
+A `NOWAIT` refusal establishes no queued wait only with the attempt's immediate `55P03`, no observed migration waiting row, and reader and writer probes started beside it that got through.
+An error code or the absence of a sampled wait alone proves no such outcome; a queued request can time out with the same code, and an attempt lasting its lock bound is not an immediate refusal.
+The file's effective lock bound, successful lock capture and granted hold are still judged.
+
+A deadlock between a probe and the migration fails the read or write bound, whichever side PostgreSQL kills.
+The report names `40P01`, the view, the table and the victim.
+The report also names a mutual block, observed through `pg_blocking_pids` in both directions, when `lock_timeout` ends it before deadlock detection.
+Such a cycle alone is neither a failure nor incomplete evidence: actual reader and writer waits and granted holds decide under the ordinary bounds.
+Change the table and its view in two migration files so no transaction holds both.
+
+Unsupported forms fail without a waiver:
+
+- A function or procedure body, or a branching, looping or exception-handling `DO` block, may contain only SELECT, INSERT, UPDATE, DELETE, MERGE or VALUES, and no dynamic SQL.
+  The one existing truncate-trigger function is excepted only with its pinned definition, settings and permitted attachment; no new routine receives that exception.
+
+- A migration may not issue a savepoint or another transaction command.
+  The runner owns its transaction.
+
+- A migration may set `lock_timeout` and `statement_timeout` at most once each, in either order, before any other statement, using SET or SET LOCAL.
+  RESET is not an alternative.
+  Non-extension routine bodies may not assign either setting with SET, SET LOCAL or `set_config`.
+  Both migrations and routine bodies refuse a nonliteral `set_config` setting name and any UPDATE of `pg_settings`.
+  A function-level SET clause ends with the function call and is admitted only under the routine-body restriction above.
+  An `ALTER ROLE`, `ALTER DATABASE` or `ALTER SYSTEM` that sets `statement_timeout` applies only to later sessions and is allowed; for `lock_timeout` those three remain refused.
+
+- A straight-line `DO` block may use dynamic SQL only for one ALTER TABLE or ALTER ROLE statement, as a literal or a `format` call with a literal template.
+  Values enter through `%I` or `%L`, or through `%s` from a name explicitly declared integer or bigint in that block.
+  An ALTER ROLE setting name must be written in the template or supplied as a literal.
+  None of those literals may name `lock_timeout`.
+
+The guards match statement forms and names as written and evaluate no expression.
+A computed name or setting that no guard refuses is for the migration's reviewer to refuse.
+Every observed lock and wait still counts.
+Opaque extension implementations, production-only rows and unexecuted production-only conditions are not predicted.
+
+A superseding migration that moves rows from an older column can use plain `INSERT` or `UPDATE` inside a PL/pgSQL branch rather than `EXECUTE`: PostgreSQL resolves column names in a branch only when that branch runs, so the block still runs when the older column is absent.
+Use supported `IF EXISTS` or `IF NOT EXISTS` forms for DDL; Guard 1 refuses conditional DDL in a branch, and the separate supersession comparison does not cover a schema change that runs only on empty input.
+Release-specific conditions and root latency, preserved-data and zero-downtime outcomes remain unchanged; this check neither satisfies nor removes them.
+
+Each of the four judging targets has the same 60-second bound as other new small tests.
+A report names unfinished migrations and asks the author to split a change that cannot finish.
+The four shares are `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test`.
+They run without other tests beside them; measured scenarios within one target run serially.
+For a local invocation, stage the comparison base as [`bazel/change_base.bzl`](../../../../../bazel/change_base.bzl) describes, then run the exact target with `bazel test --config=ci`.
+
+### One-table split examples
+
+These complete file sets split strong locks between transactions while retaining the original final schema.
+They are examples for authors, not edits of already-applied migrations.
+Every file sets both timeouts before its work.
+The comment and merge-bot files use a 500 ms lock limit and 1 s statement limit; the foreign-key cleanup uses the measured 200 ms lock limit for its two-table step.
+The native PostgreSQL 18 lock runs judged every file and passed all five components.
+A separate PostgreSQL 18.7 comparison applied each original and split set to its own copy of the same prefix: their schema-only dumps, excluding migration bookkeeping, were identical.
+These fixture checks do not establish production-sized duration or all row effects.
+
+#### Comment-list marks
+
+The original `20261213074229_comment_list_marks.up.sql` is from commit `fa8e4e6e159a4308be88c305a53295a00c89312d`.
+Its exact starting prefix is parent `b6f405d16eb5ea1e656a22b8893f15af3736991c` (613 migration files).
+The new table, mark functions and its own guard go first.
+Each existing table then gets a separate trigger change.
+The list reader keeps its existing condition that all five triggers must be enabled for every session, so intermediate steps leave it building whole lists rather than serving partial marks.
+All five files passed; the native lock run took 14.388 s.
+
+`20261213074229_comment_list_marks.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+
+create table comment_list_marks (
+  issue_key text,
+  artifact_id uuid,
+  comment_id uuid not null,
+  seq bigint not null,
+  constraint comment_list_marks_one_owner check ((issue_key is null) <> (artifact_id is null))
+);
+create unique index comment_list_marks_issue_comment on comment_list_marks (issue_key, comment_id) where issue_key is not null;
+create unique index comment_list_marks_artifact_comment on comment_list_marks (artifact_id, comment_id) where artifact_id is not null;
+create index comment_list_marks_issue_seq on comment_list_marks (issue_key, seq) where issue_key is not null;
+create index comment_list_marks_artifact_seq on comment_list_marks (artifact_id, seq) where artifact_id is not null;
+
+create function public.comment_list_mark(mark_issue_key text, mark_artifact_id uuid, mark_comment_id uuid) returns void
+language plpgsql as $$
+declare
+  raised bigint;
+begin
+  if mark_issue_key is not null then
+    insert into public.comment_watermarks as w (issue_key, seq)
+      values (mark_issue_key, coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.issue_key = mark_issue_key), 0) + 1)
+      on conflict (issue_key) where issue_key is not null
+      do update set seq = greatest(w.seq,
+        coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.issue_key = mark_issue_key), 0)) + 1
+      returning w.seq into raised;
+    insert into public.comment_list_marks (issue_key, comment_id, seq) values (mark_issue_key, mark_comment_id, raised)
+      on conflict (issue_key, comment_id) where issue_key is not null
+      do update set seq = excluded.seq;
+  elsif mark_artifact_id is not null then
+    insert into public.comment_watermarks as w (artifact_id, seq)
+      values (mark_artifact_id, coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.artifact_id = mark_artifact_id), 0) + 1)
+      on conflict (artifact_id) where artifact_id is not null
+      do update set seq = greatest(w.seq,
+        coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.artifact_id = mark_artifact_id), 0)) + 1
+      returning w.seq into raised;
+    insert into public.comment_list_marks (artifact_id, comment_id, seq) values (mark_artifact_id, mark_comment_id, raised)
+      on conflict (artifact_id, comment_id) where artifact_id is not null
+      do update set seq = excluded.seq;
+  end if;
+end $$;
+
+create or replace function public.comments_watermark() returns trigger language plpgsql as $$
+begin
+  if tg_op <> 'INSERT' then
+    perform public.comment_list_mark(old.issue_key, old.artifact_id, old.id);
+  end if;
+  if tg_op <> 'DELETE' then
+    perform public.comment_list_mark(new.issue_key, new.artifact_id, new.id);
+  end if;
+  return null;
+end $$;
+
+create or replace function public.comment_side_table_watermark() returns trigger language plpgsql as $$
+declare
+  written uuid[] := array[]::uuid[];
+  written_comment uuid;
+  list record;
+begin
+  if tg_op <> 'INSERT' then
+    written := written || old.comment_id;
+  end if;
+  if tg_op <> 'DELETE' then
+    written := written || new.comment_id;
+  end if;
+  foreach written_comment in array written loop
+    for list in select c.issue_key, c.artifact_id from public.comments c where c.id = written_comment loop
+      perform public.comment_list_mark(list.issue_key, list.artifact_id, written_comment);
+    end loop;
+  end loop;
+  return null;
+end $$;
+
+create function comment_list_marks_guard() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    raise exception 'a comment''s mark is never deleted';
+  end if;
+  if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id
+      or new.comment_id <> old.comment_id then
+    raise exception 'a comment''s mark only rises, and keeps its list and its comment';
+  end if;
+  return new;
+end $$;
+create trigger comment_list_marks_guard before update or delete on comment_list_marks
+  for each row execute function comment_list_marks_guard();
+alter table comment_list_marks enable always trigger comment_list_marks_guard;
+```
+
+`20261213074230_comments_watermark_always.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+alter table comments enable always trigger comments_watermark;
+```
+
+`20261213074231_comment_mentions_watermark_always.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+alter table comment_mentions enable always trigger comment_mentions_watermark;
+```
+
+`20261213074232_comment_deliveries_watermark_always.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+alter table comment_deliveries enable always trigger comment_deliveries_watermark;
+```
+
+`20261213074233_comment_watermarks_guard.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+
+create function comment_watermarks_guard() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    raise exception 'a comment list''s watermark is never deleted';
+  end if;
+  if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id then
+    raise exception 'a comment list''s watermark only rises, and keeps its list';
+  end if;
+  return new;
+end $$;
+create trigger comment_watermarks_guard before update or delete on comment_watermarks
+  for each row execute function comment_watermarks_guard();
+alter table comment_watermarks enable always trigger comment_watermarks_guard;
+```
+
+#### Merge-bot cursor and notice markers
+
+The original `20261212234348_merge_bot_pending_walk_and_told_markers.up.sql` is from commit `5284aea0c31654d5ac88d89be651d53e543bf304`.
+Its exact starting prefix is parent `a2272e018b0ab5109fd81ff31118026792bf52a7` plus that commit's files `20261212234330` through `20261212234347` (675 files total).
+Three files add columns and indexes to one existing table each.
+The fourth installs the receipt trigger before its backfill, retaining the receipt lock so older receipts are backfilled and subsequent receipts update the markers.
+All four files passed; the native lock run took 14.358 s.
+
+`20261212234353_merge_bot_half_cursor.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+alter table merge_bot_staging_claims
+    add column half_cursor_at timestamptz,
+    add column half_cursor_id uuid,
+    add column half_cursor_ordinal integer;
+```
+
+`20261212234354_merge_bot_staging_left_told_at.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+alter table merge_bot_staging_left add column told_at timestamptz;
+create index merge_bot_staging_left_untold on merge_bot_staging_left(repo,staging,number)
+where told_at is null;
+```
+
+`20261212234355_merge_bot_stagings_told_members.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+alter table merge_bot_stagings add column told_members integer[] not null default '{}';
+create index merge_bot_stagings_untold_members on merge_bot_stagings(repo,id)
+where verdict in ('unknown','stalled') and cardinality(told_members)<
+    case when jsonb_typeof(members)='array' then jsonb_array_length(members) else 0 end;
+```
+
+`20261212234356_merge_bot_notice_told.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+
+create function merge_bot_mark_notice_told() returns trigger language plpgsql as $$
+begin
+    update merge_bot_staging_left set told_at=new.told_at
+    where repo=new.repo and staging=new.staging and number=new.number and head=new.head and told_at is null;
+    update merge_bot_stagings s set told_members=array_append(s.told_members,new.number)
+    where s.repo=new.repo and s.id=new.staging and s.verdict in ('unknown','stalled')
+      and not new.number=any(s.told_members)
+      and exists(select 1 from jsonb_array_elements(s.members) m where (m->>'number')::int=new.number and m->>'head'=new.head);
+    return new;
+end
+$$;
+create trigger merge_bot_notice_told after insert on merge_bot_tells
+for each row execute function merge_bot_mark_notice_told();
+
+update merge_bot_staging_left l set told_at=t.told_at from merge_bot_tells t
+where t.repo=l.repo and t.staging=l.staging and t.number=l.number and t.head=l.head;
+update merge_bot_stagings s set told_members=array(
+    select distinct t.number from merge_bot_tells t
+    where t.repo=s.repo and t.staging=s.id and exists(
+        select 1 from jsonb_array_elements(s.members) m where (m->>'number')::int=t.number and m->>'head'=t.head)
+) where s.verdict in ('unknown','stalled');
+```
+
+#### Retired BM25 counts
+
+The original `20261217064910_drop_search_items_bm25_counts.up.sql` is from commit `8e607bde8e214cd85a6bf1d5f7d4d95ddd946b7b`.
+Its exact starting prefix is parent `cd17695bc8ec35d0cf28a8d0c6fc343df945c908` (706 migration files).
+Drop the standalone fill-record table first, then remove the counts and their triggers in a second transaction.
+The second file strong-locks only `search_items` and `search_items_bm25_counts`, the endpoints of the dropped foreign key.
+The configuration function `search_items_bm25_config` remains for index builds; the already-unused counts, fill record and count helpers disappear in both versions.
+Both files passed with the second file's 200 ms lock limit; the native lock run took 9.658 s, and its largest recorded first-endpoint hold upper bound was 204.9 ms.
+A separate copy changing only that second file's lock limit to 500 ms failed the hold component at 504.9 ms on `search_items` while it waited for the counts table.
+A permitted foreign-key pair therefore does not by itself establish a safe hold.
+
+`20261217064910_drop_search_items_bm25_fill.up.sql`:
+
+```sql
+set local lock_timeout = '500ms';
+set local statement_timeout = '1s';
+
+drop table if exists search_items_bm25_fill;
+```
+
+`20261217064911_drop_search_items_bm25_counts.up.sql`:
+
+```sql
+set local lock_timeout = '200ms';
+set local statement_timeout = '1s';
+
+drop trigger if exists search_items_bm25_counts_insert on search_items;
+drop trigger if exists search_items_bm25_counts_update on search_items;
+drop function if exists search_items_bm25_counts_write();
+
+drop table if exists search_items_bm25_counts;
+drop function if exists search_items_bm25_chunks(text);
+drop function if exists search_items_bm25_fingerprint(regconfig);
+drop function if exists search_items_bm25_min_bytes();
+drop function if exists search_items_bm25_index_matches(text);
+drop function if exists search_items_bm25_read_config();
+```
+
+
+## Migration execution and deployment
+
 Under `DISPATCH_MIGRATE_STEP=on`, one `envoy-dispatch migrate` run applies a release's pending migrations, then runs its release passes, the last of which publishes the dashboard assets, then builds the search indexes where `search_items` is small; under the default `off`, the server does this work at boot, before it listens.
 Where a deployment runs that step as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
 `gcp:Dispatch` with `migrateStep` renders that Job's `activeDeadlineSeconds` as 1800 unless `migrateDeadlineSeconds` sets it (`defaultDispatchMigrateDeadlineSeconds` in `packages/envoy/infra/gcp/dispatch.go`).
@@ -271,138 +630,6 @@ When a migration adds a column holding a credential or its hash, name it in the 
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
-
-**CI judges the locks of each forward migration that a change adds.**
-The targets `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test` build the schema of the change's merge base and run each added migration there, while PostgreSQL sessions hold the table locks that a release's reads and writes take.
-CI's one job, `ci`, selects them for every change that adds a file under `migrations/`, since they embed that directory, and fails where one fails.
-Each target selects one declared top-level Go test and takes every fourth added migration through the same judging body.
-A target with no assigned added migration says so and passes before it opens a database; one assigned only an added baseline still builds the schemas and records it.
-
-Their input is the head's embedded files and the base's, which `@dispatch_migrations_base` stages for the commit that `LEGION_BASE_SHA` names (`bazel/change_base.bzl`).
-A run in CI that stages no base fails.
-An empty PostgreSQL 18 database gets the base's schema as a fresh database does, through `MigrateSet`: the base's baseline, then each file that the baseline does not cover, in the runner's order.
-The log names each base file as applied or covered, and the job judges none of their locks.
-Then it applies the added migrations before a judged one, which makes that one's starting schema and stands for no verdict.
-Starting-schema setup batches the intervening migrations through the ordinary runner between the targets' before-migration snapshots.
-Each batch shares one production retry budget; each added baseline has boundaries before and after it, so it cannot hide an earlier migration's setup.
-All starting schemas are built before any migration is judged, and a failed batch preserves the child's error and leaves later migrations unjudged.
-An added baseline is recorded and not judged, since its statements run on no database that records a version.
-The four rules bind every other added migration.
-
-**Sessions hold every existing table that the migration touches.**
-Whether a release uses a table is not asked: a release builds table names at run time, so no reading of its source can rule one out.
-The typed reader (`StatementLocks` in `internal/pgmigrate`) gives the tables, through views, called functions, triggers, column defaults, foreign keys, inheritance and owned sequences, and the locks of a first run with no session add any it missed.
-It follows the applicable replacement function body, executable defaults and triggers, and catalog operator, cast, constraint and rewrite expressions.
-Catalog inspection does not execute migration-selected operators, and relation identity keeps its schema through lookup, independent of `search_path` and identifier-printing settings.
-Stored definitions and excluded foreign-key paths remain in the holder inventory without supplying executable row effects or timeout changes.
-An ordinary view contributes its physical row targets; a materialized view reads its stored rows unless it is refreshed.
-SQL that the reader cannot resolve, such as a dynamic `execute`, touches every table and leaves its lock bound unknown, so it fails.
-A table that the migration creates gets no session.
-Each table gets two runs, each a fresh process of the runner on a PostgreSQL server of its own, started from a stopped copy of the whole cluster that holds the starting schema.
-Roles and their settings belong to a cluster and not to one of its databases, so a copy of the database alone would let one migration's `alter role` reach the runs of another.
-The two runs of a table differ in what holds it:
-in the holder run, a reader holds `ACCESS SHARE` and a writer `ROW EXCLUSIVE` on it until the first attempt is over or its wait and the probes behind it are recorded, and in the unheld run nothing holds it.
-A materialized view gets a reader holder only.
-In both runs, the job starts a reader probe, and a writer probe unless the table is a materialized view, when it first observes a transaction waiting for a lock, and probes repeatedly while it observes that transaction holding `SHARE` or stronger on that table.
-A probe that finds its table missing counts as answered only where the migration renames, moves or drops that table and the catalog confirms it by the table's OID; its duration and any timeout remain subject to the same bounds.
-A target makes these runs one at a time, because its verdicts time them.
-Its `cpu:16` reservation keeps other CPU-reserving tests off the same runner when that runner has at most 16 CPUs.
-All retry proofs in a target share six slots; they may overlap the timed runs, which share one whole-run mutex.
-Watched children publish each connection's exact server, database, PID and backend-start identity before it can run SQL.
-A connection borrowed for the child's lock watch becomes watch-only before watch SQL; that purpose cannot return to applying.
-The ledger establishes eligibility, not execution or coverage.
-Each lock observation, holder-contention query and optional drop-confirmation read has its own independent identity census before and after it, plus ledger boundaries on both sides.
-Only consistently identified applying rows can start wait clocks, activate probes or attribute contention; probe startup and watch rows remain in the raw evidence without supplying applying evidence.
-The observer and commit audit resolve system catalogs independently of the migration's search path.
-Missing or conflicting evidence remains unresolved, not absent, through live streams and hold reduction.
-Only an independently resolved absence ends a sampled transaction; a later resolved end includes the whole intervening unresolved interval in its hold bound.
-Material evidence still unresolved at completion prevents qualification and retry credit without declaring the migration unsafe.
-The job retains separate live identity/ledger captures and original observation intervals, and logs probe connection, census-lock and holder-contention query time.
-Probe connection setup and database reads run outside the short census mutex; each overlapping stream owns its connection through its successor, terminal probe and cleanup.
-Statement timing, SQLSTATE and errors survive rollback or close failure, and probe transport cleanup shares the run's original absolute deadline.
-Watched children keep their existing pool open after migration work until the observer takes its final census, then join admitted registration callbacks before pool and ledger closure.
-A registration or publication fault has its own observation error; it never replaces the migration's error or proves retry exhaustion.
-A successful run requires an independent same-child sample of each exact incarnation recorded by the version-commit audit; neither registration nor the completion signal supplies that coverage.
-That sample may precede completion, since a concurrent operation closes its applying connection before the final census.
-A connection whose registration is published during such a sample's read is matched only in the final join with that audit, and only for the child that succeeded.
-That sample starts no clock or probe, proves no transaction, lock or hold, and clears no unresolved evidence.
-Backend identity coverage does not require coherent transaction evidence and gives no transaction endpoint, hold or retry credit; the reducer still requires a transaction-coherent sample to associate an audit row with its child.
-One observation reads locks and activity from two views, so an activity row whose transaction began after that observation started leaves its transaction unresolved there; a later observation can identify the transaction only on its own evidence.
-Two admitted start times for one transaction ID, or a commit-audit row whose start differs from the admitted one, fail the run as an observation conflict that no later read clears: an observed end stays in the record but qualifies no wait, hold or drop.
-A material lock or wait seen only in a read withheld for its transaction's start may be settled when every recorded read passes the other admission checks and independent reads bound the interval within 500 ms.
-For a granted SHARE-or-stronger relation lock or a wait for one, the upper bound must include the transaction's end; for another wait, its independently observed end is enough.
-The original row stays unresolved and starts no clock, probe or holder release; the capture retains the obligation, its bounds and each withheld action.
-Settled locks still reach every verdict and merge with the same transaction's other locks, without shortening an established hold.
-Contention, conflicting identities and a wait that never established the required holder-release clock cannot be settled this way.
-The reported child-process duration includes completion coordination, not only migration work; the runner's retry-spending records determine budget exhaustion.
-
-Each migration gets five verdicts for the four rules, since the read bound has two:
-
-- `one-table`: no transaction holds or waits for `SHARE` or a stronger lock on more than one existing table, or writes or locks rows of more than one, by its triggers and foreign keys included.
-
-- `every-page-list`: no `ACCESS EXCLUSIVE` on a table of `../../../cmd/dispatch-migration-locks/every_page_tables.json`, which holds the tables every page reads and conservatively retained auxiliary `/api/v1/inbox` and identity/fallback entries.
-  An unqualified name in that list means the schema `public`, so a system relation is listed as `pg_catalog.<name>`; the job uses those system entries for this verdict alone.
-  `//packages/dispatch:e2e_every_page_tables` replays every request that the web shell makes on every page, and fails, naming the request and the table, where one reads a table that the list lacks.
-
-- `read-probe`: no reader waits longer than the request's lock bound plus 500 ms.
-  If the observations cannot distinguish requests on the same table with different bounds, a reader wait above 500 ms fails with unresolved attribution rather than borrowing one request's bound.
-
-- `hold-timer`: no `SHARE`-or-stronger relation lock on a non-system relation is held more than 500 ms from its grant to the observed end of its transaction, each batch of a fill on its own.
-  The job reads `pg_locks` every 10 ms and brackets a grant between the latest earlier observation, or a later send of the migration's SQL, and the first granted observation or commit audit.
-  With no earlier observation, the bracket starts at the SQL's send or the transaction's start.
-  The hold's upper bound runs from that bracket's start to the observed transaction end.
-  A timed hold above 500 ms also logs its original grant/end evidence and raw observations from its last second, plus the preceding sample.
-  The record identifies a truncated window and preserves the child, backend, transaction and observed-end identities; serialization stays inside the timed run.
-
-- `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer waits past 500 ms.
-
-A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement, else the runner's 5 s (`pgmigrate.LockTimeout`), or the 5 min of a concurrent index build or drop (`pgmigrate.IndexBuildLockTimeout`).
-`ROLLBACK TO SAVEPOINT` restores the bound and definitions that were in force at that savepoint.
-Any other statement that can change `lock_timeout`, such as `set_config`, `reset` or `discard`, leaves the bound unknown.
-A later `set` restores a known bound only where relation resolution stays known; `reset all`, `discard` and changes to resolution settings keep subsequent relation requests unknown.
-A rule failure names the migration, the table, the lock mode, the rule and the remedy: `set local lock_timeout = '500ms'` before the statement for `write-bound`, and one transaction per table, or a table of its own, for the others.
-
-**A concurrent index drop holds its index, not its table.**
-A lock on an index, a TOAST table or an owned sequence counts as one on its table, but for the last `ACCESS EXCLUSIVE` of a marked `drop index concurrently` on its own index, which no session can use any more by then.
-The job reads that hold on the index only where a record of the drop's own transaction confirms it: an event trigger's in the scratch database, or a reading that finds the lock granted with the index dead or gone.
-Every other reading stays on the table, so a compliant drop can in a rare case be refused, and an unsafe hold never passes.
-
-**Each migration that touches an existing table proves its retry.**
-A holder blocks the migration through at least three attempts and every further one that the run's retry budget allows, until the runner refuses another, exits non-zero and leaves no row of the version.
-Each timed-out attempt needs an independently observed wait behind that holder; a migration-raised lock error alone is no proof.
-For `first-lock` (2 s), `index-build` (1 s) and `concurrent-drop` (1 s), the attempt's lock bound comes from the runner's log (`attempt.LockTimeout`).
-For `migration-SQL`, the bound comes from exactly one independently observed request whose timeout can escape both `55P03` and `57014` handlers without recovery or replacement.
-An irrelevant handler or an immediate bare `RAISE` preserves that proof; a caught request cannot supply it.
-Multiple matching bounds, a same-shape unproved request or opaque code that may take a lock leave attribution incomplete and give no retry credit.
-If no blocking request on the selected table is established, the required retry proof fails, naming the migration and table.
-Where that table is referenced only by a branch that never runs, delete that branch.
-A transactional migration leaves its schema unchanged; a concurrent build can leave a partial index for the fresh process to repair, and a concurrent drop of an existing index keeps its original target present, possibly INVALID.
-Then the holder ends, and a fresh process under production's settings completes on that same database.
-If a concurrent `IF NOT EXISTS` build finds an existing valid index of its own name on its target table, and that index is unique when the build requests uniqueness, the proof holds a conflicting lock on that table and checks that the original index identity, definition and validity survive both children.
-The holder is the reader and the writer where they block the migration, a lock on the index's `pg_class` row for an index rename, or a session with `ACCESS EXCLUSIVE` on another relation that it touches.
-Only the retry proof's first process uses its invocation's `MigrateOptions` to shorten the concurrent-index bound and retry budget.
-Its budget is three times the migration's longest lock bound plus 10 s, and at least 25 s, in place of the 3 min of `pgmigrate.LockTimeoutRetryBudget`; a concurrent index operation waits under 1 s in it.
-A transactional migration with a `lock_timeout` above 10 s, of 0, or that the reader cannot tell fails before the proof, since three attempts at it need not fit CI's 60 s for one test.
-The same limit applies to an explicit setting that is later replaced, including a literal `set_config` value under a transparent text cast, even if no existing table is touched; an explicit value that the reader cannot compute is refused too.
-`reset lock_timeout` and `set lock_timeout to default` are not explicit assignments; their unknown bound matters where a later lock request uses it.
-`reset all` and `discard` also leave relation resolution unknown, which a later timeout setting cannot restore.
-Such a refusal starts no discovery, holder or retry run, and reports unexercised verdicts as `NOT JUDGED`.
-A cancelled run, a watchdog's end and a failed observer prove nothing.
-No target runs the proof under production's budget: `DISPATCH_MIGRATION_LOCKS_PRODUCTION_BUDGET=1` with `go test -run` does.
-The timeout-off control separately gives its child store a test-only transactional lock bound; normal judging and restart children keep production's bound.
-
-A target that its deadline ends has failed, and its log says `NOT JUDGED` for each migration that it did not finish; split the change.
-
-**What the job does not show.**
-It reads nothing of production and judges added forward migrations alone; `//packages/envoy:edited_migrations` refuses changes to a landed migration's statements or directive lines, and permits statement-neutral edits only with the required `replaces` chain.
-Production can lag the base and apply its pending migrations before the added one.
-It can drift from the base, for example by an INVALID index, or serve another build, whose pages can read a table that the list lacks.
-That drift, that build, real data and production's hold times stay the rollout's checks.
-
-**The browser test reads SQL through a test hook.**
-`POST /api/v1/statements/_test/read`, mounted only with `DISPATCH_TEST_HOOKS=1`, takes `{method, path, frames}`, serves one local GET again through the real handler chain with the caller's credentials, and answers its status, the statements it sent and the relations they read.
-It includes the background work that the request starts and leaves out the server's own.
-For `/ws/live` it sends the captured subscribe frames and supports only `events` subscriptions: another view's SQL runs outside the replay, so the hook refuses it rather than answer with part of its reads.
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.

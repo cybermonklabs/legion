@@ -1,1 +1,0 @@
-CREATE FUNCTION fixture(t text) RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE 'DELETE FROM ' || t; END $$;

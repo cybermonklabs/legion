@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import {
   busProjectNames,
   clockProjectNames,
-  everyPageTablesProjectName,
   type FileSelection,
   filesOnCommandLine,
   nestingLayoutProjectName,
@@ -23,7 +22,6 @@ const projectsWithoutTheSpec: readonly string[] = [
   ...busProjectNames,
   ...stubProjectNames,
   nestingLayoutProjectName,
-  everyPageTablesProjectName,
 ];
 
 function reachesTheSpec(files: FileSelection, projects: readonly string[]): boolean {

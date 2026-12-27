@@ -192,13 +192,11 @@ The daemon starts each task's phase workers itself and runs the steps of the iss
 [plan](#the-plan-of-an-issue) in the order the plan names for that task. Independent tasks can run
 at the same time; a step that shares an agent with another task waits for that agent to be free.
 The table below lists the default steps. A role keeps its session between its assignments, and also
-after its issue leaves the workflow, so its next task reaches
+after its issue leaves the workflow, so its next task can reach
 the same session.
-Under the Kubernetes runtime the pod is shorter-lived than the session: an issue's pod stands while a claim of the issue is live, until the issue leaves the workflow, a launch finds the pod gone or ended, or an update round replaces it.
-The daemon releases a pod for idle time only once every claim of its issue has stopped and the pod has stood quiet for ten minutes, and only where its workspace read finds neither a working-copy change nor a commit that origin does not hold under a working copy, bookmark, local tag or locally made side head.
-A release that retains the disk follows its retained-volume rule.
-The next start of one of its roles brings a new pod and resumes the same sessions where they stopped.
-A commit that an origin fetch left visible after origin rewrote or deleted its branch may not be kept.
+Under the Kubernetes runtime, the pod and the role's session have separate lifetimes, and an admitted issue's pod is not released for idle time.
+A later launch can resume the recorded session in a new pod, or start a fresh session when the recorded session is unavailable or the launch requires a new one.
+Pod deletion does not save the working copy, so durable work belongs in pushed commits or Dispatch.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |

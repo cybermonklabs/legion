@@ -1,0 +1,9 @@
+{
+  "source": "captured PR16a30b68 original, also byte-identical at merged3f4c221f",
+  "parent": "b91a06939977a30989264c41a89e71f0a0dd3ec7",
+  "path": "packages/envoy/internal/dispatch/store/migrations/20261202192055_check_results_role_grammar.up.sql",
+  "sha256": "95d87f5fa83077cfb92c29667f34b69cf99f49c3ac999791f067668645c43d65",
+  "archive": "b91a06939977a30989264c41a89e71f0a0dd3ec7.tar.gz",
+  "archive_bytes": 538155,
+  "archive_sha256": "2a64d3d35356b80611f90a57d885bbb60a290820d842a3268c1d02053b659107"
+}

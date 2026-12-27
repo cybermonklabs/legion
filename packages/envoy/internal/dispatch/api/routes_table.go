@@ -134,8 +134,6 @@ type routeDecl struct {
 
 	TestHook bool
 
-	NoRequestKey bool
-
 	WriteClass writeScope
 
 	WritesContent bool

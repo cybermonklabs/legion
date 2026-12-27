@@ -1,1 +1,0 @@
-CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS $$ BEGIN INSERT INTO things VALUES (1); END $$;

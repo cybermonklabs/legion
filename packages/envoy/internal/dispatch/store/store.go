@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -34,6 +33,7 @@ type Store struct {
 	IssueSessionsFillRows          int
 	CursorFillBatchSize            int
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
+	afterMigrationRecord           func(ctx context.Context, tx pgx.Tx, migration pgmigrate.Migration) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
@@ -65,11 +65,10 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
-	budget                int
-	hasBudget             bool
-	maxConnIdleTime       time.Duration
-	hasMaxConnIdleTime    bool
-	connectionObservation ConnectionObservationForTest
+	budget             int
+	hasBudget          bool
+	maxConnIdleTime    time.Duration
+	hasMaxConnIdleTime bool
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -84,15 +83,6 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
 	}
-}
-
-type ConnectionObservationForTest struct {
-	WrapAfterConnect func(pgconn.AfterConnectFunc) pgconn.AfterConnectFunc
-	WatchDialForTest pgmigrate.WatchDialForTest
-}
-
-func WithConnectionObservationForTest(hooks ConnectionObservationForTest) OpenOption {
-	return func(options *openOptions) { options.connectionObservation = hooks }
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
@@ -113,10 +103,10 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.connectionObservation)
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, observation ConnectionObservationForTest) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -139,9 +129,6 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
-	if observation.WrapAfterConnect != nil {
-		config.ConnConfig.AfterConnect = observation.WrapAfterConnect(config.ConnConfig.AfterConnect)
-	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -150,7 +137,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}, locking: pgmigrate.Locking{WatchDialForTest: observation.WatchDialForTest}}, nil
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
 var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
@@ -276,22 +263,8 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateSet(ctx, embeddedMigrations, version)
 }
 
-// MigrateOptions changes the locks of one MigrateSet call, and never the store's own discipline.
-// A zero field keeps the store's.
-type MigrateOptions struct {
-	IndexBuildTimeout time.Duration
-	RetryBudget       time.Duration
-}
-
-func (s *Store) MigrateSet(ctx context.Context, set fs.FS, options ...MigrateOptions) error {
-	run := s
-	for _, option := range options {
-		with := *run
-		with.locking.IndexBuildTimeout = cmp.Or(option.IndexBuildTimeout, with.locking.IndexBuildTimeout)
-		with.locking.RetryBudget = cmp.Or(option.RetryBudget, with.locking.RetryBudget)
-		run = &with
-	}
-	return run.migrate(ctx, set)
+func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
+	return s.migrate(ctx, set)
 }
 
 func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
@@ -832,7 +805,13 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
+			return err
+		}
+		if s.afterMigrationRecord != nil {
+			return s.afterMigrationRecord(ctx, tx, migration)
+		}
+		return nil
 	})
 	if err != nil {
 		return false, err

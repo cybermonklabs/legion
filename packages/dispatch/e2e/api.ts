@@ -7,7 +7,7 @@ import {
   type InboxThreadKind,
 } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
-import type { APIRequestContext, Cookie } from "@playwright/test";
+import type { Cookie } from "@playwright/test";
 import {
   type Body,
   type Op,
@@ -22,7 +22,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, GatedStep } from "../web/src/api/types";
-import { harnessPorts } from "./harness-ports";
+import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -32,10 +32,6 @@ import {
   verifiedPersonOf,
   verifiedSessionCookies,
 } from "./verified-identity";
-
-export function baseUrlOf(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${harnessPorts(env).dispatch.port}`;
-}
 
 export const baseUrl = baseUrlOf();
 export const dashboardOrigin = new URL(baseUrl).origin;
@@ -1201,24 +1197,6 @@ export function putIssueState(
 
 export function getMyState(login = "alice") {
   return get("/api/v1/me/state", {}, { login });
-}
-
-const STATEMENTS_HOOK = "/api/v1/statements/_test/read" satisfies PathsOf<"post">;
-
-export async function readRequestStatements(
-  client: APIRequestContext,
-  input: Body<typeof STATEMENTS_HOOK, "post">,
-  headers: Readonly<Record<string, string>> = {}
-): Promise<Result<typeof STATEMENTS_HOOK, "post">> {
-  const path = routeUrl(STATEMENTS_HOOK, {});
-  const response = await client.post(new URL(path, baseUrl).href, {
-    data: input,
-    headers: { ...headers, Origin: dashboardOrigin },
-  });
-  if (!response.ok()) {
-    throw new Error(`POST ${path} failed: ${response.status()} ${await response.text()}`);
-  }
-  return (await response.json()) as Result<typeof STATEMENTS_HOOK, "post">;
 }
 
 export function disconnectLiveSockets(options: ApiOptions = {}) {

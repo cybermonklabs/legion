@@ -56,6 +56,13 @@ The optional XML index maps each `test.xml` URI from the event file to the actua
 Pass `--termination timed_out` or `--termination interrupted`, not `exited`, if the runner stopped the command or did not observe an orderly exit.
 For the predecessor, pass its own event file, revision and run identity; never fill these from the candidate's event stream.
 
+## Migration-lock target results
+
+The four migration-lock shares (`//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test`) are judged by their own Bazel labels in `bep.json`.
+An aggregate green `ci` status or an unexecuted target does not establish a pass for a label that did not run.
+A target stopped by the step deadline has no result from that run; a target that exits with `FAILED` or `TIMEOUT` fails until its cause is fixed.
+Because pull-request runs keep `test.log` only for failed attempts, read a passing target's migration setup and verdict lines from an uncached run (`--nocache_test_results`) at the same head.
+
 ## Cache and reruns
 
 Declared test data affect Bazel's cache key.
