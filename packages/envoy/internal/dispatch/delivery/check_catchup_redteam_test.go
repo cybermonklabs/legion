@@ -3,9 +3,12 @@ package delivery
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -423,37 +426,151 @@ func TestDeliveryCheckCatchUpResumesInsideAWindowThatCannotBeHalved(t *testing.T
 	}
 }
 
-func TestDeliveryCheckCatchUpResumesAJobsListingLongerThanOnePass(t *testing.T) {
-	t.Parallel()
-	rig := newChecksRig(t)
-	const long, count = 70201, 150
-	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+func (r *checksRig) storeARunWithALongJobsListing(id int64, count int) (requested time.Time, names []string) {
+	r.t.Helper()
+	repo, path := r.settings.DeployRepo, r.settings.PRChecksWorkflowPath
 	created := checksStart.Add(-30 * time.Minute)
-	rig.putChecksRun(long, 1, created, created.Add(time.Minute), nil)
-	rig.storeAsThePoll(long)
+	r.putChecksRun(id, 1, created, created.Add(time.Minute), nil)
+	r.storeAsThePoll(id)
 	done := checksStart.Add(-10 * time.Minute)
-	run, _ := checksRunAnswer(repo, path, long, 1, created, created.Add(time.Minute), &done)
+	run, _ := checksRunAnswer(repo, path, id, 1, created, created.Add(time.Minute), &done)
 	var jobs []map[string]any
 	for n := range count {
-		jobs = append(jobs, redTeamJob(long, 1, n+1, fmt.Sprintf("job-%03d", n), &done))
+		name := fmt.Sprintf("job-%03d", n)
+		jobs = append(jobs, redTeamJob(id, 1, n+1, name, &done))
+		names = append(names, name)
 	}
-	rig.github.put(long, run, jobs)
-	rig.github.pageJobs(1)
-	requested := checksStart.Add(-time.Minute)
-	rig.request(requested)
+	r.github.put(id, run, jobs)
+	r.github.pageJobs(1)
+	requested = checksStart.Add(-time.Minute)
+	r.request(requested)
+	r.github.takeServed()
+	return requested, names
+}
 
+func jobsPagesServed(t *testing.T, served []string, jobsPath string) map[int]int {
+	t.Helper()
+	pages := map[int]int{}
+	for _, request := range served {
+		path, query, _ := strings.Cut(request, "?")
+		if path != jobsPath {
+			continue
+		}
+		values, err := url.ParseQuery(query)
+		if err != nil {
+			t.Fatalf("read the query of %s: %v", request, err)
+		}
+		page := 1
+		if text := values.Get("page"); text != "" {
+			if page, err = strconv.Atoi(text); err != nil {
+				t.Fatalf("read the page of %s: %v", request, err)
+			}
+		}
+		pages[page]++
+	}
+	return pages
+}
+
+func (r *checksRig) gapOutcome(requested time.Time, id int64) (outcome, reason *string) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(r.ctx, `select outcome, reason from delivery_check_catchup_gaps where repo = $1 and requested_at = $2 and run_id = $3`,
+		r.settings.DeployRepo, requested, id).Scan(&outcome, &reason); err != nil {
+		r.t.Fatalf("read the gap of run %d: %v", id, err)
+	}
+	return outcome, reason
+}
+
+func (r *checksRig) requireInProgress(when string, requested time.Time, want int) {
+	r.t.Helper()
+	var got *string
+	if err := r.pool.QueryRow(r.ctx, `select to_jsonb(c) ->> 'in_progress' from delivery_check_catchups c where repo = $1 and requested_at = $2`,
+		r.settings.DeployRepo, requested).Scan(&got); err != nil {
+		r.t.Fatalf("%s: read the in_progress count of the request: %v", when, err)
+	}
+	if describeText(got) != strconv.Itoa(want) {
+		r.t.Fatalf("%s: the request counts in_progress %s, want %d: a gap whose numbered jobs listing is partway is owed work, counted in progress",
+			when, describeText(got), want)
+	}
+}
+
+func TestDeliveryCheckCatchUpResumesAJobsListingAcrossPassesReadingEachPageOnce(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const long, count = 70201, 250
+	requested, names := rig.storeARunWithALongJobsListing(long, count)
+
+	pages := map[int]int{}
 	for pass := range 3 {
 		rig.catchUp(checksStart.Add(time.Duration(pass) * time.Minute))
+		for page, reads := range jobsPagesServed(t, rig.github.takeServed(), rig.attemptJobs(long, 1)) {
+			pages[page] += reads
+		}
+		if pass == 2 {
+			break
+		}
+		when := fmt.Sprintf("after pass %d over attempt 1's numbered jobs listing of %d jobs one to a page", pass+1, count)
+		if outcome, reason := rig.gapOutcome(requested, long); outcome != nil {
+			t.Fatalf("%s: the gap of run %d holds outcome %s (reason %s), want it open: a listing longer than one pass is owed work, resumed by the next pass",
+				when, long, *outcome, describeText(reason))
+		}
+		rig.requireInProgress(when, requested, 1)
 	}
-	var outcome *string
-	if err := rig.pool.QueryRow(rig.ctx, `select outcome from delivery_check_catchup_gaps where repo = $1 and requested_at = $2 and run_id = $3`,
-		repo, requested, long).Scan(&outcome); err != nil {
-		t.Fatalf("read the gap of run %d: %v", long, err)
+	when := fmt.Sprintf("after 3 passes over attempt 1's numbered jobs listing of %d jobs one to a page", count)
+	if got := rig.storedJobNames(long); !slices.Equal(got, names) {
+		t.Fatalf("%s: run %d holds %d jobs, want exactly the %d the listing named", when, long, len(got), count)
 	}
-	if got := rig.storedJobNames(long); len(got) != count && outcome == nil {
-		t.Fatalf("after 3 passes over attempt 1's numbered jobs listing of %d jobs one to a page, run %d holds %d jobs and its gap no outcome; want the listing resumed across passes to all %d jobs, or a recorded stop: never open forever",
-			count, long, len(got), count)
+	for page := 1; page <= count; page++ {
+		if pages[page] != 1 {
+			t.Fatalf("%s: page %d was read %d times (pages read: %v); want each page read exactly once: a pass resumes the listing at the page after the last one recorded",
+				when, page, pages[page], slices.Sorted(maps.Keys(pages)))
+		}
 	}
+	if len(pages) != count {
+		t.Fatalf("%s: pages %v were read, want exactly pages 1 to %d", when, slices.Sorted(maps.Keys(pages)), count)
+	}
+	rig.requireFinalJobsProof(long)
+	rig.requireOutcomes(when, requested, 0, 1, 0)
+	rig.requireInProgress(when, requested, 0)
+}
+
+func TestDeliveryCheckCatchUpRestartsAJobsListingOnceWhenItsCountChangesThenRecordsItUnknown(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const long, count = 70202, 150
+	requested, _ := rig.storeARunWithALongJobsListing(long, count)
+
+	rig.catchUp(checksStart)
+	first := jobsPagesServed(t, rig.github.takeServed(), rig.attemptJobs(long, 1))
+	if first[1] != 1 || len(first) < 2 || len(first) >= count {
+		t.Fatalf("control: the first pass read pages %v of attempt 1's numbered jobs listing of %d jobs one to a page; want page 1 once and the listing left partway",
+			slices.Sorted(maps.Keys(first)), count)
+	}
+	rig.requireInProgress("after the first pass", requested, 1)
+
+	rig.github.countJobsMore(1)
+	rig.catchUp(checksStart.Add(time.Minute))
+	second := jobsPagesServed(t, rig.github.takeServed(), rig.attemptJobs(long, 1))
+	if second[1] != 1 {
+		t.Fatalf("after GitHub's count of attempt 1's jobs changed from %d to %d between passes, the second pass read page 1 %d times (pages read: %v); want the listing restarted from page 1 once",
+			count, count+1, second[1], slices.Sorted(maps.Keys(second)))
+	}
+	if outcome, reason := rig.gapOutcome(requested, long); outcome != nil {
+		t.Fatalf("after the first change of GitHub's count, the gap of run %d holds outcome %s (reason %s), want it open: the first change restarts the listing",
+			long, *outcome, describeText(reason))
+	}
+	rig.requireInProgress("after the restarted listing's first pass", requested, 1)
+
+	rig.github.countJobsMore(2)
+	rig.catchUp(checksStart.Add(2 * time.Minute))
+	when := "after GitHub's count of attempt 1's jobs changed a second time"
+	if outcome, reason := rig.gapOutcome(requested, long); describeText(outcome) != "unavailable" || describeText(reason) != "jobs_listing_changed" {
+		t.Fatalf("%s: the gap of run %d holds outcome %s and reason %s, want unavailable and jobs_listing_changed: after one restart a changed count leaves the run's jobs UNKNOWN, which blocks the gate",
+			when, long, describeText(outcome), describeText(reason))
+	}
+	one := 1
+	rig.requireFailedAttempt(when, requested, long, &one)
+	rig.requireInProgress(when, requested, 0)
+	rig.requireOutcomes(when, requested, 0, 0, 1)
 }
 
 func TestDeliveryCheckCatchUpReadsARunWithAFractionalCreationAtTheSplitBoundary(t *testing.T) {
