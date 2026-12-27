@@ -1248,7 +1248,7 @@
   {
     "kind": "edge-listener",
     "operation": "core-publish",
-    "subject": "notifications.role.p1.r1",
+    "subject": "notifications.role.P1.r1",
     "crosses": false
   },
   {

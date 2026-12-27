@@ -658,12 +658,12 @@ func admits(grant natsgrant.Permissions, subject string) bool {
 	return matchesAny(grant.Publish, subject, false) && !matchesAny(grant.PublishDeny, subject, false)
 }
 
-// ungranted are the subjects of the operations that cross at step and that no grant of their
-// kind among grants admits.
+// ungranted are the subjects of the operations at step that no grant of their kind among grants
+// admits, whether or not they cross.
 func ungranted(operations []reviewed.SupportedOperation, grants map[string][]natsgrant.Permissions, step string) []string {
 	var subjects []string
 	for _, operation := range operations {
-		if !operation.Crosses || !operation.AppliesTo(step) {
+		if !operation.AppliesTo(step) {
 			continue
 		}
 		if !slices.ContainsFunc(grants[operation.Kind], func(grant natsgrant.Permissions) bool { return admits(grant, operation.Subject) }) {
@@ -678,18 +678,20 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // row holds at, is admitted by that kind's grant and crosses from the account the auth service
 // places the kind in into the store account that holds what it names, through a service import. A
 // kind's grants are read as admittedServiceGrants reads them (the operator's in the phases its
-// service user holds under a step), built for the reviewed rows' project, beside ClickHouse's and a
-// session's. An operation the list marks as one that does not cross, a lane that stays in the
-// kind's account or a protected family that must not cross from it, such as a role's kept session
-// or daemon lane, crosses through no service import at all. Only the reviewed operations are
-// checked: no operation is read off a grant's wildcards, since notifications.> is no evidence of a
-// publisher. The control row drops from the proof-frontier grant the pull of its durable, which the
-// grant check then names.
+// service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
+// the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
+// stays in the kind's account or a protected family that must not cross from it, such as a role's
+// kept session or daemon lane, is admitted too and crosses through no service import at all. The two
+// barrier publishes alone are admitted by no grant: the listener's denies them. Only the reviewed
+// operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
+// evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
+// durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
+// the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
-	session, err := natsgrant.Session("ses_a")
+	session, err := natsgrant.Session("s1")
 	require.NoError(t, err)
 	grants := map[string][]natsgrant.Permissions{natsgrant.KindClickHouse: {natsgrant.ClickHouse()}, natslayout.KindSession: {session}}
 	occupants := map[string]natslayout.Occupant{natsgrant.KindClickHouse: clickHouseOccupant, natslayout.KindSession: sessionOccupant}
@@ -701,11 +703,12 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
+	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
-			require.Empty(t, ungranted(operations, grants, step), "store operations at %s that their kind's grant does not admit", step)
+			require.ElementsMatch(t, barriers, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
 			layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
 			require.NoError(t, err)
 			var streams []string
@@ -734,14 +737,18 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 		})
 	}
 	t.Run("dropped-grant", func(t *testing.T) {
-		pull := "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-" + reviewedProject
-		narrowed := maps.Clone(grants)
-		narrowed[natsgrant.KindProofFrontier] = nil
-		for _, grant := range grants[natsgrant.KindProofFrontier] {
-			grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return server.SubjectMatchesFilter(pull, entry) })
-			narrowed[natsgrant.KindProofFrontier] = append(narrowed[natsgrant.KindProofFrontier], grant)
+		for kind, dropped := range map[string]string{
+			natsgrant.KindProofFrontier: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-" + reviewedProject,
+			natsgrant.KindEdgeListener:  "notifications.role." + reviewedEdgeProject + ".r1",
+		} {
+			narrowed := maps.Clone(grants)
+			narrowed[kind] = nil
+			for _, grant := range grants[kind] {
+				grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return server.SubjectMatchesFilter(dropped, entry) })
+				narrowed[kind] = append(narrowed[kind], grant)
+			}
+			require.ElementsMatch(t, append(slices.Clone(barriers), dropped), ungranted(operations, narrowed, "containment"), kind)
 		}
-		require.Equal(t, []string{pull}, ungranted(operations, narrowed, "containment"))
 	})
 }
 

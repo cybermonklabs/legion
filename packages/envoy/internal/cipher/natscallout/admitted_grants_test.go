@@ -22,13 +22,16 @@ var operatorPhases = []natsgrant.OperatorPhase{
 	natsgrant.OperatorPhaseHeld,
 }
 
-const reviewedProject = "PROJ"
+const (
+	reviewedProject     = "PROJ"
+	reviewedEdgeProject = "P1"
+)
 
 func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	t.Helper()
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {
-		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
+		entry.AllProjects, entry.Projects = false, []string{reviewedEdgeProject}
 	} else if kind == config.NATSProofFrontier {
 		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{reviewedProject}
 	}
