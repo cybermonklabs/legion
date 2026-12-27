@@ -333,3 +333,73 @@ func TestAPastStopRevokesNoLaterRight(t *testing.T) {
 		t.Fatalf("after the refusal %d rights are open, %v; want the one still owed", open, err)
 	}
 }
+
+// Loss and retirement move an obligation; they never end it. While a handed-off right has no
+// authenticated empty for its own generation, the log settles nothing, the stop cannot complete
+// and the workspace stays claimed.
+func TestLossAndRetirementDischargeNothing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, _ := registeredToolWorkspace(t, l, "loss-exec")
+	reg := testRegistration(Executor{ID: "loss-exec-2", URL: "http://127.0.0.1:1", Token: "test"})
+	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+		t.Fatal(err)
+	}
+	reporter := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+	epoch := acquire(t, l, sid, "driver")
+	reaper := reapGeneration(t, l, sid, reporter, epoch, 1, 7)
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		executorForker()); err != nil || !granted {
+		t.Fatalf("the executor took its reaper's right: %v, %v", granted, err)
+	}
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-loss", Reason: "test", ReleaseWorkspace: true}), AppendOpts{})
+	lost := mustEvent(t, event.KindProcessesLost, event.AuthorExecutor, event.ProcessesLost{
+		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+		Generation:  1, Reason: "restart"})
+	if _, err := l.AppendEvidence(ctx, sid, reporter, lost); err != nil {
+		t.Fatalf("a loss report: %v", err)
+	}
+	retired := mustEvent(t, event.KindCgroupRetired, event.AuthorExecutor, event.CgroupRetired{
+		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+		CgroupID:    7, RequestSeq: request})
+	if _, err := l.AppendEvidence(ctx, sid, reporter, retired); err != nil {
+		t.Fatalf("a retirement: %v", err)
+	}
+	if seen := settlements(t, l, sid); seen != 0 {
+		t.Fatalf("loss and retirement alone wrote %d settlements; want none", seen)
+	}
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-loss"})); !errors.Is(err, ErrStopNotDone) {
+		t.Fatalf("the stop completed over a loss: %v, want ErrStopNotDone", err)
+	}
+	head, err := l.Head(ctx, sid)
+	if err != nil || head.Spec.Workspace == nil {
+		t.Fatalf("the workspace after a loss is %+v, %v; want it still claimed", head.Spec.Workspace, err)
+	}
+}
+
+func settlements(t *testing.T, l *PG, sid uuid.UUID) int {
+	t.Helper()
+	ctx := testwait.Context(t)
+	head, err := l.Head(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := l.Range(ctx, sid, 1, head.HeadSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, ev := range evs {
+		if ev.Kind == event.KindEvidenceSettled {
+			seen++
+		}
+	}
+	return seen
+}

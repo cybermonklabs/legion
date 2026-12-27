@@ -1368,18 +1368,18 @@ begin
     select greatest(coalesce((entry ->> 'cutoff')::bigint, 0), coalesce(max(t.seq), 0)),
         coalesce((entry ->> 'last_started')::bigint, 0) > coalesce((entry ->> 'cutoff')::bigint, 0)
             or count(*) filter (where t.state <> 'closed') > 0
-            -- A handed-off right became a process that still owes a report: only an abort, a
-            -- revocation or a no-fork proof discharges a right without one.
+            -- A handed-off right became a process. Loss and retirement move the obligation; they
+            -- do not end it. Only an authenticated empty for that generation — a report that
+            -- answers a drain challenge — or a valid fence discharges the right.
             or count(*) filter (where t.closed_reason = 'handoff'
                 and coalesce((entry ->> 'fenced')::boolean, false) = false
                 and not exists (select 1 from public.events e
                     where e.session_id = p_sid and e.seq > t.seq
                         and e.body ->> 'incarnation' = p_incarnation::text
                         and (e.kind = 'calls_fenced'
-                            or (e.kind in ('processes_ended', 'processes_lost')
-                                and (e.body ->> 'generation')::bigint = t.generation)
-                            or (e.kind = 'cgroup_retired'
-                                and (e.body ->> 'cgroup_id')::bigint = t.cgroup_id)))) > 0
+                            or (e.kind = 'processes_ended'
+                                and coalesce(e.body ->> 'drain_id', '') <> ''
+                                and (e.body ->> 'generation')::bigint = t.generation)))) > 0
             or jsonb_array_length(coalesce(entry -> 'lost', '[]'::jsonb)) > 0
     into covered, owed
     from public.launch_tickets t
