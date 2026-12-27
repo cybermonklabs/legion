@@ -16,9 +16,11 @@ package native
 const RoleLeaseReadProtocol = ${ROLE_LEASE_READ_PROTOCOL}
 
 // LeaseResult is the result a lease read answers: the role's lease, held or released; no lease,
-// where nobody has held the role, its leases were lost, or the caller may not see its holder; or
-// unavailable, where the lease cannot be read now, so the caller asks again. Generated from
-// ROLE_LEASE_RESULTS.
+// where nobody has claimed the role, ever or since its leases were lost, or its holder's session is
+// one the caller may not see, in a project the caller sees; not allowed, where the caller's token
+// does not see the role's project, whether or not the role has a holder; or unavailable, where the
+// lease cannot be read now, or nobody can say now whether the project is public, so the caller asks
+// again. Generated from ROLE_LEASE_RESULTS.
 type LeaseResult string
 
 ${goWordList("LeaseResult", "leaseResults", "result", "ROLE_LEASE_RESULTS", ROLE_LEASE_RESULTS, "LeaseResult")}
