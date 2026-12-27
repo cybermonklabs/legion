@@ -4,6 +4,7 @@
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
+use crate::place::Search;
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -432,7 +433,7 @@ impl Store {
             return None;
         }
         if !self.checked.borrow().contains(digest) {
-            world::copy(&object, None).ok().filter(|now| now == digest)?;
+            world::copy(&object, None, &mut |_| {}).ok().filter(|now| now == digest)?;
             self.checked.borrow_mut().insert(digest.to_owned());
         }
         Some(object)
@@ -465,21 +466,25 @@ impl Store {
         Ok(())
     }
 
-    /// Copies what is at this path into the store. Gives its content as the engine answers it, or `None` where nothing is
-    /// there.
-    pub fn put(&self, path: &Path) -> Result<Option<String>> {
-        match world::content(path, &mut |object| self.put_object(object)) {
+    /// Copies what is at this path into the store, and looks in its bytes for the places. Gives its content as the engine
+    /// answers it, or `None` where nothing is there.
+    pub fn put(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
+        match world::content(path, &mut |object| self.put_object(object, search)) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error).on(path.display()),
         }
     }
 
-    fn put_object(&self, object: Object) -> io::Result<String> {
+    fn put_object(&self, object: Object, search: &mut Search) -> io::Result<String> {
         let scratch = self.scratch().map_err(|error| io::Error::other(error.to_string()))?;
         let digest = match object {
-            Object::File(path) => world::copy(path, Some(&scratch))?,
+            Object::File(path) => {
+                search.begin();
+                world::copy(path, Some(&scratch), &mut |part| search.part(part))?
+            }
             Object::List(bytes) => {
+                search.whole(bytes);
                 fs::write(&scratch, bytes)?;
                 world::digest(bytes)
             }
@@ -585,7 +590,7 @@ impl Store {
             return Ok(false);
         }
         if kind != Kind::Tree {
-            let same = world::copy(&object, Some(path))? == digest;
+            let same = world::copy(&object, Some(path), &mut |_| {})? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
             fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
             return Ok(same);

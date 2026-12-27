@@ -6,6 +6,7 @@
 //! Wherever a message has a [`Named`] question, it is the question itself or its number. Only `names` lines give numbers:
 //! from 0 on, over all `names` lines of one side since the plug-in started. Each side has its own numbers.
 
+use crate::place::Below;
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -144,6 +145,10 @@ pub enum Question {
     Accepted(String),
     /// `{"program": "name"}`: the file that `PATH` gives for this name, and its content. The engine answers it.
     Program(String),
+    /// `{"place": "name"}`: where a place is ([`Reply::Plugin::places`]), or the root with the empty name. The engine answers
+    /// it, and adds it to the record of each unit that knows it: one whose questions name it, or whose outputs have it in
+    /// their bytes.
+    Place(String),
     /// `{"output": ["unit", "name"]}`: an output of a unit. The engine answers it.
     Output(String, String),
     /// `{"made": null}`: all that the units of this build made. A plug-in names it among what an answer rests on, where the
@@ -319,6 +324,10 @@ pub enum Reply {
         /// Whether one request may hold the questions of several askers ([`Request::AnswerMany`]).
         #[serde(default)]
         askers: bool,
+        /// The places that it names beside the root, each by its path from the root, such as `{"lib": "build/lib"}`.
+        /// An output below one of them is named `{"path": ["lib", "…"]}`, and is put back wherever the place is then.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        places: BTreeMap<String, String>,
     },
     /// The next questions of the plug-in that have numbers.
     Names(Vec<Question>),
@@ -482,8 +491,9 @@ pub struct Ran<Q = Question> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Output {
-    /// `{"path": "…"}`: a file or a directory below the root. The engine keeps a copy and can put it back.
-    Path(String),
+    /// `{"path": "…"}`: a file or a directory below the root, or `{"path": ["place", "…"]}`: one below another place
+    /// ([`Reply::Plugin::places`]). The engine keeps a copy and can put it back, where the place is then.
+    Path(Below),
     /// `{"text": "…"}`: a short value.
     Text(String),
 }
@@ -573,8 +583,8 @@ pub enum Verdict {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kept {
-    /// `{"path": ["…", "content"]}`: where it was, and the answer to the question for its content.
-    Path(String, String),
+    /// `{"path": ["…", "content"]}`: where it is, as in [`Output::Path`], and the answer to the question for its content.
+    Path(Below, String),
     /// `{"text": "…"}`: a short value.
     Text(String),
 }

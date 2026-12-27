@@ -5,6 +5,7 @@
 
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
+use crate::place::{Below, ROOT};
 use crate::store::{Maker, Record};
 use crate::today::{Back, Found, Key, Layer};
 use crate::world::{Stamp, Stamps, digest};
@@ -94,6 +95,7 @@ impl Writer {
             Question::Accepted(what) => (15, [what, ""]),
             Question::Variables(()) => (17, ["", ""]),
             Question::Arguments(()) => (18, ["", ""]),
+            Question::Place(name) => (19, [name, ""]),
         };
         self.0.push(kind);
         texts.into_iter().for_each(|text| self.text(text));
@@ -119,6 +121,20 @@ impl Writer {
 /// The other way of [`Writer::step`].
 fn step(number: u64) -> i64 {
     (number >> 1).cast_signed() ^ -(number & 1).cast_signed()
+}
+
+/// The path of an output as it is written: below another place than the root after the name of the place and a NUL, which no
+/// path and no name of a place holds. A record of an engine that knew no places reads as one with all below the root.
+fn written(below: &Below) -> String {
+    if below.place == ROOT { below.path.clone() } else { format!("{}\0{}", below.place, below.path) }
+}
+
+/// The other way of [`written`].
+fn read(written: &str) -> Below {
+    match written.split_once('\0') {
+        Some((place, path)) => Below { place: place.to_owned(), path: path.to_owned() },
+        None => Below::from(written),
+    }
 }
 
 /// Bytes that are not read yet. Each method gives `None` where they are not what it reads.
@@ -276,6 +292,7 @@ impl<'a> Reader<'a> {
             15 => Question::Accepted(first),
             17 if first.is_empty() => Question::Variables(()),
             18 if first.is_empty() => Question::Arguments(()),
+            19 => Question::Place(first),
             _ => return None,
         })
     }
@@ -408,7 +425,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
                 Kept::Path(path, content) => (Some(path), content),
                 Kept::Text(text) => (None, text),
             };
-            rest.maybe(path, |to, path| to.text(path));
+            rest.maybe(path, |to, path| to.text(&written(path)));
             rest.text(content);
         }
         rest.count(record.notes.len());
@@ -472,7 +489,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
         };
         let outputs = from.all(|from| {
             let (name, path, content) = (from.string()?, from.maybe(Reader::string)?, from.string()?);
-            Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(path, content))))
+            Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(read(&path), content))))
         })?;
         let outputs = outputs.into_iter().collect();
         let notes = from.all(|from| from.one_of(&lists))?;

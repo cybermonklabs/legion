@@ -2,7 +2,7 @@
 
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
-use incremental::kit::change_what_the_plug_in_read;
+use incremental::kit::{change_what_the_plug_in_read, in_another_place};
 use incremental::message::{Answer, Observer, Question, Why};
 use incremental::plugin::{Plugin, Program};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
@@ -13,14 +13,14 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [<watch>] [<unit>...] -- <plug-in>...
-       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n>] [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
@@ -32,7 +32,9 @@ check     asks the plug-in all that the kept answers spare it, and prints each a
           then runs so many units again that hold, and prints each that gives something else.
           With --beside it changes so many files that only the plug-in itself read, one at a time. It prints each answer
           that changed and does not say that it rests on that file, and each unit that is kept then and gives something else.
-          Use a copy of the project, and a store of its own
+          Use a copy of the project, and a store of its own.
+          With --elsewhere it settles all units, and then all again in another copy of the project, which can also have
+          its outputs in other directories. It prints each unit that is kept there and that a new run gives otherwise
 show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
@@ -47,7 +49,7 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work, or not all of it, which it says.";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Options {
     store: Option<PathBuf>,
     root: PathBuf,
@@ -59,6 +61,7 @@ struct Options {
     rerun: usize,
     drop_refused: bool,
     units: Vec<String>,
+    elsewhere: Option<PathBuf>,
     plugin: Vec<OsString>,
     is_watched: bool,
     beside: usize,
@@ -89,6 +92,7 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
             }
+            Some("--elsewhere") => options.elsewhere = Some(value()?.into()),
             Some("--give") => options.watch.given.push(text(value()?)?),
             Some("--accept") => options.watch.accepted.push(text(value()?)?),
             Some("--rerun") => {
@@ -230,9 +234,44 @@ fn check_beside(options: &Options) -> Result<bool> {
     Ok(is_good)
 }
 
+/// Looks if what is kept in another place is what a new run gives there.
+fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
+    run(options)?;
+    let store = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?.join("elsewhere");
+    if store.exists() {
+        return Err(Error::new(format!("{} is of another check: remove it", store.display())));
+    }
+    let there = Options { root: root.to_owned(), ..options.clone() };
+    let anew = Options { store: Some(store.clone()), ..there.clone() };
+    let (world, mut moved_store, _lock) = enter(&there)?;
+    let (new_world, mut new_store) = open(&anew)?;
+    let mut plugin = start(&there, &world, &mut moved_store)?;
+    let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
+    let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
+    let mut fresh = Engine::new(new_world, new_store, Some(&mut new_plugin), options.maker.clone())?;
+    let done = in_another_place(&mut moved, &mut fresh, options.jobs);
+    drop((moved, fresh));
+    let removed = std::fs::remove_dir_all(&store).map_err(|error| Error::new(format!("{}: {error}", store.display())));
+    let (units, differ) = done?;
+    removed?;
+    plugin.end()?;
+    new_plugin.end()?;
+    for one in &differ {
+        println!("{}", json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed}));
+    }
+    if units == 0 {
+        return Err(Error::new("nothing was checked: no unit is kept in the other place"));
+    }
+    eprintln!("{units} units are kept in the other place, and {} of them would give something else", differ.len());
+    Ok(differ.is_empty())
+}
+
 fn check(options: &Options) -> Result<bool> {
     if options.beside > 0 {
         return check_beside(options);
+    }
+    if let Some(root) = &options.elsewhere {
+        return check_elsewhere(options, root);
     }
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;

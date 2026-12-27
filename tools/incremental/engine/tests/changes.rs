@@ -1432,7 +1432,7 @@ fn a_record_with_an_output_that_no_engine_can_put_back() {
     let mut store = scratch.store();
     let old = store.records("u")[0].clone();
     let Kept::Path(_, content) = old.outputs["text"].clone() else { panic!("no path") };
-    let outputs = BTreeMap::from([("text".to_owned(), Kept::Path("../elsewhere".to_owned(), content))]);
+    let outputs = BTreeMap::from([("text".to_owned(), Kept::Path("../elsewhere".into(), content))]);
     store.write(&old.maker, vec![Record { outputs, of: None, ..(*old).clone() }]).unwrap();
     assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::OutputLost("text".to_owned()), None));
     assert!(!scratch.path("../elsewhere").exists());

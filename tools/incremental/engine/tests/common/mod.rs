@@ -93,6 +93,8 @@ pub struct Closures<'a> {
     pub started: RefCell<Vec<Vec<Do>>>,
     /// What [`Plugin::ended`] says.
     pub ended: Cell<u64>,
+    /// The places that it names.
+    pub places: BTreeMap<String, String>,
     events: VecDeque<Event>,
 }
 
@@ -113,6 +115,7 @@ impl<'a> Closures<'a> {
             handed: RefCell::default(),
             started: RefCell::default(),
             ended: Cell::new(0),
+            places: BTreeMap::new(),
             events: VecDeque::new(),
         }
     }
@@ -137,6 +140,10 @@ impl Plugin for Closures<'_> {
 
     fn ended(&self) -> u64 {
         self.ended.get()
+    }
+
+    fn places(&self) -> BTreeMap<String, String> {
+        self.places.clone()
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
@@ -270,7 +277,7 @@ pub fn got(question: Question, text: &str) -> Asked {
 }
 
 pub fn with_path(mut ran: Ran, name: &str, path: &str) -> Ran {
-    ran.outputs.insert(name.to_owned(), Output::Path(path.to_owned()));
+    ran.outputs.insert(name.to_owned(), Output::Path(path.into()));
     ran
 }
 
