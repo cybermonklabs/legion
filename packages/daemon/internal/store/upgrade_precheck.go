@@ -53,8 +53,11 @@ const (
 const legacyWaitCondition = "legacy agent wait at a retro its line holds no place for"
 
 const (
-	censusHoldCondition   = "another project's daemon holds its hold key on this database"
-	censusWriterCondition = "another project holds this database's writer gate"
+	censusHoldCondition          = "another project's daemon holds its hold key on this database"
+	censusWriterCondition        = "another project holds this database's writer gate"
+	censusUnreadCondition        = "the store records each project named and no lock shows whether its daemon still runs: stop that project's daemon everywhere it runs, then delete its leader and daemon_boot rows"
+	censusUnnamedWriterCondition = "a session holds this database's writer gate under a key no project the store records owns, so nothing shows which daemon writes: stop the session holding the gate"
+	censusUnnamedHoldCondition   = "a session that names no daemon holds the hold key of each project named, so nothing shows whether that project's daemon runs: stop the session holding that key"
 )
 
 //go:embed obsolete_holds_precheck.sql
@@ -281,9 +284,12 @@ func lockRecheckRelations(ctx context.Context, tx UpgradeRecheckTx, classes []up
 }
 
 type upgradeCheckOutcome struct {
-	check    UpgradeCheck
-	findings []UpgradeFinding
-	notes    []UpgradeNote
+	check          UpgradeCheck
+	findings       []UpgradeFinding
+	notes          []UpgradeNote
+	unreadProjects []string
+	unnamedWriters int64
+	unnamedHolds   []string
 }
 
 func precheckOf(outcomes []upgradeCheckOutcome, versions []SuspensionVersion) UpgradePrecheck {
@@ -479,7 +485,8 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 		return unknownCheck(CheckWriterCensus, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
 	}
 
-	var held, writing []string
+	var held, writing, unread, unnamedHolds []string
+	var unnamedWriters int64
 	unknown := false
 	for _, candidate := range candidates {
 		key := keys[candidate]
@@ -497,6 +504,7 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 		}
 		if !holds && !writes {
 			unknown = true
+			unread = append(unread, candidate)
 		}
 	}
 	for _, lock := range locks {
@@ -504,10 +512,14 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 		case lock.objsubid == 2 && lock.classid == int64(pg.NamespaceLeader):
 			if !slices.ContainsFunc(named, func(project string) bool { return keys[project].writer == lock.objid }) {
 				unknown = true
+				unnamedWriters++
 			}
 		case lock.objsubid == 1 && !(lock.parsed && keys[lock.project].hold == lock.key):
-			if slices.ContainsFunc(candidates, func(candidate string) bool { return keys[candidate].hold == lock.key }) {
-				unknown = true
+			for _, candidate := range candidates {
+				if keys[candidate].hold == lock.key {
+					unknown = true
+					unnamedHolds = append(unnamedHolds, candidate)
+				}
 			}
 		}
 	}
@@ -532,9 +544,33 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 	case len(findings) > 0:
 		return refusedCheck(CheckWriterCensus, findings)
 	case unknown:
-		return unknownCheck(CheckWriterCensus, PrecheckErrorWriterUnknown)
+		outcome := unknownCheck(CheckWriterCensus, PrecheckErrorWriterUnknown)
+		slices.Sort(unread)
+		outcome.unreadProjects = slices.Compact(unread)
+		slices.Sort(unnamedHolds)
+		outcome.unnamedHolds = slices.Compact(unnamedHolds)
+		outcome.unnamedWriters = unnamedWriters
+		outcome.findings = censusUnknownFindings(outcome)
+		return outcome
 	}
 	return cleanCheck(CheckWriterCensus)
+}
+
+func censusUnknownFindings(outcome upgradeCheckOutcome) []UpgradeFinding {
+	var findings []UpgradeFinding
+	if len(outcome.unreadProjects) > 0 {
+		findings = append(findings, UpgradeFinding{Condition: censusUnreadCondition,
+			Rows: int64(len(outcome.unreadProjects)), Issues: []string{}, Projects: outcome.unreadProjects})
+	}
+	if outcome.unnamedWriters > 0 {
+		findings = append(findings, UpgradeFinding{Condition: censusUnnamedWriterCondition,
+			Rows: outcome.unnamedWriters, Issues: []string{}})
+	}
+	if len(outcome.unnamedHolds) > 0 {
+		findings = append(findings, UpgradeFinding{Condition: censusUnnamedHoldCondition,
+			Rows: int64(len(outcome.unnamedHolds)), Issues: []string{}, Projects: outcome.unnamedHolds})
+	}
+	return findings
 }
 
 func readAdvisoryLocks(ctx context.Context, q UpgradePrecheckReader) ([]advisoryLock, error) {

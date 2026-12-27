@@ -126,6 +126,89 @@ func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 			t.Errorf("the refusal %s, %q, names a connection setting", tc.name, tc.text)
 		}
 	}
+
+	t.Run("after the boot applied a version that carries no way back", func(t *testing.T) {
+		t.Parallel()
+		const messages = 20261224023049
+		ctx := testwait.Context(t)
+		st, err := Open(ctx, emptyDatabase(t))
+		if err != nil {
+			t.Fatalf("open the store before %d: %v", messages, err)
+		}
+		t.Cleanup(st.Close)
+		migrateThrough(t, st, messages-1)
+		execAll(t, st, bootIssueSeed)
+		writer := openTransaction(t, ctx, st, "a late writer of a stopped claim", stoppedClaimSeed("operator"))
+		done := bootInBackground(ctx, st)
+		testwait.Eventually(t, "the boot to wait for the writer's lock on claims", func() bool {
+			return waitingOn(t, st, "claims") > 0
+		})
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatalf("commit the writer's claim: %v", err)
+		}
+
+		refused := refusalOf(t, testwait.Receive(t, "the boot's migration to answer", done), "after the boot applied versions")
+
+		if refused.Version == 0 || !slices.Contains(refused.AppliedVersions, messages) {
+			t.Fatalf("the boot refused in version %d after it applied %v; want a refusal inside a version's transaction after it applied %d",
+				refused.Version, refused.AppliedVersions, messages)
+		}
+		step, planned := stepOf(refused.Rollback, messages)
+		if !planned || step.Action != RollbackStanding {
+			t.Errorf("the refusal's rollback names %d as %+v (planned %t); want it standing", messages, step, planned)
+		}
+		text := refused.Error()
+		if migration := embeddedMigrationName(t, messages); !namedWithAction(text, migration, RollbackStanding) {
+			t.Errorf("the refusal %q does not name %s as %s", text, migration, RollbackStanding)
+		}
+		if strings.Contains(strings.ToLower(text), "restore") {
+			t.Errorf("the refusal %q names a restore, which the header of %d does not ask for", text, messages)
+		}
+	})
+}
+
+// A refusal on a store that records a version this build does not embed names that version as
+// unknown in its rollback to 6ca8f1c4, newest first, since it was recorded last. A refusal on a
+// store that does not record every version of 6ca8f1c4 names no rollback target and no step.
+func TestARefusalNamesTheRollbackTheStoreItReadsAdmits(t *testing.T) {
+	t.Parallel()
+	t.Run("a recorded version this build does not embed", func(t *testing.T) {
+		t.Parallel()
+		st, _ := lossyBootStore(t)
+		execAll(t, st, stoppedClaimSeed("operator"),
+			`insert into schema_version (version) values (`+strconv.FormatInt(emergencyPortVersion, 10)+`)`)
+
+		applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
+
+		refused := refusalOf(t, bootOutcome{applied: applied, err: err}, "of a store that records a version this build does not embed")
+		if refused.RollbackTarget != RollbackTo6ca8f1c4 || len(refused.Rollback) == 0 {
+			t.Fatalf("the refusal names the rollback target %q with %v; want %q with steps", refused.RollbackTarget, plannedOf(refused.Rollback), RollbackTo6ca8f1c4)
+		}
+		if first := refused.Rollback[0]; first.Version != emergencyPortVersion || first.Action != RollbackUnknown || first.Migration != "" {
+			t.Errorf("the refusal's rollback begins with %+v; want %d unknown, with no migration", first, emergencyPortVersion)
+		}
+		if text := refused.Error(); !namedWithAction(text, strconv.FormatInt(emergencyPortVersion, 10), RollbackUnknown) {
+			t.Errorf("the refusal %q does not name %d as %s", text, emergencyPortVersion, RollbackUnknown)
+		}
+	})
+	t.Run("a store that does not record every version of 6ca8f1c4", func(t *testing.T) {
+		t.Parallel()
+		last := slices.Max(embeddedVersionsBelow(t, firstVersionAbove6ca8f1c4))
+		st, err := Open(t.Context(), emptyDatabase(t))
+		if err != nil {
+			t.Fatalf("open the store before %d: %v", last, err)
+		}
+		t.Cleanup(st.Close)
+		migrateThrough(t, st, int(last)-1)
+		execAll(t, st, bootIssueSeed, stoppedClaimSeed("operator"))
+
+		applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
+
+		refused := refusalOf(t, bootOutcome{applied: applied, err: err}, "of a store that lacks a version of 6ca8f1c4")
+		if refused.RollbackTarget != "" || refused.Rollback == nil || len(refused.Rollback) != 0 {
+			t.Errorf("the refusal names the rollback target %q with %#v; want none and an empty list", refused.RollbackTarget, refused.Rollback)
+		}
+	})
 }
 
 const bootIssueSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
@@ -377,8 +460,8 @@ func embeddedVersionAfter(t *testing.T, version int) int64 {
 // transaction is not lost: that transaction's share locks hold it back, and its recheck reads the
 // refusing classes of every version still pending, so it refuses with nothing applied while the
 // stop the writer recorded still stands. That holds for a suspension that kept its phase task too,
-// whose class names a migration after the one that drops why the claim was stopped. The control is
-// the same writer rolling back, after which the migration runs to the end.
+// whose class names the migration that drops why the claim was stopped. The control is the same
+// writer rolling back, after which the migration runs to the end.
 func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -444,10 +527,30 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 	}
 }
 
+var refusedAfterOneVersion = map[int64]RollbackAction{
+	20261225235258: RollbackWayBack,
+	20261224171038: RollbackStanding,
+	20261224115614: RollbackWayBack,
+	20261224115613: RollbackWayBack,
+	20261224115612: RollbackWayBack,
+	20261224110445: RollbackWayBack,
+	20261224080503: RollbackWayBack,
+	20261224064840: RollbackWayBack,
+	20261224055525: RollbackWayBack,
+	20261224053600: RollbackWayBack,
+	20261224034600: RollbackStanding,
+	20261224031758: RollbackWayBack,
+	20261224031636: RollbackWayBack,
+	20261224023049: RollbackStanding,
+	20261223231252: RollbackWayBack,
+}
+
 // A writer that lands after one guarded version committed is refused inside the next version's
 // transaction, and the refusal names that version and the one version the boot applied before it,
-// with that migration's way back, and the versions the store records. A second boot of the same
-// store refuses before its first migration, applies nothing and names the same recorded versions.
+// the versions the store records, newest first, and the rollback to 6ca8f1c4: each recorded
+// version 6ca8f1c4 lacks, with its action. A second boot of the same store refuses before its
+// first migration, applies nothing, and names the same recorded versions and the same rollback,
+// which it reads from the store and not from what it applied.
 func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppliesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -503,7 +606,8 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 	if strings.Contains(text, "before any schema change") {
 		t.Errorf("the refusal %q says no schema changed, after the boot applied %s", text, firstText)
 	}
-	assertTheRefusalNamesTheRecordedSetAndEachWayBack(t, refused, recorded)
+	held := versionsOf6ca8f1c4Read(t)
+	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, refused, st, held, refusedAfterOneVersion)
 
 	again, err := st.MigrateForBoot(ctx, bootPrecheckProject)
 
@@ -515,7 +619,10 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 	if got := schemaVersionRows(t, st); !slices.Equal(got, recorded) {
 		t.Fatalf("schema_version holds %v after the second boot; want %v", got[len(before)-1:], recorded[len(before)-1:])
 	}
-	assertTheRefusalNamesTheRecordedSetAndEachWayBack(t, second, recorded)
+	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, second, st, held, refusedAfterOneVersion)
+	if !slices.Equal(second.Rollback, refused.Rollback) {
+		t.Errorf("the second boot's rollback is %v; want the first boot's, %v", plannedOf(second.Rollback), plannedOf(refused.Rollback))
+	}
 }
 
 func versionsInApplyOrder(t *testing.T, st *Store) []int64 {
@@ -531,83 +638,78 @@ func versionsInApplyOrder(t *testing.T, st *Store) []int64 {
 	return versions
 }
 
-func migrationHeaderOf(t *testing.T, version int64) (string, bool) {
+func versionsOf6ca8f1c4Read(t *testing.T) []int64 {
 	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version })
-	if at < 0 {
-		t.Fatalf("no embedded migration has version %d", version)
-	}
-	name := strings.TrimSuffix(all[at].Name, ".up.sql")
-	var paragraph []string
-	for line := range strings.SplitSeq(all[at].SQL, "\n") {
-		comment, isComment := strings.CutPrefix(line, "--")
-		if !isComment {
-			break
-		}
-		if strings.TrimSpace(comment) == "" {
-			paragraph = nil
-			continue
-		}
-		paragraph = append(paragraph, strings.TrimSpace(comment))
-	}
-	switch {
-	case len(paragraph) > 0 && strings.HasSuffix(paragraph[len(paragraph)-1], ";"):
-		return name, true
-	case strings.Contains(strings.Join(strings.Fields(strings.Join(paragraph, " ")), " "), "carries no way back"):
-		return name, false
-	}
-	t.Fatalf("the last paragraph of the header of %s neither ends with ';' nor says it carries no way back: %q", name, paragraph)
-	return "", false
+	return recordedNewestFirst(t, storeBefore(t, firstVersionAbove6ca8f1c4-1))
 }
 
-func assertTheRefusalNamesTheRecordedSetAndEachWayBack(t *testing.T, refused *UpgradeRefusedError, recorded []string) {
-	t.Helper()
-	named := make([]string, 0, len(refused.RecordedVersions))
-	for _, version := range refused.RecordedVersions {
-		named = append(named, strconv.FormatInt(version, 10))
+func namedWithAction(text, named string, action RollbackAction) bool {
+	at := regexp.MustCompile(`(^|[^0-9A-Za-z_-])` + regexp.QuoteMeta(named) + `($|[^0-9A-Za-z_-])`).FindStringIndex(text)
+	if at == nil {
+		return false
 	}
-	if !slices.Equal(named, recorded) {
-		t.Errorf("the refusal names %d recorded versions, %v; schema_version records %d, %v",
-			len(named), named, len(recorded), recorded)
+	entry := text[at[1]:]
+	if next := fourteenDigits.FindStringIndex(entry); next != nil {
+		entry = entry[:next[0]]
+	}
+	return namesToken(entry, string(action))
+}
+
+func stepName(step RollbackStep) string {
+	if step.Migration == "" {
+		return strconv.FormatInt(step.Version, 10)
+	}
+	return step.Migration
+}
+
+func assertTheRefusalNamesTheRecordedSetAndItsRollback(t *testing.T, refused *UpgradeRefusedError, st *Store, held []int64,
+	actions map[int64]RollbackAction) {
+	t.Helper()
+	recorded := recordedNewestFirst(t, st)
+	if !slices.Equal(refused.RecordedVersions, recorded) {
+		t.Errorf("the refusal names %d recorded versions, %v; schema_version records %d, newest first %v",
+			len(refused.RecordedVersions), refused.RecordedVersions, len(recorded), recorded)
 	}
 	text := refused.Error()
 	if !namesToken(text, strconv.Itoa(len(recorded))) {
 		t.Errorf("the refusal %q does not name %d, the number of versions schema_version records", text, len(recorded))
 	}
-	var versions []int64
-	for _, way := range refused.WaysBack {
-		versions = append(versions, way.Version)
+	if refused.RollbackTarget != RollbackTo6ca8f1c4 {
+		t.Errorf("the refusal names the rollback target %q; want %q, whose every version the store records", refused.RollbackTarget, RollbackTo6ca8f1c4)
 	}
-	if !slices.Equal(versions, refused.AppliedVersions) {
-		t.Errorf("the refusal names the ways back of %v; want one for each version this boot applied, %v, in that order",
-			versions, refused.AppliedVersions)
+	want := slices.DeleteFunc(slices.Clone(recorded), func(version int64) bool { return slices.Contains(held, version) })
+	var got []int64
+	for _, step := range refused.Rollback {
+		got = append(got, step.Version)
 	}
-	for _, way := range refused.WaysBack {
-		migration, carries := migrationHeaderOf(t, way.Version)
-		if way.Migration != migration || way.WayBack != carries {
-			t.Errorf("the refusal names version %d as %s with a way back %t; its header names %s with a way back %t",
-				way.Version, way.Migration, way.WayBack, migration, carries)
+	if !slices.Equal(got, want) {
+		t.Errorf("the refusal's rollback takes back %v; the store records, newest first, %v beyond the versions of 6ca8f1c4", got, want)
+	}
+	if len(refused.Rollback) != len(actions) {
+		t.Errorf("the refusal's rollback has %d steps; this case expects %d", len(refused.Rollback), len(actions))
+	}
+	for _, step := range refused.Rollback {
+		if action, expected := actions[step.Version]; !expected || step.Action != action {
+			t.Errorf("the refusal's rollback names %d %s; want %q", step.Version, step.Action, action)
 		}
-		if !namesToken(text, migration) {
-			t.Errorf("the refusal %q does not name %s, a migration this boot applied", text, migration)
+		if !namedWithAction(text, stepName(step), step.Action) {
+			t.Errorf("the refusal %q does not name %s as %s", text, stepName(step), step.Action)
 		}
+	}
+	if strings.Contains(strings.ToLower(text), "restore") {
+		t.Errorf("the refusal %q names a restore, which no header of a version it takes back asks for", text)
 	}
 }
 
 var fourteenDigits = regexp.MustCompile(`\b[0-9]{14}\b`)
 
 // On a store that recorded a later migration early, a refusal inside a version's transaction names
-// the versions this boot committed, in the order it applied them, and the last of them, and names
-// no version the store recorded before the boot: a start rule that names one version would admit
-// the release that ran before, which holds that early version. It counts the versions the store
-// records, and names each applied migration with whether its header carries a way back. The remedy
-// the refusal names runs on what the boot left: the ways back it names, newest first, take the
-// store back to the versions it recorded before the boot, and only a version it names as carrying
-// no way back stays.
+// the versions this boot committed, in the order it applied them, and the last of them. It counts
+// the versions the store records, and takes back each recorded version 6ca8f1c4 lacks, newest
+// applied first, the early version among them; it names no other version but the one it refused
+// in and its findings'. The remedy the refusal names runs on what the boot left: the way back of
+// each step that has one, newest first, takes the store back to the versions of 6ca8f1c4 and the
+// versions the refusal names as standing.
 func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootApplied(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -621,6 +723,7 @@ func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootA
 	if !slices.Contains(before, earlySerialVersion) || slices.Max(before) != earlySerialVersion {
 		t.Fatalf("before the boot the store records %v; want %d as its newest version, recorded early", before[len(before)-1:], earlySerialVersion)
 	}
+	held := versionsOf6ca8f1c4Read(t)
 	writer := openTransaction(t, ctx, st, "a late writer of a stopped claim", stoppedClaimSeed("operator"))
 
 	done := bootInBackground(ctx, st)
@@ -643,7 +746,13 @@ func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootA
 		t.Errorf("the refusal names %d applied, %v, the last %d; schema_version gained %v in that order, so want %d applied and the last %d",
 			refused.Applied, refused.AppliedVersions, refused.LastApplied, added, len(added), added[len(added)-1])
 	}
-	assertTheRefusalNamesTheRecordedSetAndEachWayBack(t, refused, schemaVersionRows(t, st))
+	actions := map[int64]RollbackAction{}
+	for _, planned := range earlySerialRollback {
+		if slices.Contains(after, planned.version) {
+			actions[planned.version] = planned.action
+		}
+	}
+	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, refused, st, held, actions)
 
 	text := refused.Error()
 	var named []int64
@@ -663,30 +772,33 @@ func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootA
 	for _, finding := range refused.Result.Findings {
 		reached = append(reached, finding.Migration)
 	}
+	for _, step := range refused.Rollback {
+		reached = append(reached, step.Version)
+	}
 	for _, version := range named {
 		if !slices.Contains(reached, version) {
-			t.Errorf("the refusal %q names %d, which this boot neither applied nor refused in, nor any finding names", text, version)
+			t.Errorf("the refusal %q names %d, which this boot neither applied nor refused in, and no finding or rollback step names", text, version)
 		}
 	}
 
-	var kept []int64
-	for _, way := range slices.Backward(refused.WaysBack) {
-		if !way.WayBack {
-			kept = append(kept, way.Version)
-			continue
+	want := slices.Clone(held)
+	for _, step := range refused.Rollback {
+		switch step.Action {
+		case RollbackStanding:
+			want = append(want, step.Version)
+		case RollbackWayBack:
+			block, err := migrations.WayBack(int(step.Version))
+			if err != nil || block != step.WayBack {
+				t.Fatalf("the rollback takes %s back with %q; its header's way back is %q (%v)", step.Migration, step.WayBack, block, err)
+			}
+			execAll(t, st, block)
+		default:
+			t.Fatalf("the rollback names %s %s, which no way back takes back", stepName(step), step.Action)
 		}
-		wayBack, err := migrations.WayBack(int(way.Version))
-		if err != nil {
-			t.Fatalf("read the way back of %s, which the refusal says its header carries: %v", way.Migration, err)
-		}
-		execAll(t, st, wayBack)
 	}
-	got := versionsInApplyOrder(t, st)
-	left := slices.DeleteFunc(slices.Clone(got), func(version int64) bool { return slices.Contains(before, version) })
-	slices.Sort(kept)
-	if len(got) != len(before)+len(left) || !slices.Equal(slices.Sorted(slices.Values(left)), kept) {
-		t.Fatalf("after the ways back of %v schema_version holds %d versions, %v beyond those of before the boot; want the %d it held and %v, which carry no way back",
-			added, len(got), left, len(before), kept)
+	if got := slices.Sorted(slices.Values(versionsInApplyOrder(t, st))); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+		t.Fatalf("after the rollback's ways back schema_version holds %d versions; want the %d of 6ca8f1c4 and the standing versions, %d in all",
+			len(got), len(held), len(want))
 	}
 }
 

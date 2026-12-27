@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -147,51 +148,143 @@ func TestOnlyThePendingVersionsAreRead(t *testing.T) {
 // A class whose needed column is absent while a migration pending before its own version may still
 // build that column waits for that version's own transaction: it marks neither the whole check
 // unknown nor another class's answer, so a class that cannot be read for another reason still
-// names its own code. A class of the first pending version, which nothing pending before it can
-// build, still makes the check unknown with the schema code.
+// names its own code. On a store before 20261102002500, which builds pod_holds.reason, the class
+// that needs that column marks nothing, a refusing class the reader may read leaves the read
+// clean, and the same class once the reader may not read its table makes it unknown with the
+// permission code, while a class that reports still reports. A class of the first pending version,
+// whose column a damaged store lacks and nothing pending before it can build, still makes the check
+// unknown with the schema code. Every read runs as a login role that is no superuser and does not
+// bypass row security, so a revoke binds it whatever role runs the test.
 func TestAColumnAPendingMigrationCanStillBuildMarksOnlyItsOwnClassUnread(t *testing.T) {
 	t.Parallel()
+	const building = 20261102002500
+	later, refused, exit := classNamed(t, "release.unowned_operator_hold"), classNamed(t, "claim.suspended.kept_phase_task"),
+		classNamed(t, "claim.suspended.exit")
+	firstClass := classNamed(t, "pause.replacement_hold")
 	first := embeddedVersionAfter(t, int(versionIdleReleaseRemoved)-1)
-	later, firstClass := classNamed(t, "release.unowned_operator_hold"), classNamed(t, "pause.replacement_hold")
-	refused := classNamed(t, "claim.suspended.kept_phase_task")
-	if later.version <= first || !slices.Contains(later.needs, "pod_holds.reason") ||
-		firstClass.version != first || !slices.Contains(firstClass.needs, "pod_replacements.issue") ||
-		refused.version <= later.version || !slices.Contains(refused.reads, "pending_task_deliveries") {
-		t.Fatalf("the classes %s (%d, needs %v), %s (%d, needs %v) and %s (%d, reads %v) no longer stand after, at and after both of %d, the first version pending here, so this test cannot tell them apart",
-			later.name, later.version, later.needs, firstClass.name, firstClass.version, firstClass.needs,
-			refused.name, refused.version, refused.reads, first)
+	if later.version <= building || !slices.Contains(later.needs, "pod_holds.reason") || refused.version <= building ||
+		!slices.Contains(refused.reads, "pending_task_deliveries") || refused.rowsBeforeBuilt || exit.refuses ||
+		firstClass.version != first || !slices.Contains(firstClass.needs, "pod_replacements.issue") {
+		t.Fatalf("the classes %s (%d, needs %v), %s (%d, reads %v), %s and %s (%d, needs %v) no longer stand as this test needs them beside %d and %d",
+			later.name, later.version, later.needs, refused.name, refused.version, refused.reads, exit.name,
+			firstClass.name, firstClass.version, firstClass.needs, building, first)
 	}
-	for _, row := range []struct {
-		name   string
-		broken []string
-		status string
-		code   string
-	}{
-		{name: "a column a class of a later version needs", broken: []string{`alter table pod_holds rename column reason to reason_kept`},
-			status: UpgradeClean},
-		{name: "that column beside a later class the store will not let it read", broken: []string{
-			`alter table pod_holds rename column reason to reason_kept`,
-			`revoke select on pending_task_deliveries from current_user`,
-		}, status: UpgradeUnknown, code: PrecheckErrorPermission},
-		{name: "a column a class of the first pending version needs", broken: []string{`alter table pod_replacements rename column issue to issue_kept`},
-			status: UpgradeUnknown, code: PrecheckErrorSchema},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			st := lossyStore(t)
-			execAll(t, st, row.broken...)
 
-			precheck := precheckRead(t, st, precheckProject)
+	t.Run("a column a pending migration builds, beside a class the reader may or may not read", func(t *testing.T) {
+		t.Parallel()
+		st := storeBefore(t, building-1)
+		if columnHeld(t, st, "pod_holds", "reason") || embeddedVersionAfter(t, building-1) != building {
+			t.Fatalf("the store before %d already holds pod_holds.reason, or %d is not the next version pending, so nothing pending builds the column",
+				building, building)
+		}
+		for _, class := range []upgradeClass{refused, exit} {
+			for _, need := range append(slices.Clone(class.needs), class.guarded...) {
+				relation, column, _ := strings.Cut(need, ".")
+				if !columnHeld(t, st, relation, column) {
+					t.Fatalf("the store before %d lacks %s, which %s reads, so this test cannot read that class", building, need, class.name)
+				}
+			}
+		}
+		reader, role := precheckReader(t, st)
 
-			if check := checkStatus(t, precheck, CheckSuspensionPreservation); check.Status != row.status || check.Code() != row.code {
-				t.Fatalf("with %s the preservation check is %q with code %q; want %q with code %q",
-					row.name, check.Status, check.Code(), row.status, row.code)
-			}
-			if notes := notesOfClass(precheck, versionUnownedReleaseRemoved, "release.history"); len(notes) != 2 {
-				t.Fatalf("with %s a class read after it reports %+v; want its two notes", row.name, notes)
-			}
-		})
+		clean := suspensionClassesRead(t, reader, later, refused, exit)
+		if clean.check.Status != UpgradeClean || clean.check.Code() != "" {
+			t.Fatalf("as %s, with %s readable, the classes read %q with code %q; want %q", role, refused.name, clean.check.Status, clean.check.Code(), UpgradeClean)
+		}
+		assertClassesReport(t, clean, later, exit)
+
+		execAll(t, st, "revoke select on pending_task_deliveries from "+role)
+		unreadable := suspensionClassesRead(t, reader, later, refused, exit)
+
+		if unreadable.check.Status != UpgradeUnknown || unreadable.check.Code() != PrecheckErrorPermission {
+			t.Fatalf("as %s, with pending_task_deliveries unreadable, the classes read %q with code %q; want %q with code %q",
+				role, unreadable.check.Status, unreadable.check.Code(), UpgradeUnknown, PrecheckErrorPermission)
+		}
+		assertClassesReport(t, unreadable, later, exit)
+	})
+
+	t.Run("a column a class of the first pending version needs", func(t *testing.T) {
+		t.Parallel()
+		st := lossyStore(t)
+		execAll(t, st, `alter table pod_replacements rename column issue to issue_kept`)
+		reader, role := precheckReader(t, st)
+
+		tx, err := reader.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatalf("begin the precheck's read as %s: %v", role, err)
+		}
+		defer func() { _ = tx.Rollback(t.Context()) }()
+		precheck := PrecheckUpgrade(t.Context(), tx, precheckProject)
+
+		if check := checkStatus(t, precheck, CheckSuspensionPreservation); check.Status != UpgradeUnknown || check.Code() != PrecheckErrorSchema {
+			t.Fatalf("as %s, with pod_replacements.issue renamed, the preservation check is %q with code %q; want %q with code %q",
+				role, check.Status, check.Code(), UpgradeUnknown, PrecheckErrorSchema)
+		}
+		if notes := notesOfClass(precheck, versionUnownedReleaseRemoved, "release.history"); len(notes) != 2 {
+			t.Fatalf("as %s, with pod_replacements.issue renamed, a class read after it reports %+v; want its two notes", role, notes)
+		}
+	})
+}
+
+func assertClassesReport(t *testing.T, outcome upgradeCheckOutcome, deferred, reporting upgradeClass) {
+	t.Helper()
+	var named []string
+	for _, note := range outcome.notes {
+		named = append(named, note.Condition)
 	}
+	if slices.Contains(named, deferred.name) || slices.Index(named, reporting.name) < 0 || len(outcome.findings) != 0 {
+		t.Fatalf("the classes report %v with the findings %+v; want %s reported, %s not, and no finding", named, outcome.findings, reporting.name, deferred.name)
+	}
+}
+
+func precheckReader(t *testing.T, st *Store) (*pgx.Conn, string) {
+	t.Helper()
+	ctx := t.Context()
+	role := fmt.Sprintf("precheck_reader_%d", rand.Uint64())
+	schema := pgx.Identifier{schemaOf(t, st)}.Sanitize()
+	execAll(t, st, "create role "+role+" login nosuperuser nobypassrls password 'fixture-password'")
+	t.Cleanup(func() {
+		done, cancel := testwait.TeardownContext(t)
+		defer cancel()
+		for _, statement := range []string{
+			"revoke all on all tables in schema " + schema + " from " + role,
+			"revoke usage on schema " + schema + " from " + role,
+			"drop role " + role,
+		} {
+			if _, err := st.Pool().Exec(done, statement); err != nil {
+				t.Errorf("%s: %v", statement, err)
+			}
+		}
+	})
+	execAll(t, st, "grant usage on schema "+schema+" to "+role, "grant select on all tables in schema "+schema+" to "+role)
+	config := st.Pool().Config().ConnConfig.Copy()
+	config.User, config.Password = role, "fixture-password"
+	reader, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("log in as %s: %v", role, err)
+	}
+	t.Cleanup(func() {
+		done, cancel := testwait.TeardownContext(t)
+		defer cancel()
+		_ = reader.Close(done)
+	})
+	var privileged bool
+	if err := reader.QueryRow(ctx, `select rolsuper or rolbypassrls from pg_roles where rolname = current_user`).Scan(&privileged); err != nil {
+		t.Fatalf("read the attributes of %s: %v", role, err)
+	}
+	if privileged {
+		t.Fatalf("the reader %s is a superuser or bypasses row security, so a revoke does not bind it", role)
+	}
+	return reader, role
+}
+
+func schemaOf(t *testing.T, st *Store) string {
+	t.Helper()
+	schema := rowsAsText(t, st, `select current_schema()::text`)
+	if len(schema) != 1 {
+		t.Fatalf("read the schema of the store: %v", schema)
+	}
+	return schema[0]
 }
 
 func columnHeld(t *testing.T, st *Store, relation, column string) bool {
@@ -200,10 +293,14 @@ func columnHeld(t *testing.T, st *Store, relation, column string) bool {
 		where table_schema = current_schema() and table_name = $1 and column_name = $2`, relation, column), []string{"1"})
 }
 
-func suspensionClassesRead(t *testing.T, st *Store, classes ...upgradeClass) upgradeCheckOutcome {
+type txBeginner interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
+func suspensionClassesRead(t *testing.T, on txBeginner, classes ...upgradeClass) upgradeCheckOutcome {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := on.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("begin the read of the suspension classes: %v", err)
 	}
@@ -268,7 +365,7 @@ func TestASuspendedClaimBeforeItsReasonColumnLeavesTheClassesOfAStopperClean(t *
 	execAll(t, st, issueRow(classIssue, "in_progress", "implementing", "", ""),
 		claimSeed(claimOf(classIssue), classIssue, "suspended", "", ""))
 
-	if read := suspensionClassesRead(t, st, classes...); read.check.Status != UpgradeClean || len(read.findings) != 0 {
+	if read := suspensionClassesRead(t, st.Pool(), classes...); read.check.Status != UpgradeClean || len(read.findings) != 0 {
 		t.Fatalf("before %d the classes of a stopper read %q with %+v; want them clean", building, read.check.Status, read.findings)
 	}
 	if check := checkStatus(t, precheckRead(t, st, precheckProject), CheckSuspensionPreservation); check.Status != UpgradeUnknown || check.Code() != PrecheckErrorSchema {

@@ -40,7 +40,7 @@ func assertCensus(t *testing.T, precheck UpgradePrecheck, where, status, code st
 		if finding.Condition == "" {
 			t.Fatalf("%s, a census finding names no evidence: %+v", where, finding)
 		}
-		if finding.Rows != int64(len(finding.Projects)) || len(finding.Issues) != 0 {
+		if (len(finding.Projects) > 0 && finding.Rows != int64(len(finding.Projects))) || finding.Rows < 1 || len(finding.Issues) != 0 {
 			t.Fatalf("%s, the census finding %+v counts %d rows for %d projects, or names an issue",
 				where, finding, finding.Rows, len(finding.Projects))
 		}
@@ -125,7 +125,7 @@ func TestTheWriterCensusCannotNameADaemonThatOnlyTheTablesRecord(t *testing.T) {
 		`insert into leader (project, epoch) values ('`+censusOther+`', 1)`)
 
 	assertCensus(t, precheckRead(t, st, precheckProject), "while another project's boot and epoch stand with no live key",
-		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+		UpgradeUnknown, PrecheckErrorWriterUnknown, []string{censusOther})
 
 	execAll(t, st,
 		`delete from daemon_boot where project = '`+censusOther+`'`,
@@ -164,7 +164,7 @@ func TestTheWriterCensusCannotNameTheUnnamedHolderOfAForeignKey(t *testing.T) {
 	takeHoldKeyUnnamed(t, st, censusOther)
 
 	assertCensus(t, precheckRead(t, st, precheckProject), "while a session no name reads holds another project's key",
-		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+		UpgradeUnknown, PrecheckErrorWriterUnknown, []string{censusOther})
 }
 
 func TestTheWriterCensusLeavesTheOtherSingleKeyLocksAlone(t *testing.T) {
@@ -196,4 +196,112 @@ func TestTheWriterCensusLeavesTheOtherSingleKeyLocksAlone(t *testing.T) {
 		t.Fatalf("over a healthy store the precheck is %q with error %v; want %q and none",
 			precheck.Status, precheck.Error, UpgradeClean)
 	}
+}
+
+const censusThird = "THIRD"
+
+func censusFindingOf(t *testing.T, precheck UpgradePrecheck, condition string) (UpgradeFinding, bool) {
+	t.Helper()
+	var found []UpgradeFinding
+	for _, finding := range censusFindings(t, precheck) {
+		if finding.Condition == condition {
+			found = append(found, finding)
+		}
+	}
+	if len(found) > 1 {
+		t.Fatalf("the census prints %d findings of %q; want at most one: %+v", len(found), condition, found)
+	}
+	if len(found) == 0 {
+		return UpgradeFinding{}, false
+	}
+	return found[0], true
+}
+
+func assertUnknownCensus(t *testing.T, precheck UpgradePrecheck, where string) {
+	t.Helper()
+	census := checkStatus(t, precheck, CheckWriterCensus)
+	if census.Status != UpgradeUnknown || census.Code() != PrecheckErrorWriterUnknown || precheck.Status != UpgradeUnknown ||
+		precheck.Error == nil || *precheck.Error != PrecheckErrorWriterUnknown {
+		t.Fatalf("%s, the census is %q with code %q and the precheck %q with error %v; want both unknown with %s",
+			where, census.Status, census.Code(), precheck.Status, precheck.Error, PrecheckErrorWriterUnknown)
+	}
+}
+
+func assertCensusFinding(t *testing.T, precheck UpgradePrecheck, where, condition string, rows int64, projects []string) {
+	t.Helper()
+	finding, found := censusFindingOf(t, precheck, condition)
+	if !found {
+		t.Fatalf("%s, the census prints no finding of %q among %+v", where, condition, precheck.Findings)
+	}
+	if finding.Migration != 0 || finding.Rows != rows || finding.Issues == nil || len(finding.Issues) != 0 || !slices.Equal(finding.Projects, projects) {
+		t.Fatalf("%s, the census finding of %q is %+v; want migration 0, %d rows, no issue and the projects %v", where, condition, finding, rows, projects)
+	}
+}
+
+func assertNoCensusFinding(t *testing.T, precheck UpgradePrecheck, where string, conditions ...string) {
+	t.Helper()
+	for _, condition := range conditions {
+		if finding, found := censusFindingOf(t, precheck, condition); found {
+			t.Fatalf("%s, the census prints %+v", where, finding)
+		}
+	}
+}
+
+// An unknown census prints one finding for each project the store records whose daemon no lock
+// shows running, naming them all, with what the operator does about them. A store that records no
+// other project prints no such finding, and neither does the same store once their rows are gone.
+func TestAnUnknownCensusNamesEachRecordedProjectNoLockShowsRunning(t *testing.T) {
+	t.Parallel()
+	st := censusStore(t)
+	assertNoCensusFinding(t, precheckRead(t, st, precheckProject), "with no other project recorded", censusUnreadCondition)
+	execAll(t, st,
+		`insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`,
+		`insert into leader (project, epoch) values ('`+censusThird+`', 1)`)
+
+	precheck := precheckRead(t, st, precheckProject)
+
+	assertUnknownCensus(t, precheck, "with two other projects recorded and no lock")
+	assertCensusFinding(t, precheck, "with two other projects recorded and no lock", censusUnreadCondition, 2, []string{censusOther, censusThird})
+	assertNoCensusFinding(t, precheck, "with no lock held", censusUnnamedWriterCondition, censusUnnamedHoldCondition)
+
+	execAll(t, st,
+		`delete from daemon_boot where project = '`+censusOther+`'`,
+		`delete from leader where project = '`+censusThird+`'`)
+	assertNoCensusFinding(t, precheckRead(t, st, precheckProject), "once no table records another project", censusUnreadCondition)
+}
+
+// An unknown census counts each writer gate a session holds under a key no project the store
+// records owns, one row for each gate, and names no project, since none owns it. A store whose
+// gates are all its own prints no such finding.
+func TestAnUnknownCensusCountsEachWriterGateNoRecordedProjectOwns(t *testing.T) {
+	t.Parallel()
+	st := censusStore(t)
+	takeWriterGate(t, st, precheckProject)
+	assertNoCensusFinding(t, precheckRead(t, st, precheckProject), "while only the expected project's own daemon writes", censusUnnamedWriterCondition)
+	takeWriterGate(t, st, "GHOST")
+	takeWriterGate(t, st, "SPECTRE")
+
+	precheck := precheckRead(t, st, precheckProject)
+
+	assertUnknownCensus(t, precheck, "while two sessions hold writer gates no recorded project owns")
+	assertCensusFinding(t, precheck, "while two sessions hold writer gates no recorded project owns", censusUnnamedWriterCondition, 2, nil)
+	assertNoCensusFinding(t, precheck, "with no other project recorded", censusUnreadCondition, censusUnnamedHoldCondition)
+}
+
+// An unknown census names each recorded project whose hold key a session that names no daemon
+// holds. Such a project shows no daemon of its own running either, so it is named for that too.
+// The same store before the session takes the key prints no finding of the unnamed hold.
+func TestAnUnknownCensusNamesEachProjectWhoseHoldKeyAnUnnamedSessionHolds(t *testing.T) {
+	t.Parallel()
+	st := censusStore(t)
+	execAll(t, st, `insert into daemon_boot (project, started_at) values ('`+censusOther+`', now())`)
+	assertNoCensusFinding(t, precheckRead(t, st, precheckProject), "before any session holds the key of "+censusOther, censusUnnamedHoldCondition)
+	takeHoldKeyUnnamed(t, st, censusOther)
+
+	precheck := precheckRead(t, st, precheckProject)
+
+	assertUnknownCensus(t, precheck, "while a session that names no daemon holds the key of "+censusOther)
+	assertCensusFinding(t, precheck, "while a session that names no daemon holds the key of "+censusOther, censusUnnamedHoldCondition, 1, []string{censusOther})
+	assertCensusFinding(t, precheck, "while no daemon of "+censusOther+" holds its key", censusUnreadCondition, 1, []string{censusOther})
+	assertNoCensusFinding(t, precheck, "with no writer gate held", censusUnnamedWriterCondition)
 }
