@@ -38,6 +38,8 @@ flags=(--config=ci "${resource_args[@]}" --keep_going --nocache_test_results "--
   "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=pull-request
   "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" --test_tag_filters=-manual)
 [ -n "$size_filter" ] && flags+=("--test_size_filters=$size_filter")
+[ -n "${5:-}" ] && flags+=("--runs_per_test=$5")
+[ -n "${6:-}" ] && flags+=("--local_test_jobs=$6")
 
 run() {
   local side=$1 tree=$2 labels=$3 status=0 start end
@@ -58,17 +60,25 @@ for line in open(sys.argv[1], errors="replace"):
     result = event.get("testResult")
     ident = event.get("id", {}).get("testResult")
     if result and ident:
-        ms = int(result.get("testAttemptDurationMillis") or 0)
         label = ident["label"]
-        state = result.get("status", "NO_STATUS")
-        old = rows.get(label)
-        if old is None or ms > old[1]:
-            rows[label] = (state, ms)
-open(sys.argv[2], "w").write("".join(f"{l}\t{s}\t{ms / 1000:.1f}\n" for l, (s, ms) in sorted(rows.items())))
+        passed, failed, longest = rows.get(label, (0, 0, 0))
+        if result.get("status") == "PASSED":
+            passed += 1
+        else:
+            failed += 1
+        rows[label] = (passed, failed, max(longest, int(result.get("testAttemptDurationMillis") or 0)))
+open(sys.argv[2], "w").write(
+    "".join(f"{l}\t{p}\t{f}\t{ms / 1000:.1f}\n" for l, (p, f, ms) in sorted(rows.items()))
+)
 PY
-  awk -F'\t' '$2 != "PASSED" {print}' "$out/$side-results.tsv" | while IFS=$'\t' read -r l s d; do say "  $side $s $d s $l"; done
+  while IFS=$'\t' read -r l p f d; do say "  $side $l passed $p failed $f longest $d s"; done <"$out/$side-results.tsv"
   store "$out/$side-results.tsv" "$side-results.tsv"
   store "$out/$side.log" "$side.log"
+  testlogs=$(cd "$tree" && "$bin/bazel" --output_base="$scratch/$side-output" info --config=ci bazel-testlogs 2>/dev/null)
+  if [ -n "$testlogs" ] && [ -d "$testlogs/packages/dispatch" ]; then
+    (cd "$testlogs/packages/dispatch" && find . \( -name test.log -o -name outputs.zip \) -print0 |
+      tar --null -czf "$out/$side-testlogs.tgz" -T -) && store "$out/$side-testlogs.tgz" "$side-testlogs.tgz"
+  fi
   (cd "$tree" && "$bin/bazel" --output_base="$scratch/$side-output" shutdown) >/dev/null 2>&1
 }
 
