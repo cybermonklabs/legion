@@ -4,7 +4,7 @@ import path from "node:path";
 export const KEY_CHANGED =
   "skill-scenarios: the checkout changed while the rig ran: its tree key was tree-one when the rig started and is tree-two as it ends\n";
 
-export const TREE_TWO = 'echo tree-two >"$1/key"';
+export const TREE_TWO = 'echo tree-two >"$root/key"';
 
 export function treeKeyCheckout(dir: string) {
   const checkout = path.join(dir, "current");
@@ -21,9 +21,16 @@ export function treeKeyCheckout(dir: string) {
     writeFileSync(scans, "");
   };
   reset();
+  const physical = realpathSync(checkout);
   return {
-    checkout: realpathSync(checkout),
-    reset,
-    scanned: () => readFileSync(scans, "utf8").split("\n").filter(Boolean).length,
+    checkout: physical,
+    check<T extends object>(run: () => T) {
+      reset();
+      const result = run();
+      return {
+        ...result,
+        scans: readFileSync(scans, "utf8").split("\n").filter(Boolean).length,
+      };
+    },
   };
 }

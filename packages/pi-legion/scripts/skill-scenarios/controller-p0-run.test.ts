@@ -15,6 +15,7 @@ import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
+import { z } from "zod";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
 import { controllerP0Services } from "./controller-p0-services";
@@ -29,7 +30,7 @@ import {
   EnvoySentLine,
   RunRow,
 } from "./scored-runs-contracts";
-import { KEY_CHANGED, treeKeyCheckout } from "./tree-key-fixture";
+import { KEY_CHANGED, TREE_TWO, treeKeyCheckout } from "./tree-key-fixture";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
@@ -288,6 +289,18 @@ function dropRunDatabases(work: string) {
   }
 }
 
+const CardWakeEvidence = z.union([
+  z.object({ heldFor: z.number(), at: z.number() }),
+  z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
+  z.object({
+    startupReleased: z.literal(true),
+    sentAt: z.number(),
+    capMs: z.number(),
+    at: z.number(),
+  }),
+  z.object({ woke: z.number() }),
+]);
+
 function readJsonLines<T>(file: string): T[] {
   return writtenLines(readFileSync(file, "utf8"), "gone").map((line) => JSON.parse(line) as T);
 }
@@ -408,7 +421,9 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
     paneEnv,
     ready,
     rpc: readJsonLines<RpcLine>(path.join(run, "rpc.jsonl")),
-    cardWakes: readJsonLines<Record<string, unknown>>(path.join(run, "card-wake.jsonl")),
+    cardWakes: readJsonLines<unknown>(path.join(run, "card-wake.jsonl")).map((step) =>
+      CardWakeEvidence.parse(step)
+    ),
     card,
     wake,
     assistants,
@@ -460,22 +475,13 @@ test.skipIf(skip)(
       expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
       const releases = cardWakes.filter((step) => "startupReleased" in step);
       expect(releases).toHaveLength(1);
-      const release = releases[0]?.startupReleased;
-      if (
-        typeof release !== "object" ||
-        release === null ||
-        !("sentAt" in release) ||
-        typeof release.sentAt !== "number" ||
-        !("capMs" in release) ||
-        typeof release.capMs !== "number" ||
-        !("at" in release) ||
-        typeof release.at !== "number"
-      )
+      const release = releases[0];
+      if (release === undefined)
         throw new Error("the run lacks a startup release decision with sentAt, capMs and at");
       expect(release.capMs).toBe(T38_STARTUP_TURN_CAP_MS);
       expect(release.at).toBeGreaterThanOrEqual(release.sentAt + release.capMs);
       expect(cardWakes.findIndex((step) => "startupReleased" in step)).toBeLessThan(
-        cardWakes.findIndex((step) => step.woke === 1)
+        cardWakes.findIndex((step) => "woke" in step && step.woke === 1)
       );
       expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
       if (assistants.length !== 1)
@@ -923,41 +929,40 @@ test.skipIf(skip)(
 
 test("controller-p0 T37: the capture shell keys its tree once, reads the key again as it ends, and fails naming both keys when the checkout changed", () => {
   const dir = path.join(workRoot, "capture-tree-key");
-  const { checkout, reset, scanned } = treeKeyCheckout(dir);
+  const { checkout, check } = treeKeyCheckout(dir);
   for (const lib of ["scripts/e2e/lib", "packages/envoy/scripts/lib"]) {
     mkdirSync(path.dirname(path.join(checkout, lib)), { recursive: true });
     symlinkSync(path.join(root, lib), path.join(checkout, lib));
   }
   const script = path.join(dir, "capture.sh");
-  const run = (planted: boolean) => {
-    reset();
-    writeFileSync(
-      script,
-      [
-        capturePrelude(),
-        "capture_cleanup() { echo cleaned; }",
-        "on_exit capture_cleanup",
-        ...(planted ? ['echo tree-two >"$root/key"'] : []),
-        "echo captured",
-      ].join("\n")
-    );
-    const result = Bun.spawnSync(
-      ["bash", script, path.join(checkout, "packages/pi-legion/scripts/skill-scenarios")],
-      {
-        env: {
-          ...process.env,
-          SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-          SKILL_SCENARIOS_WORK: path.join(dir, "work"),
-        },
-      }
-    );
-    return {
-      code: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-      scans: scanned(),
-    };
-  };
+  const run = (planted: boolean) =>
+    check(() => {
+      writeFileSync(
+        script,
+        [
+          capturePrelude(),
+          "capture_cleanup() { echo cleaned; }",
+          "on_exit capture_cleanup",
+          ...(planted ? [TREE_TWO] : []),
+          "echo captured",
+        ].join("\n")
+      );
+      const result = Bun.spawnSync(
+        ["bash", script, path.join(checkout, "packages/pi-legion/scripts/skill-scenarios")],
+        {
+          env: {
+            ...process.env,
+            SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+            SKILL_SCENARIOS_WORK: path.join(dir, "work"),
+          },
+        }
+      );
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    });
   expect(run(false)).toEqual({ code: 0, stdout: "captured\ncleaned\n", stderr: "", scans: 2 });
   expect(run(true)).toEqual({
     code: 1,

@@ -578,10 +578,10 @@ function checkRigPrograms() {
   );
   const result = bash(
     `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `current=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener)\n` +
-      `old=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener)\n` +
+      `rig_program current SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener\n` +
+      `rig_program old SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener\n` +
       `SKILL_SCENARIOS_PREBUILT_KEY=tree-two SKILL_SCENARIOS_REQUIRE_PREBUILT=0\n` +
-      `changed=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener)\n` +
+      `rig_program changed SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener\n` +
       `"$current"; "$old"; "$changed"`,
     [current, old, dir],
     {
@@ -594,7 +594,7 @@ function checkRigPrograms() {
   expect(result).toEqual({ code: 0, stdout: "prebuilt\nhistorical\nhistorical\n", stderr: "" });
   const refused = bash(
     `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+      `rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
     [current, path.join(dir, "unexpected-bin")],
     {
       PATH: `${tools}:${callerPath}`,
@@ -607,7 +607,7 @@ function checkRigPrograms() {
   expect(existsSync(path.join(dir, "unexpected-bin"))).toBe(false);
   const mismatched = bash(
     `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+      `rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
     [current, path.join(dir, "mismatched-bin")],
     {
       PATH: `${tools}:${callerPath}`,
@@ -682,46 +682,44 @@ function checkPrebuiltLoopback() {
 }
 
 test("a rig process that requires prebuilt programs keys its tree at its first need, once for every check after it and once more as it ends, and one that does not keys it at each check", () => {
-  const { checkout, reset, scanned } = treeKeyCheckout(freshDir("rig-tree-key"));
+  const { checkout, check } = treeKeyCheckout(freshDir("rig-tree-key"));
   const supplied = path.join(checkout, "supplied");
   writeFileSync(supplied, "#!/bin/sh\necho prebuilt\n", { mode: 0o755 });
-  const checks = (require: string) => {
-    reset();
-    const result = bash(
-      [
-        "set -euo pipefail",
-        ...[
-          "fail",
-          "finalize_exit",
-          "prebuilt_tree_key",
-          "prebuilt_tree_unchanged",
-          "current_prebuilt",
-          "rig_program",
-        ].map(fn),
-        "root=$1",
-        'current_prebuilt "$1"',
-        'for _ in 1 2 3; do "$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$1/bin" ./cmd/listener)"; done',
-      ].join("\n"),
-      [checkout],
-      {
-        SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
-        SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
-        SKILL_SCENARIOS_REQUIRE_PREBUILT: require,
-      }
+  const checks = (require: string) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            "current_prebuilt",
+            "rig_program",
+          ].map(fn),
+          "root=$1",
+          'for _ in 1 2 3; do rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$1/bin" ./cmd/listener; "$binary"; done',
+        ].join("\n"),
+        [checkout],
+        {
+          SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+          SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+          SKILL_SCENARIOS_REQUIRE_PREBUILT: require,
+        }
+      )
     );
-    return { ...result, scans: scanned() };
-  };
   expect(checks("1")).toEqual({
     code: 0,
     stdout: "prebuilt\n".repeat(3),
     stderr: "",
     scans: 2,
   });
-  expect(checks("")).toEqual({ code: 0, stdout: "prebuilt\n".repeat(3), stderr: "", scans: 4 });
+  expect(checks("")).toEqual({ code: 0, stdout: "prebuilt\n".repeat(3), stderr: "", scans: 3 });
 });
 
 test("a rig process keys its tree at its first need and reads the key again as it ends, naming both keys when the checkout changed, and rig.sh judge, which needs none, keys none and runs judge.ts in its own place", () => {
-  const { checkout, reset, scanned } = treeKeyCheckout(freshDir("rig-tree-key-need"));
+  const { checkout, check } = treeKeyCheckout(freshDir("rig-tree-key-need"));
   writeFileSync(
     path.join(checkout, "judge"),
     '#!/usr/bin/env bash\necho "judge.ts ran as $$: $*"\n',
@@ -729,29 +727,28 @@ test("a rig process keys its tree at its first need and reads the key again as i
       mode: 0o755,
     }
   );
-  const run = (require: string, ...body: string[]) => {
-    reset();
-    const result = bash(
-      [
-        "set -euo pipefail",
-        ...[
-          "fail",
-          "on_exit",
-          "off_exit",
-          "finalize_exit",
-          "prebuilt_tree_key",
-          "prebuilt_tree_unchanged",
-          "current_prebuilt",
-          "cmd_judge",
-        ].map(fn),
-        "root=$1 work=$1/work bun_bin=$1/judge here=$1",
-        ...body,
-      ].join("\n"),
-      [checkout],
-      { SKILL_SCENARIOS_REQUIRE_PREBUILT: require, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
+  const run = (require: string, ...body: string[]) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "on_exit",
+            "off_exit",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            "current_prebuilt",
+            "cmd_judge",
+          ].map(fn),
+          "root=$1 work=$1/work bun_bin=$1/judge here=$1",
+          ...body,
+        ].join("\n"),
+        [checkout],
+        { SKILL_SCENARIOS_REQUIRE_PREBUILT: require, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
+      )
     );
-    return { ...result, scans: scanned() };
-  };
   const need = 'current_prebuilt "$1" && echo "the first need"';
   expect(run("1", need)).toEqual({ code: 0, stdout: "the first need\n", stderr: "", scans: 2 });
   expect(run("1", need, TREE_TWO)).toEqual({
@@ -777,30 +774,29 @@ test("a rig process keys its tree at its first need and reads the key again as i
 });
 
 function treeKeyShell(name: string) {
-  const { checkout, reset, scanned } = treeKeyCheckout(freshDir(name));
-  const run = (functions: readonly string[], ...body: string[]) => {
-    reset();
-    const result = bash(
-      [
-        "set -euo pipefail",
-        ...[
-          "fail",
-          "on_exit",
-          "off_exit",
-          "finalize_exit",
+  const { checkout, check } = treeKeyCheckout(freshDir(name));
+  const run = (functions: readonly string[], ...body: string[]) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "on_exit",
+            "off_exit",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            ...functions,
+          ].map(fn),
+          "root=$1",
           "prebuilt_tree_key",
-          "prebuilt_tree_unchanged",
-          ...functions,
-        ].map(fn),
-        "root=$1",
-        "prebuilt_tree_key",
-        ...body,
-      ].join("\n"),
-      [checkout],
-      { SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+          ...body,
+        ].join("\n"),
+        [checkout],
+        { SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+      )
     );
-    return { ...result, scans: scanned() };
-  };
   return { run, dir: checkout };
 }
 

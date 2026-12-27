@@ -4,9 +4,10 @@ body: |-
     controller-p0 case each under its own 60 s deadline: T36 runs the label's controller on the
     daemon's start, T37 the capture, and T38 the controller with no start and a 3 s startup cap, which
     the kept tick's card waits out. Each copies the files its case reads or lists, and `skills/` whole,
-    in place of the whole rig's data, and `bun_test_controller_p0_t36_inputs`, `_t37_inputs` and `_t38_inputs`
-    (`controller-p0-inputs.test.ts`) fail by name on a path the case reaches that its data does not
-    hold. Outside Bazel that file checks every case.
+    in place of the whole rig's data.
+    `bun_test_controller_p0_scored_inputs` checks the shared data of T36 and T38, and `bun_test_controller_p0_capture_inputs` checks T37's data.
+    `controller-p0-inputs.test.ts` fails by name on a path the data set reaches that its data does not hold.
+    Outside Bazel that file checks both data sets.
 time: 2026-12-25T00:00:00Z
 custom:
     Issue: INFRA-8094

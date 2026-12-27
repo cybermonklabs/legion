@@ -202,6 +202,19 @@ function treeChecksFor(active: readonly Contract[]): TreeChecks {
   };
 }
 
+function checkTreePolicies(
+  checks: TreeChecks,
+  kinds: Readonly<Record<string, readonly string[]>>,
+  holders: Readonly<Record<string, readonly string[]>>
+) {
+  expect(
+    [...Object.keys(TREED_WHERE), ...Object.keys(kinds)].filter(
+      (pair) => !checks.fieldsByPair.has(pair)
+    )
+  ).toEqual([]);
+  expect(Object.keys(holders).filter((field) => !checks.storedTextFields.has(field))).toEqual([]);
+}
+
 const treeChecks = treeChecksFor(contracts);
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 for (const contract of contracts) {
@@ -963,11 +976,19 @@ describe("every committed recording answers the display tree of every stored tex
   }
 
   test("every condition on a demand names a pair the contract declares", () => {
-    expect(
-      [...Object.keys(TREED_WHERE), ...Object.keys(TREE_PAIR_KINDS)].filter(
-        (pair) => !treeChecks.fieldsByPair.has(pair)
-      )
-    ).toEqual([]);
+    checkTreePolicies(treeChecks, TREE_PAIR_KINDS, TREE_HOLDERS);
+  });
+
+  test("a dead kind-policy key fails without a second pair inventory", () => {
+    expect(() =>
+      checkTreePolicies(treeChecks, { ...TREE_PAIR_KINDS, "Missing.name": ["risk"] }, TREE_HOLDERS)
+    ).toThrow("Missing.name");
+  });
+
+  test("a dead holder-policy key fails without a second field inventory", () => {
+    expect(() =>
+      checkTreePolicies(treeChecks, TREE_PAIR_KINDS, { ...TREE_HOLDERS, missing_text: ["rows"] })
+    ).toThrow("missing_text");
   });
 
   test("the contract declares which schema an event is", () => {

@@ -59,11 +59,10 @@ export type CardWakeStep =
   | { readonly heldFor: number; readonly at: number }
   | { readonly unseenFor: number; readonly at: number; readonly sentAt: number }
   | {
-      readonly startupReleased: {
-        readonly sentAt: number;
-        readonly capMs: number;
-        readonly at: number;
-      };
+      readonly startupReleased: true;
+      readonly sentAt: number;
+      readonly capMs: number;
+      readonly at: number;
     }
   | { readonly woke: number };
 
@@ -222,7 +221,7 @@ export class CardWake {
     const left = sentAt + capMs - now;
     if (left > 0) return Math.min(left, STARTUP_TURN_POLL_MS);
     if (recordRelease) {
-      this.#deps.record?.({ startupReleased: { sentAt, capMs, at: now } });
+      this.#deps.record?.({ startupReleased: true, sentAt, capMs, at: now });
     }
     return undefined;
   }

@@ -238,7 +238,6 @@ filegroup(
     name = "rig_test_files",
     srcs = ["rig_plan_test.go"],
     visibility = [
-        "//packages/daemon:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
 )

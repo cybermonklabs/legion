@@ -28,6 +28,7 @@ These historical matches need no later notification for the unrelated suffix.
 Live readers return status 0 with a value or match, 1 for pending or no match, and 2 for an I/O or completed-record error.
 `rpc_settled` returns 0 for settled, 1 for confirmed unsettled, 2 for an error, and 3 when evidence is pending.
 The wait loops retain their existing wake channels and deadlines, and propagate errors instead of treating them as pending.
+A phase counts as settled only when the look that found it so ended before the phase's deadline, so a phase that settles late ends the run at its bound and no later prompt is sent.
 The planning part records completed acts immediately, but sends an abort only after confirming that the session is unsettled, not while evidence is unfinished.
 A daemon or card-wake file not yet created remains pending only when its initialized parent resolves to a searchable directory.
 A denied ancestor, dangling leaf symlink, missing initialized RPC file or unreadable existing evidence is an error.
@@ -40,6 +41,7 @@ At the run's bound, the diagnostic names unfinished turn or activity evidence ra
 Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
 After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
 Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
+A launcher that exits nonzero once its input closes returns status 2 and cannot append `exit=0`, even when the last turn settled.
 Launch failures retain the specific RPC diagnostic as the final refusal, so scored runs record the failed destination rather than a generic launch error.
 
 ## Inspect a run's visible world

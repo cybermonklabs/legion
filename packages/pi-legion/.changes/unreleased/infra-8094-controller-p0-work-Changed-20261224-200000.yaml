@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
-    The skill-scenario rig does less work in each controller-p0 run. `rig.sh batch-scored` compiles
-    the label's world, launch and plan-check tests without running them only for a scenario whose
-    runs read no world texts (scored-scenarios.ts `worldTexts`) over the prebuilt checkout, whose
-    tests `//packages/daemon:rig_texts_e2e_test` runs; every other tree runs them as before.
+    The skill-scenario rig does less work in each controller-p0 run.
+    `rig.sh batch-scored` compiles the label's world, launch and plan-check tests without running them for a scenario whose runs read no world texts (scored-scenarios.ts `worldTexts`) over the prebuilt checkout, whose tests `//packages/pi-legion:rig_texts_e2e_test` runs.
+    The independent `SKILL_SCENARIOS_PATH_CHECK=1` route also compiles without running those tests.
+    Every other tree runs them as before.
     `rig_plugins` packs pi-envoy and pi-legion once in Bazel, and `rig.sh profile` of the checkout they
     were packed from installs those tarballs (`SKILL_SCENARIOS_PREBUILT_PLUGINS`,
     `install-plugin-profile.sh --tarball`) in place of two packs. Under
@@ -18,8 +18,11 @@ body: |-
     once the claim is ready and the kept tick's card is held, as the daemon's shim does, and ends on
     the card wake's turn (`ENVOY_CARD_WAKE_RECORD_FILE`). A label tree whose launch answer holds no
     `start`, or a run under `SKILL_SCENARIOS_STARTUP_TURN_CAP_MS`, sends no start, and the card waits
-    out pi-envoy's startup cap. Each rig service's start waits on its own listening line
-    (`start_listening`), which also gives the value the line names.
+    out pi-envoy's startup cap.
+    Services started with `start_listening` wait on their listening line, which also gives the value the line names.
+    The Envoy listener still uses a held port and waits for `/v1/sessions` to answer.
+    A settling look that finishes after its phase's deadline ends the run at its bound instead of sending a later prompt.
+    A nonzero launcher exit fails the run instead of writing a clean exit marker.
 time: 2026-12-24T20:00:00Z
 custom:
     Issue: INFRA-8094

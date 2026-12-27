@@ -306,6 +306,44 @@ bun_output(
     tools = ["//bazel/tools:omp"],
 )
 
+_RIG_TEXTS_CASE_ADAPTER = "@rules_go//go/tools/bzltestutil/caprunner"
+
+_RIG_TEXTS_CAPS = go_case_cap(
+    "rig_texts_e2e_test",
+    {},
+    [
+        "//bazel/go:wrapper.sh",
+        _RIG_TEXTS_CASE_ADAPTER,
+    ],
+    None,
+)
+
+with_tools_test(
+    name = "rig_texts_e2e_test",
+    size = "small",
+    args = [
+        "$(rlocationpath scripts/skill-scenarios/label-texts.sh)",
+        "$(rlocationpath //packages/daemon:rig_test_binaries)",
+        "$(rlocationpath %s)" % _RIG_TEXTS_CASE_ADAPTER,
+    ],
+    data = _RIG_TEXTS_CAPS.data + [
+        "scripts/skill-scenarios/label-texts.sh",
+        "//packages/daemon:rig_test_binaries",
+        "//packages/daemon/internal/api:rig_test_files",
+        "//packages/daemon/internal/daemon:rig_test_files",
+        "//packages/daemon/internal/workflow:rig_test_files",
+    ],
+    deadline = 60,
+    env = _RIG_TEXTS_CAPS.env,
+    services = ["postgres"],
+    tags = [
+        "go-case-cap",
+        "x86_64",
+    ],
+    test = "scripts/skill-scenarios/rig-texts-e2e-run.sh",
+    tools = ["jj"],
+)
+
 bun_test(
     name = "bun_test_plugin",
     size = "medium",
@@ -404,18 +442,21 @@ bun_test(
 
 [
     bun_test(
-        name = "bun_test_controller_p0_%s_inputs" % case,
+        name = "bun_test_controller_p0_%s_inputs" % dataset,
         size = "small",
         srcs = _CONTROLLER_P0_INPUTS_TESTS,
         bun_args = _CONTROLLER_P0_INPUTS_TESTS,
         data = data,
         deadline = 60,
-        env = {"CONTROLLER_P0_CASE": case.upper()},
+        env = {"CONTROLLER_P0_INPUTS": dataset},
         overlay = API_GENERATED,
         script = None,
         tags = ["x86_64"],
     )
-    for case, data in _CONTROLLER_P0_CASES.items()
+    for dataset, data in {
+        "scored": _CONTROLLER_P0_SCORED_RUN_DATA,
+        "capture": _CONTROLLER_P0_CASES["t37"],
+    }.items()
 ]
 
 bun_test(
@@ -575,12 +616,6 @@ exports_files(
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
     visibility = ["//visibility:private"],
-)
-
-# keep
-exports_files(
-    ["scripts/skill-scenarios/label-texts.sh"],
-    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # keep

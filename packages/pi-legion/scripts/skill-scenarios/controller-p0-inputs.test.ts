@@ -17,16 +17,16 @@ const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
 const plugin = path.resolve(here, "../..");
 
-const CASES = ["T36", "T37", "T38"] as const;
-type Case = (typeof CASES)[number];
-const isCase = (value: string | undefined): value is Case => CASES.some((name) => name === value);
+type DataSet = keyof typeof DATA_SETS;
+const isDataSet = (value: string | undefined): value is DataSet =>
+  value !== undefined && Object.hasOwn(DATA_SETS, value);
 
-function checkedCases(): readonly Case[] {
-  const chosen = process.env.CONTROLLER_P0_CASE;
-  if (isCase(chosen)) return [chosen];
-  if (chosen === undefined && process.env.TEST_SRCDIR === undefined) return CASES;
+function checkedDataSets(): readonly DataSet[] {
+  const chosen = process.env.CONTROLLER_P0_INPUTS;
+  if (isDataSet(chosen)) return [chosen];
+  if (chosen === undefined && process.env.TEST_SRCDIR === undefined) return ["scored", "capture"];
   throw new Error(
-    `CONTROLLER_P0_CASE is ${chosen ?? "unset"}: each Bazel label names the case whose data it checks, one of ${CASES.join(", ")}`
+    `CONTROLLER_P0_INPUTS is ${chosen ?? "unset"}: each Bazel label names its data set, scored or capture`
   );
 }
 
@@ -186,18 +186,16 @@ const SCORED_RUN_DECLARED: Readonly<Record<string, string>> = {
 const CAPTURE_DECLARED: Readonly<Record<string, string>> = {
   "packages/envoy-client/bin": BUN_LISTS,
 };
-
-const CASE_DECLARED: Readonly<Record<Case, Readonly<Record<string, string>>>> = {
-  T36: SCORED_RUN_DECLARED,
-  T37: CAPTURE_DECLARED,
-  T38: SCORED_RUN_DECLARED,
-};
-
-const PLANTED_DECLARED: Readonly<Record<Case, string>> = {
-  T36: "packages/daemon/internal/daemon/rig_daemon_live_test.go",
-  T37: "packages/envoy-client/bin/dispatch.ts",
-  T38: "packages/daemon/internal/daemon/rig_daemon_live_test.go",
-};
+const DATA_SETS = {
+  scored: {
+    declared: SCORED_RUN_DECLARED,
+    planted: [
+      "packages/daemon/internal/daemon/rig_daemon_live_test.go",
+      "packages/pi-envoy/package.json",
+    ],
+  },
+  capture: { declared: CAPTURE_DECLARED, planted: ["packages/envoy-client/bin/dispatch.ts"] },
+} as const;
 
 const RUNFILES: Readonly<Record<string, string>> = {
   "bazel/bun/case-caps.ts": "the runner's Bun preload, from the runfiles",
@@ -225,8 +223,9 @@ const roots = [
 ].map((file) => path.relative(root, file));
 const read = (inputs: readonly Input[]) => inputs.filter((input) => !UNREAD.has(input.path));
 
-for (const label of checkedCases()) {
-  const declared = { ...DECLARED, ...CASE_DECLARED[label] };
+for (const label of checkedDataSets()) {
+  const data = DATA_SETS[label];
+  const declared = { ...DECLARED, ...data.declared };
   const inputs = labelInputs(root, roots, declared);
   const missing = [
     ...read(inputs.missing),
@@ -252,9 +251,8 @@ for (const label of checkedCases()) {
   const planted: readonly (readonly [Input["how"], string])[] = [
     ["import", "packages/cipher-client/src/dpop.ts"],
     ["named", "packages/envoy/scripts/lib/pg-url.sh"],
-    ["declared", PLANTED_DECLARED[label]],
+    ...data.planted.map((file) => ["declared", file] as const),
     ["declared", "packages/pi-legion/src"],
-    ...(label === "T37" ? [] : ([["declared", "packages/pi-envoy/package.json"]] as const)),
   ];
 
   test.each(planted)(

@@ -427,7 +427,6 @@ filegroup(
         "rig_launch_test.go",
     ],
     visibility = [
-        "//packages/daemon:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
 )
