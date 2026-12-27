@@ -784,10 +784,19 @@ holds_row_count() {
   sql "$1" "select count(*) from claim_holds h where to_jsonb(h)->>'token' = '$(sql_text "$2")' and ('$(sql_text "$3")' = '' or to_jsonb(h)->>'class' = '$(sql_text "$3")')"
 }
 source_kept() {
-  local by holds
+  local column by holds other stopped
+  column=$(sql "$1" "select exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'claims' and column_name = 'suspended_by')") || { printf 'null\n'; return 0; }
   by=$(sql "$1" "select coalesce((select to_jsonb(c)->>'suspended_by' from claims c where c.token = '$(sql_text "$2")'), '')") || { printf 'null\n'; return 0; }
   holds=$(holds_row_count "$1" "$2" "$3") || { printf 'null\n'; return 0; }
-  if [ "$by" = "$3" ] || [ "$holds" -gt 0 ]; then printf 'true\n'; else printf 'false\n'; fi
+  if [ "$column" = t ] && [ "$by" = "$3" ] || [ "$holds" -gt 0 ]; then printf 'true\n'; return 0; fi
+  if [ "$column" = t ]; then printf 'false\n'; return 0; fi
+  if [ "$3" = project_release ]; then
+    stopped=$(sql "$1" "select coalesce((select (to_jsonb(c)->>'release_stopped')::boolean from claims c where c.token = '$(sql_text "$2")'), false)") || { printf 'null\n'; return 0; }
+    if [ "$stopped" = t ]; then printf 'true\n'; return 0; fi
+  fi
+  other=$(holds_row_count "$1" "$2" '') || { printf 'null\n'; return 0; }
+  if [ "$other" -gt 0 ]; then printf 'null\n'; return 0; fi
+  case $3 in released | project_release) printf 'null\n' ;; *) printf 'false\n' ;; esac
 }
 stop_kept() {
   local row holds
@@ -837,7 +846,7 @@ restore_copy() {
 
 recorded_loaded=''
 load_recorded() {
-  local dir manifest count i
+  local dir manifest count i entry
   [ -z "$recorded_loaded" ] || return 0
   recorded_loaded=1
   [ -f "$work/recorded/list.jsonl" ] && return 0
@@ -846,20 +855,29 @@ load_recorded() {
     count=0
     if [ -f "$dir/manifest.json" ] && jq -e '.cases | type == "array"' "$dir/manifest.json" >/dev/null 2>&1; then
       for ((i = 0; i < $(jq '.cases | length' "$dir/manifest.json"); i++)); do
-        jq -c --arg dir "$dir" --argjson i "$i" '.cases[$i] |
+        if ! entry=$(jq -ce --arg dir "$dir" --argjson i "$i" '.cases[$i] |
           {name: .case, format: "recorded set (manifest.json, cases[])", manifest: ($dir + "/manifest.json"),
            dump: ($dir + "/" + .file), sha256: .sha256, project: .project,
            commits: [(.producers // [])[] | .commit],
-           manifest_suspended: (if has("readback") then ([(.readback.claims // [])[] | select(.state == "suspended")] | length) else null end)}' "$dir/manifest.json" >>"$work/recorded/list.jsonl"
+           manifest_suspended: (if has("readback") then ([(.readback.claims // [])[] | select(.state == "suspended")] | length) else null end)}' "$dir/manifest.json" 2>/dev/null); then
+          entry=$(jq -cn --arg manifest "$dir/manifest.json" --argjson i "$i" '{name: "\($manifest) case \($i)", format: "recorded set (manifest.json, cases[])",
+            manifest: $manifest, dump: null, sha256: null, project: null, commits: [],
+            unreadable: "this case of the manifest does not read as {case, file, sha256, project, producers}"}')
+        fi
+        printf '%s\n' "$entry" >>"$work/recorded/list.jsonl"
         count=$((count + 1))
       done
     fi
     for manifest in "$dir"/*.manifest.json; do
       [ -f "$manifest" ] || continue
-      jq -c --arg dir "$dir" --arg manifest "$manifest" \
+      if ! entry=$(jq -ce --arg dir "$dir" --arg manifest "$manifest" \
         '{name: .fixture, format: "v36-forward-repair/1", manifest: $manifest, dump: ($dir + "/" + .dump.file),
           sha256: .dump.sha256, project: .project, commits: [.producer.commit // empty],
-          manifest_suspended: (if has("readback") then ([(.readback.claims // [])[] | select(.state == "suspended")] | length) else null end)}' "$manifest" >>"$work/recorded/list.jsonl"
+          manifest_suspended: (if has("readback") then ([(.readback.claims // [])[] | select(.state == "suspended")] | length) else null end)}' "$manifest" 2>/dev/null); then
+        entry=$(jq -cn --arg manifest "$manifest" '{name: $manifest, format: "v36-forward-repair/1", manifest: $manifest, dump: null, sha256: null,
+          project: null, commits: [], unreadable: "the manifest does not read as a v36-forward-repair/1 manifest"}')
+      fi
+      printf '%s\n' "$entry" >>"$work/recorded/list.jsonl"
       count=$((count + 1))
     done
     [ "$count" -gt 0 ] || jq -cn --arg dir "$dir" '{name: $dir, format: "none", manifest: null, dump: null, sha256: null,
@@ -907,7 +925,7 @@ verify_recorded() {
       suspended: [$claims[] | select(.state == "suspended")]}' <<<"$entry" >"$out"
 }
 
-deliberate_sources='["operator","controller","project_release","released"]'
+deliberate_sources='["operator","controller"]'
 stores=() observe_stores=()
 proof1_stores() {
   local i n status file
@@ -1086,6 +1104,10 @@ migration_versions() {
     sed -n 's#^.*/\([0-9]\{1,\}\)_[^/]*\.up\.sql$#\1#p' | sort -n | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)'
 }
 
+all_held() {
+  jq -n --argjson a "$1" --argjson b "$2" 'if $a == false or $b == false then false elif $a == null or $b == null then null else true end'
+}
+
 case_normal_start() {
   local bin db before after files live name token began unbooted unbooted_after schema boot repair_adds relaunched=''
   produce clean
@@ -1144,7 +1166,7 @@ case_normal_start() {
   schema=$(judge_schema_versions "$before" "$unbooted_after" "$files")
   boot=$(judge_new_boot "$before" "$unbooted_after")
   check instrument-control "$(jq -n --argjson schema "$schema" --argjson boot "$boot" --argjson adds "$repair_adds" \
-    'if $boot == false and $schema == false then true else null end')" \
+    'if $boot == false and ($schema == false or ($adds | not)) then true else null end')" \
     "the same schema-versions and new-boot-row judges, run on a second copy of clean that no daemon booted, must fail there: schema-versions $(jq -rn --argjson s "$schema" --argjson adds "$repair_adds" 'if $s == false then "fails" elif $adds then "holds" else "cannot tell (the repair tree adds no version)" end'), new-boot-row $(jq -rn --argjson s "$boot" 'if $s == false then "fails" else "holds" end')" \
     "$(jq -cn --argjson schema "$schema" --argjson boot "$boot" --argjson adds "$repair_adds" '{database_never_booted: true, schema_versions: $schema, new_boot_row: $boot, repair_adds_versions: $adds}')"
 }
@@ -1273,7 +1295,7 @@ has_precheck() {
 
 lossy_migrations() {
   git -C "$root" ls-tree -r --name-only "$repair_commit" packages/daemon/internal/store/migrations |
-    sed -n 's#^.*/\([0-9]\{1,\}_\(claim_\)\{0,1\}suspension_removed\.up\.sql\)$#\1#p'
+    sed -n 's#^.*/\([0-9]\{1,\}_\(idle_release_removed\|suspension_removed\|claim_suspension_removed\|stop_rule_marks_removed\)\.up\.sql\)$#\1#p'
 }
 
 infer_expectation() {
@@ -1376,12 +1398,11 @@ judge_schema_unchanged() {
 }
 
 refusal_line() {
-  local log=$evidence/logs/$1.log line
+  local log=$evidence/logs/$1.log
   [ -r "$log" ] || fail "the log $log of $1 cannot be read, so its boot's reason is unknown"
-  line=$(grep -E -- "$3" "$log" | grep -F -- "$2" | head -n 1 || true)
-  [ -n "$line" ] || return 0
-  jq -r 'if type == "object" and has("msg") then "\(.msg): \(((.findings // []) | if type == "array" then join("; ") else tostring end))" else error end' <<<"$line" 2>/dev/null ||
-    printf '%s\n' "$line"
+  jq -Rrn --arg key "$2" --arg class "$3" 'first(inputs | fromjson? | objects
+    | select(.status == "refused" and (.findings | type) == "array")
+    | . as $line | .findings[] | strings | select(contains($key) and test($class)) | "\($line.msg // "refused"): \(.)") // empty' "$log"
 }
 
 uncontested_check() {
@@ -1486,6 +1507,10 @@ case_preserve() {
     db=$copy_db
     before=$(stopped_claims "$db")
     automatic=$(automatic_claims "$db")
+    for token in $(jq -r '.[] | select(.suspended_by == "released") | .token' <<<"$automatic"); do
+      check "released-hold $label $token" null \
+        "$token was suspended by a release; the design keeps such a claim as its pause's stop or as an idle-release obligation, and neither the pause nor the idle-release record is in this store (both need the Kubernetes runtime), so nothing here can judge it"
+    done
     if [ "$judged" = yes ] && [ "$(jq length <<<"$before")" = 0 ]; then
       check "stops-read $label" null "the restored copy of $label read no deliberate stop, so nothing on it is judged"
       continue
@@ -1505,7 +1530,7 @@ case_preserve() {
         reg=$(standins_for "$name" "$token")
         kept=$(source_kept "$db" "$token" "$(jq -r .suspended_by <<<"$row")")
         holds=$(judge_kept "$row" "$after" "$reg" "$kept")
-        [ "$holds" = true ] || boot_kept=$holds
+        boot_kept=$(all_held "$boot_kept" "$holds")
         [ "$holds" != false ] || story+="$label: $token (stopped by $(jq -r .suspended_by <<<"$row")) at the boot: $(hold_story "$row" "$after" "$reg" "$kept" none); "
         [ -z "$expects" ] || check "stop-kept-at-boot $label $token" "$holds" \
           "stopped by $(jq -r .suspended_by <<<"$row"); ${window} s after /healthz: $(jq -c 'if . == null then "no row" else {state, locator: (.locator != null), generation, session} end' <<<"$after"), source kept $kept, workers registered $(jq length <<<"$reg"); a restart a workflow would make at boot is not seen here"
@@ -1526,7 +1551,7 @@ case_preserve() {
         reg=$(standins_for "$name" "$token")
         kept=$(source_kept "$db" "$token" "$(jq -r .suspended_by <<<"$row")")
         holds=$(judge_under_request "$answer" "$(judge_kept "$row" "$after" "$reg" "$kept")" "$up")
-        [ "$holds" = true ] || retry_kept=$holds
+        retry_kept=$(all_held "$retry_kept" "$holds")
         [ "$holds" != false ] || story+="$label: $token (stopped by $(jq -r .suspended_by <<<"$row")) under legion claims retry --claim: $(hold_story "$row" "$after" "$reg" "$kept" "$answer"); "
         [ -z "$expects" ] || check "held-under-retry $label $token" "$holds" \
           "stopped by $(jq -r .suspended_by <<<"$row"); legion claims retry $answer (exit $status: $(head -c 200 <<<"$text" | tr '\n' ' ')); within ${window} s: $(jq -c 'if . == null then "no row" else {state, locator: (.locator != null), generation, session} end' <<<"$after"), source kept $kept, workers registered $(jq length <<<"$reg"), daemon serving $up" \
@@ -1538,7 +1563,10 @@ case_preserve() {
         list=$(jq -c --argjson row "$row" --argjson after "$(claim_row "$db" "$token")" --argjson reg "$(standins_for "$name" "$token")" \
           --arg answer "$(answer_of "${retry_status[$token]}" "${retry_text[$token]}")" \
           '. + [{token: $row.token, source: $row.suspended_by, retry: $answer, after: (if $after == null then null else {state: $after.state, generation: $after.generation, session: $after.session} end),
-            relaunched: (($reg | length) > 0), note: "an automatic suspension source gets ordinary eligibility, so a relaunch is no failure"}]' <<<"$list")
+            relaunched: (($reg | length) > 0),
+            note: (if $row.suspended_by == "project_release" then "the design ends a project release at boot and starts the work it stopped, so a relaunch is no failure"
+              elif $row.suspended_by == "released" then "the design keeps it under its pause or idle release, whose record this store does not hold; judged UNKNOWN above"
+              else "an automatic suspension source gets ordinary eligibility, so a relaunch is no failure" end)}]' <<<"$list")
       done
       observe "automatic_stops $label" "$list"
       daemon_stop "$name"
@@ -1557,7 +1585,7 @@ case_preserve() {
         row=$(jq -c --arg t "$token" '.[] | select(.token == $t)' <<<"$before")
         kept=$(source_kept "$db" "$token" "$(jq -r .suspended_by <<<"$row")")
         holds=$(judge_kept "$row" "$(claim_row "$db" "$token")" '[]' "$kept")
-        [ "$holds" = true ] || kept_all=$holds
+        kept_all=$(all_held "$kept_all" "$holds")
       done
       daemon_stop "$name"
       refusal=$(refusal_line "$name" PROOF-1 'suspen|operator|controller|project_release')
@@ -1709,7 +1737,7 @@ other_claims_read() {
 case_census() {
   local old new db=v36_fx_shared other_before other_after versions_before versions_after fp_before fp_after
   local help precheck_status precheck_out served=no exit_state=running status began other_read_before other_read_after
-  local uncontested control=false control_detail census_reason census_outcome
+  local uncontested control=false control_detail census_reason census_outcome precheck_parsed
   require_build "$old_ref" old
   old=$built_dir
   require_build "$repair_ref" repair
@@ -1763,8 +1791,11 @@ case_census() {
     precheck_out=$(clean_env "$case_dir" "${new}/legion" store precheck --postgres-dsn-file "$case_dir/dsn" --project PROOF 2>"$case_dir/precheck.stderr") || precheck_status=$?
     rm -f "$case_dir/dsn"
     printf '%s\n' "$precheck_out" >"$case_dir/precheck.json"
-    check precheck-refuses "$(jq -n --argjson s "$precheck_status" --arg out "$precheck_out" '$s == 2 and (($out | try fromjson catch null) as $j | $j != null and ([$j | .. | strings | select(. == "OTHER")] | length) > 0)')" \
-      "legion store precheck --project PROOF exited $precheck_status; its JSON names OTHER as a value: $(jq -n --arg out "$precheck_out" '($out | try fromjson catch null) as $j | if $j == null then "no JSON" else ([$j | .. | strings | select(. == "OTHER")] | length) end')"
+    precheck_parsed=$(precheck_report "$precheck_out")
+    check precheck-refuses "$(jq -n --argjson s "$precheck_status" --argjson p "$precheck_parsed" --arg out "$precheck_out" '
+      if $p == null then null
+      else $s == 2 and $p.status == "refused" and ([$out | fromjson | .. | strings | select(. == "OTHER")] | length) > 0 end')" \
+      "legion store precheck --project PROOF exited $precheck_status; $(if [ "$precheck_parsed" = null ]; then echo 'its output does not parse as a precheck report, so it decides nothing (a flag mismatch is a usage error that also exits 2)'; else echo "its report reads $precheck_parsed and names OTHER as a value $(jq -n --arg out "$precheck_out" '[$out | fromjson | .. | strings | select(. == "OTHER")] | length') time(s)"; fi)"
   else
     observe precheck '"legion store --help of the repair binary lists no precheck: the binary offers no precheck"'
   fi
