@@ -127,7 +127,7 @@ func (g *clockedGitHub) MergeStates(_ context.Context, owner, repo string, numbe
 	if g.calls > 1 {
 		for _, n := range numbers {
 			p := PullRequest{Owner: owner, Repo: repo, Number: n}
-			if _, taken, err := take(g.b, p, *g.now); err != nil || taken {
+			if _, _, taken, err := take(g.b, p, *g.now); err != nil || taken {
 				g.t.Fatalf("second reader took freshly claimed PR %s (taken=%t err=%v)", n, taken, err)
 			}
 		}

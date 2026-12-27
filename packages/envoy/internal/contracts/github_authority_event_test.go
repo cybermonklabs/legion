@@ -82,10 +82,7 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	}{
 		{"repository edited", "repository", authorityAction(t, "repository.privatized.provider-example.json", "edited")},
 		{"repository with no action", "repository", authorityAction(t, "repository.privatized.provider-example.json", "")},
-		{"installation created", "installation", authorityAction(t, "installation.deleted.provider-example.json", "created")},
-		{"installation unsuspend", "installation", authorityAction(t, "installation.suspend.provider-example.json", "unsuspend")},
 		{"installation new_permissions_accepted", "installation", authorityAction(t, "installation.deleted.provider-example.json", "new_permissions_accepted")},
-		{"installation_repositories added", "installation_repositories", authorityAction(t, "installation_repositories.removed.provider-example.json", "added")},
 		{"github_app_authorization granted", "github_app_authorization", authorityAction(t, "github_app_authorization.revoked.provider-example.json", "granted")},
 		{"repository with no id", "repository", noRepositoryID},
 		{"installation_repositories with no installation", "installation_repositories", noInstallation},
@@ -95,6 +92,49 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 			t.Parallel()
 			if envelopes := authorityEnvelopes(t, tc.event, tc.body); len(envelopes) != 0 {
 				t.Fatalf("published %d envelopes, the first on %s with payload %s; want none", len(envelopes), envelopes[0].Topic, envelopes[0].Payload)
+			}
+		})
+	}
+}
+
+// TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing: an installation's creation,
+// unsuspension and added repositories are published on their kind's subject and decode to an event
+// that names nothing to end.
+func TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing(t *testing.T) {
+	t.Parallel()
+	added := readGitHubEvent(t, "installation_repositories.removed.provider-example.json")
+	added["action"] = "added"
+	added["repositories_added"], added["repositories_removed"] = added["repositories_removed"], []any{}
+	for _, tc := range []struct {
+		name, event string
+		body        map[string]any
+	}{
+		{name: "installation created", event: "installation", body: authorityAction(t, "installation.deleted.provider-example.json", "created")},
+		{name: "installation unsuspend", event: "installation", body: authorityAction(t, "installation.suspend.provider-example.json", "unsuspend")},
+		{name: "installation_repositories added", event: "installation_repositories", body: added},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			envelopes := authorityEnvelopes(t, tc.event, tc.body)
+			if len(envelopes) != 1 {
+				t.Fatalf("published %d envelopes, want one", len(envelopes))
+			}
+			if want := GithubSubject("unknown", "unknown", tc.event); envelopes[0].Topic != want {
+				t.Errorf("topic %q, want %q", envelopes[0].Topic, want)
+			}
+			flat := map[string]string{}
+			if err := json.Unmarshal([]byte(envelopes[0].Payload), &flat); err != nil {
+				t.Fatalf("the payload %s is no flat object of strings: %v", envelopes[0].Payload, err)
+			}
+			installation := tc.body["installation"].(map[string]any)
+			wantInstallation := strconv.FormatInt(int64(installation["id"].(float64)), 10)
+			wantAccount := installation["account"].(map[string]any)["login"].(string)
+			if flat["kind"] != tc.event || flat["action"] != tc.body["action"] || flat["installation_id"] != wantInstallation || flat["account"] != wantAccount {
+				t.Errorf("payload %v, want kind %s, action %s, installation_id %s and account %s", flat, tc.event, tc.body["action"], wantInstallation, wantAccount)
+			}
+			got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
+			if err != nil || !ok || got.RepositoryIDs != nil || got.EveryRepository || got.GitHubUserID != 0 {
+				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want the event, naming nothing to end", got, ok, err)
 			}
 		})
 	}

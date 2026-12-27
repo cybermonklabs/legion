@@ -244,3 +244,33 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		requireInvalidatedEvent(t, row.name, logged[0], row.every, row.ids...)
 	}
 }
+
+func TestGitHubAuthorityEventGrantsEndNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	widgets := []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}
+	for _, row := range []struct {
+		name, event string
+		body        map[string]any
+	}{
+		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets}},
+		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets}},
+		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
+			"repositories_added": widgets, "repositories_removed": []any{}}},
+	} {
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
+			EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: row.body}, "@legion")
+		if len(items) != 1 {
+			t.Fatalf("%s: normalizer published %d authority envelopes, want one", row.name, len(items))
+		}
+		if handled, err := in.route(ctx, nil, &items[0]); handled || err != nil {
+			t.Fatalf("%s: route: handled=%t error=%v", row.name, handled, err)
+		}
+		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 0 || effects != 0 || notices != 0 {
+			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want 0, 0 and 0: a grant ends no authority", row.name, generation, effects, notices)
+		}
+	}
+}

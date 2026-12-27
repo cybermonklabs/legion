@@ -233,7 +233,12 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
 - An answer from an older owed generation cannot close the record, replace its current head,
   or discharge a reopened pull request's read.
 - `UNKNOWN` and failed requests retry on a 30-second ladder while interest remains. There is
-  no finite give-up counter that abandons a subscribed pull request.
+  no finite give-up counter that abandons a subscribed pull request. A failed request whose
+  answer is that no installation covers the repository (`mergestate.ErrNoInstalledRepository`:
+  the installation is suspended or GitHub has none), or that the repository has no such pull
+  request (`mergestate.ErrNoPullRequest`), is not on the ladder: it waits for an installation
+  event or a webhook that owes the read, a new session or the listener's first scan, and at most
+  a day, none of which this model includes.
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session and a listener's first scan refresh an existing clean record. Confirmation

@@ -75,7 +75,7 @@ func (g *claimClockReplay) MergeStates(_ context.Context, owner, repo string, nu
 			if toInt(mapGet(final["owner"], "B")) != 1 {
 				g.t.Fatal("model let the competitor steal the final chunk")
 			}
-			if _, taken, err := take(g.b, p, g.now); err != nil || taken {
+			if _, _, taken, err := take(g.b, p, g.now); err != nil || taken {
 				g.t.Fatalf("step competing-final-chunk: production claim taken=%t err=%v, model refuses it", taken, err)
 			}
 		}

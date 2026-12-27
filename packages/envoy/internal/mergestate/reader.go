@@ -42,7 +42,11 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if resolve == nil {
 			resolve = r.NewResolver()
 		}
-		canonicals, err := resolve(ctx, rec.PullRequest)
+		resolveCtx, fresh := withFreshToken(ctx, rec.FreshRead)
+		canonicals, err := resolve(resolveCtx, rec.PullRequest)
+		if fresh != nil && fresh.minted {
+			spendFreshRead(b, rec.PullRequest)
+		}
 		if err == nil && len(canonicals) == 0 {
 			err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
 		}
@@ -55,6 +59,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 							current.Owe("")
 						}
 						current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
+						current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
 						for _, session := range rec.Observed {
 							if !slices.Contains(current.Observed, session) {
 								current.Observed = append(current.Observed, session)
@@ -71,23 +76,20 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if err == nil {
 			_, _, err = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq == rec.OwedSeq {
-					current.Resolved = true
+					current.Resolved, current.InstallationRetries, current.AwaitsEvent, current.FreshRead = true, 0, "", false
 				}
 				return nil
 			})
 		}
 		if err != nil {
 			r.log().Warn("merge state repository resolution failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
-			wait := LadderWait
-			if errors.Is(err, ErrNoInstalledRepository) {
-				wait = UnresolvedWait
-			}
-			recs[i].NextReadAt = ms(r.now().Add(wait))
+			at := r.now()
+			recs[i].retryAfter(at, err)
 			_, _, _ = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq != rec.OwedSeq || current.Resolved {
 					return ErrUnchanged
 				}
-				current.NextReadAt = recs[i].NextReadAt
+				current.retryAfter(at, err)
 				return nil
 			})
 		}
@@ -144,14 +146,16 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	defer cancel()
 	claims := map[string]Claim{}
 	var numbers []string
+	fresh := false
 	for _, p := range chunk {
-		claim, ok, err := take(b, p, r.now())
+		claim, claimFresh, ok, err := take(b, p, r.now())
 		if err != nil {
 			return err
 		}
 		if ok {
 			claims[p.Number] = claim
 			numbers = append(numbers, p.Number)
+			fresh = fresh || claimFresh
 		}
 	}
 	if len(numbers) == 0 {
@@ -164,7 +168,13 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	answers, readErr := r.GitHub.MergeStates(ctx, owner, repo, numbers)
+	readCtx, minted := withFreshToken(ctx, fresh)
+	answers, readErr := r.GitHub.MergeStates(readCtx, owner, repo, numbers)
+	if minted != nil && minted.minted {
+		for _, n := range numbers {
+			spendFreshRead(b, PullRequest{Owner: owner, Repo: repo, Number: n})
+		}
+	}
 	var errs []error
 	if readErr != nil {
 		errs = append(errs, readErr)
@@ -173,8 +183,12 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	for _, n := range numbers {
 		p := PullRequest{Owner: owner, Repo: repo, Number: n}
 		a, ok := answers[n]
-		if readErr != nil || !ok {
-			errs = append(errs, fail(b, p, claims[n], at))
+		if readErr != nil || !ok || a.NotFound {
+			cause := readErr
+			if cause == nil && a.NotFound {
+				cause = fmt.Errorf("%w: %s/%s#%s", ErrNoPullRequest, owner, repo, n)
+			}
+			errs = append(errs, fail(b, p, claims[n], at, cause))
 			continue
 		}
 		if _, err := apply(b, a, claims[n], at); err != nil {
@@ -184,16 +198,31 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	return errors.Join(errs...)
 }
 
-func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, error) {
+func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, bool, error) {
 	var claim Claim
+	var fresh bool
 	_, taken, err := update(b, p, false, func(r *Record) error {
 		if !r.Due(now) {
 			return ErrUnchanged
 		}
 		claim = r.Take(now)
+		fresh = r.FreshRead
 		return nil
 	})
-	return claim, taken, err
+	return claim, fresh, taken, err
+}
+
+// spendFreshRead clears the record's one fresh read, once a call for it has minted and cached a
+// token: until then the record keeps it, so the next try mints instead of reading with the token
+// the wake was meant to replace.
+func spendFreshRead(b Bucket, p PullRequest) {
+	_, _, _ = update(b, p, false, func(current *Record) error {
+		if !current.FreshRead {
+			return ErrUnchanged
+		}
+		current.FreshRead = false
+		return nil
+	})
 }
 
 func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {
@@ -209,12 +238,12 @@ func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {
 	return decided, err
 }
 
-func fail(b Bucket, p PullRequest, claim Claim, now time.Time) error {
+func fail(b Bucket, p PullRequest, claim Claim, now time.Time, readErr error) error {
 	_, _, err := update(b, p, false, func(r *Record) error {
 		if r.Claim == nil || *r.Claim != claim {
 			return ErrUnchanged
 		}
-		r.Fail(now)
+		r.Fail(now, readErr)
 		return nil
 	})
 	return err
