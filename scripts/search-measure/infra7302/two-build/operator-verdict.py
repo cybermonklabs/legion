@@ -135,9 +135,9 @@ def judge(records):
     init_projects = project_map(phases["initial-populated-listed"]) or {}
     for key in PROJECTS:
         item = init_projects.get(key, {})
-        require(item.get("listed") is True and item.get("cursor_kind") is None
-                and item.get("cursor_id") is None and item.get("items") == 0,
-                f"initial-populated-listed: {key} must be listed with null cursor and 0 items before the loop starts")
+        require(item.get("listed") is True and item.get("cursor_kind") == ""
+                and item.get("cursor_id") == "" and item.get("items") == 0,
+                f"initial-populated-listed: {key} must be listed at the start of the table with 0 items before the loop starts")
     require(phases["initial-populated-listed"].get("lines") == [],
             "initial-populated-listed: no loop operator line may precede loop startup")
 
@@ -161,11 +161,11 @@ def judge(records):
     mb = pending_projects.get("MEASUREB", {})
     mc = pending_projects.get("MEASUREC", {})
     require(ma.get("listed") is True and ma.get("relists") == 1 and ma.get("relisted_word") == "alpha"
-            and ma.get("cursor_kind") is None,
+            and ma.get("cursor_kind") == "",
             "one-trigger-relist-and-one-manual-recount-pending: MEASUREA must show trigger relist on alpha")
     require(mb.get("listed") is False and mb.get("items") == 1 and mb.get("relists") == 0,
             "one-trigger-relist-and-one-manual-recount-pending: MEASUREB must remain off-list with 1 item")
-    require(mc.get("listed") is True and mc.get("relists") == 0 and mc.get("cursor_kind") is None,
+    require(mc.get("listed") is True and mc.get("relists") == 0 and mc.get("cursor_kind") == "",
             "one-trigger-relist-and-one-manual-recount-pending: MEASUREC must show manual recount listing")
     require(phases["one-trigger-relist-and-one-manual-recount-pending"].get("lines") == [],
             "one-trigger-relist-and-one-manual-recount-pending: no loop line may emit while waiting")

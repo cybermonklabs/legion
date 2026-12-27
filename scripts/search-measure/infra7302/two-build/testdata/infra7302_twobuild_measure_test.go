@@ -20,9 +20,9 @@ import (
 
 const measureBaseVariable = "MEASURE_BASE_COMMIT"
 
-const measureHeadCommit = "c19379a3b42859fde53f88f23740b4105778dcc2"
-const measureHeadTree = "72fc3936e5c2ecc23d97a0c3e833b6bf8922dc68"
-const measureBaseCommit = "b4eafeaaed5f29b6a2d45ed2f98567e8511fdff6"
+const measureHeadCommit = "c868f4e02a7504849347211669b8cc5434f95c91"
+const measureHeadTree = "957bce817b417962e3c5df6bae7a6f6d2e226d19"
+const measureBaseCommit = "fa18db0911a5b7fe10cacd4da171d102683ea60b"
 
 func openMeasureBase(t *testing.T) previousBuild {
 	t.Helper()

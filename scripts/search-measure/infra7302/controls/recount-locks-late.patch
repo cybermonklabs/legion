@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/dispatch/store/search_word_counts.go
++++ b/packages/envoy/internal/dispatch/store/search_word_counts.go
+@@ -287,12 +287,12 @@
+ 		return fmt.Errorf("begin a recount of %s's search word counts: %w", project, err)
+ 	}
+ 	defer func() { _ = tx.Rollback(ctx) }()
++	if _, err := tx.Exec(ctx, zeroSearchWordCountsQuery, project); err != nil {
++		return fmt.Errorf("zero %s's search word counts: %w", project, err)
++	}
+ 	if err := lockSearchItems(ctx, tx); err != nil {
+ 		return err
+ 	}
+-	if _, err := tx.Exec(ctx, zeroSearchWordCountsQuery, project); err != nil {
+-		return fmt.Errorf("zero %s's search word counts: %w", project, err)
+-	}
+ 	if _, err := tx.Exec(ctx, listSearchWordProjectQuery, project); err != nil {
+ 		return fmt.Errorf("list %s for the search word counts walk: %w", project, err)
+ 	}

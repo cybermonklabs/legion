@@ -8,10 +8,10 @@ import subprocess
 import sys
 import tempfile
 
-HEAD = "c19379a3b42859fde53f88f23740b4105778dcc2"
-HEAD_TREE = "72fc3936e5c2ecc23d97a0c3e833b6bf8922dc68"
-BASE = "b4eafeaaed5f29b6a2d45ed2f98567e8511fdff6"
-BASE_TREE = "6e6c2b0b4842caa3dda84c1a047cdb90b70a9d58"
+HEAD = "c868f4e02a7504849347211669b8cc5434f95c91"
+HEAD_TREE = "957bce817b417962e3c5df6bae7a6f6d2e226d19"
+BASE = "fa18db0911a5b7fe10cacd4da171d102683ea60b"
+BASE_TREE = "0b3ed02045f9f6056b117b244aaa3ddbbd820d91"
 root = Path(sys.argv[1])
 here = Path(__file__).resolve().parent
 
@@ -30,7 +30,7 @@ def git_blob(rev, rel):
 assert subprocess.check_output(["git", "-C", str(root), "rev-parse", f"{HEAD}^{{tree}}"], text=True).strip() == HEAD_TREE
 assert subprocess.check_output(["git", "-C", str(root), "rev-parse", f"{BASE}^{{tree}}"], text=True).strip() == BASE_TREE
 assert subprocess.check_output(["git", "-C", str(root), "merge-base", HEAD, BASE], text=True).strip() == BASE
-print("c193/b4eafeaa tree and ancestry binding: verified")
+print("head and base tree and ancestry binding: verified")
 store_counts = git_blob(HEAD, "packages/envoy/internal/dispatch/store/search_word_counts_test.go").decode()
 operator_source = (here / "operator/testdata/operator_lines_measurement_test.go").read_text()
 release_source = (here / "cb-hidden-rows/testdata/infra7302_release_before_measure_test.go").read_text()
@@ -60,11 +60,11 @@ with tempfile.TemporaryDirectory(prefix="a61-k-patch-check.") as work:
     subprocess.run(["git", "apply", "--reverse", str(patch)], cwd=work, check=True)
     for rel, original in originals.items():
         assert (work / rel).read_bytes() == original
-print("k-counts-in-head-code.patch at c193: applies and reverses cleanly")
+print("k-counts-in-head-code.patch at the head: applies and reverses cleanly")
 
 op = load_module("operator_verdict", here / "two-build/operator-verdict.py")
 base_projects = lambda listed_map, relists_map, words_map, items_map: [
-    {"project_key": key, "listed": listed_map[key], "cursor_kind": None, "cursor_id": None,
+    {"project_key": key, "listed": listed_map[key], "cursor_kind": "", "cursor_id": "",
      "relists": relists_map[key], "relisted_word": words_map[key], "items": items_map[key]}
     for key in op.PROJECTS
 ]

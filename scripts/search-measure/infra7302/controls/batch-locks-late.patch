@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/store/search_word_counts.go
++++ b/packages/envoy/internal/dispatch/store/search_word_counts.go
+@@ -192,9 +192,6 @@
+ 		return searchWordCountsBatchResult{}, fmt.Errorf("begin a search word counts batch: %w", err)
+ 	}
+ 	defer func() { _ = tx.Rollback(ctx) }()
+-	if err := lockSearchItems(ctx, tx); err != nil {
+-		return searchWordCountsBatchResult{}, err
+-	}
+ 	locked := s.clk().Now()
+ 	var fromKind, fromID, kind string
+ 	err = tx.QueryRow(ctx, searchWordCountsStartQuery).Scan(&fromKind, &fromID, &kind)
+@@ -224,6 +221,9 @@
+ 	var counted int64
+ 	if err := tx.QueryRow(ctx, searchWordCountsCountQuery, fromKind, fromID, kind, endID).Scan(&counted, nil); err != nil {
+ 		return searchWordCountsBatchResult{}, fmt.Errorf("count a batch of search items into the search word counts: %w", err)
++	}
++	if err := lockSearchItems(ctx, tx); err != nil {
++		return searchWordCountsBatchResult{}, err
+ 	}
+ 	if _, err := tx.Exec(ctx, moveSearchWordCursorsQuery, kind, endID); err != nil {
+ 		return searchWordCountsBatchResult{}, fmt.Errorf("move the search word counts' cursors: %w", err)

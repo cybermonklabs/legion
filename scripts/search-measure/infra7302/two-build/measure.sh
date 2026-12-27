@@ -8,7 +8,7 @@ esac
 export LC_ALL=C GOFLAGS=-p=2 GOMAXPROCS=2
 : "${HEAD_SHA:?the launcher names the search head}"
 : "${BASE_SHA:?the launcher names the pull request merge base}"
-[[ $HEAD_SHA == c19379a3b42859fde53f88f23740b4105778dcc2 && $BASE_SHA == b4eafeaaed5f29b6a2d45ed2f98567e8511fdff6 ]] || { printf 'head/base differ from the reviewed source binding\n' >&2; exit 2; }
+[[ $HEAD_SHA == c868f4e02a7504849347211669b8cc5434f95c91 && $BASE_SHA == fa18db0911a5b7fe10cacd4da171d102683ea60b ]] || { printf 'head/base differ from the reviewed source binding\n' >&2; exit 2; }
 root=${RT_ROOT:?the runner names the measurement checkout}
 head=${RT_SECOND_ROOT:?the runner names the head checkout (--second-ref)}
 harness=$root/scripts/search-measure/infra7302
@@ -51,7 +51,7 @@ identity() {
     { git -C "$root" diff --name-only "$measure_tree" HEAD | grep -v '^scripts/search-measure/' && return 1 || :; } &&
     printf 'head %s\n' "$(git -C "$head" rev-parse HEAD)" &&
     [[ $(git -C "$head" rev-parse HEAD) == "$HEAD_SHA" ]] &&
-    [[ $(git -C "$head" rev-parse HEAD^{tree}) == 72fc3936e5c2ecc23d97a0c3e833b6bf8922dc68 ]] &&
+    [[ $(git -C "$head" rev-parse HEAD^{tree}) == 957bce817b417962e3c5df6bae7a6f6d2e226d19 ]] &&
     git -C "$head" diff --exit-code "$HEAD_SHA" -- &&
     printf 'base %s\n' "$BASE_SHA" &&
     go version &&
@@ -65,7 +65,7 @@ base_check() {
     found=$(git -C "$head" merge-base "$HEAD_SHA" refs/remotes/origin/main) &&
     printf 'merge base of the head and main: %s\n' "$found" &&
     [[ $found == "$BASE_SHA" ]] &&
-    [[ $(git -C "$head" rev-parse "$BASE_SHA^{tree}") == 6e6c2b0b4842caa3dda84c1a047cdb90b70a9d58 ]]
+    [[ $(git -C "$head" rev-parse "$BASE_SHA^{tree}") == 0b3ed02045f9f6056b117b244aaa3ddbbd820d91 ]]
 }
 
 place() {
@@ -98,6 +98,8 @@ repack_reading() {
 cd "$root" || exit 2
 step identity identity || exit "$first"
 step base-check base_check
+step controls-copy git -C "$head" worktree add --detach /work/tmp/controls "$HEAD_SHA" &&
+  step controls python3 -B "$harness/controls/controls.py" /work/tmp/controls "$harness/controls" "$out/cb-counts-storage/controls"
 step place place || exit "$first"
 step counts-operator bash -c 'cd "$1/packages/envoy" && go test -p=2 -count=1 -parallel=1 -timeout=10m -v -run "^TestMeasureSearchWordCountsOperatorLines\$" ./internal/dispatch/api/' bash "$head"
 counts_operator_raw=$?
@@ -148,7 +150,7 @@ if [[ $mode == complete ]]; then
 fi
 lines RELEASE_BEFORE_MEASUREMENT "$out/cb-hidden-rows/release-before.jsonl" "$out/release-before.log"
 logs=(counts-operator release-before release-before-k-raw)
-outputs=(cb-counts-storage/counts-operator.jsonl cb-hidden-rows/release-before.jsonl cb-hidden-rows/release-before-k.jsonl)
+outputs=(cb-counts-storage/controls/verdicts.json cb-counts-storage/counts-operator.jsonl cb-hidden-rows/release-before.jsonl cb-hidden-rows/release-before-k.jsonl)
 if [[ $mode == complete ]]; then
   logs+=(index-swap keyword-triggers keyword-readers)
   outputs+=(cb-index-swap/index-swap.jsonl cb-keyword-upkeep/keyword-triggers.jsonl cb-keyword-upkeep/keyword-readers.jsonl cb-keyword-upkeep/code-facts.jsonl)

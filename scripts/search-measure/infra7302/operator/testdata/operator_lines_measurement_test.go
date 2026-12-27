@@ -23,7 +23,7 @@ const operatorCountsOwedQuery = `
 	    from search_items s
 	    left join search_word_projects p on p.project_key = s.project_key
 	   where s.project_key = any($1)
-	     and (p.listed is not true or (p.cursor_kind is not null and (s.kind, s.id) <= (p.cursor_kind, p.cursor_id)))
+	     and (p.listed is not true or (s.kind, s.id) <= (p.cursor_kind, p.cursor_id))
 	)
 	select h.project_key, '', count(*) from held h where length(h.search) > 0 group by h.project_key
 	union all

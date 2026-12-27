@@ -1,6 +1,6 @@
 # Counts measurement source inputs
 
-These measurement sources bind candidate `c19379a3b42859fde53f88f23740b4105778dcc2`, tree `72fc3936e5c2ecc23d97a0c3e833b6bf8922dc68`, to comparison base `b4eafeaaed5f29b6a2d45ed2f98567e8511fdff6`, tree `6e6c2b0b4842caa3dda84c1a047cdb90b70a9d58`.
+These measurement sources bind candidate `c868f4e02a7504849347211669b8cc5434f95c91`, tree `957bce817b417962e3c5df6bae7a6f6d2e226d19`, to comparison base `fa18db0911a5b7fe10cacd4da171d102683ea60b`, tree `0b3ed02045f9f6056b117b244aaa3ddbbd820d91`.
 
 ## Operator records
 
@@ -57,3 +57,9 @@ Counts-only results establish none of complete mode's index-swap, trigger, reade
 `source-checks.py <candidate-checkout>` checks exact source objects, mutation application/reversal in a temporary directory and explicit synthetic reader fixtures.
 Synthetic fixtures are reader tests, not database or operator evidence.
 Go `test -c` compiles and links without running `TestMain`; `go test -run '^$'` can still run `TestMain` and is not a non-database compile substitute.
+
+## Controls
+
+`controls/controls.py` applies each patch of `controls/` to a copy of the head on its own, and reverses it.
+Its named test must pass before, fail on the stored counts the control names, and pass again after.
+`batch-locks-late.patch` and `recount-locks-late.patch` take the search items lock after the statement they serialize, and `update-ignores-project.patch` drops the update trigger's project move.

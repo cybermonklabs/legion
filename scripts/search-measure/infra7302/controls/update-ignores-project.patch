@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261219040000_search_word_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261219040000_search_word_counts.up.sql
+@@ -256,7 +256,7 @@
+     cross join lateral (values (o.project_key, o.kind, o.id, o.search, -1),
+                                (n.project_key, n.kind, n.id, n.search, 1)) as r (project_key, kind, id, search, sign)
+      left join public.search_word_projects p on p.project_key = r.project_key
+-    where (o.search, o.project_key) is distinct from (n.search, n.project_key)
++    where o.search is distinct from n.search
+       and r.project_key is not null
+       and public.search_word_counts_hold(p.listed, p.cursor_kind, p.cursor_id, r.kind, r.id);
+   return null;
