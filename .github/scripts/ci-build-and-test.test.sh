@@ -76,7 +76,8 @@ PY
 chmod +x "$work/bin/bazel"
 
 # run <name> <seconds> <variable>...: the build, the tests and the lint of one job, which has that many
-# seconds, and then its record. `status` is the step's exit, `out` what it printed.
+# seconds left when the lint starts, and then its record. `status` is the step's exit, `out` what it
+# printed. The lint keeps 30 of those seconds for its end, so 40 cut it off after 10.
 run() {
   local name=$1 seconds=$2
   shift 2
@@ -88,11 +89,13 @@ run() {
     TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$@" bash -c '
     set -euo pipefail
     source "$1"
-    ci_bazel_prepare "$2"
+    ci_bazel_prepare 600
     bazel() { ci_bazel_run "$@"; }
     status=0
     bazel build --jobs=1 "--build_event_json_file=$BEP_DIR/build.json" || status=$?
     if [[ $status == 0 ]]; then bazel test --jobs=1 "--build_event_json_file=$BEP_DIR/bep.json" || status=$?; fi
+    # A slow machine takes longer to get here, and must not take that from the lint of these cases.
+    ci_bazel_deadline=$((SECONDS + $2))
     ci_lint_every_package "$status" --jobs=1 || status=$?
     exit "$status"' _ "$script_dir/ci-build-and-test.sh" "$seconds" 2>&1) || status=$?
   env RUNNER_TEMP="$root" BEP_DIR="$root/bep" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
@@ -153,14 +156,14 @@ check "runs no test but those of findings" "$(is "$(cut -d' ' -f1 "$root/calls" 
 check "records the build" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'build|"build"|1')"
 
 echo "case: a lint that is cut off"
-run cut 36 LINT=slow
+run cut 40 LINT=slow
 check "fails" "$(is "$status" 124)"
 check "says how much ran" \
   "$(contains "$out" "$partial ran out of time: 2 of 3 targets ended, 0 of them with a finding or a failure below; 1 validations ran, 0 of them with findings; 0 of the 0 tests of findings that ran passed (exits 124 and 124)")"
 check "records the time limit" "$(is "$(events)|$(recorded command)|$(recorded termination)" 'lint|"build"|"timed_out"')"
 
 echo "case: tests of findings that are cut off"
-run vet-cut 36 VET=slow
+run vet-cut 40 VET=slow
 check "fails" "$(is "$status" 124)"
 check "does not call the lint complete" \
   "$(contains "$out" "$partial ran out of time: 3 of 3 targets ended, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of the 0 tests of findings that ran passed (exits 0 and 124)")"
