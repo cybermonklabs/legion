@@ -1,10 +1,10 @@
 -- 20261227170021_owed_records_mirroring_guard.up.sql
 --
 -- Every trigger that writes or relays an owed record returns while the mirroring guard is on
--- (dispatch.mirroring = 'on', 20261227170020), so a moved post owes an index, a window or an embed
--- on one side exactly while it owes it on the other: the writer's own triggers owe, outside the
--- guard, and the pair of each owed-record table (block state, refs_grammar_owed, block_grammar_owed,
--- refs_forms_owed and the three queues its delete relays to, refs_decisions_forms_seed_owed)
+-- (dispatch.mirroring = 'on', 20261227170020), so a moved post owes an index on one side exactly
+-- while it owes it on the other: the writer's own triggers owe, outside the guard, and the pair of
+-- each owed-record table (block state, refs_grammar_owed, block_grammar_owed, refs_forms_owed and
+-- the three queues its delete relays to, refs_decisions_forms_seed_owed)
 -- carries the record and each settle of it to the twin, in the writer's transaction. A mirrored
 -- write, which the guard covers, then owes nothing of its own: the mirror's write of a comment from
 -- a message does not owe the comment an index its message's own trigger already owed, and the
@@ -21,6 +21,7 @@
 -- comment from a base write of its message, and the copy's write of it, owe what a write of the
 -- comment owes. The block index is no exception: its state is a pair for a post with no issue too
 -- (mirror_message_block_state_to_comment), so item_blocks_owe returns under the guard for every kind.
+-- That pair carries no mark of owed windows: the mirror's own function marks the side it writes.
 --
 -- The functions are shared by both kinds: item_blocks_owe, block_grammar_owe, refs_forms_owe and
 -- refs_grammar_owe by the comments, messages and asks triggers, the relays of a refs_forms_owed

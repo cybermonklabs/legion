@@ -59,10 +59,12 @@ const BlockIndexLease = "block-index"
 const MovedPostsLease = "moved-posts"
 
 // MovedPostsTick is what one moved posts' tick did (ReconcileMovedPosts): how many queued
-// block-text revisions its texts arm recorded, and whether it left work of either arm, so that the
-// next comes blockIndexStep later.
+// block-text revisions its texts arm recorded, how many copied posts its windows arm marked owed
+// their embedding windows, and whether the texts arm left work, so that the next tick comes
+// blockIndexStep later.
 type MovedPostsTick struct {
 	BlockTexts int
+	Windows    int
 	Full       bool
 }
 
@@ -241,8 +243,8 @@ func (s *Service) movedPostsTick(ctx context.Context, logged *MovedPostsTick) ti
 	if err != nil {
 		return BlockIndexReconcileInterval
 	}
-	if tick.BlockTexts > 0 || tick.Full != logged.Full {
-		s.log().Info("dispatch: moved posts", "block_texts", tick.BlockTexts, "full", tick.Full)
+	if tick.BlockTexts > 0 || tick.Windows > 0 || tick.Full != logged.Full {
+		s.log().Info("dispatch: moved posts", "block_texts", tick.BlockTexts, "windows_owed", tick.Windows, "full", tick.Full)
 		*logged = tick
 	}
 	if tick.Full {
@@ -253,11 +255,10 @@ func (s *Service) movedPostsTick(ctx context.Context, logged *MovedPostsTick) ti
 
 // ReconcileMovedPosts runs one moved posts' tick, the two arms the copy of the moved posts and the
 // mirror cannot fill: one batch of the moved posts' queued block-text revisions
-// (drainMovedBlockTexts), then one run of the copy of the moved posts' windows, which stops at its
-// own time budget (CopyMovedEmbeddings). An arm that fails is logged and leaves the tick as full as
-// the other makes it, so it is tried again at the tick's own pace rather than at once; a copy that
-// has no row left but waits for a project's index to settle done does not hurry the tick either. It
-// answers an error only where ctx ended.
+// (drainMovedBlockTexts), then the mark of one group of the copied posts owed their embedding
+// windows, while no embedding waits (oweMovedWindows). An arm that fails is logged and tried again
+// at the tick's own pace. The windows arm never hurries the next tick: a group it marked is
+// windowed and embedded before it marks another. It answers an error only where ctx ended.
 func (s *Service) ReconcileMovedPosts(ctx context.Context) (MovedPostsTick, error) {
 	var tick MovedPostsTick
 	textsLeft, err := s.drainMovedBlockTexts(ctx, &tick)
@@ -267,14 +268,14 @@ func (s *Service) ReconcileMovedPosts(ctx context.Context) (MovedPostsTick, erro
 	case err != nil:
 		s.log().Error("dispatch: moved posts could not record the block texts of the moved posts", "error", err)
 	}
-	_, copiesLeft, err := copyMovedEmbeddings(ctx, s.store.Pool, s.movedVectorBound)
+	tick.Windows, err = s.oweMovedWindows(ctx)
 	switch {
 	case ctx.Err() != nil:
 		return tick, ctx.Err()
 	case err != nil:
-		s.log().Error("dispatch: moved posts could not copy the moved posts' windows", "error", err)
+		s.log().Error("dispatch: moved posts could not mark copied posts owed their windows", "error", err)
 	}
-	tick.Full = textsLeft || copiesLeft
+	tick.Full = textsLeft
 	return tick, nil
 }
 
@@ -305,10 +306,11 @@ type liveAheadDocuments map[string]owedDocument
 // row instead (refs.LockCommentOwners), which keeps it apart from the forms drain of the post - and
 // then one batch of the owners whose embedding windows do not stand for their blocks
 // (windowDrift) and one slice of the window owners whose whole-text embeddings rows the windows
-// have replaced (retireWholeText). No arm lists a message: every stored message is a
-// comment with the same id, whose rows owe what the message's owe, and the mirror carries what
-// the comment's drain writes to the message. The item blocks run after the block grammar's items, so an
-// item that batch indexed, blocks included, is no longer owed, and before the windows, so an
+// have replaced (retireWholeText). No arm lists a message: every stored message is a comment with
+// the same id, whose rows owe an index where the message's owe one, and the mirror carries what the
+// comment's drain writes to the message, its windows apart. The item blocks run after the block
+// grammar's items, so an item that batch indexed, blocks included, is no longer owed, and before
+// the windows, so an
 // item either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) -
 // is windowed by this tick rather than the next; the whole grammar's sources run after them, so
 // an item it would index the blocks of again is indexed once by each queue that holds it rather

@@ -88,7 +88,6 @@ type Deps struct {
 	MaxLiveRooms           int
 	MaxDocConnections      int
 	DeferBlockIndexBlocks  int
-	MovedVectorExactBound  int
 	TestHooks              bool
 	SafeDeleteHooks        *safedeletehooks.Switches
 	EditNoticeQuiet        time.Duration
@@ -145,7 +144,6 @@ type Service struct {
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
-	movedVectorBound            int
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
@@ -616,7 +614,6 @@ func New(deps Deps) *Service {
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
 		unrecordedMarkTTL: unrecordedMarkTTL,
-		movedVectorBound:  cmp.Or(max(deps.MovedVectorExactBound, 0), store.MovedCommentVectorExactWindows),
 		editNoticeQuiet:   editNoticeQuiet,
 		clock:             serviceClock,
 		excerptClock:      deps.Clock,

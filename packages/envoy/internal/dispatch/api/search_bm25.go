@@ -659,15 +659,14 @@ const searchIssueAboveItsDocument = 1e-9
 
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	count := searchParam(p.count) + `::bigint`
-	const wordedComment = `f.kind = 'comment' and exists (select from legs l where l.kind = f.kind and l.id = f.id and l.list = '` + searchListKeyword + `')`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused_lists f
-    where ` + wordedComment + ` or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
+    where f.kind = 'comment' or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused_lists f
-    where not (` + wordedComment + `)
+    where f.kind <> 'comment'
       and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
@@ -705,33 +704,21 @@ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p search
 }
 
 func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read) (searchBM25Read, error) {
-	return countBM25With(ctx, tx, parameters, read, nil)
-}
-
-func countBM25With(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, also func(*pgx.Batch)) (searchBM25Read, error) {
 	statement := parameters.bm25Count()
-	if statement == "" && also == nil {
+	if statement == "" {
 		return read, nil
 	}
+	scan := parameters.countScan()
 	batch := &pgx.Batch{}
+	for _, setting := range scan {
+		store.QueueExec(batch, "set the capped count's settings", setting)
+	}
 	var matched int64
-	if statement != "" {
-		scan := parameters.countScan()
-		for _, setting := range scan {
-			store.QueueExec(batch, "set the capped count's settings", setting)
-		}
-		batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&matched)
-		})
-		if len(scan) > 0 {
-			store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
-		}
-	}
-	if also != nil {
-		also(batch)
-	}
-	if batch.Len() == 0 {
-		return read, nil
+	batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&matched)
+	})
+	if len(scan) > 0 {
+		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return searchBM25Read{}, err
@@ -739,9 +726,7 @@ func countBM25With(ctx context.Context, tx pgx.Tx, parameters searchParameters, 
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
 		return searchBM25Read{}, err
 	}
-	if statement != "" {
-		read.matched = &matched
-	}
+	read.matched = &matched
 	return read, nil
 }
 
@@ -776,7 +761,7 @@ const searchBM25LegsUnique = `legs_unique as (
 ),
 `
 
-func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, comments []string, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
@@ -785,26 +770,16 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 			arms.WriteString(kind)
 		}
 	}
-	for _, name := range comments {
-		arms.WriteString("\n  union all select *, null::jsonb as issue_author from " + name)
-	}
 	must := searchParam(p.must)
-	return searchBM25Top(p) + searchMeaningListCTE(arms.String(), nil, exclude, p.seen) + `ranked as (
+	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
-    from listed k
+    from kinds k
    where k.list <> 'meaning' or ` + must + ` = ''
       or exists (select from search_items s
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
 ` + searchOwnWindowLegs(kinds, p.seen, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
-}
-
-func searchBM25MovedParams(p searchBM25Params, missing store.SearchIndexSet) searchMovedParams {
-	if missing.Has(searchBM25CountIndex) {
-		return searchMovedParamsAfter(p.count - 1)
-	}
-	return searchMovedParamsAfter(p.count)
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`

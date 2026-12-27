@@ -25,7 +25,7 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if err := observeRepairs(ctx, pool, meaningVectorOwnerRepairQueue, limit); err != nil {
+	if err := observeMeaningVectorOwnerRepairs(ctx, pool, limit); err != nil {
 		return 0, err
 	}
 	var skipped []int64
@@ -56,22 +56,54 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
 		return false, 0, fmt.Errorf("bound meaning vector owner repair: %w", err)
 	}
-	horizon, err := readRepairHorizon(ctx, tx)
-	if err != nil {
-		return false, 0, err
+	var tracking bool
+	if err := tx.QueryRow(ctx, `select current_setting('track_activities') = 'on'`).Scan(&tracking); err != nil {
+		return false, 0, fmt.Errorf("read meaning vector repair statistics setting: %w", err)
 	}
-	if horizon.preparedGID != nil {
-		return false, 0, warnStalledRepair(ctx, tx, meaningVectorOwnerRepairQueue, horizon)
+	if !tracking {
+		return false, 0, ErrMeaningVectorOwnerRepairStatisticsUnavailable
+	}
+	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+		return false, 0, fmt.Errorf("clear transaction statistics snapshot: %w", err)
+	}
+	var oldest *time.Time
+	var oldestPID *int32
+	var unknown bool
+	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
+		select distinct pid from pg_locks where locktype = 'virtualxid'
+	)
+	select min(a.xact_start),
+	       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
+	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
+	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
+	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
+	  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&oldest, &unknown, &oldestPID); err != nil {
+		return false, 0, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
+	}
+	if unknown {
+		return false, 0, ErrMeaningVectorOwnerRepairStatisticsUnavailable
+	}
+	var preparedGID *string
+	if err := tx.QueryRow(ctx, `select (select gid from pg_prepared_xacts where database = current_database() order by prepared, gid limit 1)`).Scan(&preparedGID); err != nil {
+		return false, 0, fmt.Errorf("read prepared transactions for meaning vector owner repair: %w", err)
+	}
+	if preparedGID != nil {
+		if err := warnStalledMeaningVectorRepair(ctx, tx, nil, nil, preparedGID); err != nil {
+			return false, 0, err
+		}
+		return false, 0, nil
 	}
 	var id int64
 	var kind, owner string
 	err = tx.QueryRow(ctx, `select id, kind, owner_id from public.meaning_vectors_owner_repairs
 		where seen_at is not null and ($1::timestamptz is null or seen_at < $1::timestamptz)
 		  and id <> all(coalesce($2::bigint[], '{}'::bigint[]))
-		order by seen_at, id limit 1 for update skip locked`, horizon.oldest, skipped).Scan(&id, &kind, &owner)
+		order by seen_at, id limit 1 for update skip locked`, oldest, skipped).Scan(&id, &kind, &owner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if horizon.oldest != nil {
-			return false, 0, warnStalledRepair(ctx, tx, meaningVectorOwnerRepairQueue, horizon)
+		if oldest != nil {
+			if err := warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil); err != nil {
+				return false, 0, err
+			}
 		}
 		return false, 0, nil
 	}
@@ -93,91 +125,44 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	return true, 0, nil
 }
 
-type repairQueue struct {
-	table, stalled string
-}
-
-var meaningVectorOwnerRepairQueue = repairQueue{
-	table: "public.meaning_vectors_owner_repairs", stalled: "dispatch: meaning vector owner repair stalled",
-}
-
-type repairHorizon struct {
-	oldest      *time.Time
-	oldestPID   *int32
-	preparedGID *string
-}
-
-func readRepairHorizon(ctx context.Context, tx pgx.Tx) (repairHorizon, error) {
-	var horizon repairHorizon
-	var tracking bool
-	if err := tx.QueryRow(ctx, `select current_setting('track_activities') = 'on'`).Scan(&tracking); err != nil {
-		return horizon, fmt.Errorf("read meaning vector repair statistics setting: %w", err)
-	}
-	if !tracking {
-		return horizon, ErrMeaningVectorOwnerRepairStatisticsUnavailable
-	}
-	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-		return horizon, fmt.Errorf("clear transaction statistics snapshot: %w", err)
-	}
-	var unknown bool
-	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
-		select distinct pid from pg_locks where locktype = 'virtualxid'
-	)
-	select min(a.xact_start),
-	       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
-	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
-	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
-	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
-	  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&horizon.oldest, &unknown, &horizon.oldestPID); err != nil {
-		return horizon, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
-	}
-	if unknown {
-		return horizon, ErrMeaningVectorOwnerRepairStatisticsUnavailable
-	}
-	if err := tx.QueryRow(ctx, `select (select gid from pg_prepared_xacts where database = current_database() order by prepared, gid limit 1)`).Scan(&horizon.preparedGID); err != nil {
-		return horizon, fmt.Errorf("read prepared transactions for meaning vector owner repair: %w", err)
-	}
-	return horizon, nil
-}
-
-func warnStalledRepair(ctx context.Context, tx pgx.Tx, queue repairQueue, horizon repairHorizon) error {
+func warnStalledMeaningVectorRepair(ctx context.Context, tx pgx.Tx, oldest *time.Time, pid *int32, preparedGID *string) error {
 	var queued *time.Time
-	err := tx.QueryRow(ctx, `select min(queued_at) from `+queue.table+`
+	err := tx.QueryRow(ctx, `select min(queued_at) from meaning_vectors_owner_repairs
 		where seen_at is not null and queued_at < clock_timestamp() - interval '10 minutes'
 		  and ($1::boolean or ($2::timestamptz is not null and seen_at > $2::timestamptz))`,
-		horizon.preparedGID != nil, horizon.oldest).Scan(&queued)
+		preparedGID != nil, oldest).Scan(&queued)
 	if err != nil {
-		return fmt.Errorf("read stalled repair of %s: %w", queue.table, err)
+		return fmt.Errorf("read stalled meaning vector repair: %w", err)
 	}
 	if queued == nil {
 		return nil
 	}
-	if horizon.preparedGID != nil {
-		slog.Warn(queue.stalled, "queued_at", *queued, "prepared_gid", *horizon.preparedGID)
-	} else if horizon.oldest != nil && horizon.oldestPID != nil {
-		slog.Warn(queue.stalled, "queued_at", *queued, "blocking_pid", *horizon.oldestPID, "xact_start", *horizon.oldest)
+	if preparedGID != nil {
+		slog.Warn("dispatch: meaning vector owner repair stalled", "queued_at", *queued, "prepared_gid", *preparedGID)
+	} else if oldest != nil && pid != nil {
+		slog.Warn("dispatch: meaning vector owner repair stalled", "queued_at", *queued, "blocking_pid", *pid, "xact_start", *oldest)
 	}
 	return nil
 }
 
-func observeRepairs(ctx context.Context, pool *Pool, queue repairQueue, limit int) error {
+func observeMeaningVectorOwnerRepairs(ctx context.Context, pool *Pool, limit int) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("begin the observation of %s: %w", queue.table, err)
+		return fmt.Errorf("begin meaning vector owner observation: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
-		return fmt.Errorf("bound the observation of %s: %w", queue.table, err)
+		return fmt.Errorf("bound meaning vector owner observation: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with batch as (
-		select id from `+queue.table+` where seen_at is null
+		select id from public.meaning_vectors_owner_repairs where seen_at is null
 		order by id limit $1 for update skip locked
-	) update `+queue.table+` q set seen_at = clock_timestamp()
+	) update public.meaning_vectors_owner_repairs q set seen_at = clock_timestamp()
 	from batch where q.id = batch.id`, limit); err != nil {
-		return fmt.Errorf("observe %s: %w", queue.table, err)
+		return fmt.Errorf("observe meaning vector owner repairs: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the observation of %s: %w", queue.table, err)
+		return fmt.Errorf("commit meaning vector owner observation: %w", err)
 	}
 	return nil
 }

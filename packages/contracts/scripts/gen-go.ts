@@ -127,7 +127,6 @@ import {
   RESULT_CARRY_REASON_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
-  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
@@ -630,12 +629,6 @@ const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TI
 // searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
 // that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
-
-// SearchDegradedMeaningPartial marks the answer of a meaning search that left out a project above
-// the bound of an exact read of the moved posts' copies whose index is not valid yet: the api
-// package's movedCommentPlan reads each project's path, and runMeaningSearch marks the answer.
-// Generated from SEARCH_DEGRADED_MEANING_PARTIAL.
-const SearchDegradedMeaningPartial = ${JSON.stringify(SEARCH_DEGRADED_MEANING_PARTIAL)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a

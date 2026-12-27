@@ -352,8 +352,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"readState": {{"where a.issue_key = $1 and a.kind = 'question' order by a.id for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/decision_step_catch_up.go": {
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/docs/moved_embeddings_copy.go": {
-		"copyMovedEmbeddingsRows": {{"select coalesce(cursor, ''), ended from embeddings_copy where singleton for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/docs/moved_window_marks.go": {
+		"movedWindowsOwed": {{"select windows_cursor from moved_posts_copy", lockInsideALargerStatement}}},
 	"internal/dispatch/docs/service.go": {
 		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/events/broker.go": {
@@ -452,19 +452,15 @@ var Exemptions = map[string]map[string][]exemption{
 			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": {{"lock table public.meaning_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
-	"internal/dispatch/store/moved_comment_vectors.go": {
-		"attachMovedCommentVectorPartitionInTx": {{"lock table public.moved_comment_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/moved_posts_copy.go": {
 		"movedPostsCopySteps": {
 			{"from moved_posts_copy_threads t", lockInsideALargerStatement},
 			{"where not exists (select from thread t where t.id = m.id)", lockInsideALargerStatement},
-			{"from embeddings e where e.kind in ('message', 'message_block')", lockInsideALargerStatement},
 			{"from messages m where m.target is not null", lockInsideALargerStatement},
 			{"from message_deliveries d where $1::uuid is null", lockInsideALargerStatement},
 			{"from message_block_state s where", lockInsideALargerStatement},
 			{"from message_blocks b where $1::uuid is null or (b.message_id, b.block_id)", lockInsideALargerStatement},
 			{"from message_block_refs r join messages m", lockInsideALargerStatement},
-			{"from embedding_window_states w where w.kind = 'message_block'", lockInsideALargerStatement},
 			{"from post_body_history h where h.message_id is not null", lockInsideALargerStatement},
 			{"from going_request_posts g where g.message_id is not null", lockInsideALargerStatement},
 			{"from item_person_mentions p where p.message_id is not null", lockInsideALargerStatement},

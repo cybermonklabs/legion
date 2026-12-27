@@ -96,7 +96,6 @@ const movedPostsCopyReason = "it copies each pair's message side to the comment 
 // Exemptions is every place that may name a message table for as long as the message tables
 // exist. No entry is reported for naming none: an exemption outlasts any one reader.
 var Exemptions = []Exemption{
-	{Package: "internal/dispatch/docs", Holder: "CopyMovedEmbeddings", Reason: "it copies the moved posts' message-kind windows to their comments until the message tables are deleted"},
 	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "movedPostsCopySteps", Reason: movedPostsCopyReason},
 	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "movedThreadWalk", Reason: movedPostsCopyReason},
 	{Package: "internal/dispatch/store", File: "moved_posts_copy_rootless.go", Holder: "movedRootlessComments", Reason: movedPostsCopyReason},

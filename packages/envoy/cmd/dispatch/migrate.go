@@ -73,7 +73,6 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
-	ensureMovedCommentVectorPartitions(ctx, database)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
 	}

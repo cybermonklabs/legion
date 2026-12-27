@@ -335,19 +335,19 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 }
 
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds, nil)
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds)
 }
 
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds, nil)
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds)
 }
 
-func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds, extra []searchCommentArm) string {
+func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds(), extra)
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds, extra []searchCommentArm) string {
+func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
@@ -387,11 +387,8 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	arms := kinds | searchMeaningUnindexedKinds
-	comments, names := searchCommentMeaningArms(kinds, func() string {
-		return searchAsOfMovedCommentArm(cut, seen, searchMovedParamsAfter(seen+3))
-	}, extra)
-	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask}) + comments +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms, names)
+	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask}) +
+		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {

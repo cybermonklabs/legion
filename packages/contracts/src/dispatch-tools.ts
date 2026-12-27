@@ -3030,8 +3030,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
       `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +
       "Open a result to check that it meets the original conditions.\n\n" +
-      "Live documents, and comments other than posts moved from messages, must match by keyword first; meaning can change their rank. " +
-      "Posts moved from messages also match by meaning. An answer marked meaning_partial searched a large project's moved posts by keyword only while their index builds. " +
+      "Live comments and documents must match by keyword first. Meaning can change their rank. " +
       "A document result can link to a block. A comment result opens the comment itself. " +
       "Live search puts an issue immediately above its highest-ranked matching document unless the issue already ranks higher. " +
       "If the server enables it, live search can also add the issue when the issue itself does not match and the query has no quoted phrase, exclusion or OR. " +
@@ -3067,7 +3066,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .optional(),
       as_of: asOfArgument(
         z,
-        "Search text as it stood then. Without OR, a keyword match must include all plain words. The count has no cap. Documents, and comments other than posts moved from messages, match by keyword alone and have no block link from meaning search. Issues, asks and posts moved from messages can still match by meaning. AS_OF_SEARCH_NOT_FILLED gives no result for that time. Try again later, or use the earlier time Dispatch names if it answers your question."
+        "Search text as it stood then. Without OR, a keyword match must include all plain words. The count has no cap. Comments and documents match by keyword alone and have no block link from meaning search. Issues and asks can still match by meaning. AS_OF_SEARCH_NOT_FILLED gives no result for that time. Try again later, or use the earlier time Dispatch names if it answers your question."
       ),
     }),
     validation: {
@@ -3090,7 +3089,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Ask results show their answer state when available. " +
       "Meaning search can also list up to two answered asks from other projects. Keyword-only checks and the dashboard's new-issue check omit them. " +
       "Read each ask to decide whether it answers your question.\n\n" +
-      "Dispatch searches by words and meaning and reports which search ran. Documents, and comments other than posts moved from messages, must match by keyword before meaning can change their rank; posts moved from messages also match by meaning, and Dispatch notes when a large project's moved posts are left out of meaning search while their index builds. " +
+      "Dispatch searches by words and meaning and reports which search ran. Comments and documents must match by keyword before meaning can change their rank. " +
       "If meaning search fails, Dispatch gives keyword results and the reason. If neither search runs, Dispatch gives the reason and a dispatch search command.",
     arguments: (z) => ({
       project: z.string().describe("Project key to search within, such as CORE."),

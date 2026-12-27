@@ -72,7 +72,7 @@ go_library(
         "lostedit.go",
         "marks.go",
         "moved_block_texts.go",
-        "moved_embeddings_copy.go",
+        "moved_window_marks.go",
         "mutation.go",
         "new_document.go",
         "node_version_source.go",
@@ -389,8 +389,9 @@ go_test(
         "marks_test.go",
         "markup_with_inside_span_test.go",
         "moved_block_texts_test.go",
-        "moved_embeddings_copy_test.go",
         "moved_owed_test.go",
+        "moved_posts_rig_test.go",
+        "moved_window_marks_test.go",
         "mutation_test.go",
         "newer_content_test.go",
         "nil_origin_credit_test.go",
@@ -773,12 +774,3 @@ exports_files(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# keep
-exports_files(
-    ["moved_embeddings_copy.go"],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store/postmirror:__pkg__",
-        "//tests/models:__pkg__",
-        "//tools/models/internal/runner:__pkg__",
-    ],
-)

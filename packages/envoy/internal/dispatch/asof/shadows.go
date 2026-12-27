@@ -415,11 +415,8 @@ var CutReadTables = map[string]string{
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
 	"item_person_mentions": "Only current naming evidence, to decide which logins a limited member can see in the answer at a cut.",
-	"moved_comment_vectors": "Only the copies of the windows of moved posts whose text did not change after the cut, " +
-		"embedded at or before the cut, as the embeddings entry: the copies of the marked comment_block windows that hold a vector and a project, " +
-		"read through each project's partition, each a relation pg_inherits names as one of the table's.",
-	"people":         "Only current membership status, for project authorization at the cut.",
-	"project_access": "Only current project grants, for project authorization at the cut.",
+	"people":               "Only current membership status, for project authorization at the cut.",
+	"project_access":       "Only current project grants, for project authorization at the cut.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +

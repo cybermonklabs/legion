@@ -30,7 +30,10 @@ import (
 //
 // Each batch runs under the mirroring guard (dispatch.mirroring, transaction-local), so it fires no
 // mirror and rewrites no message-side row, and the comments' owed-record triggers owe nothing for a
-// carried comment: a base tick between two steps indexes and re-windows no moved post. A batch takes
+// carried comment: a base tick between two steps indexes and windows no moved post. No step marks
+// one owed its embedding windows, which the moved posts' tick does once the copy is done
+// (docs.ReconcileMovedPosts): a base tick would window a post whose blocks the copy has not
+// reached, find no block to window and index the post anew under other block ids. A batch takes
 // the copy's record (moved_posts_copy) `for update` before any base row, which orders batches of
 // processes that run the pass at once, and reads its step and cursor there; it records its last key
 // in the same transaction, so a process stopped between two batches leaves the next one to the next
@@ -40,20 +43,18 @@ import (
 // The steps run in order, each to its end before the next starts: the copy of messages first, by
 // depth in each thread, roots first, since reply_to and answers are foreign keys that cannot be
 // deferred and a message's created_at is its writer's transaction start, which can precede its
-// parent's; then the park and twins of the pending windows, which need each twin's comment; then the
-// copy of each other pair, the block states before the blocks, whose changed_revision they give.
+// parent's; then the copy of each other pair, the block states before the blocks, whose
+// changed_revision they give.
 
 // MovedPostsCopyStep names one step of the copy, as moved_posts_copy.step records it.
 type MovedPostsCopyStep string
 
 // The steps a caller stops at by name (MovedPostsCopyStop): the copy of the messages' comments,
-// the last step of the copy of messages, the park and twins of the pending windows, the last step
-// of the copy of the attempts, and the copy of the block states, which queues the texts each
-// copied revision owes.
+// the last step of the copy of messages, the last step of the copy of the attempts, and the copy of
+// the block states, which queues the texts each copied revision owes.
 const (
 	MovedPostsCopyComments    MovedPostsCopyStep = "comments"
 	MovedPostsCopyMessages    MovedPostsCopyStep = "comment_block_texts_of_deleted"
-	MovedPostsCopyWindows     MovedPostsCopyStep = "embeddings_park_and_twin"
 	MovedPostsCopyAttempts    MovedPostsCopyStep = "comment_delivery_aliases"
 	MovedPostsCopyBlockStates MovedPostsCopyStep = "comment_block_state"
 )
@@ -202,40 +203,6 @@ var movedPostsCopySteps = []copyStep{
 		cleared as (update comment_block_texts t set text = null from batch b where t.comment_id = b.id and t.text is not null),
 		dropped as (delete from comment_block_texts_owed o using batch b where o.comment_id = b.id)
 		select count(*) over (), id::text from batch order by id desc limit 1`},
-	// Parks the pending message-side windows that stand and gives each pending message_block row of
-	// a moved post a comment_block twin with no vector, its dead state copied; its comment stands, so
-	// its project_key is labelled from it (embeddings_owner_project_key). The parking trigger
-	// (20261227170054) parks each pending row written since it stands, and the windows' mirror twins
-	// a window written on either side of a moved post; a twin that stands is kept. The batch holds
-	// the pending rows `for update`, which the base's embed scan skips (`for update skip locked`), so
-	// no embed of a parked row's text commits while its twin is made. The embedded rows are copied by
-	// the vector copy of this release (docs.CopyMovedEmbeddings), since each copied vector takes a key
-	// and a graph insert of meaning_vectors.
-	{name: MovedPostsCopyWindows, keys: 2, batch: 1000, sql: `
-		with pending as (
-		  select e.kind, e.id, e.text_snapshot, e.content_hash, e.covers, e.dead, e.dead_model, e.created_at, e.next_attempt_at
-		  from embeddings e
-		  where e.kind in ('message', 'message_block') and e.embedded_hash is distinct from e.content_hash
-		    and ($1::text is null or (e.kind, e.id) > ($1::text, $2::text))
-		  order by e.kind, e.id limit $3
-		  for update of e
-		),
-		parked as (
-		  update embeddings e set next_attempt_at = '9999-12-31 00:00:00+00'
-		  from pending p
-		  where e.kind = p.kind and e.id = p.id and e.next_attempt_at is distinct from '9999-12-31 00:00:00+00'
-		),
-		twins as (
-		  insert into embeddings (kind, id, text_snapshot, content_hash, covers, dead, dead_model, created_at, next_attempt_at)
-		  select 'comment_block', mirror_window_twin(p.id, 'comment'), p.text_snapshot, p.content_hash,
-		         (select array_agg(mirror_window_twin(c.e, 'comment') order by c.o) from unnest(p.covers) with ordinality as c(e, o)),
-		         p.dead, p.dead_model, p.created_at, greatest(now(), p.next_attempt_at)
-		  from pending p
-		  join comments k on k.id = mirror_window_owner(p.id) and k.moved
-		  where p.kind = 'message_block'
-		  on conflict (kind, id) do nothing
-		)
-		select count(*) over (), kind, id from pending order by kind desc, id desc limit 1`},
 	// A message with a target and an attempt gives its comment the mention of that target, with the
 	// delivery of its first attempt and, for session:<id>, that session as resolved_session_id.
 	{name: "comment_mentions", keys: 1, batch: 1750, sql: `
@@ -284,8 +251,9 @@ var movedPostsCopySteps = []copyStep{
 		    and (d.target = c.attempt_import_target and d.attempt <= c.attempt_import_through) is not true
 		  order by d.comment_id limit $2
 		) batch order by batch.comment_id`},
-	// Each message's block state becomes its comment's, owed_at, windows_owed_at and body_sha256 with
-	// it, so a moved post's comment owes an index or windows exactly while its message does. revision
+	// Each message's block state becomes its comment's, owed_at and body_sha256 with it, so a moved
+	// post's comment owes an index exactly while its message does; windows_owed_at stays as the
+	// comment holds it, since the message's says nothing of the comment's windows. revision
 	// is 1 at the copy for a post the base indexed (body_sha256 set, or a block held), 0 for one it
 	// never indexed; a state an earlier trigger carried and a later index missed, whose body_sha256 or
 	// blocks differ from the message's, takes the next revision; next_block is one past the highest
@@ -299,7 +267,7 @@ var movedPostsCopySteps = []copyStep{
 	// joined by its id: a subquery for each post would read all of changed for each post.
 	{name: "comment_block_state", keys: 1, batch: 5000, sql: `
 		with source as (
-		  select s.message_id, s.body_sha256, s.owed_at, s.windows_owed_at
+		  select s.message_id, s.body_sha256, s.owed_at
 		  from message_block_state s
 		  where $1::uuid is null or s.message_id > $1::uuid
 		  order by s.message_id limit $2
@@ -321,7 +289,7 @@ var movedPostsCopySteps = []copyStep{
 		  group by k.message_id
 		),
 		planned as (
-		  select s.message_id, s.body_sha256, s.owed_at, s.windows_owed_at, cs.revision as stood_revision, l.blocks,
+		  select s.message_id, s.body_sha256, s.owed_at, cs.revision as stood_revision, l.blocks,
 		         case
 		           when cs.comment_id is null then
 		             case when s.body_sha256 is not null or exists (select from message_blocks b where b.message_id = s.message_id)
@@ -340,14 +308,14 @@ var movedPostsCopySteps = []copyStep{
 		  left join listed l on l.message_id = s.message_id
 		),
 		written as (
-		  insert into comment_block_state as c (comment_id, revision, next_block, body_sha256, owed_at, windows_owed_at)
-		  select p.message_id, p.revision, p.next_block, p.body_sha256, p.owed_at, p.windows_owed_at from planned p
+		  insert into comment_block_state as c (comment_id, revision, next_block, body_sha256, owed_at)
+		  select p.message_id, p.revision, p.next_block, p.body_sha256, p.owed_at from planned p
 		  on conflict (comment_id) do update set
 		    revision = excluded.revision, next_block = excluded.next_block, body_sha256 = excluded.body_sha256,
-		    owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at
-		  where (c.revision, c.next_block, c.body_sha256, c.owed_at, c.windows_owed_at)
+		    owed_at = excluded.owed_at
+		  where (c.revision, c.next_block, c.body_sha256, c.owed_at)
 		        is distinct from
-		        (excluded.revision, excluded.next_block, excluded.body_sha256, excluded.owed_at, excluded.windows_owed_at)
+		        (excluded.revision, excluded.next_block, excluded.body_sha256, excluded.owed_at)
 		  returning c.comment_id
 		),
 		queued as (
@@ -453,47 +421,6 @@ var movedPostsCopySteps = []copyStep{
 		)
 		select count(*) over (), comment_id::text, block_id, to_kind, to_id, kind from batch
 		order by comment_id desc, block_id desc, to_kind desc, to_id desc, kind desc limit 1`},
-	// Each message's window state becomes its comment's, comment/<id>, block_state and written_at
-	// with it; one of a moved post's comment that the message no longer holds is deleted. Each batch
-	// takes its window states by the keyset alone and then finds each one's post by its uuid key, so
-	// it reads a batch's rows, not every state past the cursor; a state with no moved comment moves
-	// the cursor on and writes nothing.
-	{name: "embedding_window_states", keys: 1, batch: 5000, sql: `
-		with keyed as (
-		  select w.owner_key, w.block_state, w.written_at,
-		         substring(w.owner_key from '^message/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid as post
-		  from embedding_window_states w
-		  where w.kind = 'message_block' and ($1::text is null or w.owner_key > $1::text)
-		  order by w.owner_key limit $2
-		  for share of w
-		),
-		batch as (
-		  select k.block_state, k.written_at, m.id from keyed k join comments m on m.id = k.post and m.moved
-		),
-		written as (
-		  insert into embedding_window_states as c (kind, owner_key, block_state, written_at)
-		  select 'comment_block', 'comment/' || b.id::text, b.block_state, b.written_at from batch b
-		  on conflict (kind, owner_key) do update set block_state = excluded.block_state, written_at = excluded.written_at
-		  where (c.block_state, c.written_at) is distinct from (excluded.block_state, excluded.written_at)
-		)
-		select count(*) over (), owner_key from keyed order by owner_key desc limit 1`},
-	{name: "embedding_window_states_dropped", keys: 1, batch: 5000, sql: `
-		with keyed as (
-		  select c.owner_key,
-		         substring(c.owner_key from '^comment/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid as post
-		  from embedding_window_states c
-		  where c.kind = 'comment_block' and ($1::text is null or c.owner_key > $1::text)
-		  order by c.owner_key limit $2
-		),
-		batch as (
-		  select k.owner_key, m.id from keyed k join messages m on m.id = k.post
-		),
-		dropped as (
-		  delete from embedding_window_states c using batch b
-		  where c.kind = 'comment_block' and c.owner_key = b.owner_key
-		    and not exists (select from embedding_window_states w where w.kind = 'message_block' and w.owner_key = 'message/' || b.id::text)
-		)
-		select count(*) over (), owner_key from keyed order by owner_key desc limit 1`},
 	// Each message's history row becomes its comment's, where the comment holds none of that edit.
 	{name: "post_body_history", keys: 1, batch: 5000, sql: `
 		with batch as (

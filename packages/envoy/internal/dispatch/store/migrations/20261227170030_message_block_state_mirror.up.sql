@@ -1,10 +1,12 @@
 -- 20261227170030_message_block_state_mirror.up.sql
 --
 -- The mirror of message_block_state, the message side of the message_block_state-comment_block_state
--- pair, which is an owed-record pair: owed_at, windows_owed_at and body_sha256 reach the comment's
--- state row as they stand (mirror_message_block_state_to_comment, 20261227170020), so a moved post's
--- comment owes an index or its windows exactly while its message does, and the base's settle of
--- either mark settles the comment's in the base's transaction. A change of body_sha256 is a carried
+-- pair, which is an owed-record pair: owed_at and body_sha256 reach the comment's state row as they
+-- stand (mirror_message_block_state_to_comment, 20261227170020), so a moved post's comment owes an
+-- index exactly while its message does, and the base's settle of it settles the comment's in the
+-- base's transaction. windows_owed_at is not carried, since each side's windows are its own: the
+-- function marks the comment owed its windows at its first carry and at each carried index, and the
+-- base's settle of the message's windows leaves that mark. A change of body_sha256 is a carried
 -- index: it bumps the comment's revision once in the transaction (the revision the transaction's
 -- block rows already took, where they came first) and records the body's sum on that revision's
 -- comment_block_texts_owed row; a write that changes only the owed marks, as a settle or an index of

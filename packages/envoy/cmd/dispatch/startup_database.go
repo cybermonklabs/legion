@@ -84,8 +84,6 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
-		// Boot pass.
-		ensureMovedCommentVectorPartitions(ctx, database)
 	}
 	if err := settleSearchRanking(ctx, database); err != nil {
 		slog.Error("dispatch: settle how keyword search ranks", "error", err)
@@ -218,12 +216,6 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 			return err
 		case <-pause.C:
 		}
-	}
-}
-
-func ensureMovedCommentVectorPartitions(ctx context.Context, database *store.Store) {
-	if err := database.EnsureMovedCommentVectorPartitions(ctx); err != nil {
-		slog.Error("dispatch: give each project its partition of moved_comment_vectors; the index pass makes the ones left", "error", err)
 	}
 }
 

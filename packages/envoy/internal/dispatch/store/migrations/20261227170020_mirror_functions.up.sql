@@ -10,11 +10,11 @@
 -- after them all; every function is made here, before any trigger, so a write a trigger mirrors in
 -- the window between two of those migrations never calls a function that does not exist yet.
 --
--- The arm. Every function that writes the comment side from the message side, the two windows
--- functions of 20261227170054 and 20261227170055 among them, reads the gate (mirror_armed) before
--- it writes a twin and before any return for an owner that has no comment. The gate reads
--- mirror_carry_armed plainly: armed, the function carries, and takes no advisory lock and no
--- locking read. Unarmed, it takes the arm's key, the advisory lock (x'41524d44'::int, 0) ('ARMD'),
+-- The arm. Every function that writes the comment side from the message side reads the gate
+-- (mirror_armed) before it writes a twin and before any return for an owner that has no comment.
+-- The gate reads mirror_carry_armed plainly: armed, the function carries, and takes no advisory
+-- lock and no locking read. Unarmed, it takes the arm's key, the advisory lock
+-- (x'41524d44'::int, 0) ('ARMD'),
 -- shared, and reads the row again in a statement of its own: armed by then, it carries; still
 -- unarmed, it writes no twin, and its writer's transaction holds the shared key until it ends. This
 -- migration leaves the row unarmed, and the arm (20261227170109), after every mirror trigger
@@ -77,6 +77,14 @@
 -- mention written in that transaction, and on a reply that has its comment.created event, decides
 -- the reply's message target again, while a post carried from a message keeps the target its
 -- message holds.
+--
+-- A post's embedding windows (embeddings and embedding_window_states) are no pair: each side's are
+-- written from that side's own blocks by the window arm of whichever build lists it, so
+-- windows_owed_at is no carried mark. A side owes its windows from its first carry and from each
+-- carried index of a changed body, while the post stands on an issue; a settle of either side's
+-- windows settles nothing of the other's. The statement that carries a delete deletes the other
+-- side's windows of the post and their stamp, so no window of either side holds a deleted text.
+--
 -- A post with no issue has its block mentions and its own references on the comment side alone, as
 -- its reference queues are: the base's index of a message with no issue records none, and would
 -- delete any it found.
@@ -743,6 +751,11 @@ begin
     update public.comment_block_texts set text = null where comment_id = p_message and text is not null;
     delete from public.comment_block_texts_owed where comment_id = p_message;
   end if;
+  if m.deleted_at is not null or (c.issue_key is not null and m.issue_key is null) then
+    delete from public.embeddings
+    where kind = 'comment_block' and pg_catalog.split_part(id, '#', 1) = 'comment/' || p_message::text;
+    delete from public.embedding_window_states where kind = 'comment_block' and owner_key = 'comment/' || p_message::text;
+  end if;
   perform public.mirror_message_mention(p_message);
 end;
 $$;
@@ -782,6 +795,11 @@ begin
             c.replies_to_occurrence);
     perform pg_catalog.set_config('dispatch.carried_inserted',
       (coalesce(nullif(pg_catalog.current_setting('dispatch.carried_inserted', true), ''), '[]')::jsonb || pg_catalog.to_jsonb(p_comment::text))::text, true);
+  end if;
+  if c.deleted_at is not null then
+    delete from public.embeddings
+    where kind = 'message_block' and pg_catalog.split_part(id, '#', 1) = 'message/' || p_comment::text;
+    delete from public.embedding_window_states where kind = 'message_block' and owner_key = 'message/' || p_comment::text;
   end if;
 end;
 $$;
@@ -1068,6 +1086,7 @@ declare
   cs public.comment_block_state%rowtype;
   v_revision integer;
   v_next integer;
+  v_windowed boolean;
 begin
   if not public.mirror_armed() then
     return;
@@ -1083,15 +1102,24 @@ begin
     s.body_sha256 is not null and (cs.comment_id is null or cs.body_sha256 is distinct from s.body_sha256 or cs.revision = 0));
   select greatest(coalesce(cs.next_block, 1), coalesce(pg_catalog.max(substring(block_id from '^b([0-9]+)$')::integer), 0) + 1)
   into v_next from public.comment_blocks where comment_id = p_message;
+  select deleted_at is null and issue_key is not null into v_windowed from public.comments where id = p_message;
   update public.comment_block_state set
     revision = coalesce(v_revision, revision), body_sha256 = s.body_sha256, owed_at = s.owed_at,
-    windows_owed_at = s.windows_owed_at, next_block = greatest(next_block, v_next)
+    windows_owed_at = case
+      when not v_windowed then null
+      when v_revision is not null then coalesce(windows_owed_at, pg_catalog.now())
+      else windows_owed_at
+    end,
+    next_block = greatest(next_block, v_next)
   where comment_id = p_message
-    and (revision, body_sha256, owed_at, windows_owed_at, next_block)
-    is distinct from (coalesce(v_revision, revision), s.body_sha256, s.owed_at, s.windows_owed_at, greatest(next_block, v_next));
+    and ((revision, body_sha256, owed_at, next_block)
+         is distinct from (coalesce(v_revision, revision), s.body_sha256, s.owed_at, greatest(next_block, v_next))
+         or (not v_windowed and windows_owed_at is not null)
+         or (v_windowed and v_revision is not null and windows_owed_at is null));
   if not found and not exists (select from public.comment_block_state where comment_id = p_message) then
     insert into public.comment_block_state (comment_id, revision, body_sha256, owed_at, windows_owed_at, next_block)
-    values (p_message, coalesce(v_revision, 0), s.body_sha256, s.owed_at, s.windows_owed_at, v_next)
+    values (p_message, coalesce(v_revision, 0), s.body_sha256, s.owed_at,
+            case when v_windowed then pg_catalog.now() end, v_next)
     on conflict (comment_id) do nothing;
   end if;
   if v_revision is not null and s.body_sha256 is not null then
@@ -1104,8 +1132,9 @@ create function mirror_comment_block_state_to_message(p_comment uuid) returns vo
 declare
   s public.comment_block_state%rowtype;
   v_moved boolean;
+  v_windowed boolean;
 begin
-  select moved into v_moved from public.comments where id = p_comment;
+  select moved, deleted_at is null and issue_key is not null into v_moved, v_windowed from public.comments where id = p_comment;
   if v_moved is false then
     return;
   end if;
@@ -1115,12 +1144,19 @@ begin
     delete from public.message_block_state where message_id = p_comment;
     return;
   end if;
-  update public.message_block_state set body_sha256 = s.body_sha256, owed_at = s.owed_at, windows_owed_at = s.windows_owed_at
+  update public.message_block_state set
+    body_sha256 = s.body_sha256, owed_at = s.owed_at,
+    windows_owed_at = case
+      when not v_windowed then null
+      when body_sha256 is distinct from s.body_sha256 then coalesce(windows_owed_at, pg_catalog.now())
+      else windows_owed_at
+    end
   where message_id = p_comment
-    and (body_sha256, owed_at, windows_owed_at) is distinct from (s.body_sha256, s.owed_at, s.windows_owed_at);
+    and ((body_sha256, owed_at) is distinct from (s.body_sha256, s.owed_at)
+         or (not v_windowed and windows_owed_at is not null));
   if not found then
     insert into public.message_block_state (message_id, body_sha256, owed_at, windows_owed_at)
-    values (p_comment, s.body_sha256, s.owed_at, s.windows_owed_at)
+    values (p_comment, s.body_sha256, s.owed_at, case when v_windowed then pg_catalog.now() end)
     on conflict (message_id) do nothing;
   end if;
 end;

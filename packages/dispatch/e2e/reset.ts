@@ -115,7 +115,6 @@ const tables = [
   // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
-  "moved_comment_vector_repairs",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
@@ -290,7 +289,7 @@ function scopedTables(): string {
   return `(ARRAY[${store}]::regclass[] || ${recordedTables(rewrites.map((entry) => entry.table))})`;
 }
 
-const rowLocked = ["meaning_vectors", "moved_comment_vectors"];
+const rowLocked = ["meaning_vectors"];
 
 const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
@@ -349,8 +348,6 @@ const kept: Readonly<Record<string, string>> = {
   issue_resolved_fill: keptFillRecord,
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  embeddings_copy:
-    "the one row of the pass that copies the moved posts' embeddings (migration 20261227170010), its cursor and its ended and done state, which its migration inserts and the pass only reads and updates: without it the pass and the moved posts' index build find no record (internal/dispatch/docs/moved_embeddings_copy.go)",
   mirror_carry_armed:
     "the one row that says the mirror's attempt pairs are armed (migration 20261227170020), which the migrations insert and arm and no scenario writes: without it the entry of every post's attempt finds no row to read (internal/dispatch/store/post_attempt_entry.go)",
   moved_posts_copy:
