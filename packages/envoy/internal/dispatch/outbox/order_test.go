@@ -1143,7 +1143,7 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 		_, _ = eventDestinations(ctx, reading, &batchEvent{pendingEvent: read, item: item}, want)
 	}
 	counted := &countingQueryer{Queryer: database.Pool}
-	if _, err := loadLookups(ctx, counted, want); err != nil {
+	if _, err := loadLookups(ctx, database, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
 	if counted.statements != 10 {

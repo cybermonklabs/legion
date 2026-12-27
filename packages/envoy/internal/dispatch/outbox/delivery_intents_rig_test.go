@@ -115,7 +115,13 @@ type relayRig struct {
 // options (relayAPI). No outbox runs until the test runs one (runRelay).
 func newRelayRig(t *testing.T, listener *standInListener, options ...func(*api.DepsInput)) *relayRig {
 	t.Helper()
-	database := storetest.Open(t)
+	return newRelayRigOn(t, storetest.Open(t), listener, options...)
+}
+
+func newRelayRigOn(
+	t *testing.T, database *store.Store, listener *standInListener, options ...func(*api.DepsInput),
+) *relayRig {
+	t.Helper()
 	broker := events.NewBroker()
 	seedIssue(t, database, relayIssue, nil)
 	handler, background := relayAPI(t, database, broker, listener.url, options...)
@@ -310,6 +316,15 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 		}
 	}
 	return intents
+}
+
+func ageIntent(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		update delivery_intents set created_at = created_at - make_interval(secs => $2) where id = $1
+	`, id, model.IntentSendWindow.Seconds()); err != nil {
+		t.Fatalf("move the commit of the delivery intent %s its window back: %v", id, err)
+	}
 }
 
 // intentByID is the delivery intent id as the database holds it now.
@@ -627,10 +642,11 @@ type standInListener struct {
 	url   string
 	lanes *agentLanes
 
-	mu          sync.Mutex
-	answers     map[string]string
-	holders     map[string]string
-	roleOutages map[string]bool
+	mu           sync.Mutex
+	answers      map[string]string
+	holders      map[string]string
+	roleOutages  map[string]bool
+	keepsRefused map[string]bool
 	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
 	// when the test releases it.
 	held      map[string]chan struct{}
@@ -638,11 +654,11 @@ type standInListener struct {
 	envelopes int
 }
 
-// standInSend is one send the stand-in took: the session and the role it named, its idempotency
-// key, the attempt its frame names, and what the stand-in did with it.
 type standInSend struct {
 	session, role, key string
+	post               string
 	attempt            int
+	frame              string
 	answered           string
 }
 
@@ -668,7 +684,7 @@ func newStandInListener(t *testing.T, answers, holders map[string]string) *stand
 	t.Helper()
 	l := &standInListener{
 		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{},
-		roleOutages: map[string]bool{}, held: map[string]chan struct{}{},
+		roleOutages: map[string]bool{}, keepsRefused: map[string]bool{}, held: map[string]chan struct{}{},
 	}
 	maps.Copy(l.answers, answers)
 	maps.Copy(l.holders, holders)
@@ -769,12 +785,13 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 	}
 	taken := standInSend{session: send.TargetSession, role: send.Role, key: send.IdempotencyKey}
 	if send.Payload != nil {
+		taken.frame = *send.Payload
 		var frame struct {
 			Delivery struct {
 				Attempt int `json:"attempt"`
 			} `json:"delivery"`
 		}
-		if err := json.Unmarshal([]byte(*send.Payload), &frame); err != nil {
+		if err := json.Unmarshal([]byte(taken.frame), &frame); err != nil {
 			t.Errorf("decode the frame of a send at the stand-in listener: %v", err)
 		}
 		taken.attempt = frame.Delivery.Attempt
@@ -851,18 +868,43 @@ func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *h
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	kept := standInSend{role: strings.TrimPrefix(publish.Topic, contracts.RoleTopicPrefix), key: publish.IdempotencyKey}
+	if publish.DispatchPost != nil {
+		kept.post = publish.DispatchPost.Kind + "/" + publish.DispatchPost.ID
+	}
 	l.mu.Lock()
+	refused := l.keepsRefused[kept.role]
 	l.envelopes++
-	envelope := fmt.Sprintf("kept-%d", l.envelopes)
+	sequence := l.envelopes
 	l.mu.Unlock()
-	l.record(standInSend{
-		role: strings.TrimPrefix(publish.Topic, contracts.RoleTopicPrefix), key: publish.IdempotencyKey,
-		answered: sendKeptPrefix + publish.Topic,
-	})
+	if refused {
+		kept.answered = sendModeRefused
+		l.record(kept)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"the listener does not keep this message for the role"}`))
+		return
+	}
+	kept.answered = sendKeptPrefix + publish.Topic
+	l.record(kept)
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"event_id": envelope, "topic": publish.Topic, "kept": true, "kept_reason": "unclaimed", "kept_until": standInLastSeen,
+		"event_id": keptEnvelope(sequence), "topic": publish.Topic, "kept": true, "kept_reason": "unclaimed",
+		"kept_until": standInLastSeen, "kept_sequence": sequence,
 	})
+}
+
+func keptEnvelope(sequence int) string { return fmt.Sprintf("kept-%d", sequence) }
+
+func (l *standInListener) refuseKeeps(role string, refused bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keepsRefused[role] = refused
+}
+
+func (l *standInListener) nextKeep() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.envelopes + 1
 }
 
 func (l *standInListener) record(send standInSend) {

@@ -21,16 +21,31 @@ func (s *Store) HasTable(ctx context.Context, q Queryer, table string) (bool, er
 // HasColumn reports whether a public table has the named column in q's snapshot.
 func (s *Store) HasColumn(ctx context.Context, q Queryer, table, column string) (bool, error) {
 	var exists bool
-	if err := q.QueryRow(ctx, `select exists (
-		select from pg_catalog.pg_attribute a
-		join pg_catalog.pg_class c on c.oid = a.attrelid
-		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = 'public' and c.relname = $1
-		  and c.relkind in ('r', 'p') and a.attname = $2
-		  and a.attnum > 0 and not a.attisdropped)`, table, column).Scan(&exists); err != nil {
+	if err := q.QueryRow(ctx, `select `+columnExistsSQL(`$1`, `$2`), table, column).Scan(&exists); err != nil {
 		return false, fmt.Errorf("read public column catalog: %w", err)
 	}
 	return exists, nil
+}
+
+// SendColumns reports, from one read of q's snapshot, whether the later release's columns of a
+// post's sends are there: witness is message_deliveries.comment_target, and keyForm is
+// comments.send_key_form.
+func (s *Store) SendColumns(ctx context.Context, q Queryer) (witness, keyForm bool, err error) {
+	if err := q.QueryRow(ctx, `select `+columnExistsSQL(`'message_deliveries'`, `'comment_target'`)+`, `+
+		columnExistsSQL(`'comments'`, `'send_key_form'`)).Scan(&witness, &keyForm); err != nil {
+		return false, false, fmt.Errorf("read the column catalog of a post's sends: %w", err)
+	}
+	return witness, keyForm, nil
+}
+
+func columnExistsSQL(table, column string) string {
+	return `exists (
+		select from pg_catalog.pg_attribute a
+		join pg_catalog.pg_class c on c.oid = a.attrelid
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relname = ` + table + `
+		  and c.relkind in ('r', 'p') and a.attname = ` + column + `
+		  and a.attnum > 0 and not a.attisdropped)`
 }
 
 // CommentSendKeyForm returns the stored form, or an empty string for a null or absent column.

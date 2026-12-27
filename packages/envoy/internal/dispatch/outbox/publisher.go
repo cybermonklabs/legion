@@ -775,7 +775,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
 			continue
 		}
-		if dest.suppressed || dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
+		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
 			continue
 		}
 		key := dest.key()
@@ -1260,7 +1260,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	var found *lookups
 	if err := deps.lanes.statement(func() error {
 		var err error
-		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		found, err = loadLookups(ctx, deps.Store, deps.Store.Pool, want)
 		return err
 	}); err != nil {
 		return nil, err
@@ -1531,20 +1531,11 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		}
 	}
 	routing := item.routing
-	if err := d.mentions.unpinned.laterReleaseError(); err != nil {
-		if event.Notify && !targeted && routing.route != nil {
-			if route, parseErr := model.ParseRoute(*routing.route); parseErr == nil && route.Kind == "role" &&
-				!suppressesCurrentRoute(event.Payload, routing.route, d) {
-				d.addRole(route.ID, "publish route", *routing.route)
-			}
-		}
-		return d, &unansweredRecipients{err: err}
-	}
 	// Add one destination per pending attempt-1 delivery intent of this event that this build
 	// relays and that is not waiting under D2's newest rule, BEFORE any other copy of the event so
 	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
-		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
+		if ei.passedOver || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
 			continue
 		}
 		intentCopy := ei.intent
