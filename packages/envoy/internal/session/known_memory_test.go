@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-const knownSessionMemoryBound = 128 << 20
+const knownSessionMemoryBound = 127 << 20
 const knownSessionMemoryRecords = 100_000
 
 //nolint:paralleltest // runtime.ReadMemStats reads the heap of the whole process.

@@ -84,43 +84,12 @@ func pnLingering() *workflow.Engine {
 		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
-func pnArmBackstop(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, due time.Time) {
+func pnEndPod(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatalf("project token of %s: %v", testProject, err)
+	if _, err := pool.Exec(context.Background(), `update claims set state = $2 where issue = $1`,
+		key, string(supervise.StateQueued)); err != nil {
+		t.Fatalf("end the sessions of the claims of %s: %v", key, err)
 	}
-	if _, err := pool.Exec(context.Background(), `insert into pod_wake_backstops (project, issue, role, release_id, due_at)
-		values ($1, $2, $3, 0, $4)`, project, key, string(role), due); err != nil {
-		t.Fatalf("arm the %s backstop of %s: %v", role, key, err)
-	}
-}
-
-func pnOpenBackstops(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	var open int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pod_wake_backstops where issue = $1 and not fired`,
-		key).Scan(&open); err != nil {
-		t.Fatalf("count the open backstops of %s: %v", key, err)
-	}
-	return open
-}
-
-func pnReleasePod(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	if _, err := pool.Exec(context.Background(), `update claims set state = $2, suspended_by = $3 where issue = $1`,
-		key, string(supervise.StateSuspended), string(supervise.SuspendedByReleased)); err != nil {
-		t.Fatalf("release the pod of %s: %v", key, err)
-	}
-}
-
-func pnResumes(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	var resumes int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pod_resumes where issue = $1`, key).Scan(&resumes); err != nil {
-		t.Fatalf("count the pod wakes of %s: %v", key, err)
-	}
-	return resumes
 }
 
 func pnSession(t *testing.T, pool *pgxpool.Pool, token claim.Token) string {
@@ -373,8 +342,8 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 		spSeedParent(t, pool, spParent, at, record.MainRule.PhaseKeepsSlot(at), nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	}
-	testerOnItsEntry := func(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState, by supervise.SuspendSource) claim.Token {
-		token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, state, by)
+	testerOnItsEntry := func(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) claim.Token {
+		token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, state)
 		markGivenEntry(t, pool, token, 3)
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: token}, 3, pwTask(spParent, phase.Testing), fixedNow.Add(-time.Hour))
 		return token
@@ -424,16 +393,16 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 		{name: "the catch-up of the tester's ready claim", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 				slotted(t, pool, phase.Testing)
-				testerOnItsEntry(t, pool, supervise.StateReady, "")
+				testerOnItsEntry(t, pool, supervise.StateReady)
 				return pwAdmission(t, 2)
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleTester, Launch: 1})
 			}},
-		{name: "the boot's resume of the tester the daemon suspended", key: spParent, child: spChild, resume: true,
+		{name: "the boot's start of the tester whose session the daemon ended", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 				slotted(t, pool, phase.Testing)
-				testerOnItsEntry(t, pool, supervise.StateSuspended, supervise.SuspendedByDaemon)
+				testerOnItsEntry(t, pool, supervise.StateQueued)
 				return pwAdmission(t, 2)
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -446,7 +415,7 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 				putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 					Title: "member", Tree: root, Parent: record.ParentOf(root), Phase: phase.Testing, Generation: 1, Status: "in_progress",
 					DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
-				putWorkerClaim(t, pool, root, member, claim.RoleTester, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+				putWorkerClaim(t, pool, root, member, claim.RoleTester, 1, supervise.StateQueued)
 				confirmNeverMerged(t, pool, root)
 				return newAdmission(t, 1, nil)
 			},
@@ -512,23 +481,19 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		plan := record.PhaseRow{Issue: spParent, Role: claim.RolePlanner, Claim: pwRoleToken(t, spParent, claim.RolePlanner), Summary: "planned", HandoffCommit: "head-41",
 			HandoffRecord: "plan-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-4 * time.Hour)}
 		seedStandingEntry(t, pool, plan, 1, "Continue LEGION-300. Issue: LEGION-300. Phase: planning.", fixedNow.Add(-5*time.Hour))
-		implementer := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
+		implementer := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle)
 		markGivenEntry(t, pool, implementer, 3)
-		tester := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
+		tester := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle)
 		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: implementer})
 		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}})
 		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Implementing), MovedBack: true},
 			fixedNow.Add(-time.Hour))
-		pnArmBackstop(t, pool, spParent, claim.RoleImplementer, fixedNow.Add(time.Hour))
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 		spWaiting(t, pool, second, phase.Implementing, "Continue LEGION-310. Issue: LEGION-310. Phase: implementing.",
 			"a review asked for changes, while these Dispatch children of LEGION-310 were open: LEGION-311 (todo)", nil)
 		seedMirror(t, pool, second, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "todo")
 		seedMirrorChild(t, pool, secondChild, "todo", second)
-		if open := pnOpenBackstops(t, pool, spParent); open != 1 {
-			t.Fatalf("open backstops of %s before the move = %d, want the earlier release's one", spParent, open)
-		}
 
 		pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: spParent,
 			Role: claim.RoleImplementer, Claim: implementer, Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-2", HandoffVersion: 2})
@@ -560,10 +525,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		pwStatuses(t, pool, spParent, nil)
 
-		if open := pnOpenBackstops(t, pool, spParent); open != 0 {
-			t.Fatalf("open backstops of %s after the move = %d, want none", spParent, open)
-		}
-		pnReleasePod(t, pool, spParent)
+		pnEndPod(t, pool, spParent)
 		pwApplied(t, pool, admission, "github", "settled", intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head-42",
 			Generation: 1, Snapshot: "settled-head-42", CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{"unit"},
 			Cancelled: []string{}})
@@ -576,12 +538,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		if messages := pwPayloads[record.RoleMessage](t, pool, spParent); len(messages) != 0 {
 			t.Fatalf("role messages of %s = %+v, want none: no role works a waiting parent", spParent, messages)
 		}
-		if resumes := pnResumes(t, pool, spParent); resumes != 0 {
-			t.Fatalf("pod wakes of %s = %d, want none", spParent, resumes)
-		}
 		for _, token := range []claim.Token{implementer, tester} {
-			if state, by := pwClaimState(t, pool, token); state != supervise.StateSuspended || by != supervise.SuspendedByReleased {
-				t.Fatalf("the claim %s = %s by %q, want it released still", token, state, by)
+			if state := pwClaimState(t, pool, token); state != supervise.StateQueued {
+				t.Fatalf("the claim %s = %s, want it queued still", token, state)
 			}
 		}
 		spPass(t, pool, admission)
@@ -935,7 +894,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		for range startsOf(t, pool, spParent) {
 			runStart(t, pool, spParent)
 		}
-		token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+		token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateQueued)
 		markGivenEntry(t, pool, token, entryRun(t, pool, spParent, claim.RoleImplementer).Entry.Entry)
 		booted := pnAdmission(t, pool, 2)
 		pwApplied(t, pool, booted, "daemon", "boot", intake.DaemonBooted{Boot: 2})
@@ -1167,7 +1126,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedPullRequest(t, pool, parent, 44, record.PullRequestMerged)
 		seedMirrorChild(t, pool, parent, "in_progress", root)
 		seedMirrorChild(t, pool, child, "done", parent)
-		architect := putWorkerClaim(t, pool, root, parent, claim.RoleArchitect, 1, supervise.StateFailed, "")
+		architect := putWorkerClaim(t, pool, root, parent, claim.RoleArchitect, 1, supervise.StateFailed)
 
 		spPass(t, pool, admission)
 
@@ -1208,12 +1167,12 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				if !strings.HasSuffix(reviewing.Task, named) {
 					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with its round's sentences %q", reviewing, named)
 				}
-				putWorkerClaim(t, pool, spParent, spParent, claim.RoleReviewer, 1, supervise.StateWorking, "")
+				putWorkerClaim(t, pool, spParent, spParent, claim.RoleReviewer, 1, supervise.StateWorking)
 				pwDeliver(t, pool, spParent, pwRoleToken(t, spParent, claim.RoleReviewer), reviewing)
 				return strings.TrimSuffix(reviewing.Task, named)
 			}},
 			{name: "on an entry the release before raised", stop: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
-				pwMidPhaseOn(t, pool, spParent, phase.Reviewing, supervise.StateWorking, "",
+				pwMidPhaseOn(t, pool, spParent, phase.Reviewing, supervise.StateWorking,
 					record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Reviewing) + reviewround.RoundSentence("")})
 				return resumeTaskOf(t, pool, admission.engine, spParent)
 			}},
@@ -1376,7 +1335,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedMirrorChild(t, pool, grandchild, "backlog", member)
 		var tokens []claim.Token
 		for _, role := range claim.Roles {
-			tokens = append(tokens, putWorkerClaim(t, pool, root, member, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon))
+			tokens = append(tokens, putWorkerClaim(t, pool, root, member, role, 1, supervise.StateQueued))
 		}
 		confirmNeverMerged(t, pool, root)
 
@@ -1394,7 +1353,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		states := claimStates(t, pool)
 		for _, token := range tokens {
-			if state := states[string(token)]; state != string(supervise.StateSuspended) {
+			if state := states[string(token)]; state != string(supervise.StateQueued) {
 				t.Fatalf("the claim %s = %q after the re-admission, want it suspended still", token, state)
 			}
 		}
