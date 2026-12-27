@@ -3,44 +3,66 @@ set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 launcher="$runfiles/${CLICKHOUSE_LAUNCHER:?}"
-shm=/dev/shm
-minimum_bytes=$((${CLICKHOUSE_SHM_MINIMUM_MIB:?} * 1024 * 1024))
-tmpdir=
+room=${CLICKHOUSE_SHM_MIB:?}
+shm=${CLICKHOUSE_SHM:-/dev/shm}
+servers="$shm/legion-clickhouse-$UID"
+memory=
+reason=
 
-stop() {
-    trap '' HUP INT TERM
-    local pid=${!:-}
-    [[ -n $pid ]] || exit "$1"
-    kill -TERM "$pid" 2>/dev/null || true
-    wait "$pid"
-    exit
+take_memory() {
+  local entry gate lock taken=0 blocks free_blocks block_size total free
+  if [[ $(stat -f -c %T -- "$shm" 2>/dev/null) != tmpfs ]]; then
+    reason="$shm is not tmpfs"
+    return
+  fi
+  if ! mkdir -p -m 0700 -- "$servers" 2>/dev/null || ! { exec {gate}<"$servers"; } 2>/dev/null || ! flock -w 10 "$gate"; then
+    reason="cannot lock $servers"
+    return
+  fi
+  for entry in "$servers"/*; do
+    { exec {lock}<"$entry"; } 2>/dev/null || continue
+    if flock -n "$lock"; then
+      rm -rf -- "$entry"
+    else
+      entry=${entry##*/}
+      taken=$((taken + ${entry%%.*}))
+    fi
+    exec {lock}<&-
+  done
+  read -r blocks free_blocks block_size < <(stat -f -c '%b %a %S' -- "$shm")
+  total=$((blocks * block_size / 1048576)) free=$((free_blocks * block_size / 1048576))
+  if ((taken + room > total || room > free)); then
+    reason="$shm has $free of $total MiB free, its servers may use $taken MiB, and this one needs $room MiB"
+  elif memory=$(mktemp -d "$servers/$room.XXXXXXXX" 2>/dev/null); then
+    exec {held}<"$memory"
+    flock -n "$held"
+  else
+    reason="cannot create a private directory in $servers"
+  fi
+  exec {gate}<&-
 }
 
-trap '[[ -z $tmpdir ]] || rm -rf -- "$tmpdir"' EXIT
+stop() {
+  trap '' HUP INT TERM
+  local pid=${!:-}
+  [[ -n $pid ]] || exit "$1"
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid"
+  exit
+}
+
+if [[ $(stat -f -c %T -- "${TEST_TMPDIR:?}") == tmpfs ]]; then
+  exec "$launcher"
+fi
+trap '[[ -z $memory ]] || rm -rf -- "$memory"' EXIT
 trap 'stop 129' HUP
 trap 'stop 130' INT
 trap 'stop 143' TERM
-
-reason=
-if info=$(stat -f -c '%T %a %S' -- "$shm" 2>/dev/null); then
-    read -r filesystem blocks block_size <<< "$info"
-    available_bytes=$((blocks * block_size))
-    if [[ $filesystem != tmpfs ]]; then
-        reason="$shm is not tmpfs"
-    elif ((available_bytes < minimum_bytes)); then
-        reason="$shm has $available_bytes bytes free; need $minimum_bytes"
-    elif ! tmpdir=$(mktemp -d "$shm/legion-clickhouse.XXXXXXXX" 2>/dev/null); then
-        reason="cannot create a private directory in $shm"
-    fi
-else
-    reason="cannot inspect $shm"
-fi
-
+take_memory
 if [[ -n $reason ]]; then
-    printf 'ClickHouse: using disk: %s\n' "$reason" >&2
-    exec "$launcher"
+  printf 'ClickHouse: using disk: %s\n' "$reason" >&2
+  exec "$launcher"
 fi
-
-printf 'ClickHouse: using tmpfs: %s (%s bytes free)\n' "$tmpdir" "$available_bytes" >&2
-CLICKHOUSE_RUNTIME_DIR="$tmpdir" "$launcher" &
+printf 'ClickHouse: using tmpfs: %s\n' "$memory" >&2
+CLICKHOUSE_RUNTIME_DIR="$memory" "$launcher" &
 wait "$!"
