@@ -126,29 +126,30 @@ func TestAClientRetryAndASweepPassCompleteARemovalOnce(t *testing.T) {
 						points <- removalSchedulePoint{name: "sweep_ended"}
 						sweepDone <- struct{}{}
 					}()
-					waiting := map[string]chan struct{}{}
-					await := func(step string) {
+					reached := map[string]chan struct{}{}
+					await := func(lane, step string) {
 						t.Helper()
-						lane, _, _ := strings.Cut(step, "_")
-						for waiting[step] == nil {
-							require.NotContains(t, waiting, lane+"_ended", "the attempt ended before its step %s", step)
+						for {
+							if _, ok := reached[lane+"_"+step]; ok {
+								return
+							}
+							require.NotContains(t, reached, lane+"_ended", "the attempt ended before its step %s\nclient:\n%s\nsweep:\n%s", step, frame.logs, sweep.logs)
 							point := testwait.Receive(t, "a removal schedule point", points)
-							waiting[point.name] = point.release
+							reached[point.name] = point.release
 						}
 					}
-					await("client_0")
-					await("sweep_0")
+					following := map[string]string{"0": "1", "1": "2", "2": "ended"}
+					await("client", "0")
+					await("sweep", "0")
 					answered := false
 					for _, next := range order {
-						await(next)
 						if !answered {
 							require.Zero(t, frame.count(t, "subscription.removed"), "completion before a catch-up result")
 						}
-						close(waiting[next])
-						delete(waiting, next)
-						if strings.HasSuffix(next, "_1") {
-							answered = true
-						}
+						lane, step, _ := strings.Cut(next, "_")
+						answered = answered || step == "1"
+						close(reached[next])
+						await(lane, following[step])
 					}
 					require.Equal(t, http.StatusNoContent, testwait.Receive(t, "the client retry", clientDone))
 					testwait.Receive(t, "the sweep pass", sweepDone)

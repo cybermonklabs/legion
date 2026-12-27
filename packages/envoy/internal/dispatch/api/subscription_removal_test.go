@@ -535,7 +535,7 @@ func TestARepeatedV1RemovalAsksUnderAFreshChangeId(t *testing.T) {
 // that maps to no asker ends the record with subscription.remove_refused before any read or call.
 func TestEachTransferStateRoutesARemoval(t *testing.T) {
 	t.Parallel()
-	sighted := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	sighted := time.Date(2026, time.December, 1, 0, 0, 0, 123_456_789, time.UTC)
 	for _, row := range []struct {
 		name     string
 		sighting bool
