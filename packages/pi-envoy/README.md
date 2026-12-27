@@ -343,8 +343,7 @@ return as a card. Those entries reach neither the model nor a card.
 The stopped answer names only the messages whose record is saved within 1.5 seconds.
 For each other one the plugin tells the person in the message's thread that its outcome is not
 known, also while the session store is down, and its record ends as `stop-not-known`.
-The session does not run that attempt by itself unless its process ends before that record is
-saved; a new attempt runs.
+The session does not run that attempt by itself; a new attempt runs.
 If abort throws synchronously, the frames are released for redelivery without a record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
@@ -352,6 +351,25 @@ the initial five-second deadline plus sixty seconds, so a turn whose abort outla
 seconds still reports that it stopped. Past that cutoff the reply expires, and its warning names
 each withdrawn message id, since those messages neither run nor show as **Not run**.
 Neither path waits on the promise returned by abort.
+
+The process can end, or change its session, before the records hold what a person was told.
+Dispatch holds it by then: the withdrawal of each message that a stopped answer named, and the
+plugin's notice as the error of each attempt it was sent to. So the plugin reads the message at
+Dispatch (`@legion/pi-shared/stop-told`) in two places:
+
+- before it goes on with an attempt that its records say was begun here and that has no completion;
+- after Dispatch refuses an accept because the attempt failed, because a later attempt took its
+  place, or because an attempt of the message was accepted before.
+
+If Dispatch shows the withdrawal or the notice, the message neither runs nor shows, and the records
+then hold what the person was told. While Dispatch does not answer that read, the message goes back
+to the stream and comes again. If Dispatch shows neither, nobody was told, and the message goes on
+as any other. A first delivery that Dispatch accepts makes no such read.
+
+When it opens a session, the plugin makes the same read for each `withdrawn` completion of the last
+72 hours. If Dispatch shows neither the withdrawal nor an answer of the session, the person has
+heard nothing: the plugin sends the notice that the outcome is not known and records
+`stop-not-known`. It asks again at each heartbeat for a message that Dispatch did not answer for.
 
 These hosts reserve at most 100 pending model inputs before accepting them from Dispatch.
 At the bound, a new input gets a delivery error asking the person to resend later, without being

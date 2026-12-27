@@ -498,7 +498,7 @@ async function bootDirectSession(
       }
       const read = await options.dispatch?.(url, init);
       if (read !== undefined) return read;
-      return new Response(JSON.stringify({ code: "NOT_FOUND" }), { status: 404 });
+      return Response.json({ code: "NOT_FOUND", error: "message not found" }, { status: 404 });
     }
     const answered = await options.dispatch?.(url, init);
     if (answered !== undefined) return answered;
@@ -16423,8 +16423,6 @@ describe("envoy OMP extension", () => {
     });
 
     for (const [name, answer, attempts] of [
-      ["another frame already took it", { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 }, 1],
-      ["a later attempt superseded it", { code: "ACCEPT_SUPERSEDED", status: 409 }, 1],
       ["it names another session's attempt", { code: "ACCEPT_FORBIDDEN", status: 403 }, 1],
       ["it is no direct message to this session", { code: "ACCEPT_NOT_DIRECT", status: 409 }, 1],
       ["a session wrote it", { code: "ACCEPT_NOT_WRITTEN_BY_PERSON", status: 409 }, 1],
@@ -16454,6 +16452,30 @@ describe("envoy OMP extension", () => {
           "envoy-message",
         ]);
         expect(posts).toEqual([]);
+        expect(recordedWhenDelivered).toEqual([1]);
+      });
+    }
+
+    for (const [name, code] of [
+      ["another frame already took it", "ACCEPT_ALREADY_ACCEPTED"],
+      ["a later attempt superseded it", "ACCEPT_SUPERSEDED"],
+    ] as const) {
+      test(`stays a card when ${name}`, async () => {
+        const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
+          await bootDirectSession(`direct-accept-refused-${name}`, {
+            accept: () => ({ code, status: 409 }),
+          });
+
+        agent.push(directDispatchEnvelope("steer", `direct-accept-refused-${name}`));
+        await delivered(1);
+
+        expect(accepts).toHaveLength(1);
+        expect(fixture.userMessages).toEqual([]);
+        expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
+          "envoy-message",
+        ]);
+        // One read asks whether a Stop's notice stands behind the refusal.
+        expect(posts).toEqual([`GET /api/v1/messages/${DIRECT_MESSAGE_ID}`]);
         expect(recordedWhenDelivered).toEqual([1]);
       });
     }
