@@ -13,7 +13,7 @@ if [ "${HOST_RECORDS_VALIDATE_ONLY:-}" = 1 ]; then
 fi
 HOST_RECORDS_VALIDATE_ONLY=1 bun "$root/scripts/e2e/host-records-relay.ts" "$@" >/dev/null
 [ "$(uname -s)" = Linux ] || refuse 'the packed host proof needs native Linux'
-for tool in bun go npm psql jq curl python3 socat setsid sha256sum tar git tmux; do
+for tool in bun go npm psql jq curl python3 setsid sha256sum tar git tmux; do
   command -v "$tool" >/dev/null 2>&1 || refuse "required executable $tool is not on PATH"
 done
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || refuse 'LEGION_TEST_PG_DSN must name an isolated loopback PostgreSQL with pgvector'

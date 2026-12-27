@@ -47,7 +47,7 @@ bash scripts/e2e/host-records-relay.sh \
   --evidence-dir /work/out/host-records-one
 ```
 
-Required tools are Bun, Go, npm, psql, jq, curl, Python 3, socat, setsid, sha256sum, tar, Git and tmux.
+Required tools are Bun, Go, npm, psql, jq, curl, Python 3, setsid, sha256sum, tar, Git and tmux.
 The driver builds and packs each selected host's production plugin and checks each host binary's pinned version and digest.
 No model credential is needed.
 
