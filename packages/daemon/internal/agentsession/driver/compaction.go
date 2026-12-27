@@ -19,6 +19,17 @@ import (
 )
 
 func (s *session) compactIfFull() error {
+	for again := true; again; {
+		s.recaptured = false
+		if err := s.compactOnceIfFull(); err != nil {
+			return err
+		}
+		again = s.recaptured && s.model == nil
+	}
+	return nil
+}
+
+func (s *session) compactOnceIfFull() error {
 	at := s.compactAt()
 	if at <= 0 || s.state.Compacting || s.requestTokens() <= at {
 		return nil

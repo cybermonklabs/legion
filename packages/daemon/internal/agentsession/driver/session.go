@@ -64,6 +64,7 @@ type session struct {
 	retried            core.CallModel
 	manual             manualCompaction
 	retryStopsOnNotice bool
+	recaptured         bool
 	stopping           bool
 	callID             string
 	fixedWarned        bool

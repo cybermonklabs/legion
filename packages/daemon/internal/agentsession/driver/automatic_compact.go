@@ -31,6 +31,7 @@ func (s *session) admitAutomaticCompaction(c *compaction) (bool, error) {
 }
 
 func (s *session) rollBackAutomaticCompaction() error {
+	s.recaptured = true
 	for _, eff := range s.apply(core.CompactFailed{Interrupted: true}) {
 		if err := s.do(eff); err != nil {
 			return err
