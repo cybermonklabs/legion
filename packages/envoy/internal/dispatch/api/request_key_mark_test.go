@@ -75,6 +75,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 			return err
 		}},
 		{name: "trigger", marked: true, run: exec(`update mark_items set payload = 1 where id = 0`)},
+		{name: "select-into", marked: true, run: exec(`select 1 as id into mark_made`)},
 		{name: "released-savepoint", marked: true, inserted: true, run: savepointWrite(true)},
 		{name: "parent-write", marked: true, inserted: true, run: func(ctx context.Context, tx pgx.Tx, id int) error {
 			if err := write(ctx, tx, id); err != nil {

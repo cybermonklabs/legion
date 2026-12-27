@@ -128,6 +128,8 @@ func (p *parsedEffects) walk(node any) {
 				continue
 			case "LockingClause":
 				p.lock = true
+			case "intoClause":
+				p.write = true
 			case "FuncCall":
 				fields := child.(map[string]any)
 				names := fields["funcname"].([]any)

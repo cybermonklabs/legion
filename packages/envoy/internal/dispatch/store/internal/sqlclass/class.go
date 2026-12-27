@@ -64,6 +64,17 @@ type Result struct {
 	Class                    Class
 	ControlStart, ControlEnd int
 	SessionAdvisory          bool
+	// SelectInto is a SELECT ... INTO, which creates a table in SQL and assigns a variable in
+	// PL/pgSQL. Class leaves it out, since the text does not say which of the two reads it.
+	SelectInto bool
+}
+
+// SentClass is the class of r's text as Postgres reads it in SQL.
+func (r Result) SentClass() Class {
+	if r.SelectInto {
+		return Write
+	}
+	return r.Class
 }
 
 func Inspect(sql string, function Function, target func(string)) Result {
@@ -368,6 +379,8 @@ func (r *reader) rest(depth int) {
 			}
 			previous = asof.Token{}
 			continue
+		case r.word(r.t, "into") && !r.word(previous, "as") && r.text(previous) != ".":
+			r.result.SelectInto = true
 		case r.next.Kind == asof.Open && identifier(r.t) && !r.word(previous, "as") && r.text(previous) != ":":
 			switch r.name(r.t) {
 			case "pg_advisory_lock", "pg_advisory_lock_shared", "pg_try_advisory_lock", "pg_try_advisory_lock_shared",

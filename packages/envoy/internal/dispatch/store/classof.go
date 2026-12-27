@@ -44,6 +44,7 @@ func (c *classCache) inspect(sql string) statementClass {
 		return result
 	}
 	result.Result = sqlclass.Inspect(sql, MigrationFunctionClass, nil)
+	result.Class = result.SentClass()
 	if result.Class == Read {
 		result.readOnlySetting = asof.LeavesReadOnly(sql)
 	}

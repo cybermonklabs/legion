@@ -109,6 +109,8 @@ func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
 		"explain_query_writer":   Write,
 		"cursor_row_locker":      Lock,
 		"row_setter":             Read,
+		"variable_setter":        Read,
+		"table_maker":            Write,
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("fixture functions: got %v, want %v (including the $body$ writer tagged_writer, the writes through EXECUTE, EXPLAIN ANALYZE and a cursor's query, OPEN or bound, FOR or IS, and the trigger that only sets its own row)", got, want)

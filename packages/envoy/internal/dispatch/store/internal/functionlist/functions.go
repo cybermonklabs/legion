@@ -423,7 +423,7 @@ func readBody(body, language string) (effects, error) {
 	}
 	switch language {
 	case "sql":
-		join(sqlclass.Inspect(body, call, nil).Class)
+		join(sqlclass.Inspect(body, call, nil).SentClass())
 	case "plpgsql":
 		list, err := pgmigrate.MigrationTokens(body)
 		if err != nil {

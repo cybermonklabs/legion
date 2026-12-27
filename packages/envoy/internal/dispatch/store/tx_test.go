@@ -731,6 +731,14 @@ func TestTheAttemptRecordsWhatMadeItDurable(t *testing.T) {
 			execute(t, c, tx, writeItem, 1)
 			commit(t, c, tx)
 		}},
+		{"select into commit", "writing transaction committed", 1, func(c context.Context, _ *store.Attempt) {
+			tx := begin(t, c, p)
+			execute(t, c, tx, `select 1 as id into made_in_transaction`)
+			commit(t, c, tx)
+		}},
+		{"bare select into", "bare writing statement", 0, func(c context.Context, _ *store.Attempt) {
+			execute(t, c, p, `select 1 as id into made_bare`)
+		}},
 		{"rollback", "", 1, func(c context.Context, _ *store.Attempt) {
 			tx := begin(t, c, p)
 			execute(t, c, tx, writeItem, 2)
@@ -909,7 +917,7 @@ func TestASnapshotReadsOneViewAndRefusesEveryStatementButARead(t *testing.T) {
 		before := len(sent.Statements())
 		for _, sql := range []string{
 			`insert into classed_items values (2)`, `delete from request_keys`, `select public.owner_lock('fixture', 'w2')`,
-			`select * from classed_items for update`, `set transaction isolation level serializable`,
+			`select * from classed_items for update`, `select id into made from classed_items`, `set transaction isolation level serializable`,
 			`set transaction_read_only = off`, `set default_transaction_read_only = off`,
 		} {
 			_, err := reader.Exec(ctx, sql)

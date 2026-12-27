@@ -112,3 +112,17 @@ begin
   return query explain analyze delete from things;
 end;
 $$;
+
+create function variable_setter() returns int language plpgsql as $$
+declare
+  n int;
+begin
+  select 1 into n;
+  select id into strict n from things where id = n;
+  return n;
+end;
+$$;
+
+create function table_maker() returns void language sql as $$
+  select 1 as id into made;
+$$;
