@@ -116,7 +116,13 @@ POSTGRES_TESTS = [
     "TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey",
 ]
 
-KEPT_VOLUME_TESTS = ["TestAKeptVolumeCarriesItsWorkspaceToTheIssuesNextPod"]
+# Each of these tests runs two real pod inits (boundary_test.go). Each has a target of its own below,
+# so that none waits on the others' inits within the 60-second deadline.
+KEPT_VOLUME_TESTS = [
+    "TestAKeptVolumeCarriesAGVisorCanarysWorkspaceToItsNextPod",
+    "TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod",
+    "TestAMicroVMProjectThatKeepsNoVolumeGivesTheIssuesNextPodAFreshDisk",
+]
 
 go_test(
     name = "sandbox_test",
@@ -404,13 +410,45 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "sandbox_kept_volume_test",
+    name = "sandbox_kept_volume_canary_test",
     of = "sandbox_test",
     args = [
         "-test.run",
-        anchored(KEPT_VOLUME_TESTS),
+        anchored(["TestAKeptVolumeCarriesAGVisorCanarysWorkspaceToItsNextPod"]),
     ],
-    deadline = 150,
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_kept_volume_microvm_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_unkept_volume_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestAMicroVMProjectThatKeepsNoVolumeGivesTheIssuesNextPodAFreshDisk"]),
+    ],
+    deadline = 60,
     shared = True,
     tools = [
         "git",
