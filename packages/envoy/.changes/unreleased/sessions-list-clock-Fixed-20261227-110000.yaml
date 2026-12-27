@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `GET /v1/sessions` measures the 2 s it gives an edge caller's confirming reads on the listener's
+  clock, as `GET /v1/interests/{id}` does with its own limit. In production that is the real clock,
+  so the route answers as before. A new test fails if the 2 s go away, change or start again for
+  each read. Listener tests that depended on this limit, or on when the role claims are read again,
+  no longer fail on a correct product: the session query's, the edge's unanswered reads', the stalled
+  lists' and the two health tests of reads that cannot complete.
+time: 2026-12-27T11:00:00Z
+custom:
+    Issue: INFRA-8445

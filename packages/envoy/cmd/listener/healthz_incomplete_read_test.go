@@ -43,7 +43,9 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 			const consumer = "listener-healthz-incomplete-read"
 			client := setupPublishTestClient(t)
 			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+			roleClaimsReadAt := time.Now()
+			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)),
+				store.WithClock(func() time.Time { return roleClaimsReadAt }))
 			if err != nil {
 				t.Fatalf("open interest registry: %v", err)
 			}
@@ -127,7 +129,8 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBoun
 	const consumer = "listener-healthz-known-read"
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	roleClaimsReadAt := time.Now()
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return roleClaimsReadAt }))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}

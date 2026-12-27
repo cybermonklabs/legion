@@ -11,9 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -76,7 +80,7 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	register(t, d, "z_live", session.SessionEntry{MachineID: "test-machine", Title: "reviewer", Dir: "/test/work", Projects: []string{"OTHER"}})
 	register(t, d, "not_named", session.SessionEntry{MachineID: "test-machine", Title: "writer", Dir: "/elsewhere", Projects: []string{"OUT"}})
 
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil)
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil)
 	check := func(requestPath string, want ...string) []listenerwire.SessionInfo {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -110,10 +114,42 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	}
 }
 
+func TestTheSessionListEndsAnEdgeCallersConfirmingReadsAfterTwoSecondsInAll(t *testing.T) {
+	t.Parallel()
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
+	d, _ := stalledSessionsRigOn(t, relay.URL())
+	for _, sessionID := range []string{"a_live", "b_live"} {
+		register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"OUT"}})
+	}
+	fake := clocktest.New(time.Unix(0, 0))
+	d.clock = fake
+	routes := http.NewServeMux()
+	registerV1Routes(routes, d, "test-machine", logging.New("test"))
+
+	const asked = "GET /v1/sessions at the edge"
+	held, release := newRelease(t)
+	relay.HoldNext(held)
+	limit := fake.Now().Add(2 * time.Second)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- filteredQueryAtEdge(t, routes, "/v1/sessions", "a_live", "OUT") }()
+	testnats.AwaitSent(t, relay, 1, asked, answered)
+	fake.AwaitArmedAt(t, "the limit of the reads that confirm both sessions", limit)
+	fake.Advance(time.Second)
+	relay.Arm(1)
+	release()
+	testnats.AwaitSent(t, relay, 1, asked, answered)
+	fake.Advance(time.Second)
+	response := testwait.Receive(t, asked+" to answer 2 s after its first read began", answered)
+	refusal := readFilteredQuery[listenerwire.APIError](t, response.Result(), "/v1/sessions", http.StatusServiceUnavailable)
+	if !strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
+		t.Errorf("%s = %q, want the bus's unanswered wording %q", asked, refusal.Error, busUnansweredPrefix)
+	}
+}
+
 func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), d.registry, d.sessions, nil, nil)
 	get := func(path string) *http.Response {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
