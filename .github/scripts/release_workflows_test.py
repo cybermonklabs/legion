@@ -262,10 +262,10 @@ case $program in
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
       exec "$REAL_SCRIPTS/release-plan.sh" "$@"
     fi
-    while IFS='|' read -r prefix version previous skip superseded resolved; do
+    while IFS='|' read -r prefix version previous skip superseded resolved unnoted; do
       [ "$prefix" = "$1" ] || continue
       notes=false
-      if [ "$skip" = false ]; then notes=true; printf 'Frozen %s notes: %s\n' "$prefix" "$version" > "$3"; fi
+      if [ "$skip$unnoted" = falsefalse ]; then notes=true; printf 'Frozen %s notes: %s\n' "$prefix" "$version" > "$3"; fi
       printf 'skip=%s\nsuperseded=%s\nversion=%s\nprevious=%s\nnotes=%s\n' "$skip" "$superseded" "$version" "$previous" "$notes"
       [ -z "$version" ] || printf 'tag=%s%s\n' "$prefix" "$version"
       case " $* " in *' --npm '*) printf 'resolved_version=%s\n' "$resolved" ;; esac
@@ -485,7 +485,7 @@ class ReleaseFixtures:
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
-        for name in ("release-current-source.sh", "release-plan-envoy-infra.sh"):
+        for name in ("release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         shutil.copy(SCRIPTS.parent / "envoy-infra-targets.json", scripts.parent)
         shutil.copy(SCRIPTS.parent / "release-version-args.json", scripts.parent)
@@ -645,7 +645,7 @@ class WorkflowRun:
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
-                 on_before_job=None, on_after_job=None, newer=(), source_commit="", judge_failure=""):
+                 on_before_job=None, on_after_job=None, newer=(), source_commit="", judge_failure="", unnoted=()):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -673,7 +673,7 @@ class WorkflowRun:
             is_sup = family in superseded
             is_skip = is_sup or family in skipped
             rows.append("|".join((prefix, "" if is_skip else version, previous, string(is_skip), string(is_sup),
-                                  "" if is_sup else previous if is_skip else version if has_npm else "")))
+                                  "" if is_sup else previous if is_skip else version if has_npm else "", string(family in unnoted))))
         replies = {FAMILIES[family][0] + FAMILIES[family][1]: (0, "state=deferred") for family in deferred} | (answers or {})
         self.base = {key: value for key, value in os.environ.items()
                      if not re.match(r"(GIT|GH|GITHUB|OMP|PI|JJ|LEGION|SSH|ACTIONS|DEPLOY)_", key)} | {
@@ -1330,7 +1330,8 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
     trusted_setup.mkdir(parents=True)
     (root / ".github/scripts").mkdir()
     (selected / ".github/scripts").mkdir(parents=True)
-    shutil.copyfile(workflows.parent / "scripts/ci-tools.sh", root / ".github/scripts/ci-tools.sh")
+    for name in ("ci-tools.sh", "release-version-args.jq"):
+        shutil.copy(workflows.parent / "scripts" / name, root / ".github/scripts")
     shutil.copyfile(workflows.parent / "release-version-args.json", root / ".github/release-version-args.json")
     for helper in ("home-rc.sh", "downloader.cfg"):
         shutil.copyfile(setup_dir / helper, trusted_setup / helper)
@@ -1466,6 +1467,14 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
     def world(self, name):
         return ReleaseWorld(self.work / name, self.fixtures)
 
+    def assert_infra_notes(self, run, planned):
+        notes = (run.root / "events.envoy-infra-v66.7.8.md").read_text()
+        self.assertRegex(notes, "".join((
+            rf"\A## Before you apply\n\n[^#]*/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store\.md#[^#]*\n\n",
+            re.escape(planned), rf"## AWS provider\n\n[^#]*{re.escape(PROVIDER_TAG)}\)\.\n\Z",
+        )))
+        self.assertEqual(notes.count("Frozen"), planned.count("Frozen"))
+
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
     def test_frozen_plan_order_and_artifact_isolation(self):
@@ -1510,11 +1519,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         for family, (prefix, version, *_) in FAMILIES.items():
             if family != "envoy_infra":
                 self.assertTrue((run.root / f"events.{prefix}{version}.md").read_text().startswith(f"Frozen {prefix} notes: {version}\n"))
-        self.assertRegex((run.root / "events.envoy-infra-v66.7.8.md").read_text(), re.compile("".join((
-            r"\A## Before you apply\n\n", r".*pulumi preview.*A replacement stops every read of the store.*",
-            rf"/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store\.md#.*", r"/releases\?q=legion-envoy\).*",
-            r"\n\nFrozen envoy-infra-v notes: 66\.7\.8\n\n", rf"## AWS provider\n\n.*{re.escape(PROVIDER_TAG)}\)\.\n\Z",
-        )), re.DOTALL))
+        self.assert_infra_notes(run, "Frozen envoy-infra-v notes: 66.7.8\n\n")
         self.assertIn(IMAGE_DIGEST, (run.root / "events.legion-v11.2.3.md").read_text())
 
     def test_stopped_batches_publish_nothing(self):

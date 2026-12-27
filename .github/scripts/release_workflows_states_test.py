@@ -21,7 +21,7 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
             ("legion-deferred", dict(deferred=["legion"]), (*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("mixed-deferred", dict(deferred=["legion_envoy", "envoy_infra"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "nats")),
             ("all-deferred", dict(deferred=list(FAMILIES)), ("nats",)),
-            ("pi-envoy-skipped", dict(skipped=["pi_envoy"]), ("pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-envoy-skipped", dict(skipped=["pi_envoy"], unnoted=["envoy_infra"]), ("pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("all-skipped", dict(skipped=list(FAMILIES)), ("worker", "listener", "nats")),
             ("pi-envoy-superseded", dict(superseded=["pi_envoy"]), ("pi_legion", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("pi-legion-superseded", dict(superseded=["pi_legion"]), ("pi_envoy", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
@@ -41,6 +41,7 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                     self.assertIn(("consume", "legion", "11.2.3", "32.3.4", "44.5.6"), run.ledger("consume"))
                     [worker] = run.ledger("worker-input")
                     self.assertIn("PI_ENVOY_VERSION=32.3.4", worker)
+                    self.assert_infra_notes(run, "")
                 if options.get("superseded") and name != "all-superseded":
                     self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
                     self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
