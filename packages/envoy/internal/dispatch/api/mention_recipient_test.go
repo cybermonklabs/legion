@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -259,19 +260,32 @@ func TestAWithheldMentionWaitsForItsWritersRetry(t *testing.T) {
 func TestAHiddenMentionLeavesTheOthersOfItsCommentAlone(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRecipientRig(t, messageRecipientOptions{})
-	hidden, open, role := "session:"+recipientInVault, "session:"+recipientInOpen, "role:"+recipientVacantRole
+	const openRole = "reviewer-of-the-open"
+	rig.hold(openRole, recipientInOpen)
+	hidden, open, vacant, held := "session:"+recipientInVault, "session:"+recipientInOpen, "role:"+recipientVacantRole, "role:"+openRole
 	for login, reached := range map[string]string{recipientOutside: model.DeliveryStateFailed, recipientInsider: model.DeliveryStateSent} {
 		t.Run(login, func(t *testing.T) {
 			comment := requireComment(t, rig.person(login).send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/comments",
-				mentioning(hidden, open, role)), http.StatusCreated)
+				mentioning(hidden, open, vacant, held, "person:"+recipientElsewhere)), http.StatusCreated)
 			rig.relayOnce(t, comment.ID)
-			states := map[string]string{}
+			states, holder := map[string]string{}, ""
 			for _, attempt := range rig.mentionAttempts(t, comment.ID) {
 				states[attempt.Target] = attempt.State
+				if attempt.Target == held {
+					holder = deref(attempt.SessionID)
+				}
 			}
-			want := map[string]string{hidden: reached, open: model.DeliveryStateSent, role: model.DeliveryStateFailed}
-			if !maps.Equal(states, want) {
-				t.Errorf("the comment's mentions end as %v, want %v", states, want)
+			want := map[string]string{
+				hidden: reached, open: model.DeliveryStateSent, vacant: model.DeliveryStateFailed, held: model.DeliveryStateSent,
+			}
+			if !maps.Equal(states, want) || holder != recipientInOpen {
+				t.Errorf("the comment's mentions end as %v with %q for the held role, want %v with %s", states, holder, want, recipientInOpen)
+			}
+			unread := rig.person(recipientElsewhere).send(t, http.MethodGet, "/api/v1/me/replies", nil)
+			if !slices.ContainsFunc(decodeBody[displaymodel.MyRepliesResponse](t, unread).Rows, func(row displaymodel.MyReplyRow) bool {
+				return row.ThreadID == comment.ID
+			}) {
+				t.Errorf("the Inbox of the person whom the comment mentions is %d %s, want the comment in it", unread.Code, unread.Body.String())
 			}
 		})
 	}

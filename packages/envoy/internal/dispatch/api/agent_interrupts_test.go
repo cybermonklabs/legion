@@ -1896,11 +1896,19 @@ func TestARepeatedStopIsNotAnsweredWhileItsSessionsRuleIsUnreadable(t *testing.T
 	}
 }
 
-// accessReadFault fails each read of the projects that a caller sees while it is armed.
-type accessReadFault struct{ armed atomic.Bool }
+// accessReadFault fails each read of the projects that a caller sees while it is armed. passOne arms it once one more
+// such read has passed.
+type accessReadFault struct{ armed, passOne atomic.Bool }
 
 func (f *accessReadFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !f.armed.Load() || data.SQL != access.VisibleProjectsSQL {
+	if data.SQL != access.VisibleProjectsSQL {
+		return ctx
+	}
+	if f.passOne.CompareAndSwap(true, false) {
+		f.armed.Store(true)
+		return ctx
+	}
+	if !f.armed.Load() {
 		return ctx
 	}
 	expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
@@ -1954,7 +1962,7 @@ func TestAStopAndAHistoryPageAnswerAsOnMainWhileNothingIsPrivate(t *testing.T) {
 	answer := newPrivacyAnswer(t, clocktest.New(time.Now()))
 	handler, database, deps := newTestServer(t, testServerOptions{
 		// The sight gate reads the caller before either handler runs, so a fault that is armed from the
-		// start of the request never reaches them.
+		// start of the request never reaches them, and one that lets that read pass reaches both places.
 		agentStream: relayCalling(stream, func() { fault.armed.Store(true) }),
 		envoyURL:    withdrawalListenerURL(t), tracer: fault, privacyAnswer: answer,
 	})
@@ -1979,30 +1987,6 @@ func TestAStopAndAHistoryPageAnswerAsOnMainWhileNothingIsPrivate(t *testing.T) {
 	for _, version := range versions {
 		unshown[version] = sendWithdrawalMessage(t, handler, "", visible).ID
 	}
-	requireHeldOpen(t, answer, database)
-	setStopped(t, stream, visible, withdrawn)
-	for _, version := range versions {
-		before := asked()
-		expectInterrupt(t, stop(version, visible), "turn", agentstream.Stopped, []string{withdrawn}, "")
-		if got := asked() - before; got != 1 {
-			t.Errorf("%s: the stop asked %d sessions, want one", version, got)
-		}
-		requireHistoryPage(t, history(version, visible), page)
-	}
-
-	makeVaultPrivateAndCheck(t, answer, deps)
-	for _, version := range versions {
-		setStopped(t, stream, visible, unshown[version])
-		before := asked()
-		requireHistoryRefusal(t, stop(version, visible), apicode.InternalError)
-		if got := asked() - before; got != 1 {
-			t.Errorf("%s: the stop whose answer could not be judged asked %d sessions, want one", version, got)
-		}
-		if got := readWithdrawnMessage(t, handler, unshown[version]).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
-			t.Errorf("%s: the stop whose answer could not be judged lost its withdrawal: %+v", version, got)
-		}
-		requireHistoryRefusal(t, history(version, visible), apicode.InternalError)
-	}
 	requireAlike := func(unread string, gateFails bool) {
 		t.Helper()
 		before := asked()
@@ -2024,6 +2008,35 @@ func TestAStopAndAHistoryPageAnswerAsOnMainWhileNothingIsPrivate(t *testing.T) {
 		if got := asked() - before; got != 0 {
 			t.Errorf("with %s unread, the stops asked %d sessions, want none", unread, got)
 		}
+	}
+	requireHeldOpen(t, answer, database)
+	setStopped(t, stream, visible, withdrawn)
+	for name, gatePasses := range map[string]bool{"during the wait": false, "once the gate has read the caller": true} {
+		for _, version := range versions {
+			before := asked()
+			fault.passOne.Store(gatePasses)
+			expectInterrupt(t, stop(version, visible), "turn", agentstream.Stopped, []string{withdrawn}, "")
+			if got := asked() - before; got != 1 {
+				t.Errorf("%s, the access unread %s: the stop asked %d sessions, want one", version, name, got)
+			}
+			fault.passOne.Store(gatePasses)
+			requireHistoryPage(t, history(version, visible), page)
+		}
+	}
+	requireAlike("the caller's projects, with nothing private,", true)
+
+	makeVaultPrivateAndCheck(t, answer, deps)
+	for _, version := range versions {
+		setStopped(t, stream, visible, unshown[version])
+		before := asked()
+		requireHistoryRefusal(t, stop(version, visible), apicode.InternalError)
+		if got := asked() - before; got != 1 {
+			t.Errorf("%s: the stop whose answer could not be judged asked %d sessions, want one", version, got)
+		}
+		if got := readWithdrawnMessage(t, handler, unshown[version]).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
+			t.Errorf("%s: the stop whose answer could not be judged lost its withdrawal: %+v", version, got)
+		}
+		requireHistoryRefusal(t, history(version, visible), apicode.InternalError)
 	}
 	requireAlike("the caller's projects", true)
 	seedExec(t, database, "make the rule of a session unreadable",

@@ -1,10 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -15,8 +20,9 @@ func TestLiveDeliveryUnownedP0KeepsVisibleChildrenOfHiddenP0Parents(t *testing.T
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice", "bob")
 	clock := clocktest.New(noonToday())
+	gate := storetest.NewStatementGate()
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, clock: clock, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		store: database, tracer: gate, clock: clock, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	hub := rig.hubOnClock(clock)
 	createTestProject(t, rig.handler, "OPEN", "VAULT")
@@ -40,21 +46,48 @@ func TestLiveDeliveryUnownedP0KeepsVisibleChildrenOfHiddenP0Parents(t *testing.T
 		client := rig.dialBuild(t, "dev", asUser(reader.login))
 		for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures} {
 			client.send(t, deliverySubscribe(kind, presetView(kind, 7, "")))
-			var body json.RawMessage
-			for body == nil {
-				switch frame := client.next(t, reader.login+" "+kind+" snapshot").(type) {
-				case DeliveryLiveFreshness:
-				case DeliveryLiveSnapshot:
-					body = frame.Body
-				default:
-					t.Fatalf("%s's %s answer = %+v, want a snapshot", reader.login, kind, frame)
-				}
-			}
+			body := snapshotPastFreshness(t, client, reader.login+"'s "+kind)
 			if got := unownedP0Keys(t, body, kind); !maps.Equal(got, reader.want) {
 				t.Errorf("%s's %s lists unowned P0 issues %v, want %v", reader.login, kind, got, reader.want)
 			}
 			hub.settleConnected(t)
 			hub.settlePastQuiet(t)
+		}
+	}
+
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures} {
+		gate.Arm(func(query pgx.TraceQueryStartData) bool {
+			if len(query.Args) == 0 || !strings.Contains(query.SQL, "with ordinality k(key, ordinality)") {
+				return false
+			}
+			keys, _ := query.Args[0].([]string)
+			return slices.Contains(keys, hiddenDirect)
+		}, func(_ context.Context, conn *pgx.Conn) { _ = conn.Close(context.Background()) })
+		mark := hub.mark()
+		client.send(t, deliverySubscribe(kind, presetView(kind, 14, "")))
+		hub.waitFor(t, mark, "the "+kind+" whose filter fails to end", func(note deliveryHubNote) bool {
+			return note.what == "recompute end" && strings.HasPrefix(note.view, kind+"|")
+		})
+		sendMarker(t, client)
+		hub.clock.Advance(deliveryLiveRetry)
+		if got := unownedP0Keys(t, snapshotPastFreshness(t, client, "the "+kind+" read again"), kind); !maps.Equal(got, map[string]bool{visibleChild: true}) {
+			t.Errorf("once its filter answers, bob's %s lists unowned P0 issues %v, want %s alone", kind, got, visibleChild)
+		}
+		client.next(t, "the verdict after "+kind)
+		hub.settlePastQuiet(t)
+	}
+}
+
+func snapshotPastFreshness(t *testing.T, client *socketClient, what string) json.RawMessage {
+	t.Helper()
+	for {
+		switch frame := client.next(t, what+" snapshot").(type) {
+		case DeliveryLiveFreshness:
+		case DeliveryLiveSnapshot:
+			return frame.Body
+		default:
+			t.Fatalf("%s answer = %+v, want a snapshot", what, frame)
 		}
 	}
 }

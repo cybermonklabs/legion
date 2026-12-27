@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -365,10 +366,13 @@ func publicAgentViewDoesNotReadSession(t *testing.T, opened *store.Store) {
 	source := agentstream.NewMemory()
 	const replay = `{"v":1,"kind":"replay","from":"the session's history"}`
 	const live = `{"v":1,"kind":"turn","from":"the session's next batch"}`
+	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"text":"an earlier turn"}]}`
 	source.SetReplay(plannerSessionID, agentstream.Frame(replay))
+	source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, agentStream: source, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
+	seedRelayedSession(t, rig.handler, database, plannerSessionID, "OPEN")
 	client := rig.dialBuild(t, "dev", asUser("bob@example.com"))
 	before := len(recorder.Statements())
 	client.subscribeAgent(t, "agent", plannerSessionID)
@@ -386,6 +390,9 @@ func publicAgentViewDoesNotReadSession(t *testing.T, opened *store.Store) {
 	if n := countSocketStatements(statements, "session_owners") + countSocketStatements(statements, "agent_sessions") +
 		countSocketStatements(statements, "session_content_visible"); n != 0 {
 		t.Errorf("one public agent view made %d session reads, want none", n)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		requireHistoryPage(t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+agentHistoryPath+"?before=cursor", nil, "bob@example.com"), page)
 	}
 }
 

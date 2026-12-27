@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -686,5 +687,63 @@ func TestAListOfAnOwnerNoRowHoldsKeepsNothing(t *testing.T) {
 					list.target, held, before)
 			}
 		})
+	}
+}
+
+func TestAPersonWhoBecomesLimitedIsAnsweredNoOldCommentList(t *testing.T) {
+	t.Parallel()
+	const person, colleague = "bob@d.example", "erin@d.example"
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	key, comments, _ := listTargets(t, handler, "OPEN", 2)
+	createPlainIssue(t, handler, "VAULT")
+	for _, login := range []string{person, colleague} {
+		seedMember(t, database, deps, login, "full", "OPEN")
+	}
+	makeMessageProjectPrivate(t, deps)
+	keptAnswers := func(read func()) uint64 {
+		before := served.listAnswers.answered()
+		read()
+		return served.listAnswers.answered() - before
+	}
+	targets := []string{comments, "/api/v2/issues/" + key + "/comments"}
+	tags := map[string]string{}
+	for _, target := range targets {
+		for _, login := range []string{person, colleague} {
+			what := login + "'s GET " + target
+			tag := listETagOf(t, listRead(t, handler, target, listReadOptions{login: login}), what)
+			requireNotModified(t, listRead(t, handler, target, listReadOptions{login: login, etag: tag}), tag, what)
+			if kept := keptAnswers(func() { listETagOf(t, listRead(t, handler, target, listReadOptions{login: login}), what) }); kept != 1 {
+				t.Fatalf("%s again was written %d kept answers, want the one of the first read", what, kept)
+			}
+			tags[login+target] = tag
+		}
+	}
+	sees := func() []string {
+		t.Helper()
+		viewer, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor(person))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return viewer.Sees
+	}
+	before := sees()
+	seedMember(t, database, deps, person, "restricted", "")
+	if after := sees(); !slices.Equal(after, before) {
+		t.Fatalf("%s sees %v as a limited member and saw %v before, want the same projects", person, after, before)
+	}
+	for _, target := range targets {
+		what, old := person+"'s GET "+target+" as a limited member", tags[person+target]
+		if kept := keptAnswers(func() {
+			if tag := listETagOf(t, listRead(t, handler, target, listReadOptions{login: person}), what); tag == old {
+				t.Errorf("%s has the ETag of the full member's answer", what)
+			}
+		}); kept != 0 {
+			t.Errorf("%s was written the bytes that were kept for the full member", what)
+		}
+		if again := listRead(t, handler, target, listReadOptions{login: person, etag: old}); again.Code != http.StatusOK {
+			t.Errorf("%s with the full member's ETag: status=%d, want 200", what, again.Code)
+		}
+		still := tags[colleague+target]
+		requireNotModified(t, listRead(t, handler, target, listReadOptions{login: colleague, etag: still}), still, colleague+"'s GET "+target+" after it")
 	}
 }

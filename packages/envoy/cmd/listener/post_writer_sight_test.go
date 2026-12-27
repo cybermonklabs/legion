@@ -323,6 +323,34 @@ func TestAnEndedAgentAnswersOnlyWhoMaySeeIt(t *testing.T) {
 			}
 		})
 	}
+
+	run := startEnvelopeDeliveryThrough(t, rig.harness, jetStreamDeliveryHandler(rig.durableConfig(t)), agent,
+		postOf(t, database, own, "session:"+agent, "INFRA-1", outsideFull, nil))
+	awaitDurableState(t, rig.harness.client, run.consumer, 0, run.seq)
+	rig.requireHandoffs(t, entry, handed, "a stranger's message on its own subject")
+	for name, asker := range map[string]string{"an answer to its question": agent, "an answer to a question that it follows": "ses_that_asked"} {
+		for _, author := range []string{"outsider@example.com", "elsewhere@example.com", "outside@example.com", "member@example.com"} {
+			t.Run(name+" by "+author, func(t *testing.T) {
+				var question string
+				if err := database.Pool.QueryRow(t.Context(), `
+					with ask as (insert into asks (issue_key, author, question) values ('INFRA-1', jsonb_build_object('kind', 'session', 'id', $1::text), 'Is it done?') returning id),
+						follower as (insert into ask_followers (ask_id, session_id) select id, $2 from ask)
+					select id::text from ask`, asker, agent).Scan(&question); err != nil {
+					t.Fatal(err)
+				}
+				answer := listenerStoredEventBy(t, database, model.Actor{Kind: "user", ID: author}, "INFRA-1", "ask.answered", map[string]any{
+					"id": question, "issue_key": "INFRA-1", "question": "Is it done?", "state": "answered",
+					"author": model.Actor{Kind: "session", ID: asker}, "answer": map[string]any{"user": author, "selected": []string{"Yes"}},
+				})
+				answer.Topic = own
+				awaitDurableState(t, rig.harness.client, run.consumer, 0, publishItem(t, rig, own, answer))
+				handed++
+				if got := rig.requireHandoffs(t, entry, handed, name); got.EventID != answer.EventID {
+					t.Errorf("the daemon was handed %+v, want the answer %s", got, answer.EventID)
+				}
+			})
+		}
+	}
 }
 
 func TestAHandOverToTheDaemonIsJudgedForItsProject(t *testing.T) {

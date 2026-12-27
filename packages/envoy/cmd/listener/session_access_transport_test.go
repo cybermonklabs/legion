@@ -1226,11 +1226,16 @@ func seedPrivateItems(t *testing.T) *dispatchstore.Store {
 
 func listenerStoredEvent(t *testing.T, database *dispatchstore.Store, issue, kind string, payload map[string]any) contracts.Envelope {
 	t.Helper()
+	return listenerStoredEventBy(t, database, model.Actor{Kind: "user", ID: "alice"}, issue, kind, payload)
+}
+
+func listenerStoredEventBy(t *testing.T, database *dispatchstore.Store, actor model.Actor, issue, kind string, payload map[string]any) contracts.Envelope {
+	t.Helper()
 	project, _, _ := strings.Cut(issue, "-")
-	event := model.Event{IssueKey: &issue, Project: project, Type: kind, Notify: true, Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload}
+	event := model.Event{IssueKey: &issue, Project: project, Type: kind, Notify: true, Actor: actor, Payload: payload}
 	if err := database.Pool.QueryRow(t.Context(), `insert into events(issue_key, seq, type, actor, payload, notify)
-		values ($1::text, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1::text), $2::text, '{"kind":"user","id":"alice"}', $3::jsonb, true)
-		returning id, seq, created_at`, issue, kind, payloadJSON(t, payload)).Scan(&event.ID, &event.Seq, &event.CreatedAt); err != nil {
+		values ($1::text, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1::text), $2::text, $3::jsonb, $4::jsonb, true)
+		returning id, seq, created_at`, issue, kind, payloadJSON(t, actor), payloadJSON(t, payload)).Scan(&event.ID, &event.Seq, &event.CreatedAt); err != nil {
 		t.Fatal(err)
 	}
 	item, _, err := outbox.Envelope(event, "")

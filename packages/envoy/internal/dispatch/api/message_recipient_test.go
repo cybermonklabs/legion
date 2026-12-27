@@ -548,10 +548,23 @@ func TestAWithheldMessageWaitsForItsWritersRetry(t *testing.T) {
 	path := "/api/v2/agents/" + recipientInVault + "/messages"
 	kept := requireCreatedMessage(t, writer.send(t, http.MethodPost, path, directMessage()))
 	rig.requireQueued(t, kept.ID, recipientInVault, false)
+	requireListed := func(when string, want map[string]string) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents/"+recipientInVault+"/messages", nil, recipientInsider)
+		states := map[string]string{}
+		for _, read := range decodeBody[[]agentConversationRead](t, response) {
+			states[read.Message.ID] = slices.MaxFunc(read.Message.Deliveries, func(a, b model.MessageDelivery) int { return a.Attempt - b.Attempt }).State
+		}
+		if response.Code != http.StatusOK || !maps.Equal(states, want) {
+			t.Errorf("%s the session's list for a person who sees the session is %d with %v, want %v", when, response.Code, states, want)
+		}
+	}
+	requireListed("before the grant", map[string]string{})
 
 	seedMember(t, rig.database, rig.storeDeps(), recipientOutside, "full", "VAULT")
 	rig.requireNothingReached(t)
 	rig.requireQueued(t, kept.ID, recipientInVault, false)
+	requireListed("after the grant", map[string]string{kept.ID: model.DeliveryStateQueued})
 
 	rig.tryAgain(t, writer, kept.ID, "btw")
 	fresh := requireCreatedMessage(t, writer.send(t, http.MethodPost, path, directMessage()))
@@ -566,9 +579,10 @@ func TestAWithheldMessageWaitsForItsWritersRetry(t *testing.T) {
 	if targets := rig.sends.targets(); !slices.Equal(targets, []string{recipientInVault, recipientInVault}) {
 		t.Errorf("the listener was sent messages for %v, want the retry and the new message", targets)
 	}
-	if listed := rig.listedFor(t, recipientInsider, recipientInVault); len(listed) != 2 {
-		t.Errorf("the session's list holds %v once both messages reached it, want both", listed)
-	}
+	reached := map[string]string{kept.ID: model.DeliveryStateSent, fresh.ID: model.DeliveryStateSent}
+	requireListed("once both messages reached it", reached)
+	seedExec(t, rig.database, "take VAULT from the writer", `delete from project_access where project_key = 'VAULT' and principal = $1`, recipientOutside)
+	requireListed("once the writer has lost its access again", reached)
 }
 
 // streamHolds is what a consumer gets that starts now to read subject from the stream's first message.

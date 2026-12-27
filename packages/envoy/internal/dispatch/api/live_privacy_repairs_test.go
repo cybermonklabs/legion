@@ -244,11 +244,22 @@ func TestLiveDeliveryFreshnessCountsOnlyVisibleUnfetchablePRsAndRedactsMeta(t *t
 
 func TestScopedDeliveryEpochEndInvalidatesCachedAndQueuedViewsWithSameViewerKey(t *testing.T) {
 	t.Parallel()
+	for name, noticeLost := range map[string]bool{"with_its_notice": false, "with_its_notice_lost": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			scopedDeliveryEpochEndInvalidatesViews(t, noticeLost)
+		})
+	}
+}
+
+func scopedDeliveryEpochEndInvalidatesViews(t *testing.T, noticeLost bool) {
+	t.Helper()
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice", "bob")
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
-	clock := clocktest.New(noonToday())
+	opened := noonToday()
+	clock := clocktest.New(opened)
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, notices: notices.hub, clock: clock,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
@@ -268,7 +279,9 @@ func TestScopedDeliveryEpochEndInvalidatesCachedAndQueuedViewsWithSameViewerKey(
 	pr1.IssueKey = &public
 	pr1.Sessions = []string{plannerSessionID}
 	upsertPR(t, database, pr1)
-	notices.run(t)
+	if !noticeLost {
+		notices.run(t)
+	}
 
 	view := timelineRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")
 	bob := rig.dialBuild(t, "dev", asUser("bob"))
@@ -329,7 +342,14 @@ func TestScopedDeliveryEpochEndInvalidatesCachedAndQueuedViewsWithSameViewerKey(
 	}); err != nil {
 		t.Fatalf("place session in private VAULT: %v", err)
 	}
-	testwait.Receive(t, "session-access notice ending socket epoch", epoch)
+	if noticeLost {
+		refresh := opened.Add(socketAccessRefreshInterval)
+		awaitArmedAt(t, clock, "the socket access refresh", refresh)
+		hub.clock.Set(refresh)
+		awaitArmedAt(t, clock, "the socket access refresh after this one", refresh.Add(socketAccessRefreshInterval))
+	} else {
+		testwait.Receive(t, "session-access notice ending socket epoch", epoch)
+	}
 
 	afterViewer, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("bob"))
 	if err != nil {
@@ -507,40 +527,39 @@ func TestLiveDeliveryLogHeadUsesReadersVisibleChangesAcrossDeliveryAndLegionView
 			t.Fatalf("read real head after hidden change: real=%+v visible=%+v err=%v", realHead, visibleHead, err)
 		}
 
+		requireHead := func(client *socketClient, sub string, view DeliveryLiveView, want delivery.ChangeCursor) DeliveryLiveSnapshot {
+			t.Helper()
+			client.send(t, deliverySubscribe(sub, view))
+			snap := client.snapshot(t, sub)
+			if snap.Seq != strconv.FormatInt(want.Seq, 10) || snap.ChangedAt == nil || !snap.ChangedAt.Equal(*want.At) {
+				t.Fatalf("%s snapshot seq=%q changed_at=%v; want seq=%d at=%v", sub, snap.Seq, snap.ChangedAt, want.Seq, *want.At)
+			}
+			return snap
+		}
+		requireHeadBeside := func(client *socketClient, want delivery.ChangeCursor) {
+			t.Helper()
+			for sub, view := range map[string]DeliveryLiveView{
+				"measures": measuresRange(t0.Add(-48*time.Hour), t0.Add(3*time.Hour), ""), "pipeline": livePipelineView(nil),
+			} {
+				requireHead(client, sub, view, want)
+				client.next(t, "the verdict after "+sub)
+			}
+		}
 		view := timelineRange(t0.Add(-48*time.Hour), t0.Add(3*time.Hour), "")
 		bob := rig.dialBuild(t, "dev", asUser("bob"))
-		bob.send(t, deliverySubscribe("timeline", view))
-		timelineSnap := bob.snapshot(t, "timeline")
-		if timelineSnap.Seq != strconv.FormatInt(visibleHead.Seq, 10) || timelineSnap.ChangedAt == nil || !timelineSnap.ChangedAt.Equal(*visibleHead.At) {
-			t.Fatalf("outsider timeline snapshot seq=%q changed_at=%v; want visible seq=%d at=%v (real=%d at=%v)",
-				timelineSnap.Seq, timelineSnap.ChangedAt, visibleHead.Seq, *visibleHead.At, realHead.Seq, *realHead.At)
-		}
+		timelineSnap := requireHead(bob, "timeline", view, visibleHead)
 		hub.settleConnected(t)
-
-		bob.send(t, deliverySubscribe("board", legionView("OPEN")))
-		boardSnap := bob.snapshot(t, "board")
-		if boardSnap.Seq != strconv.FormatInt(visibleHead.Seq, 10) || boardSnap.ChangedAt == nil || !boardSnap.ChangedAt.Equal(*visibleHead.At) {
-			t.Fatalf("outsider board snapshot seq=%q changed_at=%v; want visible seq=%d at=%v",
-				boardSnap.Seq, boardSnap.ChangedAt, visibleHead.Seq, *visibleHead.At)
-		}
+		requireHead(bob, "board", legionView("OPEN"), visibleHead)
 		bob.next(t, "bob verdict after board")
-
-		bob.send(t, deliverySubscribe("issue", legionIssueSubscription(public)))
-		issueSnap := bob.snapshot(t, "issue")
-		if issueSnap.Seq != strconv.FormatInt(visibleHead.Seq, 10) || issueSnap.ChangedAt == nil || !issueSnap.ChangedAt.Equal(*visibleHead.At) {
-			t.Fatalf("outsider issue snapshot seq=%q changed_at=%v; want visible seq=%d at=%v",
-				issueSnap.Seq, issueSnap.ChangedAt, visibleHead.Seq, *visibleHead.At)
-		}
+		requireHead(bob, "issue", legionIssueSubscription(public), visibleHead)
 		bob.next(t, "bob verdict after issue")
+		bobBeside := rig.dialBuild(t, "dev", asUser("bob"))
+		requireHeadBeside(bobBeside, visibleHead)
 
 		alice := rig.dialBuild(t, "dev", asUser("alice"))
-		alice.send(t, deliverySubscribe("timeline", view))
-		aliceSnap := alice.snapshot(t, "timeline")
-		if aliceSnap.Seq != strconv.FormatInt(realHead.Seq, 10) || aliceSnap.ChangedAt == nil || !aliceSnap.ChangedAt.Equal(*realHead.At) {
-			t.Fatalf("owner timeline snapshot seq=%q changed_at=%v; want real head seq=%d at=%v",
-				aliceSnap.Seq, aliceSnap.ChangedAt, realHead.Seq, *realHead.At)
-		}
+		requireHead(alice, "timeline", view, realHead)
 		alice.next(t, "alice initial verdict")
+		requireHeadBeside(alice, realHead)
 		hub.settlePastQuiet(t)
 
 		// Another hidden PR change leaves outsider's visible head unchanged and sends no frame.
@@ -550,6 +569,7 @@ func TestLiveDeliveryLogHeadUsesReadersVisibleChangesAcrossDeliveryAndLegionView
 		hub.passQuiet(t)
 		hub.settlePastQuiet(t)
 		sendMarker(t, bob)
+		sendMarker(t, bobBeside)
 
 		// Resuming with the older visible position while hidden changes sit ahead still works.
 		resumeRaw, err := json.Marshal(DeliveryLiveResume{Seq: timelineSnap.Seq, Revs: timelineSnap.Revs})
@@ -594,6 +614,8 @@ func TestLiveDeliveryLogHeadUsesReadersVisibleChangesAcrossDeliveryAndLegionView
 				break
 			}
 		}
+		hub.settlePastQuiet(t)
+		requireHeadBeside(rig.dialBuild(t, "dev", asUser("bob")), nextVisibleHead)
 	})
 
 	t.Run("all_public_control_sends_real_head", func(t *testing.T) {
