@@ -186,33 +186,61 @@ func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
 
 func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *testing.T) {
 	t.Parallel()
-	rig := seedStopTree(t, nil)
-	rig.mirrored = true
-	rig.personMove(ownerRoot, "backlog", true)
-	stopped := issue(t, rig.pool, ownerRoot)
-	if stopped.StoppedBy != ownerRoot || stopped.Phase != phase.Done {
-		t.Fatalf("after the person's backlog, root is at %s stopped by %q; want its run stopped", stopped.Phase, stopped.StoppedBy)
+	type listing struct {
+		past  int64
+		mover bool
 	}
-	seq := stopped.LastDispatchSeq + 1
-	beforeStarts := len(startsOf(t, rig.pool, ownerRoot))
-	reconcileWithPosition(t, rig.pool, rig.admission, []dispatch.IssueSummary{{
-		Key: ownerRoot, Title: stopped.Title, Status: "todo", Rank: stopped.Rank, HandedOver: true,
-		LastSeq: seq, ResolvedRepo: stopped.Repo,
-	}}, 1, 1, true)
-	listed := issue(t, rig.pool, ownerRoot)
-	if listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
-		t.Errorf("the listing left Dispatch showing %s at %d, want todo at %d", listed.DispatchStatus, listed.LastDispatchSeq, seq)
-	}
-	if listed.Status != stopped.Status || listed.Phase != stopped.Phase || listed.Generation != stopped.Generation || listed.StoppedBy != ownerRoot ||
-		len(startsOf(t, rig.pool, ownerRoot)) != beforeStarts {
-		t.Fatalf("the listing moved %s to %s/%s generation %d stopped by %q; want the stopped run unchanged and no new start",
-			ownerRoot, listed.Phase, listed.Status, listed.Generation, listed.StoppedBy)
-	}
-	rig.applyEvent("the-persons-todo", intake.DispatchIssue{Key: ownerRoot, Seq: seq, Type: "issue.updated", Status: "todo",
-		Title: stopped.Title, Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke", StatusChanged: true})
-	if got := issue(t, rig.pool, ownerRoot); got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
-		t.Fatalf("the person's todo at the listed sequence left generation %d stopped by %q; want generation %d with no stop",
-			got.Generation, got.StoppedBy, stopped.Generation+1)
+	for _, tc := range []struct {
+		name     string
+		listings []listing
+		retitled bool
+	}{
+		{name: "control: no listing, the todo then a retitle", retitled: true},
+		{name: "a listing at the todo's own sequence", listings: []listing{{}}},
+		{name: "a listing at a later retitle's sequence", listings: []listing{{past: 1, mover: true}}, retitled: true},
+		{name: "a second listing before the events", listings: []listing{{past: 1, mover: true}, {past: 1}}, retitled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, nil)
+			rig.mirrored = true
+			rig.personMove(ownerRoot, "backlog", true)
+			stopped := issue(t, rig.pool, ownerRoot)
+			if stopped.StoppedBy != ownerRoot || stopped.Phase != phase.Done {
+				t.Fatalf("after the person's backlog, root is at %s stopped by %q; want its run stopped", stopped.Phase, stopped.StoppedBy)
+			}
+			seq := stopped.LastDispatchSeq + 1
+			beforeStarts := len(startsOf(t, rig.pool, ownerRoot))
+			for _, l := range tc.listings {
+				listed := intake.ListedIssue(dispatch.IssueSummary{Key: ownerRoot, Title: stopped.Title, Status: "todo", Rank: stopped.Rank,
+					HandedOver: true, LastSeq: seq + l.past, ResolvedRepo: stopped.Repo})
+				if l.mover {
+					listed.StatusMoveSeq, listed.PersonActor = seq, "smoke"
+				}
+				reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{listed}, 1, 1, true)
+			}
+			if len(tc.listings) > 0 {
+				listed := issue(t, rig.pool, ownerRoot)
+				if listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
+					t.Errorf("the listing left Dispatch showing %s at %d, want todo at the todo's own %d", listed.DispatchStatus, listed.LastDispatchSeq, seq)
+				}
+				if listed.Status != stopped.Status || listed.Phase != stopped.Phase || listed.Generation != stopped.Generation ||
+					listed.StoppedBy != ownerRoot || len(startsOf(t, rig.pool, ownerRoot)) != beforeStarts {
+					t.Fatalf("the listing moved %s to %s/%s generation %d stopped by %q; want the stopped run unchanged and no new start",
+						ownerRoot, listed.Phase, listed.Status, listed.Generation, listed.StoppedBy)
+				}
+			}
+			rig.applyEvent("the-persons-todo", intake.DispatchIssue{Key: ownerRoot, Seq: seq, Type: "issue.updated", Status: "todo",
+				Title: stopped.Title, Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke", StatusChanged: true})
+			if tc.retitled {
+				rig.applyEvent("a-retitle", intake.DispatchIssue{Key: ownerRoot, Seq: seq + 1, Type: "issue.updated", Status: "todo",
+					Title: "Retitled", Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke"})
+			}
+			if got := issue(t, rig.pool, ownerRoot); got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("the person's todo at %d left generation %d stopped by %q; want generation %d with no stop",
+					seq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+		})
 	}
 }
 

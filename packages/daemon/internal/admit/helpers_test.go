@@ -439,11 +439,16 @@ func reconcile(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries
 
 func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
-	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
 	listed := make([]intake.DispatchIssue, len(summaries))
 	for i, summary := range summaries {
 		listed[i] = intake.ListedIssue(summary)
 	}
+	return reconcileListed(t, pool, admission, listed, target, ackFloorStream, idle)
+}
+
+func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64, idle bool) []string {
+	t.Helper()
+	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
 	var refused []string
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {

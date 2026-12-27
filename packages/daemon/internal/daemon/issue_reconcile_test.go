@@ -515,6 +515,52 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 	})
 }
 
+func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *testing.T) {
+	t.Parallel()
+	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
+	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
+	retitle := func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" }
+	resume := func(name string, read bool) (stopped, got *record.Issue) {
+		t.Helper()
+		if !runOrSkip(t, name, "there is no record of "+reconcileRunning+" to hold this test to", func(t *testing.T) {
+			rig := newIssueReconcileRig(t)
+			rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
+			rig.deliver(t, "backlog", rig.client.move(t, reconcileRunning, "status", backlog))
+			stopped = readIssue(t, rig.w.pool, reconcileRunning)
+			if stopped == nil || stopped.StoppedBy != reconcileRunning {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", reconcileRunning, stopped)
+			}
+			moved := rig.client.move(t, reconcileRunning, "status", todo)
+			edited := rig.client.move(t, reconcileRunning, "title", retitle)
+			if read {
+				rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+				if listed := readIssue(t, rig.w.pool, reconcileRunning); listed.DispatchStatus != "todo" || listed.StoppedBy != reconcileRunning ||
+					listed.Generation != stopped.Generation {
+					t.Fatalf("premise: the reconcile's read left %s showing %s, generation %d stopped by %q; want Dispatch's todo recorded and the stop kept",
+						reconcileRunning, listed.DispatchStatus, listed.Generation, listed.StoppedBy)
+				}
+			}
+			rig.deliver(t, "todo", moved)
+			rig.deliver(t, "retitle", edited)
+			got = readIssue(t, rig.w.pool, reconcileRunning)
+		}) {
+			t.FailNow()
+		}
+		return stopped, got
+	}
+	stopped, control := resume("the control, the events with no read before them", false)
+	if control.StoppedBy != "" || control.Generation != stopped.Generation+1 {
+		t.Fatalf("control: the person's todo and retitle delivered alone left %s generation %d stopped by %q, want generation %d with no stop",
+			reconcileRunning, control.Generation, control.StoppedBy, stopped.Generation+1)
+	}
+	_, got := resume("the reconcile's read before the events", true)
+	if got.StoppedBy != "" || got.Generation != control.Generation || got.Phase != control.Phase || got.Status != control.Status {
+		t.Fatalf("the person's todo and retitle delivered after the reconcile read them left %s at %s/%s generation %d stopped by %q; "+
+			"want it as their delivery alone leaves it, %s/%s generation %d with no stop",
+			reconcileRunning, got.Phase, got.Status, got.Generation, got.StoppedBy, control.Phase, control.Status, control.Generation)
+	}
+}
+
 func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	t.Parallel()
 	w, client, _ := writeBoard(t, noIdentity, uuid.NewString(), "testing", 4,
