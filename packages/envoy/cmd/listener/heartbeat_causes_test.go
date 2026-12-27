@@ -256,6 +256,8 @@ func anotherTaskAdminRefollow(t *testing.T) {
 		t.Fatalf("the plant did not take: after the administrative refollow the consumer of %s reads %v, want none", r.s.id, err)
 	}
 	answering.Store(true)
+	r.b.rewrites.await(testwait.Context(t))
+	awaitRegistrationMemory(t, r.a, 0, "A's relay, woken by the second listener's rewrite, found no consumer")
 	r.next(t, "an administrative refollow on the second listener that found no consumer", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
