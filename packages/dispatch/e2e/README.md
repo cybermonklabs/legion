@@ -272,11 +272,11 @@ deadlines hold with the others running beside them.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
-SIGINT and leaves running on a SIGTERM. Playwright starts that server with a pipe as its
-standard input, and the server exits when that pipe closes. A SIGTERM to Playwright closes it,
-and the port goes with it. Anything that leaves a process of the run holding the write end keeps
-the server up: a shell around Playwright that dies on its own, and a SIGKILL to Playwright,
-which leaves its workers to end on their own.
+SIGINT but not on a SIGTERM. Playwright starts that server with a pipe as its standard input,
+and the server exits when that pipe closes. A SIGTERM or a SIGKILL to the Playwright process
+closes it, even while the run's workers are still ending, and the port goes with it. A SIGKILL to
+only a wrapper around Playwright, such as `bunx`, stops neither: the run and its server go on
+until the tests end.
 
 Playwright's UI mode starts the stacks itself. The UI server runs `globalSetup`
 when a client connects rather than when it begins listening, so a session
@@ -2162,8 +2162,9 @@ file shows the route and the color scheme.
 The stubbed layer: a real browser against a recording of the API (e2e/stub/).
 The configuration declares these projects only for a local one-process run.
 Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
-(e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
-runs the same engine at the same viewport, and the origin is what tells the two apart.
+(e2e/stub/origin.ts). That server's port is not known while the configuration loads, so `stub` and
+`chromium`, the same engine at the same viewport, both name `http://127.0.0.1:0` then: their spec
+files tell the two apart, not their origin.
 Each sets `testIgnore: []` to override the top-level `testIgnore`, which excludes stub specs.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
