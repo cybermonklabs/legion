@@ -888,17 +888,17 @@ func TestStoreRetireWriterPrintsNoPartOfItsDSNOnAnyPath(t *testing.T) {
 		file string
 		want string
 	}{
-		"a file that is not there": {file: filepath.Join(t.TempDir(), "missing"), want: store.PrecheckErrorDSNFile},
+		"a file that is not there": {file: filepath.Join(t.TempDir(), "missing"), want: "dsn_file"},
 		"a DSN that names no database": {file: dsnFile(t, "postgres://"+login+":"+secret+"@"+host),
-			want: store.PrecheckErrorDSNInvalid},
+			want: "dsn_invalid"},
 		"a DSN that names a password file": {file: dsnFile(t, usable+"&passfile=/nonexistent/pgpass"),
-			want: store.PrecheckErrorDSNInvalid},
-		"a port nothing answers": {file: dsnFile(t, usable), want: store.PrecheckErrorConnect},
+			want: "dsn_invalid"},
+		"a port nothing answers": {file: dsnFile(t, usable), want: "connect"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := storeRetireWriter(t, precheckTestSettings(host), "--postgres-dsn-file", tc.file, "--project", "OTHER")
 			retirement := retirementOf(t, r)
-			if retirement.Status != store.UpgradeUnknown || retirement.Error == nil || *retirement.Error != tc.want ||
+			if retirement.Status != "unknown" || retirement.Error == nil || *retirement.Error != tc.want ||
 				retirement.Project != "OTHER" || retirement.FencedEpoch != 0 {
 				t.Fatalf("%s = %+v; want unknown for %s with no epoch", name, retirement, tc.want)
 			}
@@ -936,18 +936,18 @@ func TestStoreRetireWriterFencesAStoppedProjectAndRefusesALiveOne(t *testing.T) 
 			t.Fatalf("%s the precheck of PROOF reads %s; want %s", where, status, want)
 		}
 	}
-	retire := func() store.UpgradeRetirement {
+	retire := func() printedRetirement {
 		t.Helper()
 		return retirementOf(t, storeRetireWriter(t, settings, "--postgres-dsn-file", file, "--project", "OTHER"))
 	}
-	precheck("while another project's stopped boot stands", store.UpgradeUnknown)
+	precheck("while another project's stopped boot stands", "unknown")
 
 	hold, err := st.TakeProject(ctx, "OTHER", store.ProjectLockOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	refused := retire()
-	if refused.Status != store.UpgradeRefused || refused.Condition == "" || refused.FencedEpoch != 0 {
+	if refused.Status != "refused" || refused.Project != "OTHER" || refused.Condition == "" || refused.FencedEpoch != 0 || refused.Error != nil {
 		t.Fatalf("while OTHER holds its key the retirement is %+v; want refused with no epoch", refused)
 	}
 	var rows int64
@@ -959,10 +959,10 @@ func TestStoreRetireWriterFencesAStoppedProjectAndRefusesALiveOne(t *testing.T) 
 	}
 
 	retired := retire()
-	if retired.Status != store.WriterRetired || retired.FencedEpoch != 1 || retired.Condition != "" || retired.Error != nil {
+	if retired.Status != "retired" || retired.Project != "OTHER" || retired.FencedEpoch != 1 || retired.Condition != "" || retired.Error != nil {
 		t.Fatalf("control: once OTHER holds nothing the retirement is %+v; want retired at epoch 1", retired)
 	}
-	precheck("once that project's writer is retired", store.UpgradeClean)
+	precheck("once that project's writer is retired", "clean")
 }
 
 func precheckTestSettings(proxy string) storeSettings {
@@ -995,16 +995,57 @@ func storeRetireWriter(t *testing.T, settings storeSettings, args ...string) pre
 	return storeRun(t, settings, "retire-writer", args...)
 }
 
-func retirementOf(t *testing.T, r precheckRun) store.UpgradeRetirement {
+type printedRetirement struct {
+	Status      string  `json:"status"`
+	Project     string  `json:"project"`
+	FencedEpoch int64   `json:"fenced_epoch"`
+	Condition   string  `json:"condition"`
+	Error       *string `json:"error"`
+}
+
+func (r printedRetirement) String() string {
+	code := "null"
+	if r.Error != nil {
+		code = fmt.Sprintf("%q", *r.Error)
+	}
+	return fmt.Sprintf("{status %q, project %q, fenced_epoch %d, condition %q, error %s}", r.Status, r.Project, r.FencedEpoch, r.Condition, code)
+}
+
+func printedKeys(t *testing.T, stdout string) []string {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(stdout))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		t.Fatalf("stdout opens with %v (%v), want a JSON object: %q", open, err, stdout)
+	}
+	var keys []string
+	for decoder.More() {
+		key, err := decoder.Token()
+		name, isKey := key.(string)
+		if err != nil || !isKey {
+			t.Fatalf("stdout holds %v (%v) where a key belongs: %q", key, err, stdout)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatalf("stdout holds no value for the key %q (%v): %q", name, err, stdout)
+		}
+		keys = append(keys, name)
+	}
+	return keys
+}
+
+func retirementOf(t *testing.T, r precheckRun) printedRetirement {
 	t.Helper()
 	if r.stderr != "" {
 		t.Fatalf("a valid invocation wrote %q on stderr, want nothing", r.stderr)
 	}
-	var result store.UpgradeRetirement
+	var result printedRetirement
 	if err := json.Unmarshal([]byte(r.stdout), &result); err != nil || strings.Count(r.stdout, "\n") != 1 || !strings.HasSuffix(r.stdout, "\n") {
 		t.Fatalf("stdout is not one JSON object and one LF (%v): %q", err, r.stdout)
 	}
-	want := map[string]int{store.WriterRetired: 0, store.UpgradeRefused: 2, store.UpgradeUnknown: 3}
+	if keys := printedKeys(t, r.stdout); !slices.Equal(keys, []string{"status", "project", "fenced_epoch", "condition", "error"}) {
+		t.Fatalf("the retirement printed the keys %q; want status, project, fenced_epoch, condition and error, in that order", keys)
+	}
+	want := map[string]int{"retired": 0, "refused": 2, "unknown": 3}
 	if exit, known := want[result.Status]; !known || exit != r.code {
 		t.Fatalf("status %q exited %d", result.Status, r.code)
 	}
