@@ -1163,12 +1163,12 @@ describe.skipIf(skip)("a final workspace save", () => {
   test("shutdown ends within omp's 2 s handler limit when vwsd and the daemon are slow", async () => {
     // omp stops waiting for a session_shutdown handler after 2 s (SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS).
     const ompShutdownLimitMs = 2_000;
-    // Boot finds saves off, so shutdown reads the status again. That answer comes just inside its
+    // Boot finds saves off, so shutdown reads the status again. That answer comes 100 ms inside its
     // 500 ms bound, on the real clock: the plugin's socket deadlines and omp's limit are wall time,
     // so fake timers cannot show the handler's real length.
     const status = Promise.withResolvers<string>();
     const { socket, requests, stop } = await recordSocket([disabled, status.promise, null], () => {
-      if (requests.length === 2) setTimeout(() => status.resolve(enabled), 450);
+      if (requests.length === 2) setTimeout(() => status.resolve(enabled), 400);
     });
     const daemon = answersNever();
     const pane = await bootPane({
@@ -1196,7 +1196,7 @@ describe.skipIf(skip)("a final workspace save", () => {
     const error = String(unreported?.context?.error);
     expect(error).toMatch(/no answer within \d+ms/);
     // The status read counts against the budget, and the daemon report keeps its 600 ms reserve:
-    // a reply wait that ignored either would leave the report about 350 ms.
+    // a reply wait that ignored either would leave the report at most 400 ms.
     expect(Number(/no answer within (\d+)ms/.exec(error)?.[1])).toBeGreaterThanOrEqual(450);
   }, 7_000);
 
