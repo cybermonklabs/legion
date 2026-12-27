@@ -294,7 +294,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	t.Run("an older attempt failed", func(t *testing.T) {
 		t.Parallel()
 		rig, comment := keptBesideAnOlder(t, model.DeliveryStateFailed)
-		want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(comment, target, "steer"))
+		want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(comment, target, "steer", 1))
 		if skip, key, err := decide(t, rig, comment); err != nil || skip || key != want {
 			t.Errorf("the holder's copy is decided skip %t under %q (%v), want it sent under %q", skip, key, err, want)
 		}

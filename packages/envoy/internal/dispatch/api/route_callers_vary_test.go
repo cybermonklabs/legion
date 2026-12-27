@@ -53,7 +53,7 @@ var callerValueChecks = []callerValueCheck{
 		ruleAfter: true,
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
-			if strings.HasSuffix(v.mount.pattern, "/reply") || strings.HasSuffix(v.mount.pattern, "/replies") || v.mount.acceptsAttempt() {
+			if v.mount.answersAttempt() || v.mount.acceptsAttempt() {
 				v.answersAttempt(t, built)
 			}
 			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) { delete(body, "actor") }), built.target)
@@ -70,7 +70,7 @@ var callerValueChecks = []callerValueCheck{
 		witness: callerMounted{mount: "PATCH /api/v1/comments/{id}"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
-			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "messages"}[v.mount.segmentBefore("{id}")]
+			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "comments"}[v.mount.segmentBefore("{id}")]
 			v.exec(t, `update `+table+` set author = $2::jsonb where id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), v.recorded(t, built))
 			return v.send(t, built.send, built.target)
 		}},
@@ -114,6 +114,15 @@ var callerValueChecks = []callerValueCheck{
 				t.Fatalf("read the caller's recorded actor: %v", err)
 			}
 			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Set("reader", reader.ID) }), v.built.target)
+		}},
+	{code: apicode.ThreadForbidden, check: "the list of a session's conversations (listAgentComments)",
+		value: "the session the path names", why: "a credential that does not hold person reads the list of the session it proves alone, and the path names another session",
+		mounts:  []string{"GET /api/v1/agents/{session_id}/comments", "GET /api/v2/agents/{session_id}/comments"},
+		witness: callerMounted{mount: "GET /api/v2/agents/{session_id}/comments"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": v.credentialActor(t, v.built).ID}, nil)
+			return v.send(t, send, v.built.target)
 		}},
 	{code: apicode.IssueCreateScopeRequired, check: "the issue-create scope's project check (refuseIssueCreateWithoutScope)",
 		value: "the body's project", why: "the rule admits a credential that holds issue-create, which creates issues in the one project it names alone",
@@ -428,11 +437,17 @@ func (v callerVary) answersAttempt(t *testing.T, built callerBuilt) {
 		t.Fatalf("read the caller's recorded actor: %v", err)
 	}
 	id := v.mount.pathValue(built.send.target, "{id}")
-	deliveries := map[string][2]string{"comments": {"comment_deliveries", "comment_id"}, "messages": {"message_deliveries", "message_id"}}[v.mount.segmentBefore("{id}")]
-	v.exec(t, `update `+deliveries[0]+` set session_id = $2 where `+deliveries[1]+` = $1::uuid and attempt = 1`, id, session.ID)
+	v.exec(t, `update comment_deliveries set session_id = $2 where comment_id = $1::uuid and attempt = 1`, id, session.ID)
 	if v.mount.acceptsAttempt() {
-		v.exec(t, `update messages set target = 'session:' || $2 where id = $1::uuid and in_reply_to is null`, id, session.ID)
+		v.exec(t, `update comment_mentions set target = 'session:' || $2::text where comment_id = $1::uuid`, id, session.ID)
+		v.exec(t, `update comment_deliveries set target = 'session:' || $2::text where comment_id = $1::uuid and attempt = 1`, id, session.ID)
 	}
+}
+
+func (mount callerMount) answersAttempt() bool {
+	return slices.ContainsFunc([]string{"/reply", "/replies", "/direct-replies"}, func(suffix string) bool {
+		return strings.HasSuffix(mount.pattern, suffix)
+	})
 }
 
 func (mount callerMount) acceptsAttempt() bool {

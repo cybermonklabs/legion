@@ -36,6 +36,7 @@ CODE_RULES = [
     "keyedwrite",
     "livecommits",
     "lockwaits",
+    "messagetables",
     "ownerlocks",
     "projectionwrites",
     "querykeys",

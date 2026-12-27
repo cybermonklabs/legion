@@ -60,8 +60,8 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
 // broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
 // or that builds a command-bar run's grant (gateRunGrant), names a document's writer
-// (withDocumentWriter) or reads the visibility of a session's conversations
-// (conversationVisibility), to the caller the gate admitted (admittedCredential,
+// (withDocumentWriter) or lists a session's conversations (listAgentMessages,
+// listAgentComments), to the caller the gate admitted (admittedCredential,
 // brokerCredentialActor, delegatedCaller, admittedCaller):
 // sent a request whose caller a layer outside the gate decided (resolvedCallerKey), and which
 // carries no caller the gate admitted, each answers the server's own fault, 500, and runs nothing
@@ -250,17 +250,12 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 					Caller: callerRule{Kind: callerPersonalCredential}}}, next)
 			},
 			func() *http.Request { return decidedAs(personalCaller, http.MethodPost, "/api/v2/going-runs") }},
-		{"the visibility of a session's conversations, for a personal token that holds person",
-			func(next http.HandlerFunc) http.HandlerFunc {
-				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := conversationVisibility(r.Context(), nil); err != nil {
-						served.writeHandlerError(w, r, err)
-						return
-					}
-					next(w, r)
-				}
-			},
+		{"the message list of a session's conversations, for a personal token that holds person",
+			func(http.HandlerFunc) http.HandlerFunc { return served.listAgentMessages },
 			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/messages") }},
+		{"the comment list of a session's conversations, for a personal token that holds person",
+			func(http.HandlerFunc) http.HandlerFunc { return served.listAgentComments },
+			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/comments") }},
 	}
 	for _, layer := range layers {
 		t.Run(layer.why, func(t *testing.T) {

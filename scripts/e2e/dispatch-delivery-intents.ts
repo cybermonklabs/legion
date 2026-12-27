@@ -673,11 +673,11 @@ function deliveryState(answer: unknown): string {
  *  answered, or, after an answer of pending, the one the message reads. */
 async function settledState(created: unknown): Promise<string> {
   let state = deliveryState(created);
-  const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
+  const path = `/api/v1/comments/${encodeURIComponent(String((created as Json).id))}`;
   const deadline = Date.now() + copyWaitMs;
   while (state === "pending" && Date.now() < deadline) {
     await Bun.sleep(200);
-    state = deliveryState(((await asPerson("GET", path)) as Json).message);
+    state = deliveryState(((await asPerson("GET", path)) as Json).comment);
   }
   return state;
 }
