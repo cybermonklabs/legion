@@ -203,6 +203,16 @@ func setNotificationsMaxMsgSize(t *testing.T, r *liveRig, limit int32) {
 	}
 }
 
+func amendedViewGoesOn(t *testing.T, tap *wireTap, ctx string) {
+	t.Helper()
+	written := positionsWritten(t, tap.carried.all(), ctx)
+	for i := 1; i < len(written); i++ {
+		if written[i].ReadSeq < written[i-1].ReadSeq {
+			t.Fatalf("the context wrote %q: its view started again", writeLines(written))
+		}
+	}
+}
+
 func TestGoVAmendedMarkersCase1OtherMailboxMarkers(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -248,9 +258,11 @@ func TestGoVAmendedMarkersCase1OtherMailboxMarkers(t *testing.T) {
 	n := r.moveTo(s, "DOCS", "INFRA")
 	nReg := r.registered(s, n)
 	r.viewOf(s, n, "new context handled follow-up copy after all 4 markers", func(v nativeclient.ContextView) bool {
+		amendedViewGoesOn(t, tap, n)
 		return v.Registered && v.ReadSeq >= c2Seq && !v.Reading
 	})
 	r.positionOf(n, "new context wrote copy 2", func(p native.NativePosition) bool {
+		amendedViewGoesOn(t, tap, n)
 		return p.ReadSeq >= c2Seq && p.Outcome == native.OutcomeHandled
 	})
 
@@ -466,7 +478,17 @@ func TestGoVAmendedMarkersCase3FrameRetentionGap(t *testing.T) {
 	s1 := r.startWith(r.cluster.URLs(), "nativeclient-run1-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		cfg.Host = host1
 	})
-	testwait.Receive(t, "copy 2 reached Handle after frame retention gap", killed)
+	r.awaitView(s1, "copy 2 at the host after the frame's retention gap", func(v nativeclient.ContextView) bool {
+		if v.ReadSeq >= c2Seq || v.MailboxSeq >= c2Seq {
+			t.Fatalf("the frame's retention gap moved the context to read_seq %d and mailbox_seq %d, past copy %d", v.ReadSeq, v.MailboxSeq, c2Seq)
+		}
+		select {
+		case <-killed:
+			return true
+		default:
+			return false
+		}
+	})
 	if err := s1.Close(); err != nil {
 		t.Fatal(err)
 	}

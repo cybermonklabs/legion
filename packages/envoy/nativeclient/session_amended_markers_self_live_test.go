@@ -87,6 +87,9 @@ func TestGoVAmendedMarkersCase5SelfContextUnknownBarrier(t *testing.T) {
 			svc.push(roleCopy(11, 10))
 			r.flushed(s)
 			r.awaitView(s, "owner loop drained with barrier active", func(v nativeclient.ContextView) bool {
+				if got := host.copies.all(); len(got) != 0 {
+					t.Fatalf("Handle started before the tail check was answered: %+v", got)
+				}
 				return v.ReadSeq < c2Seq && v.Held != ""
 			})
 			if got := host.copies.all(); len(got) != 0 {

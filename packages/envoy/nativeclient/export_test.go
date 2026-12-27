@@ -335,6 +335,15 @@ func PresenceWriting(ctx context.Context, s *Session) (bool, error) {
 	return onLoop(s, ctx, func() bool { return s.presenceBusy })
 }
 
+// SessionHostBusy says a host call of context cid is outstanding on session s: the machine has given
+// the host a copy or a gap, whether or not the host's own method runs yet.
+func SessionHostBusy(ctx context.Context, s *Session, cid string) (bool, error) {
+	return onLoop(s, ctx, func() bool {
+		c := s.m.contexts[cid]
+		return c != nil && c.hostBusy(nil)
+	})
+}
+
 // SessionRoleView is the session's machine's RoleView, read on the session's owner loop.
 func SessionRoleView(ctx context.Context, s *Session, cid, project, role string) (RoleView, bool, error) {
 	type view struct {
