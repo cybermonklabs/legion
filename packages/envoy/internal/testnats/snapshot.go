@@ -102,6 +102,17 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 			}
 			return fmt.Errorf("restore %s: end of data: %w", stream, err)
 		}
+		if i < len(snap.chunks) && len(end.Data) > 0 {
+			var reply struct {
+				Error *natsgo.APIError `json:"error"`
+			}
+			if err := json.Unmarshal(end.Data, &reply); err != nil {
+				return fmt.Errorf("restore %s: chunk %d: read the server's answer, %s: %w", stream, i, end.Data, err)
+			}
+			if reply.Error != nil {
+				return fmt.Errorf("restore %s: chunk %d: %w", stream, i, reply.Error)
+			}
+		}
 	}
 	var done struct {
 		Error *natsgo.APIError `json:"error"`

@@ -46,6 +46,7 @@ For a snapshot restore on a cluster, `testnats.RestoreStream` takes one open con
 The helper refuses a connection that advertises a cluster when no member connections were supplied.
 Open those connections before calling the helper: the restore member's upload subscription is ready before its reply, but the other members may not have learned that subscription yet.
 The helper tries the first message through each member only on `no responders`, then sends every later message through the first member that answered.
+A server error in a chunk reply ends the helper at that chunk, before it sends another chunk or the end of the data.
 It does not wait for route news or start another restore; nats-server ends a restore after five seconds without a message.
 
 ## Envoy bus clients and their connections
