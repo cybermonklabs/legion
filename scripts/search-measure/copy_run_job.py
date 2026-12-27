@@ -1180,6 +1180,9 @@ class CopyJob:
             if restored["fill"] != [True]:
                 raise JobError(f"search_items_fill holds {restored['fill']}, not one row with done: "
                                "every search of the copy would refuse with 503")
+            if not any(restored["items"].values()):
+                raise JobError("search_items holds no row: every keyword query of the copy would find "
+                               "nothing, whatever its source tables hold")
             empty = sorted(kind for kind, rows in restored["sources"].items()
                            if rows and not restored["items"].get(kind))
             if empty:

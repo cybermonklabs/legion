@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import re
 import tempfile
 import threading
 import time
@@ -14,9 +15,54 @@ from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import RunRefused, read_saved_run, run_set
+from quality_run import (AUTHOR_MAX_UNITS, ISSUE_STATUSES, RunRefused, SEARCH_KINDS, read_saved_run,
+                        run_set)
 from quality_score import score_runs
 from quality_set import Query, QuerySet
+
+SERVER_FILES = ("packages/envoy/internal/dispatch/api/search_request.go",
+                "packages/envoy/internal/dispatch/api/search.go",
+                "packages/envoy/internal/dispatch/model/model.go")
+
+
+def server_source(name):
+    """The server file this check reads, from the tool tree or the test's runfiles."""
+    here = Path(__file__).resolve()
+    found = next((root / name for root in here.parents if (root / name).exists()), None)
+    if found is None:
+        raise AssertionError(f"{name} is not beside this test: it is data of this target, so a "
+                             f"missing file is a fault, not a silent pass")
+    return found.read_text(encoding="utf-8")
+
+
+class ServerRulesTest(unittest.TestCase):
+    """The runner refuses what /api/v1/search/results refuses, so no run stops part way."""
+
+    def test_the_status_vocabulary_is_the_servers(self):
+        model = server_source(SERVER_FILES[2])
+        block = model[model.index("IssueStatuses = []string{"):]
+        statuses = re.findall(r'"([a-z_]+)"', block[:block.index("}")])
+        triage = re.search(r'IssueStatusTriage = "([a-z_]+)"', model)
+        self.assertIsNotNone(triage, "the server no longer names IssueStatusTriage")
+        self.assertGreater(len(statuses) + 1, 5, "the status list read almost nothing")
+        self.assertEqual(sorted(ISSUE_STATUSES), sorted({triage[1], *statuses}))
+
+    def test_the_author_limit_is_the_servers(self):
+        limit = re.search(r"searchAuthorMax\s+=\s+(\d+)", server_source(SERVER_FILES[1]))
+        self.assertIsNotNone(limit, "the server no longer names searchAuthorMax")
+        self.assertEqual(AUTHOR_MAX_UNITS, int(limit[1]))
+
+    def test_the_author_pattern_is_one_run_of_non_space(self):
+        pattern = re.search(r"searchAuthorPattern\s+=\s+regexp\.MustCompile\(`([^`]+)`\)",
+                            server_source(SERVER_FILES[0]))
+        self.assertIsNotNone(pattern, "the server no longer names searchAuthorPattern")
+        self.assertEqual(pattern[1], r"^\S+$")
+
+    def test_the_kind_vocabulary_is_the_servers(self):
+        kinds = re.search(r"searchIndexedKinds = \[\.\.\.\]string\{([^}]*)\}", server_source(SERVER_FILES[1]))
+        self.assertIsNotNone(kinds, "the server no longer declares searchIndexedKinds as an array literal")
+        self.assertEqual(sorted(SEARCH_KINDS), sorted(re.findall(r':\s*"(\w+)"', kinds[1])))
+
 
 DOC = "00000000-0000-0000-0000-000000000001"
 
@@ -164,6 +210,19 @@ class RunnerTest(unittest.TestCase):
             "q": ["find a parcel"], "limit": ["50"], "project": ["ACME"], "status": ["done"],
             "author": ["sami@theorem.dev"], "updated_since": ["2026-12-17T08:00:00Z"]})
 
+    def test_the_route_s_boundary_values_pass(self):
+        # The last value of each rule the route still takes: an author of 320 UTF-16 units, a status
+        # at each end of the lifecycle, and the widest offsets.
+        for filters in ({"author": "a" * 320}, {"author": "\U0001F600" * 160}, {"status": "triage"},
+                        {"status": "done"}, {"since": "2024-02-29T23:59:59.999999999+23:59"},
+                        {"since": "2026-12-17T00:00:00-23:59"}):
+            with self.subTest(filters=filters):
+                self.server.requests.clear()
+                write_rows(self.set_path, self.meta, {**self.a, "filters": filters})
+                self.server.answers = [(200, {"results": []})]
+                run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(len(self.server.requests), 1)
+
     def test_a_null_filter_names_nothing_and_sends_no_parameter(self):
         # Set v3 on INFRA-4896 holds 244 queries whose project is null: the search named no project.
         write_rows(self.set_path, self.meta,
@@ -203,7 +262,13 @@ class RunnerTest(unittest.TestCase):
                  ({"since": "20261217T080000Z"}, "since"), ({"since": "2026-12-17T08:00:00+0530"}, "since"),
                  ({"since": "2026-12-17t08:00:00z"}, "since"), ({"since": "2026-12-17T25:00:00Z"}, "since"),
                  ({"as_of": "2026-12-17"}, "as_of"), ({"number_project": "acme"}, "number_project"),
-                 ({"kinds": "issue"}, "kinds"), ({"kinds": []}, "kinds"), ({"kinds": ["issue", "party"]}, "kinds"))
+                 ({"kinds": "issue"}, "kinds"), ({"kinds": []}, "kinds"), ({"kinds": ["issue", "party"]}, "kinds"),
+                 ({"status": "bogus"}, "status"), ({"status": " done"}, "status"),
+                 ({"author": "two words"}, "author"), ({"author": ""}, "author"), ({"author": "a" * 321}, "author"),
+                 ({"author": "\U0001F600" * 161}, "author"), ({"author": "sami@theorem.dev\v"}, "author"),
+                 ({"since": "2026-12-17T08:00:00+00:99"}, "since"), ({"since": "2026-13-17T08:00:00Z"}, "since"),
+                 ({"since": "2026-02-29T08:00:00Z"}, "since"), ({"since": "2026-12-17T08:00:00,5Z"}, "since"),
+                 ({"as_of": "0001-01-01T00:30:00+01:00"}, "as_of"))
         for filters, word in cases:
             with self.subTest(filters=filters):
                 write_rows(self.set_path, self.meta, {**self.a, "filters": filters})
@@ -221,4 +286,3 @@ class RunnerTest(unittest.TestCase):
                 self.server.answers = [(200, {"results": []})]
                 run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
                 self.assertEqual(self.server.requests[0][2]["updated_since"], [since])
-

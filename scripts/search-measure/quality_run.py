@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
@@ -33,9 +33,17 @@ REPLAYED_FILTERS = {"project": "project", "number_project": "number_project", "s
 # The route's kind vocabulary (searchIndexedKinds) and project key (contracts.ProjectKeyPattern).
 SEARCH_KINDS = ("issue", "document", "comment", "ask", "message")
 PROJECT_KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}")
-# RFC 3339 as Go's time.RFC3339 parses it: an upper-case T, seconds, an optional fraction, and Z or
-# a numeric offset with a colon. datetime.fromisoformat alone also takes forms Go refuses.
-RFC3339 = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)")
+# The route's issue statuses (model.IssueStatuses) and author rule (searchAuthorTaken: one token with
+# no ASCII white space, as Go's \S reads it, and at most searchAuthorMax UTF-16 units). A value the
+# route refuses answers 400 and stops a run part way, so each is checked before any request;
+# quality_run_test reads these rules back from the server's own files.
+ISSUE_STATUSES = ("triage", "icebox", "backlog", "todo", "in_progress", "testing", "needs_review", "retro", "done")
+AUTHOR = re.compile(r"[^\t\n\f\r ]+")
+AUTHOR_MAX_UNITS = 320
+# RFC 3339 as Go's time.RFC3339 and asof.ParseCut both accept it: an upper-case T and Z, two-digit
+# fields, a period fraction and a colon offset. Each field's range is checked in _rfc3339, since the
+# pattern alone admits a month 13 or an offset minute 99 that Go refuses.
+RFC3339 = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:(Z)|([+-])(\d\d):(\d\d))")
 
 
 class RunRefused(ValueError):
@@ -198,6 +206,12 @@ def check_search_query(qid, text, filters):
             raise RunRefused(f"query {qid}: expected a {name} string")
         elif name in ("project", "number_project") and not PROJECT_KEY.fullmatch(value):
             raise RunRefused(f"query {qid}: the {name} filter must be a project key")
+        elif name == "status" and value not in ISSUE_STATUSES:
+            raise RunRefused(f"query {qid}: the status filter must be one of {', '.join(ISSUE_STATUSES)}")
+        elif name == "author" and not (value == value.strip() and AUTHOR.fullmatch(value)
+                                        and len(value.encode("utf-16-le")) // 2 <= AUTHOR_MAX_UNITS):
+            raise RunRefused(f"query {qid}: the author filter must be one actor id with no white space, "
+                             f"of at most {AUTHOR_MAX_UNITS} characters")
         elif name in ("since", "as_of") and not _rfc3339(value):
             raise RunRefused(f"query {qid}: the {name} filter must be an RFC 3339 time")
     try:
@@ -213,12 +227,18 @@ def _rfc3339(value):
     match = RFC3339.fullmatch(value)
     if match is None:
         return False
-    moment, fraction, offset = match.groups()
+    year, month, day, hour, minute, second, zulu, sign, offset_hour, offset_minute = match.groups()
+    if zulu:
+        offset = timedelta(0)
+    elif int(offset_hour) > 23 or int(offset_minute) > 59:
+        return False
+    else:
+        offset = (1 if sign == "+" else -1) * timedelta(hours=int(offset_hour), minutes=int(offset_minute))
     try:
-        # fromisoformat reads at most microseconds; the route keeps nanoseconds, so only the range of
-        # each field is checked here.
-        datetime.fromisoformat(moment + (fraction or "")[:7] + ("+00:00" if offset == "Z" else offset))
-    except ValueError:
+        # The instant in UTC must exist too: asof.ParseCut refuses one before the year 1.
+        datetime(int(year), int(month), int(day), int(hour), int(minute), int(second),
+                 tzinfo=timezone(offset)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return False
     return True
 

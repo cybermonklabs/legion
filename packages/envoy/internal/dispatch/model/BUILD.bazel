@@ -64,6 +64,13 @@ go_test(
     ],
 )
 
+# keep
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = ["model.go"],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
 # The shared answer cases (ask_answer_test.go), which each reader of an answer's line reads too: refs'
 # answer part, outbox's ask.answered summary, api's Replies row (each package's
 # ask_answer_cases_test.go) and the envoy-client's renderer (ask-answer-cases.test.ts).

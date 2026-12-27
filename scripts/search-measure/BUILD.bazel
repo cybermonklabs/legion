@@ -6,6 +6,8 @@ _UNITTEST_INPUTS = glob(
     ["**"],
     exclude = ["unittest.test.sh"],
 ) + [
+    "//packages/envoy/internal/dispatch/api:reads_scripts_search_measure",
+    "//packages/envoy/internal/dispatch/model:reads_scripts_search_measure",
     "//packages/envoy/scripts:reads_scripts_search_measure",
     "//scripts/e2e/lib:reads_scripts_search_measure",
 ]

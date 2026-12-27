@@ -547,7 +547,7 @@ restart_postgres() {
   started=true
 }
 
-# corpus-copy-probe.sh says what it checks and why it rolls back; its test runs it on a real server.
+# corpus-copy-probe.sh says what it checks and why it rolls back.
 probe_textsearch() {
   "$here/corpus-copy-probe.sh" "$pg_bin" "$database_url" >> "$report"
 }

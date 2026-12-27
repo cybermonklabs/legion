@@ -755,6 +755,16 @@ filegroup(
 
 # keep
 filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = [
+        "search.go",
+        "search_request.go",
+    ],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],

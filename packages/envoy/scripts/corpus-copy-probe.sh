@@ -9,8 +9,6 @@
 # the rollback removes the probe's index, and the extension too where the probe made it.
 #
 #   corpus-copy-probe.sh PG_BIN DATABASE_URL
-#
-# corpus-copy-probe.test.sh runs it against a real PostgreSQL with pg_textsearch preloaded.
 set -euo pipefail
 [[ $# == 2 ]] || { echo 'usage: corpus-copy-probe.sh PG_BIN DATABASE_URL' >&2; exit 2; }
 pg_bin=$1 database_url=$2

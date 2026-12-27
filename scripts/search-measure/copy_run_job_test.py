@@ -863,6 +863,22 @@ class RestoredSearchItemsTest(JobFixture):
         with self.assertRaisesRegex(job.JobError, "no row of comment, document, issue, whose"):
             self.check({"fill": [True], "items": {"message": 2, "ask": 1}, "sources": self.sources})
 
+    def test_a_search_items_with_no_row_at_all_is_refused_whatever_its_sources_hold(self):
+        empty = {"issue": 0, "document": 0, "comment": 0, "message": 0, "ask": 0}
+        for items, sources in ((empty, empty), ({}, empty), (empty, self.sources)):
+            with self.subTest(items=items, sources=sources):
+                self.output = io.StringIO()
+                self.writer = FrameWriter(self.output)
+                with self.assertRaisesRegex(job.JobError, "search_items holds no row:"):
+                    self.check({"fill": [True], "items": items, "sources": sources})
+
+    def test_the_restore_requires_both_search_tables(self):
+        # corpus-copy.sh refuses a night that lacks a table this list does not mark optional.
+        for table in ("search_items", "search_items_fill"):
+            with self.subTest(table=table):
+                self.assertIn(table, job.TABLES)
+                self.assertNotIn(table, job.OPTIONAL_TABLES)
+
     def test_a_kind_with_no_source_rows_may_be_absent(self):
         self.check({"fill": [True], "items": {"issue": 4, "comment": 9},
                     "sources": {"issue": 4, "document": 0, "comment": 9, "message": 0, "ask": 0}})

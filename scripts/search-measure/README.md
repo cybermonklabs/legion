@@ -394,7 +394,8 @@ Each kept record becomes a row in the query set's query format: `id` is the sear
 Candidate rows carry no `pool` and no grade.
 In `filters`, `number_project` stays only on a search whose words are a bare issue number above 0 and that names no project filter, because there it picks the project whose issue of that number leads the results; on every other search it narrows nothing and is removed.
 When the remaining filters name one project (`projects` with one key and `project_count` equal to 1), those two members become `"project": <key>`, and every other member stays as recorded.
-`score_set.py`'s runner replays `project`, `status`, `author` and `since` on `/api/v1/search/results`, `since` as `updated_since` (`REPLAYED_FILTERS` in `quality_run.py`), and refuses a query with any other filter, so a row carrying `number_project`, several `projects`, `until`, `kinds` or `as_of` is handled or dropped when a set version takes it.
+`score_set.py`'s runner replays `project`, `number_project`, `status`, `author`, `since`, `kinds` and `as_of` on `/api/v1/search/results`, `since` as `updated_since` and `kinds` as one `kind` parameter each (`REPLAYED_FILTERS` in `quality_run.py`).
+It refuses a query that carries `until` or several `projects`, which the route cannot express, and a value the route would refuse: a status outside the issue lifecycle, an author with white space or longer than 320 characters, or a time that is not RFC 3339.
 The copy runner refuses such a query too, before it starts a Job.
 Before any read, the command refuses `--to` earlier than `--from` and refuses a last day whose end plus two minutes is later than now (UTC), so searches that take up to 30 seconds to store their records are not missed.
 Each run writes a new version of `set-part-c-candidates.jsonl` on the set's issue holding only that run's days, or uploads nothing and exits 0 when no row is kept.
@@ -408,7 +409,8 @@ python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026
 
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
 Run the command on the worker that holds the evaluation account.
-The export path (a copy of the nightly evaluation export) is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then a seeded source and a local dump are what run.
+The export path restores a copy of the nightly evaluation export, `search_items` and `search_items_fill` among its tables.
+The Job refuses a copy whose `search_items` holds no row, or no row of a kind whose source tables hold rows, answers only once the server's search indexes are built, and refuses a run whose keyword half found nothing.
 A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
 
@@ -513,7 +515,7 @@ These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
 Each `scripts` entry requires a repository-relative `path`.
-Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
+Optional fields are a string array `args`, a boolean `starts_server`, an object `files`, and a boolean `snippet_safe`.
 The command checks the script in the commit of its own build.
 Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
 A named script can run `bun` at the version pinned by `.bun-version` in the tool tree.
@@ -541,7 +543,8 @@ To compare search latency on one copy, add this entry to the `head` build's `scr
 
 The Job checks out `main` for the script even if no build serves `main`.
 The script alternates the benchmark between `main` and `head` on the same database.
-The Job records the script's output and exit status.
+The Job records the script's exit status.
+It records the script's output only on a seeded run or when the entry sets `"snippet_safe": true`; on a copy of the export it otherwise records the output's line count, since such a script may print item text.
 
 For a build using `{cache_endpoint}`, `cache_upstream` selects a zero-based index in `cache.upstreams`.
 The default is `0`, so two builds can share the first upstream.

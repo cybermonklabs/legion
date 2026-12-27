@@ -507,7 +507,10 @@ class ManifestTest(CommandTest):
         # the copy runner checks them first, so a query that would stop the run part way, after the
         # restore and the index build, stops it before any Job starts.
         for filters, reason in (({"until": "2026-12-18T00:00:00Z"}, "unknown filter until"),
-                                ({"since": "2026-12-17T08:00Z"}, "the since filter must be an RFC 3339 time")):
+                                ({"since": "2026-12-17T08:00Z"}, "the since filter must be an RFC 3339 time"),
+                                ({"since": "2026-12-17T08:00:00+00:99"}, "the since filter must be an RFC 3339 time"),
+                                ({"status": "bogus"}, "the status filter must be one of"),
+                                ({"author": "two words"}, "the author filter must be one actor id")):
             with self.subTest(filters=filters):
                 query = quality_set_test.agent(context=quality_set_test.context(), filters=filters)
                 queries = quality_set_test.data(query, meta=quality_set_test.header(2))
