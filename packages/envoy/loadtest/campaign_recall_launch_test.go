@@ -89,8 +89,8 @@ func (f *recallLaunchFixture) read(name string) string {
 
 func (f *recallLaunchFixture) job() *campaignJob {
 	return &campaignJob{Name: testLaunchAttempt, Role: campaignRoleRecall, State: jobCreating, Host: testLaunchHost, Dir: filepath.Join(f.root, "runs", testLaunchAttempt),
-		Args: []string{campaignRoleRecall, "--deadline", "7200s", "--namespace", "example", "--check-stage", f.stage, "--check-claim", testLaunchClaim, "--check-claim-bytes", "1024",
-			"--check-commit", testFullServerCommit, "--check-file-version", "example-version", "--check-binary-sha", "example-binary"}}
+		Args: []string{campaignRoleRecall, "--namespace", "example", "--check-stage", f.stage, "--check-claim", testLaunchClaim, "--check-claim-bytes", "1024",
+			"--check-commit", testFullServerCommit, "--check-file-version", "example-version", "--check-binary-sha", "example-binary", "--deadline", "7200s"}}
 }
 
 func (f *recallLaunchFixture) campaign(dryRun bool, dumps ...*campaignDump) *campaign {
@@ -102,7 +102,7 @@ func (f *recallLaunchFixture) campaign(dryRun bool, dumps ...*campaignDump) *cam
 		f.t.Fatal(err)
 	}
 	version := &campaignRecallVersion{Hash: "example-version", Command: "meaning-recall-check.sh", ContentVersion: "example-content"}
-	return &campaign{dir: state, kube: kubeCampaignCluster{cfg: cfg, dir: state}, out: &bytes.Buffer{}, now: time.Now,
+	return &campaign{dir: state, records: testRecordsOf(f.t, state, "example"), kube: kubeCampaignCluster{cfg: cfg, dir: state}, out: &bytes.Buffer{}, now: time.Now,
 		st: &campaignState{Config: cfg, Dumps: dumps, RecallVersions: []*campaignRecallVersion{version},
 			Jobs: []*campaignJob{{Name: testLaunchHost, Role: campaignRolePrepare, State: jobSucceeded, Args: []string{campaignRolePrepare, "--delete-after", stampUTC(time.Now().Add(30 * time.Hour))}}}},
 		prepareRecall: func(context.Context, string, *campaignRecallVersion) (string, string, error) {

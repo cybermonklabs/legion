@@ -106,6 +106,7 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	writeTestGraphKinds(t, c, 1)
 	f.host = &campaignJob{Name: "c-retain-host", Role: campaignRoleShape, Dump: 1, Wave: 1, Shape: "alone-32", Kind: shapeKindFirst,
 		State: jobSucceeded, Fetched: true, Resumed: true, CreatedAt: at, Dir: c.path("runs", "c-retain-host"),
+		Args:    []string{campaignRoleShape, "--delete-after", stampUTC(at.Add(30 * time.Hour))},
 		Planned: &campaignPlannedRun{Shape: "alone-32", Kind: shapeKindFirst, Fleet: "sized", Job: "c-retain-host"}}
 	f.attempt = &campaignJob{Name: "c-retain-rc1", Role: campaignRoleRecall, Dump: 1, Copy: cp.Key, Host: f.host.Name,
 		State: jobCreating, CreatedAt: at, Dir: c.path("runs", "c-retain-rc1"), Args: []string{campaignRoleRecall,
