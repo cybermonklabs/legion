@@ -1060,31 +1060,7 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 	return c.Queryer.Query(ctx, sql, args...)
 }
 
-// A batch of events of every kind whose destinations need a lookup - replies to comments that
-// mention their thread's author, resolutions of those threads, ask answers, replies to messages,
-// comments on documents and a person's settled edits of documents, on an issue a session holds the
-// claim of, and comments on an issue nobody routes or claims, whose primary document a session
-// wrote - runs ten lookup statements, one per kind and two for the mention read, and publishes
-// every one of them. The statements are the ask followers, the thread root authors a resolution
-// reads, the message authors, the document authors, the mention deliveries a new comment whose
-// mentions resolved to a session reads and the comment_fallback_copies rows that already own a
-// destination of one (loadMentionDeliveries, its two statements), #2366's two: the sessions of
-// the threads the replies are in (loadCommentRecipients) and the sessions of the unclaimed issues'
-// primary documents (loadPrimaryDocumentAuthors), and the leaves of the threads the replies and
-// resolutions are in (loadThreadLeaves), and the delivery intents of the events that can carry
-// one - a comment with a mention, a targeted message - which is what tells an event a build
-// that commits them wrote from an older build's (loadEventIntents, dispatch://INFRA-7343). The
-// claimant costs no statement: the batch's own
-// read carries the issue's claim (readBatch). A document's writers are one kind, whether a comment
-// on it or an edit of it asks for them, so the edits add no statement. The statements are counted
-// twice. Once where loadLookups hands each one to its queryer, for the batch the scan reads, so
-// that count is of every statement one call of loadLookups runs, whatever its SQL: one more, or a
-// kind the batch stops reading, fails it. And once among every statement a real scan of that
-// batch runs (tracedStore), counting each whose SQL is one of the statements loadLookups ran,
-// the comment_fallback_copies read among them: a scan that read the lookups more than once - per
-// event, per owner, or once again - fails it. The second issue's events ask a kind the first's
-// ask too (a reply to a message on it), so a read per owner runs that kind's statement twice.
-func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
+func TestABatchThatAsksEveryLookupKindRunsElevenLookupStatements(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1181,8 +1157,8 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	if counted.statements != 10 {
-		t.Fatalf("the batch of %d events ran %d lookup statements, want 10: one per kind, two for the mention read and the delivery intents of its events (loadLookups)", len(seeded), counted.statements)
+	if counted.statements != 11 {
+		t.Fatalf("the batch of %d events ran %d lookup statements, want 11: one per kind, two for the mention read, the delivery intents of its events and its issues' architects (loadLookups)", len(seeded), counted.statements)
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
@@ -1198,8 +1174,11 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	if _, ok := counted.sql[mentionFallbackHoldsQuery]; !ok {
 		t.Fatalf("loadLookups ran no read of comment_fallback_copies (mentionFallbackHoldsQuery), so the scan's count below cannot see it")
 	}
-	if scanned != 10 {
-		t.Fatalf("the scan of the batch ran %d lookup statements, want 10: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
+	if _, ok := counted.sql[issueArchitectRoutesSQL]; !ok {
+		t.Fatalf("loadLookups ran no read of the issues' architects (issueArchitectRoutesSQL), though the batch's comments and edits on both issues ask it")
+	}
+	if scanned != 11 {
+		t.Fatalf("the scan of the batch ran %d lookup statements, want 11: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
 	}
 	t.Logf("the scan of the batch ran %d lookup statements", scanned)
 

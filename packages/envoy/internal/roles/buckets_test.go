@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -84,6 +85,34 @@ func TestBucketsReadAClaimAsTheRegistryWroteIt(t *testing.T) {
 	}
 	if claim, err := holders.RoleClaim(context.Background(), "unclaimed"); err != nil || claim.HolderSessionID != "" {
 		t.Fatalf("the unclaimed role's claim is %+v, %v; want none", claim, err)
+	}
+}
+
+func TestBucketsReadNoControllerHolderWhileTheRoleBucketIsAbsent(t *testing.T) {
+	_, url := testnats.Start(t)
+	client, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	if holders, err := roles.NewBuckets(client, roles.Windows{}).ReadControllerHolders(t.Context()); err != nil || holders != nil {
+		t.Fatalf("the controller holders with no role bucket are %v, %v; want none", holders, err)
+	}
+
+	buckets, _, _, js := bucketsRig(t)
+	kv, err := js.KeyValue(bus.RoleClaimBucket)
+	if err != nil {
+		t.Fatalf("open the role bucket: %v", err)
+	}
+	if _, err := kv.Put(contracts.ControllerRoleToken("infra"), []byte(`{"holder_session_id":"ses_controller"}`)); err != nil {
+		t.Fatalf("store the controller's claim: %v", err)
+	}
+	if _, err := kv.Put("reviewer", []byte(`{"holder_session_id":"ses_reviewer"}`)); err != nil {
+		t.Fatalf("store the reviewer's claim: %v", err)
+	}
+	holders, err := buckets.ReadControllerHolders(t.Context())
+	if _, held := holders["ses_controller"]; err != nil || len(holders) != 1 || !held {
+		t.Fatalf("the controller holders with the role bucket there are %v, %v; want ses_controller alone", holders, err)
 	}
 }
 

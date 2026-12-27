@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -163,7 +164,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	}
 	if !item.architectOnly && comment && !route.primary && commentedDocument(event) == "" {
 		replyTo := payloadString(event.Payload, "reply_to")
-		if replyTo == "" {
+		if _, err := uuid.Parse(replyTo); err != nil {
 			return nil
 		}
 		root, err := look.rootComment(replyTo)

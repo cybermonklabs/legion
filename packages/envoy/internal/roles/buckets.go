@@ -132,6 +132,9 @@ func (b *Buckets) ReadControllerHolders(ctx context.Context) (map[string]struct{
 	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
 	defer cancel()
 	kv, err := b.bucket(ctx, bus.RoleClaimBucket)
+	if errors.Is(err, nats.ErrBucketNotFound) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

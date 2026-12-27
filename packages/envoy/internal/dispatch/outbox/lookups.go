@@ -341,20 +341,6 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
-// A read of ask followers, thread root authors, message authors, mention deliveries or the
-// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
-// fails the batch, which is then left unrecorded and read again. A recipient read - document
-// credits, comment recipients, primary document authors or thread leaves - that Postgres refuses
-// is run again
-// over halves of its ids until each refused row is run alone (loadRecipients), and an id whose own
-// run fails fails only the events that asked it: each such event's destinations end at the step
-// that needed it, after its owner topic, route and claimant (eventDestinations), the event's
-// owner's later events are held back from every session key its list neither names nor the event
-// already reached or refused (planChains), and the batch's other events, those that asked the same
-// statement for other ids among them, are untouched. So a row no recipient read can take - a
-// credit list jsonb_array_elements refuses - backs off the events that read it and holds back
-// their owners' later session copies, and nothing else. A recipient read that fails for the stop
-// or for the connection fails every event that asked it, as each run alone would.
 func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
 	found := &lookups{
 		asks: map[string][]string{}, roots: map[string]threadRoot{},
@@ -380,9 +366,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	if err := loadCarriedApprovalAnswers(ctx, db, want.approvalAnswers, found); err != nil {
 		return nil, err
 	}
-	if err := loadRootComments(ctx, db, comments, found); err != nil {
-		return nil, err
-	}
+	_ = loadRecipients(ctx, db, loadRootComments, comments, "comment", found.roots, found.failed)
 	if ids := validIDs(want.answeredComments, "answer-comment", "load answered comment %q", found.failed); len(ids) > 0 {
 		found.answeredAuthors = make(map[string]string, len(ids))
 		_ = loadRecipients(ctx, db, loadAnsweredCommentAuthors, ids, "answer-comment", found.answeredAuthors, found.failed)
@@ -609,9 +593,9 @@ func loadAnsweredCommentAuthors(ctx context.Context, db store.Queryer, ids []str
 	return authors, err
 }
 
-func loadRootComments(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
+func loadRootComments(ctx context.Context, db store.Queryer, ids []string) (map[string]threadRoot, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	rows, err := db.Query(ctx, `
 		with recursive chain as (
@@ -631,21 +615,22 @@ func loadRootComments(ctx context.Context, db store.Queryer, ids []string, found
 		order by start, depth
 	`, ids, threadreach.MaxDepth)
 	if err != nil {
-		return fmt.Errorf("load the batch's comment roots: %w", err)
+		return nil, fmt.Errorf("load the batch's comment roots: %w", err)
 	}
+	roots := make(map[string]threadRoot, len(ids))
 	var start string
 	var author []byte
 	var document bool
 	_, err = pgx.ForEachRow(rows, []any{&start, &author, &document}, func() error {
-		if _, ok := found.roots[start]; !ok {
-			found.roots[start] = threadRoot{author: slices.Clone(author), document: document}
+		if _, ok := roots[start]; !ok {
+			roots[start] = threadRoot{author: slices.Clone(author), document: document}
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("load the batch's comment roots: %w", err)
+		return nil, fmt.Errorf("load the batch's comment roots: %w", err)
 	}
-	return nil
+	return roots, nil
 }
 
 // loadThreadLeaves reads, in one statement for a whole batch (or for half of a refused one's ids,
