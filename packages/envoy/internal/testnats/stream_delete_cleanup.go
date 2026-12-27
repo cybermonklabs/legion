@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const streamDeleteCleanup = "created by github.com/nats-io/nats-server/v2/server.(*stream).stop in goroutine "
+const streamDeleteCleanup = "created by github.com/nats-io/nats-server/v2/server.(*fileStore).Delete in goroutine "
 
 const serverFrame = "github.com/nats-io/nats-server/v2/server."
 
