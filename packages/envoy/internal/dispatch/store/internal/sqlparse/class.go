@@ -1,7 +1,10 @@
 package sqlparse
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"unicode/utf8"
@@ -19,8 +22,12 @@ func Utility(sql string) (bool, error) {
 	var tree struct {
 		Stmts []struct{ Stmt map[string]struct{} }
 	}
-	if err := parse(sql, &tree); err != nil {
+	parsed, err := pgquery.ParseToJSON(sql)
+	if err != nil {
 		return false, err
+	}
+	if err := json.Unmarshal([]byte(parsed), &tree); err != nil {
+		return false, fmt.Errorf("decode parse tree: %w", err)
 	}
 	for _, stmt := range tree.Stmts {
 		for kind := range stmt.Stmt {
@@ -38,110 +45,198 @@ func ClassOf(sql string, function sqlclass.Function) (sqlclass.Class, error) {
 	if !utf8.ValidString(sql) {
 		return sqlclass.Write, errors.New("the statement is not valid UTF-8")
 	}
-	var tree struct {
-		Stmts []struct{ Stmt map[string]any }
-	}
-	if err := parse(sql, &tree); err != nil {
-		return sqlclass.Write, err
-	}
-	p := parsedEffects{function: function}
-	for _, stmt := range tree.Stmts {
-		p.statement(stmt.Stmt)
-	}
-	switch {
-	case p.write:
-		return sqlclass.Write, nil
-	case p.copy:
-		return sqlclass.Copy, nil
-	case p.bookkeeping:
-		return sqlclass.Bookkeeping, nil
-	case p.lock:
-		return sqlclass.Lock, nil
-	default:
-		return sqlclass.Read, nil
-	}
-}
-
-func parse(sql string, tree any) error {
 	parsed, err := pgquery.ParseToJSON(sql)
 	if err != nil {
-		return err
+		return sqlclass.Write, err
 	}
-	if err := json.Unmarshal([]byte(parsed), tree); err != nil {
-		return fmt.Errorf("decode parse tree: %w", err)
+	effects, err := readEffects([]byte(parsed), function)
+	if err != nil {
+		return sqlclass.Write, fmt.Errorf("read parse tree: %w", err)
 	}
-	return nil
+	return effects.class(), nil
 }
 
 type parsedEffects struct {
-	function                       sqlclass.Function
 	write, copy, bookkeeping, lock bool
 }
 
-func (p *parsedEffects) statement(stmt map[string]any) {
-	for kind, payload := range stmt {
-		fields, _ := payload.(map[string]any)
+func (e parsedEffects) class() sqlclass.Class {
+	switch {
+	case e.write:
+		return sqlclass.Write
+	case e.copy:
+		return sqlclass.Copy
+	case e.bookkeeping:
+		return sqlclass.Bookkeeping
+	case e.lock:
+		return sqlclass.Lock
+	default:
+		return sqlclass.Read
+	}
+}
+
+// treeReader reads the effects of a parse tree in one pass over its JSON. Each effect only adds to
+// the ones before it, so the order of an object's members does not matter.
+type treeReader struct {
+	*jsontext.Decoder
+	parsedEffects
+	function sqlclass.Function
+}
+
+type relation struct {
+	Name string `json:"relname"`
+}
+
+func readEffects(tree []byte, function sqlclass.Function) (parsedEffects, error) {
+	r := treeReader{function: function, Decoder: jsontext.NewDecoder(bytes.NewBuffer(tree),
+		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
+	err := r.members(func(name string) error {
+		if name != "stmts" {
+			return r.SkipValue()
+		}
+		return r.elements(func() error {
+			return r.members(func(name string) error {
+				if name != "stmt" {
+					return r.SkipValue()
+				}
+				return r.statement()
+			})
+		})
+	})
+	return r.parsedEffects, err
+}
+
+func (r *treeReader) open(want jsontext.Kind) error {
+	start, err := r.ReadToken()
+	if err == nil && start.Kind() != want {
+		return fmt.Errorf("%v where %v belongs", start.Kind(), want)
+	}
+	return err
+}
+
+func (r *treeReader) members(read func(name string) error) error {
+	if err := r.open('{'); err != nil {
+		return err
+	}
+	for r.PeekKind() != '}' {
+		name, err := r.ReadToken()
+		if err != nil {
+			return err
+		}
+		if err := read(name.String()); err != nil {
+			return err
+		}
+	}
+	_, err := r.ReadToken()
+	return err
+}
+
+func (r *treeReader) elements(read func() error) error {
+	if err := r.open('['); err != nil {
+		return err
+	}
+	for r.PeekKind() != ']' {
+		if err := read(); err != nil {
+			return err
+		}
+	}
+	_, err := r.ReadToken()
+	return err
+}
+
+func (r *treeReader) value() error {
+	switch r.PeekKind() {
+	case '{':
+		return r.members(r.member)
+	case '[':
+		return r.elements(r.value)
+	default:
+		return r.SkipValue()
+	}
+}
+
+func (r *treeReader) member(name string) error {
+	switch name {
+	case "CommonTableExpr":
+		return r.members(func(name string) error {
+			if name != "ctequery" {
+				return r.SkipValue()
+			}
+			return r.statement()
+		})
+	case "FuncCall":
+		var function []struct {
+			String struct {
+				Name string `json:"sval"`
+			}
+		}
+		err := r.node("funcname", &function)
+		if len(function) == 0 {
+			r.write = true
+			return err
+		}
+		switch sqlclass.Call(function[len(function)-1].String.Name, r.function) {
+		case sqlclass.Write:
+			r.write = true
+		case sqlclass.Lock:
+			r.lock = true
+		}
+		return err
+	case "LockingClause":
+		r.lock = true
+	case "intoClause":
+		r.write = true
+	}
+	return r.value()
+}
+
+// node reads the next object, its member named field into value and each other member for its
+// effects.
+func (r *treeReader) node(field string, value any) error {
+	return r.members(func(name string) error {
+		if name == field {
+			return jsonv2.UnmarshalDecode(r.Decoder, value)
+		}
+		return r.member(name)
+	})
+}
+
+func (r *treeReader) statement() error {
+	return r.members(func(kind string) error {
 		switch kind {
 		case "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt":
-			p.target(fields["relation"])
+			var target relation
+			err := r.node("relation", &target)
+			r.target(target)
+			return err
 		case "TruncateStmt":
-			for _, relation := range fields["relations"].([]any) {
-				p.target(relation.(map[string]any)["RangeVar"])
+			var targets []struct{ RangeVar relation }
+			err := r.node("relations", &targets)
+			for _, target := range targets {
+				r.target(target.RangeVar)
 			}
+			r.write = r.write || len(targets) == 0
+			return err
 		case "CopyStmt":
-			from, _ := fields["is_from"].(bool)
-			p.copy = p.copy || from
-			p.write = p.write || !from
+			var from bool
+			err := r.node("is_from", &from)
+			r.copy = r.copy || from
+			r.write = r.write || !from
+			return err
 		case "LockStmt":
-			p.lock = true
+			r.lock = true
 		case "SelectStmt", "VariableShowStmt", "VariableSetStmt":
 		default:
-			p.write = true
+			r.write = true
 		}
-		p.walk(payload)
-	}
+		return r.value()
+	})
 }
 
-func (p *parsedEffects) target(node any) {
-	relation, _ := node.(map[string]any)
-	name, _ := relation["relname"].(string)
-	if sqlclass.IsBookkeepingTable(name) {
-		p.bookkeeping = true
+func (r *treeReader) target(target relation) {
+	if sqlclass.IsBookkeepingTable(target.Name) {
+		r.bookkeeping = true
 	} else {
-		p.write = true
-	}
-}
-
-func (p *parsedEffects) walk(node any) {
-	switch n := node.(type) {
-	case []any:
-		for _, child := range n {
-			p.walk(child)
-		}
-	case map[string]any:
-		for kind, child := range n {
-			switch kind {
-			case "CommonTableExpr":
-				fields, _ := child.(map[string]any)
-				query, _ := fields["ctequery"].(map[string]any)
-				p.statement(query)
-				continue
-			case "LockingClause":
-				p.lock = true
-			case "intoClause":
-				p.write = true
-			case "FuncCall":
-				fields := child.(map[string]any)
-				names := fields["funcname"].([]any)
-				last := names[len(names)-1].(map[string]any)["String"].(map[string]any)["sval"].(string)
-				switch sqlclass.Call(last, p.function) {
-				case sqlclass.Write:
-					p.write = true
-				case sqlclass.Lock:
-					p.lock = true
-				}
-			}
-			p.walk(child)
-		}
+		r.write = true
 	}
 }

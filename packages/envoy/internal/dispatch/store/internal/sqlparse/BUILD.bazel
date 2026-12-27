@@ -16,6 +16,8 @@ go_library(
 
 go_test(
     name = "sqlparse_test",
+    size = "small",
+    timeout = "short",
     srcs = ["class_test.go"],
     embed = [":sqlparse"],
     deps = ["//packages/envoy/internal/dispatch/store/internal/sqlclass"],

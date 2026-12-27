@@ -38,6 +38,12 @@ func TestClassOfKeepsParserEffectsAndErrors(t *testing.T) {
 		{"update request_keys set id=1; copy rows from stdin", sqlclass.Copy, false},
 		{"copy rows from stdin; select write_effect()", sqlclass.Write, false},
 		{"show transaction_read_only; set local statement_timeout='5s'", sqlclass.Read, false},
+		{"select write_effect.harmless()", sqlclass.Read, false},
+		{`select 'FuncCall', '{"intoClause":1}' as "LockingClause", "InsertStmt" from "relation"`, sqlclass.Read, false},
+		{"copy rows to stdout", sqlclass.Write, false},
+		{"merge into request_keys using rows on false when matched then delete", sqlclass.Bookkeeping, false},
+		{"with a as (with b as (delete from rows returning id) select id from b) select id from a", sqlclass.Write, false},
+		{"select 1 into made", sqlclass.Write, false},
 		{"select 'unterminated", sqlclass.Write, true},
 		{"telescope", sqlclass.Write, true},
 		{"select '\xff'", sqlclass.Write, true},
@@ -55,13 +61,18 @@ func TestClassOfKeepsParserEffectsAndErrors(t *testing.T) {
 }
 
 func TestAnUnknownStatementKindIsAWrite(t *testing.T) {
-	effects := parsedEffects{function: func(string) sqlclass.Class { return sqlclass.Read }}
-	effects.statement(map[string]any{"SelectStmt": map[string]any{}})
-	if effects.write {
+	read := func(kind string) bool {
+		t.Helper()
+		effects, err := readEffects([]byte(`{"stmts":[{"stmt":{"`+kind+`":{}}}]}`), func(string) sqlclass.Class { return sqlclass.Read })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return effects.write
+	}
+	if read("SelectStmt") {
 		t.Fatal("a select is a write")
 	}
-	effects.statement(map[string]any{"SomeNewStmt": map[string]any{}})
-	if !effects.write {
+	if !read("SomeNewStmt") {
 		t.Fatal("a statement kind that the reader does not know is no write")
 	}
 }
