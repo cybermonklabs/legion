@@ -7,7 +7,7 @@ tags:
   - live-proof
   - dispatch-cli
 date: 2026-10-26
-status: superseded — the Dispatch origin is not private; CI no longer scans comments or pull request text for private names
+status: superseded in part by INFRA-8556, and in whole by the removal of CI's private-name scans — the Dispatch origin is not private; CI no longer scans comments or pull request text for private names
 module: .github/scripts/check-private-names.sh
 related_issues:
   - "INFRA-391"

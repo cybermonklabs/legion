@@ -53,6 +53,7 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
         rest = (*ENVOY_GROUPS, "infra", "nats")
         for name, options, groups in (
             ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", *CLAUDE_GROUPS, *rest)),
+            ("pi-legion-package", dict(failures=["publish:pi_legion_package"]), ("pi_envoy", *CLAUDE_GROUPS, *rest)),
             ("claude-build", dict(failures=["claude_envoy_build"]), ("pi_envoy", "pi_legion", *rest)),
             ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats")),
             ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats")),

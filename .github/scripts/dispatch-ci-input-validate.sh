@@ -48,8 +48,9 @@ try:
         directory = work / destination
         with tarfile.open(payload / member, 'r:') as tar:
             tar.extractall(directory, members=checked_members(tar, directory), filter='data')
-        if not any(directory.iterdir()):
-            raise ValueError('empty nested archive')
+    # The source tree must hold something; an install tree may be empty.
+    if not any((work / 'source').iterdir()):
+        raise ValueError('empty source archive')
 
     proxy = payload / 'goproxy'
     modules = sorted(proxy.rglob('*.zip'))

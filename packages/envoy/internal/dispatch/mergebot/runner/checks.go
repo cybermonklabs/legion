@@ -155,7 +155,7 @@ func buildRequiredChecks() []Check {
 		notNeeded("setup", "pr-title", "uses actions/checkout", prTitleReason, true),
 		notNeeded("held", "pr-title", "Stop when the queue no longer holds this run's group", prTitleReason, true),
 		notNeeded("setup", "pr-title", "Fetch HEAD's and main's history, without their files", prTitleReason, true),
-		notNeeded("pr-title", "pr-title", "Check the pull request's title", prTitleReason, true),
+		notNeeded("pr-title", "pr-title", "Check the pull request's title, body, branch name, commits, comments and reviews", prTitleReason, true),
 		notNeeded("lint", "pr-title", "Check the whole tree with Biome", pullRequestLintReason, false),
 	}
 

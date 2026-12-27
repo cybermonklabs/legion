@@ -37,6 +37,8 @@ source = tar_bytes([('docs/README.md', b'public source\n')],
                    ('docs', 'docs') if mode == 'duplicate-directory' else ('docs',))
 if mode == 'duplicate':
     source = tar_bytes([('README.md', b'first\n'), ('./README.md', b'second\n')])
+if mode == 'empty-source':
+    source = tar_bytes([])
 install = tar_bytes([('node_modules/library/index.js', b'public install\n')],
                     ('node_modules', 'node_modules/library'))
 module = BytesIO()
@@ -120,7 +122,7 @@ PY
 }
 
 if (($# == 0)); then
-  set -- escape duplicate duplicate-directory missing-install missing-proxy empty-proxy outer-link clean inventory
+  set -- escape duplicate duplicate-directory empty-source missing-install missing-proxy empty-proxy outer-link clean inventory
 fi
 for mode; do
   if [[ $mode == inventory ]]; then
@@ -133,7 +135,7 @@ for mode; do
     > "$work/validation.log" 2>&1 || status=$?
   case $mode in
     clean) [[ $status == 0 ]] ;;
-    escape | duplicate | duplicate-directory | missing-install | missing-proxy | empty-proxy | outer-link) [[ $status == 2 ]] ;;
+    escape | duplicate | duplicate-directory | empty-source | missing-install | missing-proxy | empty-proxy | outer-link) [[ $status == 2 ]] ;;
   esac || { cat "$work/validation.log" >&2; printf '%s: unexpected validation exit %s\n' "$mode" "$status" >&2; exit 1; }
   printf '%s: validation exit %s\n' "$mode" "$status"
 done

@@ -7,7 +7,7 @@ tags:
   - test-fixtures
   - ci-gates
 date: 2026-11-01
-status: superseded in part — CI no longer checks fixtures for deployment names; use public test values instead of copying a deployment's names
+status: superseded in part by INFRA-8556, and since by the removal of CI's private-name scans — CI no longer checks fixtures for deployment names; use public test values instead of copying a deployment's names
 module: scripts/e2e
 related_issues:
   - "sjawhar/legion#2620"
