@@ -160,6 +160,7 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 	silent := r.store(t, subject, "session silent", recipient)
 	nextOf(t, stand, "session silent")
 	nextOf(t, stand, "session silent")
+	awaitMinuteSegment(t)
 	second := r.store(t, subject, "session silent 2", recipient)
 	third := r.store(t, subject, "session silent 3", recipient)
 	r.ledger.mu.Lock()
@@ -170,7 +171,7 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 		return fmt.Sprintf("pending %d, pending acks %d", info.NumPending, info.NumAckPending),
 			info.NumPending+uint64(info.NumAckPending) == 3
 	})
-	pair := r.minutePair(t, id)
+	pair := r.minutePair(t, id, second, third)
 	r.deregister(t, sharedToken(), id, "", http.StatusOK, "deleted", "session", true)
 	r.many(linesMany{session: id, outcome: "expired", reason: "session_gone", messages: 3})
 	awaitLinesConsumerGone(t, r.publisher, id)
@@ -178,22 +179,13 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 	r.endPair(t, pair)
 }
 
-// linesMinuteSegment is the minute time minutePair needs left: its two consumers, its selected
-// read and its message must share the read's minute.
+// linesMinuteSegment is the minute time the silent session's last two messages and minutePair need
+// left: those messages, minutePair's two consumers, its selected read and its message must share
+// the read's minute.
 const linesMinuteSegment = 5 * time.Second
 
-type linesPair struct {
-	a, b         string
-	holdA, holdB listenertest.Hold
-}
-
-// minutePair stores one message beside two session consumers whose relays never pull it, so only
-// the minute's consumer-list read can make either its recipient: A, made before the selected read,
-// is; B, made after that read in the same minute, is not, as the measurement reads the list once a
-// minute.
-func (r *linesRun) minutePair(t *testing.T, silent string) linesPair {
+func awaitMinuteSegment(t *testing.T) {
 	t.Helper()
-	p := linesPair{a: "ses_lines_minute_a", b: "ses_lines_minute_b"}
 	if left := time.Until(time.Now().UTC().Truncate(time.Minute).Add(time.Minute)); left < linesMinuteSegment {
 		timer := time.NewTimer(left)
 		defer timer.Stop()
@@ -203,6 +195,21 @@ func (r *linesRun) minutePair(t *testing.T, silent string) linesPair {
 			t.Fatal("the test ended before the next minute began")
 		}
 	}
+}
+
+type linesPair struct {
+	a, b         string
+	holdA, holdB listenertest.Hold
+}
+
+// minutePair stores one message beside two session consumers whose relays never pull it, so only
+// the minute's consumer-list read can make either its recipient: A, made before the selected read,
+// is; B, made after that read in the same minute, is not, as the measurement reads the list once a
+// minute. The silent session's messages silentSeqs, stored after awaitMinuteSegment, must share
+// that minute too.
+func (r *linesRun) minutePair(t *testing.T, silent string, silentSeqs ...uint64) linesPair {
+	t.Helper()
+	p := linesPair{a: "ses_lines_minute_a", b: "ses_lines_minute_b"}
 	p.holdA = r.heldSession(t, p.a)
 	read := r.selectRead(t)
 	p.holdB = r.heldSession(t, p.b)
@@ -230,13 +237,20 @@ func (r *linesRun) minutePair(t *testing.T, silent string) linesPair {
 	if _, ok := created[consumerOf(p.b)]; ok {
 		t.Fatalf("UNKNOWN: the selected read already holds %s's consumer", p.b)
 	}
-	stored, err := r.publisher.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t)))
-	if err != nil {
-		t.Fatalf("read the pair's message back: %v", err)
+	storedAt := func(seq uint64) time.Time {
+		stored, err := r.publisher.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("read message %d back: %v", seq, err)
+		}
+		return stored.Time
 	}
 	minute := read.at.Truncate(time.Minute)
-	for what, at := range map[string]time.Time{"A's consumer": madeA, "B's consumer": sessionConsumerInfo(t, r.publisher, p.b).Created,
-		"the message": stored.Time} {
+	times := map[string]time.Time{"A's consumer": madeA, "B's consumer": sessionConsumerInfo(t, r.publisher, p.b).Created,
+		"the message": storedAt(seq)}
+	for _, silentSeq := range silentSeqs {
+		times[fmt.Sprintf("%s's message %d", silent, silentSeq)] = storedAt(silentSeq)
+	}
+	for what, at := range times {
 		if !at.UTC().Truncate(time.Minute).Equal(minute) {
 			t.Fatalf("UNKNOWN: %s at %s is not in the selected read's minute %s", what, at.UTC(), minute)
 		}
