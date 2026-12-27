@@ -112,14 +112,14 @@ func requireR3(t *testing.T, ctx context.Context, pool *store.Pool, reader refer
 		t.Fatalf("count the list: %v", err)
 	}
 	if count != want.count {
-		t.Errorf("the count is %d; R3's list for %s holds %d: %s", count, reader.name, want.count, edgeNames(want.list.edges))
+		t.Errorf("the count is %d; the deterministic head oracle's list for %s holds %d: %s", count, reader.name, want.count, edgeNames(want.list.edges))
 	}
 	footnotes, err := ReferencedByFootnoteDocuments(ctx, pool, reader.actor(), query, max)
 	if err != nil {
 		t.Fatalf("read the footnote documents: %v", err)
 	}
 	if !slices.Equal(footnotes, want.footnotes) {
-		t.Errorf("the footnote documents are %v; R3's for %s are %v", footnotes, reader.name, want.footnotes)
+		t.Errorf("the footnote documents are %v; the deterministic head oracle's for %s are %v", footnotes, reader.name, want.footnotes)
 	}
 	joined, pages := joinPages(t, ctx, pool, reader.actor(), query, size)
 	if err := SetPageMentionExcerpts(ctx, pool, reader.actor(), query, joined); err != nil {

@@ -265,8 +265,10 @@ func newWrittenLinkSeed(t *testing.T) writtenLinkSeed {
 // The pages, the count and the footnote documents of each list of newWrittenLinkSeed, written
 // through the store's own paths (the block index for each document's blocks and the links of their
 // nodes, a document's move, and block_refs rows of no node for the links written before blocks had
-// nodes), answer each reader what R3 answers (referencedByR3): the whole read's answer with every
-// item the reader may not read taken away. Alice reads every item; bob reads none reserved for her.
+// nodes), answer each reader what the deterministic head oracle answers (referencedByR3): the
+// whole read's answer with every item the reader may not read taken away, keeping every readable
+// holder and the shared loader's ruled order. The frozen main block loader's pick is checked
+// separately on the same batch. Alice reads every item; bob reads none reserved for her.
 // The lists: a link a document reserved for alice wrote, after two moves, from the address a
 // readable document's block still holds as its first; a link a readable document wrote from the
 // address a document reserved for alice, not indexed since it moved and its id sorting first,
@@ -399,10 +401,11 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 }
 
 // The pages, the count and the footnote documents of each list of newWriterBlockSeed answer each
-// reader what R3 answers (referencedByR3), as TestReferencedByPagesAndCountDecideEachBlockLinkByItsWriter's
-// lists do. The lists: two documents' links from one address, the older a readable document's,
-// live and indexed again since that document moved, the newer asserted and then retracted by a
-// readable document whose block there is reserved for alice, each version recorded with the event
+// reader what the deterministic head oracle answers (referencedByR3), as
+// TestReferencedByPagesAndCountDecideEachBlockLinkByItsWriter's lists do. The lists: two documents'
+// links from one address, the older a readable document's, live and indexed again since that
+// document moved, the newer asserted and then retracted by a readable document whose block there
+// is reserved for alice, each version recorded with the event
 // that names the document: a reader who may not read the block gets the live link's row, alice the
 // whole read's no row; the same live link beside a readable document's block that wrote, recorded
 // with the event that names its document, a link from that address, then moved with its document
@@ -442,7 +445,7 @@ func requireWrittenLinks(t *testing.T, seed writtenLinkSeed) {
 				query := referencedByQueryFor(written.issue, ReferencedByHeader, reader)
 				want := referencedByR3(t, seed.database.Pool, reader, query, footnotes, seed.items...)
 				if reader.who != privateAuthor && written.bobRow != "" && !slices.ContainsFunc(want.list.edges, func(edge Edge) bool { return edge.Node.ID == written.bobRow }) {
-					t.Fatalf("R3's list for %s holds %s; the seed means a row of %s", reader.name, edgeNames(want.list.edges), written.bobRow)
+					t.Fatalf("the deterministic head oracle's list for %s holds %s; the seed means a row of %s", reader.name, edgeNames(want.list.edges), written.bobRow)
 				}
 				requireR3(t, ctx, seed.database.Pool, reader, query, 20, footnotes, want)
 			})

@@ -287,8 +287,10 @@ func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
 // The pages of today's surface of each moved-document seed of a few links (newMovedDocumentSeeds),
 // for each reader of referencedByFirstReaders (alice, a proven session whose list does not name
 // PRIV, and bob whose viewer reads every row), of every kind and of no depends_on, at 20 and 3
-// rows, join to R3's rows of the surface's list (movedDocumentOracle), and the moved document's rows
-// are one source whose count of citing nodes is their number, as the whole read groups them.
+// rows, join exactly to the deterministic head oracle's rows of the surface's list
+// (movedDocumentOracle), keeping every readable holder and the shared loader's ruled order. The
+// frozen main block loader's pick is checked separately on the same batch. The moved document's
+// rows are one source whose count of citing nodes is their number, as the whole read groups them.
 // TestReferencedByDetailsPagesOfAListWithAMovedDocumentJoinToTheWholeRead holds the details
 // surface alike, TestReferencedByPagesOfTheOtherReadersOfAListWithAMovedDocumentJoinToTheWholeRead
 // and TestReferencedByDetailsPagesOfTheOtherReadersOfAListWithAMovedDocumentJoinToTheWholeRead the
@@ -442,11 +444,11 @@ func requireMovedDocumentPagesJoin(t *testing.T, seeds []movedDocumentSeed, surf
 }
 
 // The count of today's surface's list over each moved-document seed is the number of rows its
-// pages hold joined, which is the number of R3's rows of the surface's list (movedDocumentOracle),
-// read by every kind the page draws and by no depends_on: over each seed of a few links
-// (newMovedDocumentSeeds) for each reader of referencedByFirstReaders, and over the two long seeds,
-// which reserve nothing (newLongMovedDocumentSeed, newMovedDocumentInOtherBatchesSeed), for bob, a
-// proven session whose list does not name PRIV and bob whose viewer reads every row. The count's
+// pages hold joined, which is the number of the deterministic head oracle's rows of the surface's
+// list (movedDocumentOracle), read by every kind the page draws and by no depends_on: over each seed
+// of a few links (newMovedDocumentSeeds) for each reader of referencedByFirstReaders, and over the
+// two long seeds, which reserve nothing (newLongMovedDocumentSeed, newMovedDocumentInOtherBatchesSeed),
+// for bob, a proven session whose list does not name PRIV and bob whose viewer reads every row. The count's
 // filter of the edge and node kinds a page draws is held over the fixtures of
 // TestReferencedByCountIsTheRowsItsPagesHold and
 // TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold;
@@ -547,8 +549,9 @@ func TestAPageOfAListWithAMovedDocumentReadsNoWholeStatement(t *testing.T) {
 }
 
 // The documents a page read gives footnotes to over each moved-document seed
-// (everyMovedDocumentSeed) are R3's (referencedByR3): the whole read's with every item the reader
-// may not read taken away. The moved document's footnoted blocks under its old ref_key give it
+// (everyMovedDocumentSeed) are the deterministic head oracle's (referencedByR3): the whole read's
+// with every item the reader may not read taken away, keeping every readable holder and the shared
+// loader's ruled order. The moved document's footnoted blocks under its old ref_key give it
 // footnotes where that read answers them.
 func TestReferencedByFootnoteDocumentsOfAListWithAMovedDocumentAreTheWholeReads(t *testing.T) {
 	t.Parallel()
@@ -560,14 +563,14 @@ func TestReferencedByFootnoteDocumentsOfAListWithAMovedDocumentAreTheWholeReads(
 				query := referencedByQueryFor("MOV-1", ReferencedByDetails, reader)
 				want := referencedByR3(t, seed.database.Pool, reader, query, 16, seed.items...).footnotes
 				if len(want) != seed.footnotes {
-					t.Fatalf("R3 gives footnotes to %d documents; the seed means %d", len(want), seed.footnotes)
+					t.Fatalf("the deterministic head oracle gives footnotes to %d documents; the seed means %d", len(want), seed.footnotes)
 				}
 				got, err := ReferencedByFootnoteDocuments(ctx, seed.database.Pool, reader.who, query, 16)
 				if err != nil {
 					t.Fatalf("read the footnote documents: %v", err)
 				}
 				if !slices.Equal(got, want) {
-					t.Errorf("the page read's footnote documents are %v; R3's are %v", got, want)
+					t.Errorf("the page read's footnote documents are %v; the deterministic head oracle's are %v", got, want)
 				}
 			})
 		}
@@ -580,10 +583,11 @@ func TestReferencedByFootnoteDocumentsOfAListWithAMovedDocumentAreTheWholeReads(
 // its old address and a risk on a block, reserved for alice, of a document that stays, 31 comments
 // reserved for alice between them, which put the first risk alone in the first batch of a page of
 // 20. The blocks and moves are written through the block index. Each reader's pages, count and
-// footnote documents are R3's (referencedByR3): the whole read's with every item the reader may
-// not read taken away, with what it wrote, and every readable item's own tuples kept. For bob, who
-// may not read the block that stays, that takes away the block, the comments and the placement on
-// that block, so his pages give the moved risk the moved block, as the one placement left decides,
+// footnote documents are the deterministic head oracle's (referencedByR3): the whole read's with
+// every item the reader may not read taken away, with what it wrote, and every readable item's own
+// tuples and holders kept in the shared loader's ruled order. For bob, who may not read the block
+// that stays, that takes away the block, the comments and the placement on that block, so his pages
+// give the moved risk the moved block, as the one placement left decides,
 // and the risk on the block that stays no parent and no issue key. Alice's whole read gives the
 // risk on the moved block no parent and the risk on the block that stays its block.
 func TestReferencedByPagesPlaceAReasoningNodeAsTheWholeListPlacesIt(t *testing.T) {
