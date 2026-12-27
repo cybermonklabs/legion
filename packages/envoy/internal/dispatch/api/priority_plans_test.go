@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -198,44 +198,37 @@ func (e *explainedStatements) take(t *testing.T) []explainedStatement {
 
 func explainingConnection(t *testing.T, database *store.Store, plans *explainedStatements, settings ...string) (*store.Store, uint32) {
 	t.Helper()
-	explaining := oneConnectionNoticing(t, database, plans)
-	connection, err := explaining.Pool.Acquire(context.Background())
+	ctx := context.Background()
+	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.OnNotice = plans.notice
+		previous := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, connection *pgx.Conn) error {
+			if previous != nil {
+				if err := previous(ctx, connection); err != nil {
+					return err
+				}
+			}
+			for _, statement := range append([]string{
+				"set role none",
+				"load 'auto_explain'",
+				"set auto_explain.log_min_duration = 0",
+				"set auto_explain.log_analyze = on",
+				"set auto_explain.log_buffers = on",
+				"set auto_explain.log_format = json",
+				"set auto_explain.log_level = notice",
+			}, settings...) {
+				if _, err := connection.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
+				}
+			}
+			return nil
+		}
+	})
+	connection, err := explaining.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take the connection the plans are read on: %v", err)
 	}
 	defer connection.Release()
-	explainOn(t, connection, settings...)
 	return explaining, connection.Conn().PgConn().PID()
-}
-
-func oneConnectionNoticing(t *testing.T, database *store.Store, plans *explainedStatements) *store.Store {
-	t.Helper()
-	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-		config.ConnConfig.OnNotice = plans.notice
-	})
-}
-
-// explainOn has connection send the plan of each statement it runs as a notice. Only a superuser may ask for that, so a
-// connection of the request pool leaves its role for the while.
-func explainOn(t *testing.T, connection *pgxpool.Conn, settings ...string) {
-	t.Helper()
-	ctx := context.Background()
-	var role string
-	if err := connection.QueryRow(ctx, "show role").Scan(&role); err != nil {
-		t.Fatalf("read the role of the connection the plans are read on: %v", err)
-	}
-	for _, statement := range slices.Concat([]string{
-		"set role none",
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_analyze = on",
-		"set auto_explain.log_buffers = on",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_level = notice",
-	}, settings, []string{"set role " + role}) {
-		if _, err := connection.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
-		}
-	}
 }

@@ -651,7 +651,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.settle(context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
 	trace.httpStatus, trace.totalUS = &status503, math.MaxInt64
-	served.storeSearchRecord(context.Background(), trace)
+	served.storeSearchRecord(served.requestContext(context.Background()), trace)
 	served.detached.Wait()
 	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", trace.recordID())
 	if exactRecord.Client != accesslog.Clip(agent) || len(exactRecord.Client) > 256 {

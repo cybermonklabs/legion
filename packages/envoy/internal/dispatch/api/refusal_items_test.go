@@ -346,9 +346,13 @@ func TestTheRefusalOfAGoneApprovedVersionTellsNothingOfAHiddenDocument(t *testin
 
 func TestARefusalsTextNamesAnActorAsItsAnswerShowsIt(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
+	listener, _ := newBroadcastListener(t, fmt.Sprintf(`[{"session_id":%q,"title":%q}]`, quotedSession, quotedSessionTitle))
+	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.URL})
 	at := "/api/v1/issues/" + rig.issue(t, brokerTestProject, "Stays readable", nil)
 	token := quotedSessionToken(rig)
+	requireTaken(t, "claim the issue", rig.send(t, token, http.MethodPost, at+"/claim", map[string]any{
+		"actor": model.Actor{Kind: "session", ID: quotedSession},
+	}), http.StatusOK)
 	posts := map[string]string{
 		"comment": "/api/v1/comments/" + writeAsQuotedSession(t, rig, token, at+"/comments"),
 		"message": "/api/v1/messages/" + writeAsQuotedSession(t, rig, token, at+"/messages"),
@@ -375,6 +379,14 @@ func TestARefusalsTextNamesAnActorAsItsAnswerShowsIt(t *testing.T) {
 				}
 			})
 		}
+		t.Run(reader.login+"/claim", func(t *testing.T) {
+			refused := dispatchRequest(t, rig.handler, http.MethodPost, at+"/claim", map[string]any{}, reader.login)
+			code, message := refusalOf(t, refused)
+			if refused.Code != http.StatusConflict || code != "ISSUE_CLAIMED" || !strings.Contains(message, " "+reader.named) ||
+				strings.Contains(refused.Body.String(), quotedSession) != inside || !inside && strings.Contains(refused.Body.String(), quotedSessionTitle) {
+				t.Errorf("the contested claim answered %d %s, want 409 ISSUE_CLAIMED that names %s", refused.Code, refused.Body, reader.named)
+			}
+		})
 		t.Run(reader.login+"/edit_participant", func(t *testing.T) {
 			lost := &docs.ErrEditLost{Ops: []int{0}, Participants: []model.Actor{{Kind: "session", ID: quotedSession, Project: &project}}}
 			request := httptest.NewRequest(http.MethodPost, at+"/edits", nil)

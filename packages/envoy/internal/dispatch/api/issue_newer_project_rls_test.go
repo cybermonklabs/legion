@@ -1,0 +1,161 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type afterGrantsKey struct{}
+
+type afterGrants struct {
+	armed, ran atomic.Bool
+	run        func() error
+	err        error
+}
+
+func (*afterGrants) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, afterGrantsKey{}, data.SQL)
+}
+
+func (hook *afterGrants) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if sql, _ := ctx.Value(afterGrantsKey{}).(string); isViewerResolve(sql) && hook.armed.CompareAndSwap(true, false) {
+		hook.err = hook.run()
+		hook.ran.Store(true)
+	}
+}
+
+func TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown(t *testing.T) {
+	t.Parallel()
+	for _, call := range []struct {
+		name, method, path string
+		body               any
+	}{
+		{"v1 list", http.MethodGet, "/api/v1/issues?project=PUB", nil},
+		{"v1 rank list", http.MethodGet, "/api/v1/issues?project=PUB&order=rank&limit=20", nil},
+		{"v2 list", http.MethodGet, "/api/v2/issues?project=PUB", nil},
+		{"v1 issue", http.MethodGet, "/api/v1/issues/PUB-1", nil},
+		{"v2 issue", http.MethodGet, "/api/v2/issues/PUB-1", nil},
+		{"v1 write", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"title": "Retitled"}},
+		{"v2 write", http.MethodPatch, "/api/v2/issues/PUB-1", map[string]any{"title": "Retitled"}},
+	} {
+		for _, state := range []string{"unprepared", "preparing", "cancelled"} {
+			if state == "cancelled" && call.method == http.MethodGet {
+				continue
+			}
+			t.Run(call.name+"/"+state, func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				seedIssueWriteProjects(t, database)
+				seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
+				if state != "unprepared" {
+					seedExec(t, database, "begin to make PRIV private", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('PRIV', 1, 'preparing', 'alice', now())`)
+				}
+				if state == "cancelled" {
+					seedExec(t, database, "cancel the change", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('PRIV', 2, 'cancelled', 'alice', now())`)
+				}
+				hook := &afterGrants{run: func() error { return fileNewerParent(t.Context(), database) }}
+				mounted := newRLSServer(t, database, true, testServerOptions{tracer: hook})
+				hook.armed.Store(true)
+				response := issueWriteRequest(t, mounted, "bob", call.method, call.path, call.body)
+				if !hook.ran.Load() || hook.err != nil {
+					t.Fatalf("the newer project was not made between the grants and the read: ran=%t error=%v", hook.ran.Load(), hook.err)
+				}
+				requireTaken(t, call.name, response, http.StatusOK)
+				var parent, from *string
+				var priority *int
+				switch call.name {
+				case "v1 list":
+					rows := decodeBody[[]displaymodel.IssueSummary](t, response)
+					if len(rows) != 1 {
+						t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+					}
+					parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
+				case "v1 rank list":
+					rows := decodeBody[displaymodel.IssueSummaryPage](t, response).Issues
+					if len(rows) != 1 {
+						t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+					}
+					parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
+				case "v2 list":
+					rows := decodeBody[page[displaymodel.IssueSummary]](t, response).Items
+					if len(rows) != 1 {
+						t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+					}
+					parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
+				default:
+					issue := decodeBody[model.Issue](t, response)
+					parent, from, priority = issue.Parent, issue.PriorityFrom, issue.ResolvedPriority
+				}
+				if state == "preparing" || call.name == "v2 list" {
+					if parent != nil || from != nil || priority == nil || *priority != 0 || strings.Contains(response.Body.String(), "NEWER") {
+						t.Errorf("an answer that names no issue of NEWER holds parent %v, priority source %v and priority %v, want the priority 0 alone: %s", parent, from, priority, response.Body)
+					}
+				} else {
+					requireNewerParent(t, "the answer", parent, from, priority)
+				}
+				if call.method == http.MethodPatch {
+					requireNewerParentStored(t, database)
+				}
+			})
+		}
+	}
+}
+
+func fileNewerParent(ctx context.Context, database *store.Store) error {
+	_, err := database.Pool.Exec(ctx, `
+		with project as (insert into projects (key, name, default_assignee, visibility) values ('NEWER', 'Newer', 'alice', 'public') returning key),
+		issue as (
+			insert into issues (key, project_key, number, title, status, priority, rank, created_by)
+			select 'NEWER-1', key, 1, 'A newer parent', 'triage', 0, 'A', '{"kind":"user","id":"alice"}' from project returning key)
+		update issues set parent_key = issue.key from issue where issues.key = 'PUB-1'`)
+	return err
+}
+
+func requireNewerParentStored(t *testing.T, database *store.Store) {
+	t.Helper()
+	var stored model.IssueEventPayload
+	if err := database.Pool.QueryRow(t.Context(), `select payload from events where issue_key = 'PUB-1' and type = 'issue.updated' order by id desc limit 1`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	requireNewerParent(t, "the stored event", stored.Parent, stored.PriorityFrom, stored.ResolvedPriority)
+	if !slices.Equal(stored.Ancestors, []string{"NEWER-1"}) {
+		t.Errorf("the stored event's ancestors = %v, want NEWER-1", stored.Ancestors)
+	}
+}
+
+func requireNewerParent(t *testing.T, where string, parent, from *string, priority *int) {
+	t.Helper()
+	if parent == nil || *parent != "NEWER-1" || from == nil || *from != "NEWER-1" || priority == nil || *priority != 0 {
+		t.Errorf("%s holds parent %v, priority source %v and priority %v, want NEWER-1, NEWER-1 and 0", where, parent, from, priority)
+	}
+}
+
+func TestAPersonDispatchDoesNotHoldSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	token := personalTokenOwnedBy(t, database, "carol")
+	require := func(when string, status int) {
+		t.Helper()
+		if response := mounted.serve(t, brokerRequest(t, http.MethodGet, "/api/v2/issues/PUB-1", nil, "Bearer "+token, "")); response.Code != status {
+			t.Fatalf("%s, carol reads PUB-1: %d %s, want %d", when, response.Code, response.Body, status)
+		}
+	}
+	require("with no private project", http.StatusOK)
+	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	mounted.awaitWork(t)
+	require("with one private project", http.StatusNotFound)
+}

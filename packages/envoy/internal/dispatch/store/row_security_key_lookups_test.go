@@ -219,6 +219,7 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	written := map[string]map[string]string{}
 	for _, lookup := range keyLookupCases {
 		labels := map[string]string{}

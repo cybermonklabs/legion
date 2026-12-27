@@ -215,42 +215,11 @@ func TestATextSearchFunctionHeldToAProjectKeepsTheRowsWithNoKeysYet(t *testing.T
 	}
 }
 
-func TestTheIssueSearchGivesTheIssuesItsPolicyAdmits(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
-		('SEEDA-901', 'SEEDA', 901, 'Astrolabium notes', '00000000000000000901', '{"kind":"user","id":"carol"}'),
-		('SEEDB-902', 'SEEDB', 902, 'Astrolabium astrolabium', '00000000000000000902', '{"kind":"user","id":"carol"}')`)
-	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	for _, reader := range []struct {
-		name          string
-		viewer        Viewer
-		project, most string
-		want          []string
-	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, "null", "null", []string{"SEEDA-901", "SEEDB-902"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, "null", "null", []string{"SEEDA-901"}},
-		{"a limit behind a hidden match of a higher rank", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, "null", "1", []string{"SEEDA-901"}},
-		{"the hidden project by its name", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, "'SEEDB'", "null", nil},
-		{"one of two projects", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave"}, "'SEEDB'", "null", []string{"SEEDB-902"}},
-		{"no viewer", Viewer{}, "null", "null", nil},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
-			readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
-				got := readNames(t, tx, `select key from public.dispatch_issue_search_keys(plainto_tsquery('english', 'astrolabium'), `+reader.project+`, `+reader.most+`)`)
-				if !slices.Equal(got, reader.want) {
-					t.Errorf("the search gives %v, want %v", got, reader.want)
-				}
-			})
-		})
-	}
-}
-
 func TestTheCommentSearchLeavesOutAStatusCommentThatCanNameAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body)
 		values (md5('open1')::uuid, 'KEYCASE-1', '{"kind":"system","id":"parent-status-rule"}', 'Astrolabium moved')`)
 	table := textSearchTables[1]
@@ -432,6 +401,35 @@ func TestEverySearchItemIsReadableWhileNothingIsHidden(t *testing.T) {
 	require("a limited member", false)
 	changeRow(t, database, `delete from people where email = 'limited@example.com'`)
 	require("public projects again", true)
+	changeRow(t, database, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+		values ('SEEDB', 1, 'preparing', 'alice', now())`)
+	require("a project being made private", false)
+	changeRow(t, database, `update project_privacy_preparations set state = 'cancelled'`)
+	require("a cancelled preparation", true)
+}
+
+func TestTheKeptCoverageIsGivenOnlyWhileNothingIsPrivateOrBeingMadePrivate(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	viewer := Viewer{Person: "dave", Open: true, Sees: []string{"ALPHA", "BETA", "GAMMA", "SEEDA", "SEEDB"}}
+	require := func(state string, given bool) {
+		t.Helper()
+		readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
+			var rows int
+			if err := tx.QueryRow(t.Context(), `select count(*) from public.dispatch_search_coverage('model')`).Scan(&rows); err != nil || (rows != 0) != given {
+				t.Errorf("%s: a reader of every project gets %d kept counts (%v), want some: %t", state, rows, err, given)
+			}
+		})
+	}
+	require("public projects alone", true)
+	changeRow(t, database, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+		values ('SEEDB', 1, 'preparing', 'alice', now())`)
+	require("a project being made private", false)
+	changeRow(t, database, `update project_privacy_preparations set state = 'cancelled'`)
+	require("a cancelled preparation", true)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
+	require("a private project", false)
 }
 
 func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {

@@ -213,6 +213,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 func TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads(t *testing.T) {
 	database := openMigratedTestStore(t, 20261225192310)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	changeRow(t, database, `insert into messages (id, issue_key, author, body)
 		values ('e7000000-0000-4000-8000-000000000001', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'original text')`)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body)

@@ -408,6 +408,48 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, want)
 }
 
+func TestAFullBlockerListCountsTheLinksReadUnderTheDependencyLock(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	keys := createListedIssues(t, handler, "CORE", 22)
+	issue, held := keys[0], keys[1:]
+	seedExec(t, database, "hold twenty-one blockers", `insert into issue_links (issue_key, kind, target_key) select $1, 'blocked_by', unnest($2::text[])`, issue, held)
+
+	ctx := context.Background()
+	gate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if err := lockProjectIssueDependencies(ctx, gate, "CORE"); err != nil {
+		t.Fatal(err)
+	}
+	writeHandler, pid := oneConnectionHandler(t, deps)
+	request := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"blocked_by": held}, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		writeHandler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answered); early {
+		t.Fatalf("the full list answered %d %s before it queued behind CORE's dependency lock", response.Code, response.Body.String())
+	}
+	if _, err := gate.Exec(ctx, `delete from issue_links where issue_key = $1 and target_key = $2`, issue, held[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	response := awaitResponse(t, answered)
+	if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || text != "blocked_by is 1 over the 20-item limit (21/20)" {
+		t.Fatalf("a list that adds back a removed blocker answered %d %s, want its refusal at the 20-item limit", response.Code, response.Body.String())
+	}
+	if stored := readTestIssue(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, held[1:]) {
+		t.Fatalf("%s is blocked by %v after the refusal, want %v", issue, stored, held[1:])
+	}
+}
+
 type blockerChangeAnswer struct {
 	Needs       *[]string       `json:"needs"`
 	BlockedBy   []string        `json:"blocked_by"`

@@ -199,6 +199,10 @@ var (
 	nameLiteral = regexp.MustCompile(`'[a-z_][a-z0-9_]*(?:\([a-z0-9_, \[\]]*\))?'`)
 )
 
+// viewerFunctions are the functions by which every policy asks what the viewer sees. Each is judged by its own calls,
+// and a function that asks them by its other reads.
+var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
+
 // reachedFrom does not count a name that is a whole string literal, such as 'asks' in to_regclass('asks'): the text
 // names the relation and reads no row of it. Where a reached function builds SQL, the literal can become a table that
 // this SQL reads, so there each one counts. A body of language sql is parsed, because the words of its text also hold
@@ -233,7 +237,7 @@ func (c checkCatalog) namedFrom(function string, withoutLiterals bool) (tables [
 			if table, known := tableNamed[word]; known {
 				reached[table] = true
 			}
-			if _, known := c.bodies[word]; known && !seen[word] {
+			if _, known := c.bodies[word]; known && !seen[word] && !slices.Contains(viewerFunctions, word) {
 				pending = append(pending, word)
 			}
 		}
@@ -413,9 +417,11 @@ const (
 			(null, 1, 'artifact.removed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}', '{}')
 		) event(issue_key, seq, type, actor_kind, actor, payload, sent) on conflict do nothing`
 
-	cataloguePrivateProject = `update public.projects set visibility = 'private' where key = 'CAT'`
-	catalogueHiddenMessage  = `update public.messages set target_owner_required = true where id = '` + catalogueMessageID + `'`
-	catalogueLimitedViewer  = `select set_config('dispatch.viewer_open', 'false', true)`
+	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
+	cataloguePublicProjects  = `update public.projects set visibility = 'public' where visibility = 'private'`
+	catalogueNothingPrepared = `update public.project_privacy_preparations set state = 'cancelled'`
+	catalogueHiddenMessage   = `update public.messages set target_owner_required = true where id = '` + catalogueMessageID + `'`
+	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
 )
@@ -439,10 +445,6 @@ func ownerCalls(statements ...string) []OwnerFunctionCall {
 }
 
 var ownerFunctionProofs = map[string]OwnerFunctionProof{
-	"dispatch_any_project_private": {
-		Rows:  []string{catalogueProject, cataloguePrivateProject},
-		Calls: ownerCalls(`select public.dispatch_any_project_private()`),
-	},
 	"dispatch_approval_document_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_approval_document_event_keys(array['` + catalogueArtifactID + `'])`),
@@ -535,10 +537,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_embedding_window_keys('document_block', array['cat-window'])`),
 	},
 	"dispatch_every_search_item_readable": {
-		Rows: []string{catalogueProject},
-		Calls: []OwnerFunctionCall{
-			{Setup: []string{cataloguePrivateProject}, SQL: `select public.dispatch_every_search_item_readable()`},
-		},
+		Rows:  []string{catalogueProject, cataloguePublicProjects, catalogueNothingPrepared},
+		Calls: ownerCalls(`select public.dispatch_every_search_item_readable()`),
 	},
 	"dispatch_external_link_keys": {
 		Rows:  []string{catalogueExternalLink},
@@ -548,11 +548,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_issue_blocker_event_keys('CAT-1', '2002-01-01 00:00:00+00')`),
 	},
-	"dispatch_issue_inheritance": {
+	"dispatch_issue_inherited_values": {
 		Rows: []string{catalogueProject, catalogueIssues, catalogueEvents},
 		Calls: ownerCalls(
-			`select * from public.dispatch_issue_inheritance(array['CAT-2'], null)`,
-			`select * from public.dispatch_issue_inheritance(array['CAT-2'], '2002-01-01 00:00:00+00')`,
+			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], null)`,
+			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], '2002-01-01 00:00:00+00')`,
 		),
 	},
 	"dispatch_issue_parent_event_keys": {
@@ -581,6 +581,13 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_person_words_event_keys('cat-topic', '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
 	},
+	"dispatch_privacy_active": {
+		Rows: []string{catalogueProject},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.dispatch_privacy_active()`},
+			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_privacy_active()`},
+		},
+	},
 	"dispatch_project_hidden_private": {
 		Rows:  []string{catalogueProject, cataloguePrivateProject},
 		Calls: ownerCalls(`select public.dispatch_project_hidden_private('CAT', '{}')`),
@@ -598,7 +605,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Tables: catalogueSearchedTables,
 	},
 	"dispatch_search_coverage": {
-		Rows:  []string{catalogueProject, catalogueEmbedding, catalogueCoverageIssue},
+		Rows:  []string{catalogueProject, catalogueEmbedding, catalogueCoverageIssue, cataloguePublicProjects, catalogueNothingPrepared},
 		Calls: ownerCalls(`select * from public.dispatch_search_coverage('cat-model')`),
 	},
 	"dispatch_search_coverage_facts": {
@@ -658,6 +665,13 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_title_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, 'CAT', 'a', true, null, 'session:cat-session')`,
 			`select * from public.dispatch_title_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
+	},
+	"dispatch_viewer_projects": {
+		Rows: []string{catalogueProject},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.dispatch_viewer_projects()`},
+			{Setup: []string{cataloguePublicProjects, catalogueNothingPrepared}, SQL: `select public.dispatch_viewer_projects()`},
+		},
 	},
 	"dispatch_writer_keys": {
 		Rows: []string{catalogueProject, catalogueSession},

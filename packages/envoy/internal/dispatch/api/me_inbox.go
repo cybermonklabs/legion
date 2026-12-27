@@ -95,6 +95,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
 		Types: query.Type, Issue: issue,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: wantsDisplayTrees(r), RewriteBound: askRewriteBound(),
+		HidesRows: viewerHidesRows(ctx),
 	}
 	if artifact != nil {
 		request.Artifact = *artifact
@@ -166,6 +167,7 @@ func (s *server) readMyInboxAtTheCut(ctx context.Context, request inbox.Request,
 	if err != nil {
 		return inbox.Page{}, knownPastWaits{}, err
 	}
+	request.HidesRows = viewerHidesRows(ctx)
 	waits, err := readPastWaits(ctx, tx, person)
 	if err != nil {
 		return inbox.Page{}, knownPastWaits{}, err

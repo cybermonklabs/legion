@@ -275,9 +275,9 @@ type Member struct {
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
 // credential lists, since a list decides only which private projects a full member's credential
-// sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project at
-// all. Lists is the credential's own list of projects (Credential.Projects) as its caller is told
-// it - every credential's but a broker token's, whose list is answered only while some project is
+// sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project,
+// or one whose change to private has begun. Lists is the credential's own list of projects
+// (Credential.Projects) as its caller is told it - every credential's but a broker token's, whose list is answered only while some project is
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.

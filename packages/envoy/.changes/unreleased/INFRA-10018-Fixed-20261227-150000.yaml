@@ -1,0 +1,5 @@
+kind: Fixed
+body: An issue whose parent a caller cannot see keeps the priority it inherits in the Inbox, replies, open asks, the Legion board, the architecture tree, `/priorities` and the `/api/v2` issue list, and marking read or dismissing Inbox threads by priority goes by that priority. The `root` of a row on `/me/answers` and `/me/reviews` is the topmost issue the caller can see. Marking an issue that does not exist answers `404 ISSUE_NOT_FOUND`, where it answered `500 INTERNAL`. A refusal of a parent that is too deep gives the number of links only to a caller who sees every issue. Replacing an issue's list of blockers keeps each blocker its writer cannot see, the limit of 20 blockers counts the ones the writer sees, and a write that adds no blocker is not refused for it.
+time: 2026-12-27T15:00:00Z
+custom:
+  Issue: INFRA-10018

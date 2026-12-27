@@ -169,7 +169,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		return inboxRead{}, err
 	}
 	args[3] = access.VisibilityArgument(viewer)
-	rows, err := tx.Query(ctx, `
+	rows, err := tx.Query(ctx, priorityStatement(ctx, `
 		with recursive ask_visibility as materialized (select $4::jsonb as arg), subjects as (
 			select distinct i.key
 			from asks a
@@ -188,7 +188,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
 		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
+	`), args...)
 	if err != nil {
 		return inboxRead{}, err
 	}

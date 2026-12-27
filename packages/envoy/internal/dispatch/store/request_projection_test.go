@@ -245,7 +245,11 @@ func TestProjectionMaintenanceIsClosedToTheReadLogin(t *testing.T) {
 	}{
 		{"public.priority_members_recompute(text[],text,boolean)", true},
 		{"public.issue_resolved_recompute(text[],boolean)", true},
-		{"public.dispatch_issue_inheritance(text[],timestamptz)", true},
+		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
+		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
+		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
+		{"public.dispatch_privacy_active()", true},
+		{"public.dispatch_viewer_projects()", true},
 		{"public.events_session_title()", false},
 	} {
 		var public, reader, request bool
@@ -263,6 +267,9 @@ func TestProjectionMaintenanceIsClosedToTheReadLogin(t *testing.T) {
 		`select public.priority_members_recompute(array['NONE-1'], null, false)`,
 		`select public.issue_resolved_recompute(array['NONE-1'], false)`,
 		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
+		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
+		`select * from public.dispatch_issue_search_keys('none'::tsquery)`,
+		`select public.dispatch_viewer_projects()`,
 	} {
 		tx, err := system.Pool.Begin(ctx)
 		if err != nil {

@@ -154,6 +154,7 @@ func TestAgentRosterCopiesSessionReadersOnlyWithCompletedHistory(t *testing.T) {
 			if response.Code != http.StatusOK || decodeBody[struct{ Words string }](t, response).Words != "What changed?" {
 				t.Fatalf("full-member author reads the run: status=%d body=%s", response.Code, response.Body)
 			}
+			seedExec(t, database, "make the session's project private", `update projects set visibility = 'private' where key = $1`, project)
 			request := served.deps.Store
 			for _, reader := range []struct {
 				name   string

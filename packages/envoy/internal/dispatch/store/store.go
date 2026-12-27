@@ -39,6 +39,28 @@ type Store struct {
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
+	system                         *Store
+}
+
+// RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
+// It holds no copy of how keyword search ranks: s changes that while it serves, once a build of the
+// search indexes ends (EndSearchMove).
+func (s *Store) RequestStore(pool *Pool) *Store {
+	return &Store{
+		Pool:                    pool,
+		TextVersionsReachMargin: s.TextVersionsReachMargin,
+		IssueSessionsFillRows:   s.IssueSessionsFillRows,
+		CursorFillBatchSize:     s.CursorFillBatchSize,
+		locking:                 s.locking,
+		system:                  s,
+	}
+}
+
+func (s *Store) decidedRanking() *atomic.Pointer[SearchRanking] {
+	if s.system != nil {
+		return s.system.decidedRanking()
+	}
+	return &s.ranking
 }
 
 func (s *Store) clk() clock.Clock {

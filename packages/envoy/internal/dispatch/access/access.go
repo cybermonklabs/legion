@@ -49,8 +49,9 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
-// jsonb array, whether it is a restricted member, whether any project is private, whether
-// Resolve retains its list, and whether its credential session has a tuple mark.
+// jsonb array, whether it is a restricted member, whether any project is private or is being made
+// private (dispatch_privacy_active), whether Resolve retains its list, and whether its credential
+// session has a tuple mark.
 // Its parameters are $1 the person (null for a credential that names none), $2 whether the
 // broker issued the credential, $3 whether it is an agent rather than a browser,
 // $4 its listed projects (null or empty for none), and $5 its session (null for none).
@@ -79,7 +80,7 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
 var visibleProjectsForCredential = `
 		with deployment as (
-			select public.dispatch_any_project_private() as private
+			select public.dispatch_privacy_active() as private
 		), person as (
 			select credential.person,
 				case when credential.person is null then null

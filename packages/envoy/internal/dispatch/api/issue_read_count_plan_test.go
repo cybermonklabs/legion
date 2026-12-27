@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -26,35 +25,12 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	database := storetest.Open(t)
 	fixtureHandler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour})
 	fixture := buildFullIssueRead(t, fixtureHandler)
-	ctx := context.Background()
 	plans := &explainedStatements{}
-	handler, _, deps := newTestServer(t, testServerOptions{
-		store: oneConnectionNoticing(t, database, plans), identity: headerIdentity(database), settle: time.Hour,
-	})
-	onRequests := func(do func(*pgxpool.Conn)) {
-		t.Helper()
-		connection, err := onlyConnection(ctx, deps.Store.Pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer connection.Release()
-		do(connection)
-	}
-	var backend uint32
-	onRequests(func(connection *pgxpool.Conn) {
-		explainOn(t, connection, "set plan_cache_mode = force_generic_plan", "set work_mem = '4MB'")
-		backend = connection.Conn().PgConn().PID()
-	})
-	planned := func(statement string) (generic, custom int64) {
-		t.Helper()
-		onRequests(func(connection *pgxpool.Conn) {
-			if err := connection.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`,
-				statement).Scan(&generic, &custom); err != nil {
-				t.Fatalf("read a statement's prepared plans: %v\n%s", err, statement)
-			}
-		})
-		return generic, custom
-	}
+	single, system := explainingConnection(t, database, plans,
+		"set plan_cache_mode = force_generic_plan", "set work_mem = '4MB'")
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
+	ctx := context.Background()
+	requests, asked, backend := served.deps.Store.Pool, asRequest(served), requestBackend(t, served)
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key,author,body)
 		values ($1,'{"kind":"user","id":"alice"}','Cost fixture') returning id::text`, fixture.key).Scan(&comment); err != nil {
@@ -90,14 +66,21 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	rowSQL := issueRowStatementAt(ctx, true)
 	foundRow := false
 	for _, plan := range noCountPlans {
-		if plan.backend != backend {
-			t.Fatalf("no-count read ran on backend %d, want %d", plan.backend, backend)
+		if plan.backend != backend && plan.backend != system {
+			t.Fatalf("no-count read ran on backend %d, want the requests' %d or the system pool's %d", plan.backend, backend, system)
 		}
 		if issueCountStatement(plan.text) {
 			t.Fatal("no-count read reported an issue backlink count")
 		}
-		foundRow = foundRow || plan.text == rowSQL
-		generic, custom := planned(plan.text)
+		foundRow = foundRow || plan.backend == backend && plan.text == rowSQL
+		pool, reader := requests, asked
+		if plan.backend == system {
+			pool, reader = single.Pool, ctx
+		}
+		var generic, custom int64
+		if err := pool.QueryRow(reader, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, plan.text).Scan(&generic, &custom); err != nil {
+			t.Fatalf("read no-count statement's prepared plans: %v\n%s", err, plan.text)
+		}
 		if generic == 0 || custom != 0 {
 			t.Errorf("no-count statement ran %d generic and %d custom plans, want generic and no custom:\n%s", generic, custom, plan.text)
 		}
@@ -163,7 +146,10 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if control.text == countSQL {
 		t.Fatal("pre-change control used the current issue count statement")
 	}
-	rowGeneric, rowCustom := planned(rowSQL)
+	var rowGeneric, rowCustom int64
+	if err := requests.QueryRow(asked, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, rowSQL).Scan(&rowGeneric, &rowCustom); err != nil {
+		t.Fatalf("read the issue row's prepared plans: %v", err)
+	}
 	if rowGeneric == 0 || rowCustom != 0 {
 		t.Errorf("issue row ran %d generic and %d custom plans, want generic and no custom", rowGeneric, rowCustom)
 	}
@@ -220,17 +206,22 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if plan.temp != 0 {
 		t.Errorf("the issue read spilled %.0f temp blocks despite its local work_mem", plan.temp)
 	}
-	generic, custom := planned(countSQL)
+	var generic, custom int64
+	err := requests.QueryRow(asked, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, countSQL).Scan(&generic, &custom)
+	if err != nil {
+		t.Fatalf("read the issue count's prepared plans: %v", err)
+	}
 	t.Logf("issue count plans: %d generic, %d custom", generic, custom)
 	if generic != 0 || custom < reads+1 {
 		t.Errorf("the issue count ran %d generic and %d custom plans, want 0 generic and at least %d custom", generic, custom, reads+1)
 	}
-	var mode, workMem string
-	onRequests(func(connection *pgxpool.Conn) {
-		if err := connection.QueryRow(ctx, `select current_setting('plan_cache_mode'), current_setting('work_mem')`).Scan(&mode, &workMem); err != nil ||
-			mode != "force_generic_plan" || workMem != "4MB" {
-			t.Errorf("connection plan mode = %q, work_mem = %q, error %v; want force_generic_plan and 4MB", mode, workMem, err)
-		}
-	})
+	var mode string
+	if err := requests.QueryRow(asked, `show plan_cache_mode`).Scan(&mode); err != nil || mode != "force_generic_plan" {
+		t.Errorf("connection plan mode = %q, error %v; want force_generic_plan", mode, err)
+	}
+	var workMem string
+	if err := requests.QueryRow(asked, `show work_mem`).Scan(&workMem); err != nil || workMem != "4MB" {
+		t.Errorf("connection work_mem = %q, error %v; want 4MB", workMem, err)
+	}
 	t.Logf("restored session settings: plan_cache_mode=%s work_mem=%s", mode, workMem)
 }

@@ -76,10 +76,6 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 }
 
 func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string, error) {
-	listing, err := bindIssueInheritance(ctx, stream.listing)
-	if err != nil {
-		return accesslog.StreamEndDatabase, err
-	}
 	pool := stream.s.deps.Store.Pool
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -111,7 +107,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('work_mem', '"+issueStreamWorkMem+"', true)",
 		fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
 	store.QueueExec(batch, "declare the cursor of a streamed issue listing",
-		"declare "+issueStreamCursor+" no scroll cursor for "+listing, stream.arguments...)
+		"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return accesslog.StreamEndDatabase, err
 	}

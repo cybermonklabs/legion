@@ -1,7 +1,7 @@
 -- dispatch_search_coverage answers the counts that the writes keep, and answers no row where one of
--- them could count an item that the caller may not read: a project is private, or the caller is a
--- limited member or does not see every project. It is stable, so its checks and its counts read the
--- calling statement's one snapshot.
+-- them could count an item that the caller may not read: a project is private or is being made private, or
+-- the caller is a limited member or does not see every project. It is stable, so its checks and its counts
+-- read the calling statement's one snapshot.
 --
 -- The filtered count needs facts that row security hides: whether the counts are filled, and how many
 -- listed sessions the caller sees. These scalar facts disclose no item identity.
@@ -13,7 +13,7 @@ as $$
 begin
   if not public.dispatch_viewer_open()
     or not public.dispatch_search_sees_every_project()
-    or exists (select from public.projects p where p.visibility = 'private')
+    or public.dispatch_privacy_active()
   then
     return;
   end if;
@@ -73,7 +73,7 @@ as $$
       where (viewer.open and not viewer.private)
          or public.session_clause_visible(listed.value ->> 'session_id', viewer.argument, true))
     from (select public.dispatch_viewer_open() as open,
-                 exists (select from public.projects p where p.visibility = 'private') as private,
+                 public.dispatch_privacy_active() as private,
                  jsonb_build_object('open', public.dispatch_viewer_open(), 'person', public.dispatch_viewer_person(),
                    'sees', to_jsonb(public.dispatch_viewer_projects())) as argument) viewer
 $$;

@@ -82,14 +82,40 @@ func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err err
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.IssueClaimed)
+		named, failed := s.namedClaimConflict(r.Context(), *conflict)
+		if failed != nil {
+			s.writeHandlerError(w, r, failed)
+			return
+		}
 		WriteJSON(w, status, issueClaimedError{
 			Claim: &conflict.claim,
 			Code:  code,
-			Error: conflict.Error(),
+			Error: named.Error(),
 		})
 		return
 	}
 	s.writeHandlerError(w, r, err)
+}
+
+// namedClaimConflict is conflict with its holder, and the title of that session, as the refusal's text
+// may name them to its reader.
+func (s *server) namedClaimConflict(ctx context.Context, conflict claimConflict) (claimConflict, error) {
+	conflict.claim.Actor = namedActor(ctx, conflict.claim.Actor)
+	session := issueClaimSession(&conflict.claim)
+	if session == "" || conflict.liveTitle == "" {
+		return conflict, nil
+	}
+	titles, err := s.visibleSessionTitles(ctx, []string{session})
+	if err != nil {
+		return claimConflict{}, err
+	}
+	if title, decided := titles[session]; decided {
+		conflict.liveTitle = title
+	}
+	if conflict.liveTitle != "" {
+		noteRefusalItem(ctx, refusalItem{Table: "session_titles", ID: session})
+	}
+	return conflict, nil
 }
 
 type holderLiveness struct {
@@ -102,7 +128,7 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
 	if s.deps.Envoy == nil {
 		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
+			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(namedActor(ctx, holder.Actor), ""))
 	}
 	session, err := s.deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -110,6 +136,11 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
+			// The client's text holds the route it read, and so the session's id.
+			if named := namedActor(ctx, holder.Actor); !named.SameAs(holder.Actor) {
+				return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
+					"Envoy did not answer, so Dispatch cannot tell whether %s is still working", claimHolder(named, ""))
+			}
 			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
 		}
 		return holderLiveness{}, err
@@ -510,7 +541,7 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
+		message = claimHolder(namedActor(r.Context(), current.Actor), "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
 	code, status := refusalPair(r, apicode.ClaimContended)

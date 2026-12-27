@@ -84,6 +84,7 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	}
 	return newIssueEventPayload(ctx, tx, after, edges, changed)
 }
+
 func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue model.Issue) (model.Issue, error) {
 	if !viewerHidesRows(ctx) {
 		return issue, nil
@@ -102,29 +103,32 @@ func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor m
 	return s.queueLoggedEvent(ledger, issueOwner(payload.Key).event(kind, actor, payload), logins, "", "")
 }
 
-func (s *server) queueChildStatusEvent(ctx context.Context, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueDerivedIssueEvent(ctx, ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
+func (s *server) queueChildStatusEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
+	return s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
 }
 
-// queueDerivedIssueEvent appends the event that a write causes on another issue. The request's policies know only the
-// projects that stood when it began, so the owner writes the event for an issue of a project created since, as for a
-// hidden one. Only a hidden issue's event stays out of what the write answers.
-func (s *server) queueDerivedIssueEvent(ctx context.Context, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
-	project := legionProjectOf(*event.IssueKey)
-	seen := projectSeen(ctx)(project)
-	if viewer, held := viewerFrom(ctx); seen && (!held || viewerReads(viewer, project)) {
-		return s.queueEvent(ledger, event)
+func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
+	visible := false
+	if payload, ok := event.Payload.(model.IssueEventPayload); ok {
+		visible = projectSeen(ctx)(payload.Project)
+	} else {
+		seen, err := seenIssueKeys(ctx, q, []string{*event.IssueKey})
+		if err != nil {
+			return nil, err
+		}
+		visible = len(seen) != 0
 	}
 	appended := new(model.Event)
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
+	err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
 		store.QueueAsOwner(b, store.OwnerDerivesIssueEvents, func(b *store.WriteBatch) {
 			err = s.deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
 		})
 		return err
-	}); err != nil || !seen {
+	})
+	if err != nil || !visible {
 		return nil, err
 	}
 	return appended, nil

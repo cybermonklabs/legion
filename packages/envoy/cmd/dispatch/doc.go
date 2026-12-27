@@ -312,8 +312,9 @@
 // describes the per-minute caller-share log.
 //
 // dispatch_db_pool_in_use_conns, dispatch_db_pool_open_conns and dispatch_db_pool_max_conns report
-// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
-// A scrape opens no pool.
+// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats):
+// requests is the pool that runs each request's SQL as dispatch_app, and system the pool that runs
+// the server's own work as the tables' owner. A scrape opens no pool.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each

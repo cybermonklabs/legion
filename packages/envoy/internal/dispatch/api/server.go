@@ -1806,22 +1806,14 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// prefix into is the value the project check resolves and the value the handler
 	// addresses its row by, one value for both (resolveIDPrefixes, project_scope.go).
 	handler = s.resolveIDPrefixes(route, handler)
-	readParameters := func(handler http.HandlerFunc) http.HandlerFunc {
-		handler = s.refuseUnstorableParameters(route.Pattern, handler)
-		if decoder != nil {
-			// Just inside the route's scope gate, so a query key the route does not declare is
-			// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
-			handler = s.readV2Query(decoder, handler)
-		}
-		return handler
+	if route.Auth != authPublic {
+		handler = s.viewRequest(s.hideSessionActors(handler))
 	}
-	// Resolving a caller can write that person's last request (viewRequest), which a refused query
-	// must not, so the query is read outside viewRequest on a row none of whose gates between the
-	// two needs the caller or reads the query itself.
-	queryBeforeCaller := decoder != nil && route.Auth == authAny && len(route.OAuthScopes) == 0 &&
-		route.Sight != sightProjectSettings && route.Read.AsOf != asOfAnswers
-	if !queryBeforeCaller {
-		handler = readParameters(handler)
+	handler = s.refuseUnstorableParameters(route.Pattern, handler)
+	if decoder != nil {
+		// Just inside the route's scope gate, so a query key the route does not declare is
+		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
+		handler = s.readV2Query(decoder, handler)
 	}
 	if len(route.OAuthScopes) > 0 {
 		// Ahead of the keyed layer and the project and session checks, so the row's own
@@ -1858,12 +1850,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
-	if route.Auth != authPublic {
-		handler = s.viewRequest(s.hideSessionActors(handler))
-	}
-	if queryBeforeCaller {
-		handler = readParameters(handler)
-	}
 	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with

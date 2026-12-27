@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -45,17 +46,14 @@ type artifactVersionStats struct {
 	tableRows    int64
 }
 
-// PostgreSQL holds a connection's counts back for up to a second, so each connection that a read used flushes its own.
-func readArtifactVersionStats(t *testing.T, system, requests *store.Pool) artifactVersionStats {
+func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionStats {
 	t.Helper()
 	ctx := context.Background()
-	for _, pool := range []*store.Pool{requests, system} {
-		if _, err := pool.Exec(store.WithViewer(ctx, store.Viewer{}), `select pg_stat_force_next_flush()`); err != nil {
-			t.Fatalf("flush connection statistics: %v", err)
-		}
+	if _, err := pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+		t.Fatalf("flush connection statistics: %v", err)
 	}
 	var got artifactVersionStats
-	if err := system.QueryRow(ctx, `
+	if err := pool.QueryRow(ctx, `
 		select coalesce((select sum(idx_tup_read) from pg_stat_user_indexes where relname = 'artifact_versions'), 0),
 		       coalesce((select seq_tup_read + idx_tup_fetch from pg_stat_user_tables where relname = 'artifact_versions'), 0)
 	`).Scan(&got.indexEntries, &got.tableRows); err != nil {
@@ -294,24 +292,41 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		store:         single,
 		documentClock: clocktest.Held(),
 	})
-	requests := served.deps.Store.Pool
-	_ = readArtifactVersionStats(t, single.Pool, requests)
+	requestContext := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice"))
+	readStats := func() artifactVersionStats {
+		t.Helper()
+		if _, err := served.deps.Store.Pool.Exec(requestContext, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatalf("flush the request connection's statistics: %v", err)
+		}
+		return readArtifactVersionStats(t, single.Pool)
+	}
+	_ = readStats()
 
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
 		deep := byName["deep"]
-		before := readArtifactVersionStats(t, single.Pool, requests)
-		var count int
-		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
-			t.Fatalf("control count(*): %v", err)
-		}
-		delta := readArtifactVersionStats(t, single.Pool, requests).sub(before)
-		t.Logf("control count(*) on deep (%d versions): idx_tup_read=%d table_rows=%d", count, delta.indexEntries, delta.tableRows)
-		if count != 1000 {
-			t.Fatalf("control count(*) = %d, want 1000", count)
-		}
-		if delta.indexEntries <= 2 && delta.tableRows <= 2 {
-			t.Fatalf("control count(*) read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
-				delta.indexEntries, delta.tableRows)
+		for _, reader := range []struct {
+			name string
+			ctx  context.Context
+			pool *store.Pool
+		}{
+			{"the owner's connection", ctx, single.Pool},
+			{"a request's connection", requestContext, served.deps.Store.Pool},
+			{"a request's connection that has just reported its counts", requestContext, served.deps.Store.Pool},
+		} {
+			before := readStats()
+			var count int
+			if err := reader.pool.QueryRow(reader.ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
+				t.Fatalf("control count(*) on %s: %v", reader.name, err)
+			}
+			delta := readStats().sub(before)
+			t.Logf("control count(*) on deep (%d versions), %s: idx_tup_read=%d table_rows=%d", count, reader.name, delta.indexEntries, delta.tableRows)
+			if count != 1000 {
+				t.Fatalf("control count(*) on %s = %d, want 1000", reader.name, count)
+			}
+			if delta.indexEntries <= 2 && delta.tableRows <= 2 {
+				t.Fatalf("control count(*) on %s read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
+					reader.name, delta.indexEntries, delta.tableRows)
+			}
 		}
 	})
 
@@ -563,9 +578,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	for _, row := range rows {
 		measuredStats[row.name] = map[string]singleMeasure{}
 		for _, issue := range resolveIssues(row.sizes) {
-			before := readArtifactVersionStats(t, single.Pool, requests)
+			before := readStats()
 			resp := dispatchRequest(t, singleHandler, http.MethodGet, row.path(issue), nil, "alice")
-			delta := readArtifactVersionStats(t, single.Pool, requests).sub(before)
+			delta := readStats().sub(before)
 			if resp.Code != http.StatusOK {
 				t.Fatalf("%s on %s (SingleConnection): status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
 			}
@@ -642,9 +657,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	}
 	cutMeasures := make([]singleMeasure, len(cutCases))
 	for index, tc := range cutCases {
-		before := readArtifactVersionStats(t, single.Pool, requests)
+		before := readStats()
 		resp := dispatchRequest(t, singleHandler, http.MethodGet, cutPath(tc), nil, "alice")
-		delta := readArtifactVersionStats(t, single.Pool, requests).sub(before)
+		delta := readStats().sub(before)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("%s (SingleConnection): status=%d body=%s", tc.name, resp.Code, resp.Body.String())
 		}

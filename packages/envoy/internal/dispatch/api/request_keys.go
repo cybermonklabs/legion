@@ -72,6 +72,7 @@ type keyedRoute struct {
 func (s *server) keyedReplays() map[string]keyedRoute {
 	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 	return map[string]keyedRoute{
+		http.MethodPost + " /api/v1/issues":                        {authorizeStoredAnswer: s.authorizeStoredIssueCreate},
 		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
 		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
 		http.MethodPost + " /api/v1/issues/{key}/messages":         {replay: replayRecovered(s, s.replayIssueMessage)},

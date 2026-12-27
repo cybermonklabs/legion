@@ -395,7 +395,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into messages (author, body, target)

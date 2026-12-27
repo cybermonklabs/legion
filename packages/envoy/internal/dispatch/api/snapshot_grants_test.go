@@ -76,15 +76,20 @@ func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRea
 
 func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
 	t.Helper()
+	makeProjectPrivateTo(t, database, broker, project, brokerTestPerson)
+}
+
+func makeProjectPrivateTo(t *testing.T, database *store.Store, broker *events.Broker, project, owner string) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the visibility write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	if _, _, err := access.SetOwner(ctx, tx, broker, project, brokerTestPerson, by); err != nil {
-		t.Fatalf("give %s to %s: %v", project, brokerTestPerson, err)
+	by := model.Actor{Kind: "user", ID: owner}
+	if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
+		t.Fatalf("give %s to %s: %v", project, owner, err)
 	}
 	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
 		t.Fatalf("make %s private: %v", project, err)

@@ -40,7 +40,7 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if _, open, err := admittedIssueStatus(ctx, s.deps.Store.Pool, issueKey); err != nil || !open {
 		return
 	}
-	if err := s.deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {
+	if err := s.deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(withWriteViewer(ctx)), issueKey); err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }

@@ -173,19 +173,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 		if callerProject != "" {
-			var private, found bool
-			var err error
-			if outage != nil && admittedIssueWriteProject(r.Context()) == input.Project {
-				tx, beginErr := s.begin(r.Context())
-				if beginErr != nil {
-					s.writeHandlerError(w, r, beginErr)
-					return
-				}
-				private, found, err = projectVisibility(r.Context(), tx, input.Project)
-				_ = tx.Rollback(r.Context())
-			} else {
-				private, found, err = projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
-			}
+			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -897,33 +885,19 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
 }
 
-const hiddenIssueHolder = "an issue of another project"
-
 // externalIssueForImport finds an existing import and checks that it belongs to the destination
-// project before its key can be returned to the caller. It answers pgx.ErrNoRows where there is none.
-func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, number string) (string, error) {
+// project before its key can be returned to the caller.
+func externalIssueForImport(ctx context.Context, q store.Queryer, ref, project, repo, number string) (string, error) {
 	holder, err := resolveImportHolder(ctx, q, ref, repo, number)
-	if err != nil {
+	switch {
+	case err != nil:
 		return "", err
-	}
-	if holder == nil {
+	case holder == nil:
 		return "", pgx.ErrNoRows
+	case holder.hidden || holder.project != project:
+		return "", externalImportMismatch(ref, *holder, project)
 	}
-	if !holder.hidden && holder.project == project {
-		return holder.key, nil
-	}
-	linked := hiddenIssueHolder
-	if !holder.hidden {
-		linked = fmt.Sprintf("%s of project %s", holder.key, holder.project)
-	}
-	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
-}
-
-func isExternalImportCollision(err error) bool {
-	state := store.ReadSQLState(err)
-	failure := state.PgError()
-	return state.Is(pgerrcode.UniqueViolation) && failure != nil && failure.SchemaName == "public" &&
-		failure.TableName == "issue_external_links" && failure.ConstraintName == "issue_external_links_url"
+	return holder.key, nil
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds
@@ -943,7 +917,6 @@ func (s *server) respondWithExistingExternalIssue(
 	}
 	defer adviceReadTx.Rollback(r.Context())
 	var existingStatus string
-	// The owner lock, then the read in a statement of its own (store.LockOwnerAndRead).
 	if err := store.LockOwnerAndRead(r.Context(), adviceReadTx, store.IssueOwner(existingKey), `
 		select status from issues where key = $1
 	`, []any{existingKey}, &existingStatus); err != nil {
@@ -974,6 +947,22 @@ func (s *server) respondWithExistingExternalIssue(
 	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &existing)
 	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
+}
+
+func isExternalImportCollision(err error) bool {
+	state := store.ReadSQLState(err)
+	failure := state.PgError()
+	return state.Is(pgerrcode.UniqueViolation) && failure != nil && failure.SchemaName == "public" &&
+		failure.TableName == "issue_external_links" && failure.ConstraintName == "issue_external_links_url"
+}
+
+func externalImportMismatch(ref string, holder importHolder, project string) error {
+	linked := hiddenIssueHolder
+	if !holder.hidden {
+		linked = fmt.Sprintf("%s of project %s", holder.key, holder.project)
+	}
+	return errorf(apicode.ExternalProjectMismatch,
+		"%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }
 
 func isUniqueViolation(err error) bool {

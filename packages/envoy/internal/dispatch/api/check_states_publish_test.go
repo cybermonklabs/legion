@@ -756,7 +756,7 @@ func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	appeared := settleOwed(t, rig)
 	wantEvents(t, "H1 appears", appeared, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
@@ -769,7 +769,7 @@ func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 		t.Fatalf("%s holds %d marks before the pass, want none: the pass must find it by its rows", rig.issue, held)
 	}
 	after := lastEventID(t, rig.database)
-	rig.settler.pass(store.WithSystemWork(ctx))
+	rig.settler.pass(ctx)
 	published := checkStateEventsAfter(t, rig.database, after)
 	wantEvents(t, "the pass after H1's rows were stored with no event", published,
 		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
@@ -783,7 +783,7 @@ func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 
 	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
 	after = lastEventID(t, rig.database)
-	rig.settler.pass(store.WithSystemWork(ctx))
+	rig.settler.pass(ctx)
 	set := checkStateEventsAfter(t, rig.database, after)
 	wantEvents(t, "the pass after H1's set alone was stored with no event", set, stateWant{"", eachHeadH1, "", ""})
 	if got := set[0].Payload; got.Serial != 5 || !slices.Equal(got.Checks, []string{"k1", "k2"}) {
@@ -792,7 +792,7 @@ func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	wantStoredSeqs(t, "after the set form", rig, eachHeadH1, map[string]int64{"k1": published[0].Seq, "k2": published[1].Seq, "": set[0].Seq})
 
 	after = lastEventID(t, rig.database)
-	rig.settler.pass(store.WithSystemWork(ctx))
+	rig.settler.pass(ctx)
 	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
 		t.Fatalf("a pass with every row carried by an event published %v, want nothing", eventLines(events))
 	}
@@ -832,7 +832,7 @@ func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T
 	}
 
 	after := lastEventID(t, rig.database)
-	rig.settler.pass(store.WithSystemWork(poolguard.WithTransactionTracking(t.Context())))
+	rig.settler.pass(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 
 	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "yes" || row.reason != "" {
 		t.Fatalf("after one pass with no marks: stored state = %+v (found %t), want yes for the approved v1, not no/no_result for the live v2", row, held)
@@ -849,7 +849,7 @@ func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T
 	}
 	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
 	after = lastEventID(t, rig.database)
-	rig.settler.pass(store.WithSystemWork(poolguard.WithTransactionTracking(t.Context())))
+	rig.settler.pass(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 	wantEvents(t, "the pass found the new approval without an ordinary mark",
 		checkStateEventsAfter(t, rig.database, after), stateWant{check, eachHeadH1, "no", "no_result"})
 }
@@ -884,9 +884,9 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 			repairs++
 		}
 	}
-	ctx := poolguard.WithTransactionTracking(t.Context())
-	rig.settler.pass(store.WithSystemWork(ctx))
-	rig.settler.pass(store.WithSystemWork(ctx))
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
+	rig.settler.pass(ctx)
+	rig.settler.pass(ctx)
 	if repairs != 1 {
 		t.Errorf("settles after only the publication serial advanced = %d, want exactly one", repairs)
 	}
@@ -901,7 +901,7 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	wantEvents(t, "H1 appears", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
@@ -933,7 +933,7 @@ func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
@@ -947,7 +947,7 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 		t.Fatalf("read the backlog at the start: %v", err)
 	}
 	after := lastEventID(t, rig.database)
-	started.pass(store.WithSystemWork(ctx))
+	started.pass(ctx)
 	if held := checkStateEventsAfter(t, rig.database, after); len(held) != 0 {
 		t.Fatalf("a pass while a process of another build lives published %v, want nothing", eventLines(held))
 	}
@@ -955,7 +955,7 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 		t.Fatalf("%s holds a state no event published: %t (%v), want true", rig.issue, unpublished, err)
 	}
 	rig.exec(t, `delete from server_processes where commit = 'a-build-that-withholds-the-event'`)
-	started.pass(store.WithSystemWork(ctx))
+	started.pass(ctx)
 	published := checkStateEventsAfter(t, rig.database, after)
 	wantEvents(t, "the pass once every process serves this build", published,
 		stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k2", eachHeadH1, "no", "no_result"})

@@ -34,7 +34,7 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 		left join issues i on i.key = a.issue_key
 		where a.state = 'open'
 			and a.id = any(array(select found.id from public.dispatch_session_ask_keys($1::text[]) found))
-			and (i.key is null or i.closed_at is null)
+			and (a.issue_key is null or i.key is not null and i.closed_at is null)
 		group by a.author->>'id'
 	`, sessionIDs)
 	if err != nil {

@@ -162,6 +162,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	var ran []statusChangeEntry
 	if err == nil {
+		run.project = plan.named.Project
 		ran, err = run.steps(ctx, plan.steps)
 	}
 	run.answer(w, r, ran, err)
@@ -434,6 +435,7 @@ func (s *server) planStatusChangeUnderLocks(
 type statusChangeRun struct {
 	server      *server
 	key         string
+	project     string
 	adviceRoute string
 	change      statusChange
 	writer      issueWriter
@@ -546,8 +548,8 @@ type statusChangeMove struct {
 	To     string `json:"to,omitempty"`
 }
 
-func (move statusChangeMove) line(named string) string {
-	key := issueBelowForComment(legionProjectOf(named), move.Key)
+func (move statusChangeMove) line(named string, projects map[string]string) string {
+	key := issueBelowForComment(projects[named], projects[move.Key], move.Key)
 	if move.Option == optionUnlinkChildren {
 		return fmt.Sprintf("- %s removed from %s (`%s`)", key, named, move.Option)
 	}
@@ -566,7 +568,7 @@ func (run *statusChangeRun) because(named string, options ...string) string {
 		run.callerName, named, strings.Join(options, "` and `"), statusChangeRuleSentence)
 }
 
-func (run *statusChangeRun) namedComment() string {
+func (run *statusChangeRun) namedComment(projects map[string]string) string {
 	var moves []statusChangeMove
 	if run.resumed != nil {
 		moves = append(moves, run.resumed.Moved...)
@@ -585,7 +587,7 @@ func (run *statusChangeRun) namedComment() string {
 	var lines strings.Builder
 	units, left := 0, 0
 	for index, move := range moves {
-		line := "\n" + move.line(run.key)
+		line := "\n" + move.line(run.key, projects)
 		bound := contracts.DispatchBlockUnits
 		if index < len(moves)-1 {
 			bound -= room
@@ -604,8 +606,16 @@ func (run *statusChangeRun) namedComment() string {
 
 func (run *statusChangeRun) finish(issue model.Issue) error {
 	s, ctx := run.server, run.outliving
-	body := run.namedComment()
-	if body == "" && !run.pointed {
+	keys := []string{run.key}
+	if run.resumed != nil {
+		for _, move := range run.resumed.Moved {
+			keys = append(keys, move.Key)
+		}
+	}
+	for _, move := range run.moved {
+		keys = append(keys, move.Key)
+	}
+	if len(keys) == 1 && !run.pointed {
 		return nil
 	}
 	tx, err := s.begin(ctx)
@@ -613,6 +623,14 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	var body string
+	if len(keys) > 1 {
+		projects, err := readIssueProjects(ctx, tx, keys)
+		if err != nil {
+			return err
+		}
+		body = run.namedComment(projects)
+	}
 	if body == "" {
 		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
 			return err
@@ -662,9 +680,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		return call
 	}
 	call.comment = &issueComment{author: parentStatusRuleActor}
-	named := issueBelowForComment(legionProjectOf(step.key), run.key)
 	status := run.change.status
-	because := run.because(named, step.option)
 	call.step.moved = func(before model.Issue) statusChangeMove {
 		move := statusChangeMove{Key: step.key, Option: step.option}
 		if !step.reparent {
@@ -678,11 +694,13 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 			return statusGroup(before.Status) == groupDone || statusGroup(before.Status) == statusGroup(status), nil
 		}
 		call.comment.words = func(before model.Issue) string {
-			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, %s", before.Status, status, named, because)
+			named := issueBelowForComment(before.Project, run.project, run.key)
+			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, %s", before.Status, status, named, run.because(named, step.option))
 		}
 	case optionUnlinkChildren:
-		call.comment.words = func(model.Issue) string {
-			return fmt.Sprintf("Dispatch removed this issue from %s, %s", named, because)
+		call.comment.words = func(before model.Issue) string {
+			named := issueBelowForComment(before.Project, run.project, run.key)
+			return fmt.Sprintf("Dispatch removed this issue from %s, %s", named, run.because(named, step.option))
 		}
 	}
 	return call

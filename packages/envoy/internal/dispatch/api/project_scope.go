@@ -128,18 +128,6 @@ func issueProject(ctx context.Context, q store.Queryer, key string) (project str
 	`, key))
 }
 
-func listedIssueProject(ctx context.Context, q store.Queryer, key, listed string) (project string, private, found bool, err error) {
-	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
-		project, private, found, err = scanProjectKey(q.QueryRow(ctx, `
-			select i.project_key, p.visibility = 'private'
-			from public.issues i join public.projects p on p.key = i.project_key
-			where i.key = $1 and i.project_key = $2
-		`, key, listed))
-		return err
-	})
-	return project, private, found, err
-}
-
 func resolveProjectScope(ctx context.Context, q store.Queryer, r *http.Request, resolve projectResolver) (project string, private, found bool, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
 		project, private, found, err = resolve(ctx, q, r)
@@ -394,7 +382,6 @@ func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) ht
 	}
 }
 
-// withinSessionScope's comment gives: on a row that declares no OAuth scopes it refuses as
 func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
 	return len(route.OAuthScopes) == 0 && s.refusesSessionOtherThanProved(w, r, route, addressed)
 }

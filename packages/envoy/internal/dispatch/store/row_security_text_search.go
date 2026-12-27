@@ -16,7 +16,6 @@ var textSearches = []textSearch{
 	{"asks", "dispatch_ask_search_keys", []RowSecurityColumn{{"id", "uuid"}}},
 	{"comments", "dispatch_comment_search_keys", []RowSecurityColumn{{"id", "uuid"}}},
 	{"document_search", "dispatch_document_search_keys", []RowSecurityColumn{{"artifact_id", "uuid"}}},
-	{"issues", "dispatch_issue_search_keys", []RowSecurityColumn{{"key", "text"}}},
 	{"messages", "dispatch_message_search_keys", []RowSecurityColumn{{"id", "uuid"}}},
 	{"search_text_versions", "dispatch_text_version_search_keys", []RowSecurityColumn{{"kind", "text"}, {"id", "text"}, {"event_seq", "integer"}}},
 }
@@ -163,7 +162,7 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 }
 
 func everySearchItemReadableSQL() string {
-	return requestReadSQL("dispatch_every_search_item_readable", "", "", "boolean", "", `  select not (select public.dispatch_any_project_private())
+	return requestReadSQL("dispatch_every_search_item_readable", "", "", "boolean", "", `  select not (select public.dispatch_privacy_active())
      and not exists (select from public.people p where p.member_kind = 'restricted')`)
 }
 

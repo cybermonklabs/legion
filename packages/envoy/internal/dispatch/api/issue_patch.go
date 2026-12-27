@@ -94,7 +94,18 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		return
 	}
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
+	projectNeedsChange(r.Context(), s.deps.Store.Pool, written.needsChange)
 	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
+}
+
+func projectNeedsChange(ctx context.Context, q store.Queryer, change *issueNeedsChange) {
+	if change == nil || !viewerHidesRows(ctx) || (len(change.Added) == 0 && len(change.Removed) == 0) {
+		return
+	}
+	keys := append(slices.Clone(change.Added), change.Removed...)
+	drop := withheldIssueKeys(ctx, q, keys)
+	change.Added = slices.DeleteFunc(slices.Clone(change.Added), drop)
+	change.Removed = slices.DeleteFunc(slices.Clone(change.Removed), drop)
 }
 
 type issuePatchAnswer struct {
@@ -115,6 +126,7 @@ type issueWriteCall struct {
 	outageEnd      *outageEndWrite
 	writeID        string
 	rankVisibility []byte
+	seenBlockers   []string
 }
 
 type issueWriteCallStep struct {
@@ -175,12 +187,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.waits.provided && changesBlockers {
 		return issueWriteResult{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
 	}
-	waits, err := resolveIssueWaits(input.waits)
+	waits, err := resolveIssueWaits(input.waits, call.seenBlockers...)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
 	waitsProvided := waits.provided
-	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove)
+	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove, call.seenBlockers)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -228,8 +240,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
 			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), repoLabelPrefix)
 		}) {
-			var err error
-			if own, err = heldOwnRepoLabel(ctx, s.deps.Store.Pool, call.key); err != nil {
+			if err := s.readIssueWritePreflight(ctx, func(q queryer) error {
+				var readErr error
+				own, readErr = heldOwnRepoLabel(ctx, q, call.key)
+				return readErr
+			}); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -455,7 +470,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	recordBefore, err := s.ownerIssueRead(ctx, tx, before)
+	before, err = s.ownerIssueRead(ctx, tx, before)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -537,13 +552,23 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	var needsChange *issueNeedsChange
-	if changesBlockers {
-		change, err := mergeNeeds(recordBefore.BlockedBy, blockerAdds, blockerRemoves)
+	var blockersMoved issueNeedsChange
+	if waitsProvided || changesBlockers {
+		seen, err := visibleBlockers(ctx, tx, callerProject, before.BlockedBy)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		needsChange = &change
+		removes := blockerRemoves
+		if waitsProvided {
+			removes = slices.DeleteFunc(slices.Clone(seen), func(key string) bool { return slices.Contains(waits.targets, key) })
+		}
+		if blockersMoved, err = mergeNeeds(seen, targets, removes); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	var needsChange *issueNeedsChange
+	if changesBlockers {
+		needsChange = &blockersMoved
 	}
 	var labelsMerged error
 	if input.LabelsAdd != nil {
@@ -681,8 +706,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	linksMoved := needsChange != nil && needsChange.moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || blockersMoved.moved() || input.Advances != nil
 	var closingAsks withdrawal
 	var restore restoration
 	var restoredEvents []*model.Event
@@ -767,6 +791,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if waitsProvided {
 		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := removeBlockers(ctx, tx, key, blockersMoved.Removed); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -860,7 +887,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	recordAfter, err := s.ownerIssueRead(ctx, tx, after)
+	after, err = s.ownerIssueRead(ctx, tx, after)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -868,8 +895,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if statusChanged && after.Status == "done" {
 		eventType = "issue.closed"
 	}
-	changedFields := issueChangedFields(recordBefore, recordAfter)
-	payload, err := buildIssueWriteEventPayload(ctx, tx, recordBefore, recordAfter, changedFields)
+	changedFields := issueChangedFields(before, after)
+	payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -958,7 +985,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		appended = append(appended, released)
 	}
 	if statusChanged && after.Parent != nil {
-		childEvent, err := s.queueChildStatusEvent(ctx, ledger, actor, before.Status, after)
+		childEvent, err := s.queueChildStatusEvent(ctx, tx, ledger, actor, before.Status, after)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -973,7 +1000,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	appended = append(appended, aboveEvents...)
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(*before.Parent).event(
+			removedEvent, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(*before.Parent).event(
 				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
@@ -1222,7 +1249,7 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
-		event, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(key).event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}

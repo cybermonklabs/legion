@@ -141,7 +141,7 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined, _ := rig.sentSideQuestion(askID)
 	before := len(rig.definitionFrames(defined.ID))
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(t.Context()), 4*time.Second)
 	defer cancel()
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update definitions set created_at = now() - interval '20 seconds',

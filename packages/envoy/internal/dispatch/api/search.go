@@ -59,7 +59,7 @@ const (
 )
 
 func searchKeywordLegs(rank func(searchColumn string) string) string {
-	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, 0)
+	return buildSearchKeywordLegs(rank, searchSince, 0)
 }
 
 type searchProjectScope int
@@ -110,14 +110,15 @@ const (
 	searchUntil
 )
 
-func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
+func buildSearchKeywordLegs(rank func(string) string, window searchWindow, kinds searchKinds) string {
+	const projects = searchOneProject
 	issue := `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ` + rank("i.search") + ` as r
-    from ` + projects.searchKeys("dispatch_issue_search_keys") + `
+    from ` + projects.searchKeys("dispatch_issue_search_keys") + `(key)
     join issues i on i.key = matched.key, q
    where not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `

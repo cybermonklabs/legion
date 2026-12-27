@@ -40,8 +40,8 @@ var treeIssueChildrenStatement = issueChildrenSelect(
 var treeIssueVisibleBlockers = `select i.key from issues i where i.key=any($1) and ` + visibleTreeIssue("i")
 var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.parent_key=any($1) and ` + visibleTreeIssue("c") + ` group by c.parent_key`
 
-func (s *server) writeIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, asked treeQuery) {
-	answer, err := s.issueChildBranch(r, who, key, asked)
+func (s *server) writeIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, query issueTreeQuery) {
+	answer, err := s.issueChildBranch(r, who, key, query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -49,14 +49,29 @@ func (s *server) writeIssueChildBranch(w http.ResponseWriter, r *http.Request, w
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, asked treeQuery) (displaymodel.IssueTreeRead, error) {
+func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, query issueTreeQuery) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	if _, err := issueTreeRoot(ctx, tx, key, who, viewer); err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	project := access.VisibilityArgument(viewer)
+	asked, err := parseIssueTreeQuery(query, who, string(project))
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
 	branch := asked.branch
 	if branch == "" {
 		branch = key
 	}
-	viewer, _ := viewerFrom(ctx)
-	project := access.VisibilityArgument(viewer)
 	reader := refs.VisibilityArg(who)
 	after := ""
 	if c := asked.cursor; c != nil {
@@ -65,11 +80,6 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		after = c.Source
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return displaymodel.IssueTreeRead{}, err
-	}
-	defer tx.Rollback(ctx)
 	var admitted bool
 	var total int
 	if err := tx.QueryRow(ctx, treeIssueBranchCount, branch, reader, project, key, after).Scan(&admitted, &total); err != nil {

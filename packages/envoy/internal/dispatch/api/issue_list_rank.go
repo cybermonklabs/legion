@@ -25,17 +25,15 @@ const (
 	rankArmOne   = `(i.project_key = $1::text)`
 )
 
-type rankListings [2]rankListingTexts
+var rankListingsV1, rankListingsV1Limited = rankListingsV1Of(false), rankListingsV1Of(true)
 
-func rankListingsV1Of(limited bool) rankListings {
+func rankListingsV1Of(limited bool) [rankScopeOneProject + 1]rankListingTexts {
 	order := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})
-	return rankListings{
+	return [...]rankListingTexts{
 		rankScopeAll:        rankListingTextsOf(rankArmAllV1, order, limited),
 		rankScopeOneProject: rankListingTextsOf(rankArmOne, order, limited),
 	}
 }
-
-var rankListingsV1, rankListingsV1Limited = rankListingsV1Of(false), rankListingsV1Of(true)
 
 func rankListingTextsOf(arm, order string, limited bool) rankListingTexts {
 	filters := strings.Replace(issueListFilters, issueListProjectFilter, arm, 1)
