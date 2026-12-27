@@ -384,12 +384,8 @@ In an issue pod every role runs as one user, but `legion launcher role-init` bin
 Under tmux one user runs every role and the copies are in that user's state home (`$XDG_STATE_HOME`, else `$HOME/.local/state`), so there another role is not kept out.
 It reads the help from gh again when one of these changes: the gh binary, the file the `LEGION_GH_PATH` path's links end at (its path, device, inode, size, modification time, change time or mode); `config.yml` or `hosts.yml` in `GH_CONFIG_DIR` (gh lists its aliases in its help, and prints no help when either file does not parse); gh's extensions directory; or one of those variables.
 Where the links end at a file not named `gh`, such as the `mise` binary a mise shim links to, which picks the gh it runs on each run, it keeps nothing and reads every help from gh.
-The leak guard's own visibility reads, the shared check's fork-parent lookup and `gh api rate_limit` read no help at all.
-In `legion gh` and `legion leak-check`, the leak guard runs its own two visibility reads with the real gh itself, with the gh directory `legion gh` routes the read's repository to and the environment `legion gh` would hand gh for it, so a guarded call starts one `legion gh`, not two, and so does the shared check's own visibility read, which `legion gh` answers with the guard's read; where the first `gh` on `PATH` is not the Legion wrapper, and outside these two commands, the guard runs `gh` from `PATH`, and `legion gh` still answers the guard's two visibility reads when such a guard sends them to it.
-`legion gh` answers the shared check's fork-parent lookup itself as well: a call that is exactly `gh api --hostname github.com repos/<owner>/<name> --jq '[.full_name, .fork, .parent.full_name, .parent.visibility] | @tsv'`, for a repository name GitHub can serve, with `GH_HOST=github.com` and no `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` or `PUBLIC_LEAK_CHECK_VISIBILITY_READ` set, runs the real gh once with that argv and the gh directory `legion gh` routes the repository to, through the relay below as the guard's reads go, with no leak guard, and gives the caller gh's standard output, standard error and exit status unchanged.
-The lookup passes gh's standard error to the caller.
-It stops that gh, and every process gh started, 15 seconds after the call started, inside the 20 seconds the check gives each of its two tries, and then exits 1 with one line on standard error naming the bound.
-Every other call, one that differs from it by one word or by one of those variables among them, is guarded as before; a lookup under `LEGION_GH_RUN_BY_REAL_GH` is refused, exit 2, and starts no gh.
+The leak guard's own visibility reads and `gh api rate_limit` read no help at all.
+In `legion gh` and `legion leak-check`, the leak guard runs its own two visibility reads with the real gh itself, with the gh directory `legion gh` routes the read's repository to and the environment `legion gh` would hand gh for it, so a guarded call starts one `legion gh`, not two; where the first `gh` on `PATH` is not the Legion wrapper, and outside these two commands, the guard runs `gh` from `PATH`, and `legion gh` still answers the guard's two visibility reads when such a guard sends them to it.
 `legion gh` refuses `gh run watch` and `gh pr checks --watch`, exit 2, before the leak guard runs and without running the watch: each reads GitHub again and again until a run or a head's checks finish, and Envoy's GitHub topics announce that end (`notifications.github.<owner>.<repo>.workflow.<file>.completed`, or `….ci.workflow_run.completed` where the listener publishes CI copies, for a run; `….pr.<n>.checks` for a head's checks), which the refusal names with the one read to make after it; a help call, `gh pr checks --watch=false` and `gh pr checks --watch --web` run as before.
 
 For each routed child environment, `legion gh` starts an HTTP relay on a Unix socket under literal `/tmp`, never `$TMPDIR`.
@@ -524,12 +520,12 @@ An older rerun keeps its original workflow and trigger and can replace the newes
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
 `session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
-`guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, or for the shared check's visibility read or fork-parent lookup, where no counts file names the call that runs the guard.
+`guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, where no counts file names the call that runs the guard.
 `rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
 `counted` is always `true`: the process accounts for requests directly, even when the call sends none.
 It does not indicate whether GitHub charged quota.
 `charged` records those REST outcomes.
-`rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the attempts of the guard's own visibility reads, and those of the shared check's visibility read and fork-parent lookup that a separate `legion gh` hands to the call that runs the guard.
+`rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the attempts of the guard's own visibility reads.
 `charged` counts answered non-304 REST requests except GET /rate_limit; `revalidated` counts 304 answers; `refused` is always 0, since `legion gh` refuses no call for its number, and stays because readers of the line parse it; `cache_errors` counts cache failures.
 These outcome totals and the routes include both caller and guard requests.
 Each `rest_paths` value is an object of nonzero `charged`, `revalidated`, `first` and `repeated` counts.
@@ -548,9 +544,8 @@ Counts are kept when a line must combine more routes to fit one atomic 4,096-byt
 The relay observes requests and statuses directly; gh receives no GH_DEBUG, and both output descriptors remain the caller's own, including terminals and verbose calls.
 An answer from gh's own `--cache` sends no request and counts nothing.
 The container log is the standard error of the nearest role `legion worker-shim` whose second argument is `worker-shim`, where that descriptor is a pipe; tmux writes to its terminal and emits no JSON line there.
-`guard` is `none`, `whole`, `checked-only`, `no-rules` or `refused`; `guard_source` names the visibility source.
+`guard` is `none`, `whole`, `no-rules` or `refused`; `guard_source` names the visibility source.
 In-process reads join the enclosing call's counts; a separate guard process hands its unreported counts through a file under the state home's `legion-gh` (`$XDG_STATE_HOME/legion-gh`, or `$HOME/.local/state/legion-gh` where that variable is unset or relative), or writes its own line.
-The `legion gh` that answers the shared check's own visibility read or its fork-parent lookup is such a separate process.
 `legion gh auth git-credential` and the direct `legion git-credential` helper write a container line only when they make or are refused a fork read.
 A call that runs longer writes a line every 50 seconds while gh runs, with `final: false`; the last line has `final: true` and its exit `status`.
 Each line counts only what no earlier successful line carried, so their sum counts each request once.
@@ -596,9 +591,7 @@ leave no gap record. Host panes have no shim pipe; neither plain `gh`, the guard
 nor the permanent daemon's own GitHub client is covered here.
 
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
-the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
-the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
-the shared check's fork-parent lookup, which `legion gh` runs with that token;
+the leak guard's own two visibility reads, each exactly for the repository `LEGION_GH_VISIBILITY_READ` names, with that token;
 the exact `gh api rate_limit`;
 and `gh auth git-credential`, which answers from the bundle.
 The guard's reads use the caller's token because a push made with the token writes the repository they read,
@@ -608,8 +601,6 @@ Without such a token, the leak guard's own REST read of a repository whose owner
 and the guard then reads that repository's visibility with an unauthenticated `git ls-remote`, which makes no API request:
 its exit 0 alone reads public, and any other outcome refuses the write as a setup error naming both reads.
 The guard makes no unauthenticated REST read of it, because GitHub allows 60 of those an hour to one address.
-The shared check's own visibility read of such a repository, which `legion gh` answers with the guard's read, reads it the same way, so the check counts a public one's advertised commits as published.
-The shared check's fork-parent lookup of such a repository prints that refusal, exits 1 and starts no gh: the check reads that as a failed lookup, counts nothing of a fork parent as held, and reads the push as it would with no parent.
 The refusal of a repository a configured rename moved to an owner the bundle holds no directory for names the pair around that line, and stays a setup error.
 Where GitHub refuses the guard's REST visibility read for a spent rate limit, the guard waits for the reset GitHub names, at most 2 minutes, and reads again, but only where that wait and the reads after it end before the deadline the guard runs under; otherwise it reads the visibility another way at once, through GraphQL for a spent core limit.
 A caller with a bound of its own gives `legion gh` that deadline in `LEGION_GH_DEADLINE`, in Unix milliseconds (one that is unset, does not parse or has passed is no deadline, and gh is never handed it), and the capability report's `github` row gives it the end of its own 8 s.
@@ -983,52 +974,12 @@ a shared box has no such boundary: the daemon, its panes and the operator are on
 wrapper put first on a pane's `PATH` would be one the pane can replace, and a `core.hooksPath`
 pinned for it one the pane can override.
 A copy of them here would read as a guard and hold nothing.
-What a pane does run the guard in is `legion gh`, the same binary, which resolves the shared
-public leak check from the pane's own `PUBLIC_LEAK_CHECK` and runs any private-name rules the pane's launch hands it.
-The daemon resolves the shared check once per launch in its own
-environment, so every pane of this deployment runs the check the machine the daemon runs on
-holds, found where the daemon finds it.
+What a pane does run the guard in is `legion gh`, the same binary, which runs any private-name
+rules the pane's launch hands it.
 The wrapper also checks [GitHub writes to Legion](kubernetes/the-deployments-private-name-rules.md) with a separate rules file.
-A pane inherits the operator's `PUBLIC_LEAK_CHECK`, `PATH` and configuration home, which name
-whatever check that shell was set up with, and the runtime writes the daemon's answer over that
-name on every pane.
-It looks in the three places the check itself names — the machine's
-own `PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on its `PATH`, or the pointer file under its
-configuration home — and tells the pane where it is
-(`resolveLeakCheck` and `panePairs`, `packages/daemon/internal/runtime/tmux`).
-An operator who points one pane at another copy still wins: `runtime.tmux.pane_env` and a spec's
-own `Env` are told after the resolved one, and the last value of a name is what the pane holds.
-Legion installs no check on a shared box.
-The pinned install is a pod's: the daemon reads the check at the tag the worker image carries and
-pushes it to the pod's launcher, which installs it ([Worker image](kubernetes/worker-image.md#worker-image)).
-So a box that writes to public repositories carries the check through the check's own installer,
-run on the machine the daemon runs on.
-A daemon that resolves none tells that pane no `PUBLIC_LEAK_CHECK`.
-What a pane's `legion gh` writes then meet is the deployment's leak check setting, which a tmux
-daemon reads from its process environment as a Kubernetes daemon does:
-`LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256`, or the `leak_check` block
-of `legion.yaml` ([Worker image](kubernetes/worker-image.md#worker-image)).
-With the setting, every pane is told the check's manifest digest as
-`LEGION_LEAK_CHECKER_MANIFEST_SHA256`, the daemon logs one line per launch naming a pane it
-resolved no check for, and every write that pane's `legion gh` makes to a public repository is
-refused with a setup error naming the missing check.
-A pane that resolves a check whose manifest digest is anything but that one — another program, a
-launcher script edited beside an unchanged program, a missing README or must-pass lines — has
-every call of its `legion gh` refused, reads included, with a setup error naming the digest told
-and the digest found, so the check the machine's installer put there must be the tag the setting
-names, whole.
-
-Under a checker digest, `legion gh` writes the files it hashed into a new 0700 directory before it runs the check, and removes that directory when the call ends. A role pod puts that directory under `/var/run/legion/private`, a memory-backed path only that role's mount namespace reaches. A tmux pane has no such mount: its fallback is a 0700 directory under `/tmp`. That fallback keeps other Unix users out and is removed on every normal call exit, but it does not isolate same-user panes and it is not the `/var/run/legion/private` boundary.
-A broken setup on the machine is told to the pane all the same, as the path it is broken at: a
-stale `PUBLIC_LEAK_CHECK`, a `PUBLIC_LEAK_CHECK` or pointer file naming a directory or a file with
-no execute bit, a pointer file that names nothing or cannot be read, or, where nothing else names
-a check, a `public-leak-check.sh` on `PATH` that is a dangling link or has no execute bit. Its
-public writes, pushes included, are then refused under either setting, and the daemon logs a line
-per launch.
-With no setting, the daemon logs once at boot that the deployment leak check is not configured, and
-a pane's `legion gh` with no check named anywhere writes under the guard's visibility read and the
-deployment's private-name rules alone, where the deployment names a rule file; where it names
-none either, the call is cleared with nothing read
+A pane's `legion gh` writes under the guard's visibility read and the deployment's private-name
+rules alone, where the deployment names a rule file; where it names none either, the call is
+cleared with nothing read
 ([The deployment's private-name rules](kubernetes/the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
 
 The real gh is a compiled program, so when the first `gh` on the daemon's `PATH` past `bin/`
@@ -1542,7 +1493,6 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_BOOT_TOKEN_FILE` | sets | The file holding the claim's boot token, by which the pane's shim says hello on the worker stream. |
 | `LEGION_GH_OWNERS_DIR` | sets | The root of the launch's gh bundle, one directory per GitHub owner. |
 | `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
-| `LEGION_LEAK_CHECKER_MANIFEST_SHA256` | sets | The deployment's leak-check manifest digest, which a pane's `legion gh` holds the installed check to. |
 | `LEGION_CONTROLLER` | sets | `1` on the controller's own pane, which the plugin classifies the session by. |
 | `GH_CONFIG_DIR` | sets | The bundle directory of the owner the launch's repository routes to, so the pane's gh acts as the role's App. |
 | `GIT_TERMINAL_PROMPT` | sets | `0`: a git in a pane must fail rather than wait at a prompt for a credential, since nobody is there to answer it. |
@@ -1564,7 +1514,6 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
 | `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs before each of its commands, built by the runtime from the launcher directory: it turns `set -e`, `set -u` and `set -o pipefail` off and puts the launcher directory first on `PATH` again, since the agent's shell replays the `PATH` the operator's rc file left. |
 | `PERSON_SIGNIN_TRADE` | sets | `off` on every pane: with no pane user, a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person, and under a pane user, which gives a pane that user's `HOME` and none of the daemon's `XDG_*`, the runtime sets `off` all the same. |
-| `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, so every pane runs the check the daemon's machine holds and not whatever the operator's shell names. |
 | `OTEL_RESOURCE_ATTRIBUTES` | sets | The operator's own attributes, the value `pane_env` gives it, which the runtime finishes with this launch's `legion.issue`, `legion.role` and `legion.arms`; a value in the daemon's own environment reaches no pane. |
 | `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
 | `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |
@@ -2015,17 +1964,11 @@ operator's to provision on the machine rather than Legion's to write.
   that a token in the operator's shell outranks none of the bundle's files; while either token is
   set in a pane by anything else, `legion gh` refuses every call with exit 2 but the few that
   [What a pane's `gh`, `git` and `jj` are](#what-a-panes-gh-git-and-jj-are) lists under a set
-  token: the leak guard's and the shared check's own reads, the exact `gh api rate_limit` and
-  `gh auth git-credential`.
+  token: the leak guard's own reads, the exact `gh api rate_limit` and `gh auth git-credential`.
 
 - `PI_SHELL_PREFIX` is the runtime's own, built from the launcher directory, and not from
   `omp_launch_prefix`, which wraps the Oh My Pi command itself; it covers the agent's bash tool
   alone: a Claude Code pane and Oh My Pi's own plugins read `PATH` itself.
-
-- `PUBLIC_LEAK_CHECK` is resolved by the daemon once per launch, in the daemon's own environment,
-  and told to the pane, so every pane runs the check the daemon's machine holds; a pane resolving
-  for itself would read its own `PATH` and configuration home, `pane_env`'s where it sets them and
-  the pane user's under a pane user, which need name no check of that machine's.
 
 ### Running panes as their own user
 

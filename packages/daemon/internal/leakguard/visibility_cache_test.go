@@ -884,34 +884,6 @@ func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
 			}
 		})
 	})
-
-	t.Run("an entry inside the bound; FreshVisibility", func(t *testing.T) {
-		state, roleState := t.TempDir(), t.TempDir()
-		entryPath := plantPrivate(t, roleState, theRepo, Private, t0)
-		clock := &visibilityTestClock{now: t0.Add(30 * time.Second)}
-		var reads int
-		got, err := New(Options{
-			Clock:     clock,
-			RoleState: roleState,
-			Env:       append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+state),
-			Visibility: func(context.Context, string) (Visibility, error) {
-				reads++
-				return Public, nil
-			},
-		}).FreshVisibility(bound(t), theRepo)
-		if err != nil || got != Public {
-			t.Fatalf("FreshVisibility = %q, %v; want public", got, err)
-		}
-		if reads != 1 {
-			t.Errorf("reads = %d, want 1", reads)
-		}
-		if vis, at := readPrivateEntry(t, entryPath); vis != Private || !at.Equal(t0) {
-			t.Errorf("kept entry = (%q, %s), want unchanged (private, %s)", vis, at.Format(time.RFC3339Nano), t0.Format(time.RFC3339Nano))
-		}
-		if entries, err := os.ReadDir(state); err != nil || len(entries) != 0 {
-			t.Errorf("XDG_STATE_HOME entries = %v, %v; want nothing written by FreshVisibility", entries, err)
-		}
-	})
 }
 
 func boundPastAWait(t *testing.T) context.Context {
@@ -1199,35 +1171,6 @@ func TestVisibilityUsesProjectDaemonAndFallsBack(t *testing.T) {
 		got, err := guard.Visibility(bound(t), theRepo)
 		if err != nil || got != Private || restReads != 1 {
 			t.Fatalf("Visibility = %q, %v, REST reads %d; want private and one REST read", got, err, restReads)
-		}
-	})
-
-	t.Run("fresh read bypasses daemon", func(t *testing.T) {
-		var requests atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]string{"visibility": "private", "readAt": time.Now().UTC().Format(time.RFC3339Nano)})
-		}))
-		defer server.Close()
-		var restReads int
-		guard := New(Options{
-			RoleState: t.TempDir(),
-			Env: append(fixtureenv.Isolated(t.TempDir()),
-				"LEGION_DAEMON_URL="+server.URL,
-				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
-				"LEGION_GENERATION=1",
-				"XDG_STATE_HOME="+t.TempDir()),
-			Visibility: func(context.Context, string) (Visibility, error) {
-				restReads++
-				return Public, nil
-			},
-		})
-		if got, err := guard.Visibility(bound(t), theRepo); err != nil || got != Private {
-			t.Fatalf("Visibility = %q, %v; want daemon's private answer", got, err)
-		}
-		got, err := guard.FreshVisibility(bound(t), theRepo)
-		if err != nil || got != Public || restReads != 1 || requests.Load() != 1 {
-			t.Fatalf("FreshVisibility = %q, %v, REST reads %d, daemon requests %d; want fresh public", got, err, restReads, requests.Load())
 		}
 	})
 

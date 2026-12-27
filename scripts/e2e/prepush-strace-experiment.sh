@@ -31,7 +31,7 @@ ps_begin mechanics
 run=$evidence/runs/mechanics
 mkdir -p "$run" "$ps_work/mechanics/stepless/bin" "$ps_work/mechanics/push"
 mechanics=(env -i "PATH=$ps_work/mechanics/stepless/bin:/usr/bin:/bin"
-  "PREPUSH_HARNESS_CHECK_LOG=$ps_work/mechanics/push/update-lines"
+  "PREPUSH_PUSH_MARK=$ps_work/mechanics/push"
   "$evidence/arms/mechanics/launcher" -f -qq -v -e trace=execve -e signal=none -s 65535
   -o "$run/inner.trace" "$evidence/native/disposable")
 printf '%q ' timeout --kill-after=10s 120s "${mechanics[@]}" >"$run/command"

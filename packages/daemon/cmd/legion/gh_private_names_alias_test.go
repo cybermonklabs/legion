@@ -81,7 +81,6 @@ fi
 	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	check := ghCheckAt(t, ghCheckPasses)
 	for _, tc := range []struct {
 		name    string
 		args    []string
@@ -103,10 +102,8 @@ fi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkRecord := filepath.Join(t.TempDir(), "check")
 			code, sent, stderr := legionGhIn(t, t.TempDir(), map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": dir, "LEGION_GH_OWNERS_DIR": root,
-				"PUBLIC_LEAK_CHECK": check, "LEAK_CHECK_RECORD": checkRecord,
 				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules,
 			}, "", tc.args...)
 			if tc.refusal != "" {
@@ -117,9 +114,6 @@ fi
 			}
 			if want := "<" + strings.Join(tc.want, ">\n<") + ">\n"; code != 0 || sent != want || stderr != "" {
 				t.Fatalf("exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
-			}
-			if got, want := readRecord(t, checkRecord), ghGuardRun(tc.want); got != want {
-				t.Errorf("shared guard read %q; want %q", got, want)
 			}
 		})
 	}

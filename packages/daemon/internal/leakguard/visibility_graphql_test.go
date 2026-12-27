@@ -534,7 +534,6 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 			clock := &visibilityTestClock{now: now}
 			var sources []VisibilitySource
 			guard := New(Options{
-				Check:        leakguardtest.Write(t, t.TempDir(), passes),
 				Clock:        clock,
 				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },

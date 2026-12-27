@@ -22,6 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+// ImageEnv is every name the final stage of packages/daemon/docker/worker.Dockerfile sets with ENV
+// (TestImageEnvIsWhatTheWorkerImageSets). LEGION_LEAK_CHECK_TAG and PUBLIC_LEAK_CHECK_GITLEAKS stay
+// while the image still sets them, though Legion reads neither, and leave with those ENV lines.
 var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "CODEGRAPH_NO_WAL_DEFER", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_LEAK_CHECK_TAG", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "PUBLIC_LEAK_CHECK_GITLEAKS", "USER"}
 
 type setter struct {
@@ -88,9 +91,6 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	for _, name := range slices.Sorted(maps.Keys(probeOwned)) {
 		add(name, "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run", false)
-	}
-	for _, name := range slices.Sorted(maps.Keys(launcherOwned)) {
-		add(name, "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built", false)
 	}
 	if exchange != NoExchange {
 		for _, name := range slices.Sorted(maps.Keys(exchangeOwned)) {

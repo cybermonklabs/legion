@@ -473,7 +473,7 @@ func assertRefused(t *testing.T, out string, err error, says string) {
 	t.Helper()
 	var exited *exec.ExitError
 	if !errors.As(err, &exited) || exited.ExitCode() != 2 {
-		t.Fatalf("the refusal exited %v, want 2, the shared check's own setup-error status\n%s", err, out)
+		t.Fatalf("the refusal exited %v, want 2, the leak check's setup-error status\n%s", err, out)
 	}
 	if !strings.Contains(out, says) {
 		t.Fatalf("the refusal does not say %q:\n%s", says, out)
@@ -892,7 +892,7 @@ func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
 			out, err := run.With("PATH="+tc.path).Try(repo, append([]string{script}, tc.args...)...)
 			var exited *exec.ExitError
 			if !errors.As(err, &exited) || exited.ExitCode() != 2 || !strings.Contains(out, "LEAK CHECK SETUP ERROR") || !strings.Contains(out, tc.names) {
-				t.Fatalf("the wrapper exited %v and printed\n%s\nwant the shared check's setup error, naming %q, and status 2", err, out, tc.names)
+				t.Fatalf("the wrapper exited %v and printed\n%s\nwant the leak check's setup error, naming %q, and status 2", err, out, tc.names)
 			}
 			if _, err := os.Stat(legionLog); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the wrapper ran legion after a setup refusal (%v)", err)
@@ -1022,7 +1022,7 @@ func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
 			}
 			var exited *exec.ExitError
 			if !errors.As(err, &exited) || exited.ExitCode() != 2 {
-				t.Fatalf("the refusal exited %v, want 2, the shared check's own setup-error status\n%s", err, out)
+				t.Fatalf("the refusal exited %v, want 2, the leak check's setup-error status\n%s", err, out)
 			}
 			for _, name := range tc.names {
 				if !strings.Contains(out, name) {

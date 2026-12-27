@@ -51,7 +51,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -77,8 +76,6 @@ var (
 	otherToken  = claim.Token("legion-legion-legion-208-reviewer")
 	childToken  = claim.Token("legion-legion-legion-209-implementer")
 )
-
-var testLeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("example-org/deployment"), ManifestSHA256: strings.Repeat("5e", 32)}
 
 const testSlowCommandTimeout = 7 * time.Minute
 
@@ -118,7 +115,6 @@ func testOptions() Options {
 			Resources: reservations().Controller,
 		},
 		CacheRepositories: func() []ghrepo.Repository { return nil },
-		LeakCheckSetting:  testLeakCheck,
 		Contracts:         testContracts,
 		Log:               slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}
@@ -659,12 +655,6 @@ type rig struct {
 	holdStart             <-chan struct{}
 	adoptions             map[string][]shimwire.LauncherAdopt
 	legacyCredentialHello bool
-	leakCheckTag          string
-	leakCheckInstalled    bool
-	refuseLeakCheck       string
-	silentLeakCheck       bool
-	causelessLeakCheck    bool
-	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
@@ -705,22 +695,6 @@ func withCacheDial(dial func(ctx context.Context, network, address string) (net.
 func withHeld() rigOption { return func(g *rig, _ *Options) { g.hold.Store(true) } }
 
 func withoutAutoStart() rigOption { return func(g *rig, _ *Options) { g.autoStart.Store(false) } }
-
-func withLeakCheckHello(tag string, installed bool) rigOption {
-	return func(g *rig, _ *Options) { g.leakCheckTag, g.leakCheckInstalled = tag, installed }
-}
-
-func withRefusedLeakCheck(cause string) rigOption {
-	return func(g *rig, _ *Options) { g.refuseLeakCheck = cause }
-}
-
-func withSilentLeakCheck() rigOption { return func(g *rig, _ *Options) { g.silentLeakCheck = true } }
-
-func withDeafLauncher() rigOption { return func(g *rig, _ *Options) { g.deafLauncher = true } }
-
-func withCauselessLeakCheck() rigOption {
-	return func(g *rig, _ *Options) { g.causelessLeakCheck = true }
-}
 
 func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resumesBySession = true } }
 
@@ -1777,9 +1751,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	pod := g.pod(g.r.sandboxOf(token))
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
-		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		ResumesBySession: g.resumesBySession,
+		ReadsWorkspace:   g.readsWorkspace,
+		CredentialWait:   !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})
@@ -1790,12 +1764,6 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	go func() {
 		writer := shimwire.NewWriter(client)
 		_ = writer.WriteFrame(launcherFirstState(running))
-		if g.deafLauncher {
-			<-g.ctx.Done()
-			return
-		}
-		checks := map[string]map[int]bool{}
-		installed := g.leakCheckInstalled
 		reader := bufio.NewReader(client)
 		for {
 			line, err := reader.ReadBytes('\n')
@@ -1831,21 +1799,6 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {
 					_ = writer.WriteFrame(answer)
-				}
-			case shimwire.LauncherLeakCheck:
-				switch {
-				case g.silentLeakCheck:
-				case g.causelessLeakCheck:
-					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index})
-				case g.refuseLeakCheck != "":
-					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, Error: g.refuseLeakCheck})
-				default:
-					if checks[command.ID] == nil {
-						checks[command.ID] = map[int]bool{}
-					}
-					checks[command.ID][command.Index] = true
-					installed = installed || len(checks[command.ID]) == command.Count
-					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, OK: true, Installed: installed})
 				}
 			case shimwire.WorkspaceWork:
 				var answer shimwire.WorkspaceWorkResult
@@ -1898,6 +1851,24 @@ func (g *rig) sent(token claim.Token) []shimwire.Frame {
 	g.commandsMu.Lock()
 	defer g.commandsMu.Unlock()
 	return slices.Clone(g.commands[token])
+}
+
+func countOf(frames []shimwire.Frame, want string) int {
+	n := 0
+	for _, frame := range frames {
+		if frame.FrameType() == want {
+			n++
+		}
+	}
+	return n
+}
+
+func frameTypes(frames []shimwire.Frame) []string {
+	types := make([]string, 0, len(frames))
+	for _, frame := range frames {
+		types = append(types, frame.FrameType())
+	}
+	return types
 }
 
 func (g *rig) workspaceReadsSent() []shimwire.WorkspaceWork {

@@ -374,7 +374,6 @@ var frozenStateNarrowings = []stateNarrowing{
 	{contract: stateMachineContract, issue: withoutStateMachineFields,
 		dropped: "the issues' pullRequest.mergeState, the workers' pass, and the claim " +
 			"views' lastTurnStart, lastTurnEnd, lastDeathCause, lastStartFailure and lastReady"},
-	{contract: leakCheckCauseContract, issue: withoutLeakCheckCause, dropped: "the claim views' leakCheckCause"},
 	{contract: phaseEntriesContract, issue: withoutPhaseEntries, dropped: "the issues' phaseEntry and givenEntry"},
 	{contract: heldContract, state: withoutHeld, dropped: "admission.held"},
 	{contract: quietTimeContract, issue: withoutQuietTime, dropped: "the issues' treeMovedAt and quietHours"},
@@ -492,8 +491,6 @@ const recordFieldsContract = 75
 const whyAndLineFieldsContract = 85
 
 const stateMachineContract = 86
-
-const leakCheckCauseContract = 87
 
 const phaseEntriesContract = 94
 
@@ -1229,13 +1226,6 @@ func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
 func withoutClaimRoundReport(issue Issue) (Issue, bool) {
 	return withEachClaimView(issue, func(view ClaimView) ClaimView {
 		view.UpdateState, view.Wake = "", nil
-		return view
-	})
-}
-
-func withoutLeakCheckCause(issue Issue) (Issue, bool) {
-	return withEachClaimView(issue, func(view ClaimView) ClaimView {
-		view.LeakCheckCause = ""
 		return view
 	})
 }

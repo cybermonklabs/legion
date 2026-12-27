@@ -106,7 +106,7 @@ Use `--live` while the agent runs to inspect its processes, actual view and data
 
 ## Rebuild a recorded case
 
-Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
+Run the staging command in the pod that can read the session store, with the deployment's private-name rule file named in `LEGION_PRIVATE_NAME_RULES_FILE`.
 A planning case with `world.scan` needs a `legion` that has the credentials form instead (see `world.scan` below).
 The tool sends only `GET` requests to Dispatch, and reads each at the case's time (`at`, at most six fractional digits) in one of two modes:
 
@@ -441,7 +441,7 @@ It counts when it names a block of a project's document, or of an issue that is 
 A pointer into a document whose text neither the run nor the capture holds, or whose captured text the parser refuses, does not count inside the issue's chain, nor outside it where the chain has an issue neither captured nor filed; an upload over a captured document whose text the capture lacks names none: the stand-in cannot tell what Dispatch would hold there.
 
 Optional `world.scan: "credentials"`, which only a planning case can carry, changes the stage's scan of the bundle (below).
-The default scan is the shared public leak check, which refuses customers' names, private names and private code as well as credentials.
+The default scan is `legion leak-check text "rebuilt case"`, which runs the deployment's private-name rules.
 The bundle goes only to the build bucket, which other builds of the company read, so for such a case the stage refuses credentials and private keys alone.
 It runs `legion leak-check credentials "rebuilt case"` over the same lines as the default scan.
 That form runs gitleaks' own default rule set and one rule of its own, `dispatch-agent-token`, for Dispatch's agent token (`dsp_` and 43 URL-safe base64 characters), which `generic-api-key` matches only after a keyword and an assignment; it has three allowlists, and exits 0 when no rule matches, 3 when one does, and 2 when it cannot scan.
@@ -452,7 +452,7 @@ Its refusal lists the line and the id of each rule that matched, to 40 lines, an
 The stage reads that last line, and the scan's row in `rebuild.jsonl` keeps those ids as `rules`, for example `{"event": "scan", "result": "refused", "rules": ["github-pat"]}`; a refusal without that line stops the stage as a scan that could not be read.
 The stage runs the `legion` that `SKILL_REBUILD_LEGION` names, else the first `legion` on `PATH`.
 A `legion` without this form exits 2, so in the pod build one from this checkout and name it: `(cd packages/daemon && go build -o "$TMPDIR/legion" ./cmd/legion)`, then set `SKILL_REBUILD_LEGION="$TMPDIR/legion"`.
-This scan runs no shared check, so it needs no `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
+This scan runs no private-name rule, so it needs no `LEGION_PRIVATE_NAME_RULES_FILE`.
 
 Before that scan, the stage holds every case to the rule `bet-992`.
 The rule limits how long raw content from data platforms (run downloads, saved transcripts and submissions, regrade inputs and kits) may stay outside them to 7 days, and a staged case can outlive that in the bucket and in its runs' records.

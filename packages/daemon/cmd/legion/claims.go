@@ -130,7 +130,7 @@ func (c *claimsCall) listPage(ctx context.Context, op clicmd.Operator) func(path
 }
 
 func (c *claimsCall) everyClaim(ctx context.Context, op clicmd.Operator) (api.OperatorClaims, bool) {
-	whole, ok, err := everyClaimPaged(c.listPage(ctx, op), decodeAnswer)
+	whole, ok, err := everyClaimPaged(c.listPage(ctx, op), decodeClaims)
 	if err != nil {
 		c.unreadList(op, err)
 		return api.OperatorClaims{}, false
@@ -182,15 +182,78 @@ func writeAnswer(w io.Writer, answer []byte) error {
 	return err
 }
 
+// retiredClaimKey is the key a daemon older than daemon API entry leak-check-cause-removed still
+// serves on a claim whose launch the shared public leak check refused. This build names no such
+// field, so decodeClaim and decodeClaims drop it from each claim, and from nowhere else, before
+// their strict decode: a `legion` of this build reads an older daemon's claims during a rollout.
+const retiredClaimKey = "leakCheckCause"
+
 func decodeAnswer(answer []byte, into any) error {
 	decoder := json.NewDecoder(bytes.NewReader(answer))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(into)
 }
 
+// decodeClaim reads one operator claim.
+func decodeClaim(answer []byte, into *api.OperatorClaim) error {
+	claim, err := withoutRetiredClaimKey(answer)
+	if err != nil {
+		return err
+	}
+	return decodeAnswer(claim, into)
+}
+
+// decodeClaims reads a page of operator claims into an *api.OperatorClaims.
+func decodeClaims(answer []byte, into any) error {
+	if bytes.Contains(answer, []byte(`"`+retiredClaimKey+`"`)) {
+		var page map[string]json.RawMessage
+		if err := json.Unmarshal(answer, &page); err != nil {
+			return err
+		}
+		if served, ok := page["claims"]; ok {
+			var claims []json.RawMessage
+			if err := json.Unmarshal(served, &claims); err != nil {
+				return err
+			}
+			for i, claim := range claims {
+				read, err := withoutRetiredClaimKey(claim)
+				if err != nil {
+					return err
+				}
+				claims[i] = read
+			}
+			var err error
+			if page["claims"], err = json.Marshal(claims); err != nil {
+				return err
+			}
+			if answer, err = json.Marshal(page); err != nil {
+				return err
+			}
+		}
+	}
+	return decodeAnswer(answer, into)
+}
+
+// withoutRetiredClaimKey returns one claim object less retiredClaimKey, and a claim without the key
+// as it is.
+func withoutRetiredClaimKey(claim []byte) ([]byte, error) {
+	if !bytes.Contains(claim, []byte(`"`+retiredClaimKey+`"`)) {
+		return claim, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(claim, &fields); err != nil {
+		return nil, err
+	}
+	if _, ok := fields[retiredClaimKey]; !ok {
+		return claim, nil
+	}
+	delete(fields, retiredClaimKey)
+	return json.Marshal(fields)
+}
+
 func printClaim(w io.Writer, answer []byte) error {
 	var c api.OperatorClaim
-	if err := decodeAnswer(answer, &c); err != nil {
+	if err := decodeClaim(answer, &c); err != nil {
 		return err
 	}
 	writeClaimLine(w, c)
@@ -242,9 +305,9 @@ func issuesOrNone(name string, issues []string) string {
 }
 
 func writeClaimLine(w io.Writer, c api.OperatorClaim) {
-	fmt.Fprintf(w, "%s %s %s %s %s %d %d %s %s %s %s\n", c.Token, c.Role, c.Issue, claimStateWord(c), orNone(claimCauseWord(c)),
+	fmt.Fprintf(w, "%s %s %s %s %s %d %d %s %s %s\n", c.Token, c.Role, c.Issue, claimStateWord(c), orNone(claimCauseWord(c)),
 		c.Generation, c.PluginContract,
-		orNone(c.UpdateRound), quotedOrNone(c.UpdateHead), quotedOrNone(openCallWord(c.Step)), quotedOrNone(c.LeakCheckCause))
+		orNone(c.UpdateRound), quotedOrNone(c.UpdateHead), quotedOrNone(openCallWord(c.Step)))
 }
 
 func openCallWord(step *api.StepView) string {
@@ -448,7 +511,7 @@ func claimsList(c *claimsCall) clicmd.Action {
 				return c.printAnswer(op, path, answer, writeAnswer)
 			}
 			var list api.OperatorClaims
-			if err := decodeAnswer(answer, &list); err != nil {
+			if err := decodeClaims(answer, &list); err != nil {
 				c.unreadList(op, err)
 				return 1
 			}

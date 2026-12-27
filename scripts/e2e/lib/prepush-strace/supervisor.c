@@ -8,8 +8,8 @@
  * launch's directory, which holds the outer recorder's log outer.trace, and MODE fault or nofault.
  * The filter notifies only ptrace(PTRACE_GETSIGINFO, ...), and every notification is answered
  * with SECCOMP_USER_NOTIF_FLAG_CONTINUE, which runs the call in the kernel, but one: the first
- * whose target is the pid the disposable helper's child published (disposable.pid beside the
- * file PREPUSH_HARNESS_CHECK_LOG names in the target's environment). In fault mode that one is
+ * whose target is the pid the disposable helper's child published (disposable.pid in the
+ * directory PREPUSH_PUSH_MARK names in the target's environment). In fault mode that one is
  * answered with -ESRCH; in nofault mode it runs too.
  *
  * An answer the kernel took is no witness. Only once the outer recorder has written the selected
@@ -109,14 +109,12 @@ static int published(pid_t pid, char *pidfile) {
     length += (size_t)n;
   close(fd);
   environ_text[length] = '\0';
-  static const char key[] = "PREPUSH_HARNESS_CHECK_LOG=";
+  static const char key[] = "PREPUSH_PUSH_MARK=";
   for (size_t at = 0; at < length; at += strlen(environ_text + at) + 1) {
     const char *entry = environ_text + at;
     if (strncmp(entry, key, sizeof key - 1) != 0) continue;
-    const char *log = entry + sizeof key - 1;
-    const char *slash = strrchr(log, '/');
-    if (log[0] != '/' || slash == NULL ||
-        snprintf(pidfile, PATH_MAX, "%.*s/disposable.pid", (int)(slash - log), log) >= PATH_MAX)
+    const char *mark = entry + sizeof key - 1;
+    if (mark[0] != '/' || snprintf(pidfile, PATH_MAX, "%s/disposable.pid", mark) >= PATH_MAX)
       return 0;
     FILE *file = fopen(pidfile, "re");
     if (file == NULL) return 0;

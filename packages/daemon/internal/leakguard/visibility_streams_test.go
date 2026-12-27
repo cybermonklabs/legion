@@ -82,7 +82,7 @@ func TestTheGhReadNamesATransportFailureFromStandardError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTransportRig(t, tc.rest, noGraphQL, curlTimesOut, asksForACredential,
-				CheckVar+"="+leakguardtest.Write(t, t.TempDir(), passes), RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+				RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
 			_, err := rig.guard.GhCall(bound(t), GhRequest{Args: []string{"api", "-X", "PATCH", "repos/" + tc.slug + "/pulls/1", "-f", "title=x"}, Repo: tc.slug})
 			says(t, setupFailure(t, err), "the visibility of "+tc.slug+" could not be read: gh could not reach GitHub: "+tc.line+", curl could not reach GitHub")
 			if rest, graphql, curl, git := rig.runs(t); rest != 1 || graphql != 0 || curl != 1 || git != 1 {
@@ -171,7 +171,7 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 	clean := commit(t, "clean", base, "one\ntwo\n", "a message of no interest")
 	push := func(t *testing.T, head string, extra ...string) error {
 		t.Helper()
-		return guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, extra...).Push(bound(t), PushRequest{
+		return guardWith(t, Public, extra...).Push(bound(t), PushRequest{
 			Dir:     repo,
 			Remote:  "origin",
 			URL:     remote,

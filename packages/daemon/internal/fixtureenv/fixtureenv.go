@@ -20,7 +20,7 @@ import (
 )
 
 func reaches(key string) bool {
-	for _, prefix := range []string{"LEGION_", "GIT_", "JJ_", "GH_", "GITHUB_", "PUBLIC_LEAK_CHECK"} {
+	for _, prefix := range []string{"LEGION_", "GIT_", "JJ_", "GH_", "GITHUB_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}

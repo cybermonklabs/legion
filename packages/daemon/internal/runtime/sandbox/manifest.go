@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -79,7 +78,7 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
+		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
@@ -135,8 +134,6 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 	maps.Copy(names, brokerOwned)
 	return names
 }()
-
-var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
 func (r *Runtime) specOwned() map[string]bool {
 	switch exchangeOf(r.agentSecrets, r.dispatch.Broker) {
@@ -279,18 +276,7 @@ type keptPod struct {
 	leftOut        []string
 	notCarried     []string
 	overlaysRecord overlayRecordState
-	checker        string
-	recorded       bool
 	virtual        bool
-}
-
-const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"
-
-func (l launch) leakChecker(r *Runtime) string {
-	if l.kept != nil {
-		return l.kept.checker
-	}
-	return r.leakCheck.ManifestSHA256
 }
 
 const settingsOverlaysAnnotation = "legion.dev/settings-overlays"
@@ -736,9 +722,6 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.virtual != nil {
 		labels[labelWorkspace] = workspaceVirtual
 		labels["theorem.dev/metadata"] = "denied"
-	}
-	if r.leakCheck.Configured() {
-		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
 	}
 	if record := r.settingsOverlaysRecord(l.roles); record != "" {
 		annotations[settingsOverlaysAnnotation] = record
@@ -1214,12 +1197,6 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	add("PI_SHELL_PREFIX", shellprefix.For(legionDir))
 	add("GIT_TERMINAL_PROMPT", "0")
 	env = append(env, GitConfigEnv()...)
-	if r.leakCheck.Configured() {
-		add(leakguard.CheckVar, leakguard.InstalledCheck)
-		if checker := l.leakChecker(r); checker != "" {
-			add(leakguard.CheckerVar, checker)
-		}
-	}
 	if l.enrolls(r) {
 		add("AGENT_SECRETS_URL", r.agentSecrets.URL)
 		add("AGENT_SECRETS_KEY_DIR", AgentSecretsKeyDir)

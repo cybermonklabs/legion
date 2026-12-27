@@ -32,6 +32,13 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 	return repo, base, head, destinationAt(t, fixture, repo, base+":refs/heads/main")
 }
 
+func remove(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
@@ -194,7 +201,7 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			for _, key := range slices.Sorted(maps.Keys(tc.config)) {
 				fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "config", key, tc.config[key])
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, tc.env...)
+			guard := guardWith(t, Public, tc.env...)
 			if tc.numstatBound > 0 {
 				guard.numstatBound = tc.numstatBound
 			}
@@ -335,7 +342,7 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 `)
 				path = pathWith(bin)
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, path)
+			guard := guardWith(t, Public, path)
 			guard.blobBound = 64
 			err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))
 			if read := asked(t, record); tc.readsNoFile && !slices.Equal(read, []string{head}) {
@@ -358,7 +365,7 @@ func TestABlobCatFileDoesNotAnswerRefusesNamingTheCommitAndThePath(t *testing.T)
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: what the push adds could not be read: "
 	read := func(t *testing.T, repo, base, head, destination string, extra ...string) string {
 		t.Helper()
-		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, extra...)
+		guard := guardWith(t, Public, extra...)
 		return setupFailure(t, guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))).Error()
 	}
 	t.Run("the parent's blob, which the repository lacks", func(t *testing.T) {
@@ -421,7 +428,7 @@ func TestAFailedNumstatRefusesNamedByGitsCommand(t *testing.T) {
 esac
 exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 `)
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin))
+	guard := guardWith(t, Public, pathWith(bin))
 	want := failed + "git diff-tree --numstat of commit " + short(head) + ": git diff-tree exited 128: fatal: the stand-in numstat failed"
 	if got := setupFailure(t, guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))).Error(); got != want {
 		t.Errorf("the setup failure is %q, want %q", got, want)
@@ -442,7 +449,7 @@ func TestAFileNoLineCanBeTakenFromIsNotAskedFor(t *testing.T) {
 	}
 	want := []string{head, fixture.Run(repo, "git", "rev-parse", head+":notes.lock")}
 	path, record := blobRecord(t)
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, path)
+	guard := guardWith(t, Public, path)
 	if err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination)); err != nil {
 		t.Fatalf("the push = %v, want it passed", err)
 	}
@@ -492,7 +499,7 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 	line := func(path, text string, at int) Record {
 		return Record{Label: path, Text: text, Path: path, FirstLine: at}
 	}
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	for _, tc := range []struct {
 		name   string
 		commit string
@@ -611,7 +618,7 @@ func TestACommitsLinesAreReadFromItsBlobs(t *testing.T) {
 					t.Fatalf("git finds the renames %q in the commit, want %q, so this case proves nothing of them", found, tc.renames)
 				}
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			wantReport(t, guard.Push(bound(t), mainPush(repo, base, head, "origin", destination)), tc.want...)
 		})
 	}
@@ -657,7 +664,7 @@ func TestACommitThatMovesThousandsOfFilesIsReadForItsLine(t *testing.T) {
 	head := fixture.Run(repo, "git", "commit-tree", tree("packages/an-invented-package/lib", named), "-p", base, "-m", "a move of every file")
 	destination := destinationAt(t, fixture, repo, base+":refs/heads/main")
 	path, record := blobRecord(t)
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, path)
+	guard := guardWith(t, Public, path)
 	err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))
 	wantReport(t, err, "notes.md: "+leakguardtest.RulesHostClass)
 	if read, want := asked(t, record), []string{head, named, notes}; !slices.Equal(read, want) {

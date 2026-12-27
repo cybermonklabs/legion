@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 var ghCanaryRows = map[string][]ghroutetest.CanaryRun{
@@ -40,7 +39,7 @@ func TestNoRefusalPathPrintsACanary(t *testing.T) {
 	}
 	pane := map[string]string{
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-		"PATH": ghWrapperDir(t) + ":" + os.Getenv("PATH"), "PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
+		"PATH": ghWrapperDir(t) + ":" + os.Getenv("PATH"),
 	}
 	ran := 0
 	for _, key := range slices.Sorted(maps.Keys(ghroutetest.CanaryRows)) {

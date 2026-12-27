@@ -68,7 +68,6 @@ legion config check --config legion.yaml
 | `worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: …` | Raise it to 9 or more. A role's stop gives its agent 5 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
 | `projects must configure <PROJECT>, the daemon's own project` (or `projects must configure the project the key project names, the daemon's own`) | `project` must also be a key of `projects`. If the project key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, this message names it `project` instead. Other messages use `projects[<n>]`, its position in `projects` counted from 0, where this table writes `projects.<KEY>`. |
 | `postgres_dsn is required (or set LEGION_POSTGRES_DSN)` | Give the daemon its database. |
-| `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
 | `connect to Postgres at …: default_query_exec_mode=<mode> is refused: the store's text rule needs the type of each parameter, which pgx learns from the server only in cache_statement, cache_describe and describe_exec` | `postgres_dsn` sets `default_query_exec_mode` to `exec` or `simple_protocol`, in which pgx sends each value with no parameter type, so the store cannot apply its text rule to what it writes. Remove `default_query_exec_mode` from the DSN, or set another mode: `cache_statement` (pgx's default), `cache_describe` or `describe_exec`. |
 | `unknown key <key>` (or `unknown key at line <n> under <mapping>, whose name has no key's shape (…)`) | A typo, or a setting Legion no longer has; the message says which when it knows. `Unknown key "projects.<KEY>.repo": the daemon takes each issue's repository from Dispatch …` is one: set the issue's repository, or the project's default repository, in Dispatch and delete the key ([Upgrade](/legion/legion/running-legion/#upgrade)). A name outside the keys' grammar (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits), such as a token or a URL pasted where a key goes, is named by its line alone: open the file at that line. A typo holding a `-` or an upper-case letter is named by its line too. |
 | `omp_invocation is not used when runtime is kubernetes: …` | Remove it: every pod runs the worker image's Oh My Pi. |
@@ -78,7 +77,7 @@ legion config check --config legion.yaml
 | `role_config_files.<role> names <file>, which the <role>'s Oh My Pi could not read: …` | Under tmux the file must exist on the host and be readable by the user every pane runs as: the daemon's own, or the `runtime.tmux.pane_user` where the file names one, which the boot asks through that user's own helper. |
 | `role_config_files.<role> …` (another refusal) | The message names the entry: a role that is not Legion's, an empty list, a relative path, a path named twice or already every role's, the controller without `controller: daemon`, or a role on `claude`. |
 | `tmux runtime: provider key <NAME> is a variable every pane already carries` (or `tmux runtime: provider key <NAME> would not reach OMP: every pane carries <NAME>_FILE`) | A `provider_keys` entry names a variable every pane already holds: one the tmux runtime sets on a pane itself, or one the pane inherits from the daemon's own environment; or one whose `<NAME>_FILE` pointer a pane holds. A pane's shim refuses to start over a key its environment already names, an empty value included, and skips without a word a key whose pointer it names, so that key would never reach Oh My Pi. Name the key by a variable of the provider's own, or stop setting that name in the daemon's environment. A credential-shaped name (`…_TOKEN`, `…_KEY`, …) in the daemon's environment reaches no pane and is refused here for no key. |
-| `tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself` (or `tmux runtime: pane variable <NAME> is part of the git identity each launch sets for its role`, or `tmux runtime: pane variable <NAME> would keep provider key <NAME> from OMP: …`) | A `runtime.tmux.pane_env` entry names a variable the runtime writes on every pane itself, one of the six the launch sets so the role commits as its own App, or a provider key or that key's `<NAME>_FILE` pointer, which a pane's shim would then refuse to start over or skip. Take the entry out; the value a pane needs is the runtime's own. `PATH`, the four `XDG_*` directories, `OTEL_RESOURCE_ATTRIBUTES` (which the runtime adds each launch's issue and role to) and `PUBLIC_LEAK_CHECK` are the operator's to set here. |
+| `tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself` (or `tmux runtime: pane variable <NAME> is part of the git identity each launch sets for its role`, or `tmux runtime: pane variable <NAME> would keep provider key <NAME> from OMP: …`) | A `runtime.tmux.pane_env` entry names a variable the runtime writes on every pane itself, one of the six the launch sets so the role commits as its own App, or a provider key or that key's `<NAME>_FILE` pointer, which a pane's shim would then refuse to start over or skip. Take the entry out; the value a pane needs is the runtime's own. `PATH`, the four `XDG_*` directories and `OTEL_RESOURCE_ATTRIBUTES` (which the runtime adds each launch's issue and role to) are the operator's to set here. |
 | `the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …` (or `the daemon's own PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`, and the same two of the pane environment's own: `runtime.tmux.pane_env's PATH leads with <entry>, not the daemon's launcher directory <dir>: …` or `runtime.tmux.pane_env's PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`) | Lead the daemon's own `PATH`, and the `PATH` of `runtime.tmux.pane_env` where the file sets one, with the state directory's `bin/`: a pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, and one of the three found before them answers in their place. The message names the entry that leads instead and every directory before `bin/` that holds a `gh`, a `git` or a `jj`. First, and not merely present, because a launch prefix that runs `mise x` keeps only the first entry of a pane's `PATH` ahead of the directories mise prepends, and `PI_SHELL_PREFIX` covers the agent's bash tool alone. Set `PATH` in the daemon's own unit or shell and run the check under that same environment. The directory itself need not exist yet: a deployment's first boot passes this check and then writes the wrappers ([What a pane's gh, git and jj are](https://github.com/sjawhar/legion/blob/main/docs/deployment.md#what-a-panes-gh-git-and-jj-are)). |
 | `LEGION_TMUX_PATH is not an absolute executable path: "<path>"` (or `tmux is on no entry of the daemon's PATH past its launcher directory <dir> (<PATH>); install tmux, or set LEGION_TMUX_PATH to an absolute executable path`) | The daemon runs the tmux `LEGION_TMUX_PATH` names in its own environment, and otherwise the first `tmux` on its `PATH` past the launcher directory, which holds the wrappers and no tmux. Point the variable at a real tmux binary by absolute path (`mise which tmux` prints an install path), or install tmux where the daemon's `PATH` finds it. Boot resolves it where it resolves the daemon's git, jj and gh, and `legion config check` makes the same read, so a relative path, a missing file and a file with no execute bit are all named by the check rather than at the first pane. |
 | `runtime.tmux.pane_user: this host has no user "<name>": make the account and its own group first (docs/deployment.md)` (or `runtime.tmux.pane_user: the user "<name>" is root: …`, `runtime.tmux.pane_user: the user "<name>" is the daemon's own user: …`, `runtime.tmux.pane_user is <name>, and this host has no sudo on the daemon's PATH past its launcher directory: …`, or `runtime.tmux.pane_user is <name>, and this daemon is not a member of that user's group <group> (gid <gid>): …`) | Make the pane user with a group of its own, put the daemon's user in that group, and restart the daemon, which keeps the groups it was started with however long it runs. The user may be neither root, which reads every file on the host, nor the daemon's own, which reads every key of the deployment. Every pane and every act on a pane's state runs through `sudo -n -u <the pane user>`, so the host needs a sudo on the daemon's `PATH` past the launcher directory, or `LEGION_SUDO_PATH` naming one ([Running panes as their own user](https://github.com/sjawhar/legion/blob/main/docs/deployment.md#running-panes-as-their-own-user)). |
@@ -1018,65 +1017,6 @@ tool's `read_record`, the project's controller with `read_state`, and an operato
 `legion claims list`, which prints the cause word after the claim's state word and `-` for a claim
 the daemon holds no cause and sentence for, or with `legion claims list --json` for the whole
 record.
-
-**A launch the shared public leak check refused** has a sentence of its own on the claim, as
-`leakCheckCause`. Under the Kubernetes runtime the daemon reads that check at the tag the worker
-image pins, from the repository the deployment names (`LEGION_LEAK_CHECK_REPOSITORY` and
-`LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment, or `leak_check.repository` and
-`leak_check.manifest_sha256` in `legion.yaml`), and pushes it to the pod's launcher, which installs
-it before any role of the pod starts
-([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). A
-deployment that names no check runs none: the daemon logs `daemon: the deployment leak check is
-not configured` once at boot, and no launch is refused for the check and no claim carries this
-sentence.
-A start whose check could not be installed is not sent, and it is charged as a launch failure, so
-a claim that keeps meeting it fails with `launch failures ran out: <the refusal>` and the cause
-word `launch_refused`, or `died` where the refused launches were the relaunch of a process that
-died. The sentence is the reason:
-
-```text
-the shared public leak check could not be installed: <what happened>
-```
-
-Every launch try sets it: to that sentence when the check refused the try, and to nothing when
-the try started or failed for another reason. It is not cleared while the claim waits between
-tries. It shows in `legion state --json`, `read_state` and `read_record` for a workflow role's
-claim, and in `legion claims list --json` and the last column of `legion claims list` for every
-claim. The project's controller is on no claim view of the state, so its sentence shows in the
-listing alone. What follows the colon says where to look. Each sentence names the repository the
-deployment configured (`leak_check.repository`, or `LEGION_LEAK_CHECK_REPOSITORY` in the daemon's
-environment), written `<owner>/<repository>` below, and its owner, `<owner>`:
-
-- `the daemon runs with no GitHub App, so it cannot read <owner>/<repository>`, or `the daemon
-  could not mint its read-only token for <owner>/<repository>: …`: the daemon's GitHub App
-  configuration, and the implement App's installation on `<owner>`.
-- `GitHub refused the daemon's implement App the reading permissions on <owner>, …`: what the
-  account grants the implement App's installation on `<owner>`. The read lease needs contents,
-  pull requests and metadata read. The daemon asks for no wider token in its place.
-- `GitHub answered the read of <owner>/<repository> at <tag> with HTTP <status>…`, or `the
-  tarball of <owner>/<repository> at <tag> …`: check that the tag the worker image pins exists
-  in that repository and holds its `leak-check` directory.
-- `the daemon could not read <owner>/<repository> at <tag>: …`, `the daemon's read of
-  <owner>/<repository> at <tag> did not finish within <bound>`, `the daemon could not ask
-  GitHub for …` or `the daemon could not slice the check it read at <tag>: …`: the daemon's own
-  connection to GitHub, or what GitHub sent. The daemon keeps no failed read, so the next launch
-  reads again.
-- `the start stopped waiting for the daemon's read of <owner>/<repository> at <tag>: …`: the
-  launch reached its own bound before the daemon's read ended. The read goes on, and the next
-  launch takes what it read.
-- `the pod asked for the tag "<tag>", which is not of the published shape leak-check-v<n>`: the
-  worker image's `ARG LEAK_CHECK_TAG` holds another shape of tag.
-- `the pod's launcher did not answer the install of <tag> within <bound>`: the launcher's install
-  took longer than the push's bound. The install goes on, and the next launch is answered at once
-  when it is in place. The pod's log then shows `launcher: installed the shared public leak check
-  <tag> at /legion/scratch/leak-check, served by the daemon (sha256 …)`: in the `roles` container
-  of an issue pod, behind the role's prefix, and in the `controller` container of the
-  controller's pod.
-- every other sentence the pod's launcher gives, such as `the pod's launcher could not unpack the
-  check the daemon served: …`, `the served check did not answer: …`, `the staging directory could
-  not be made: …` or `the staged install could not be moved to …`: the launcher could not unpack,
-  verify or move the check into place on the pod's disk. The sentence on the claim is the whole
-  record, because the launcher writes no log line for a refusal.
 
 **A pod launch whose system prompt is too large for one start frame** is refused before anything
 starts, and its claim fails at once, charged no launch failure, since every try would compose the

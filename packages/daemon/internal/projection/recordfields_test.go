@@ -222,8 +222,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		LaunchFailureTimes: []time.Time{projectedAt.Add(-40 * time.Minute), projectedAt.Add(-20 * time.Minute)},
 		Readmissions:       supervise.Readmissions{"LEGION-208": 7},
 		Failure:            "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
-		PendingCause:   supervise.CauseDied,
-		LeakCheckCause: "the shared public leak check could not be installed: the tarball of example-org/deployment at leak-check-v3 holds no leak-check directory",
+		PendingCause: supervise.CauseDied,
 		Pending: &supervise.Delivery{
 			ID: "dlv-9", Task: "implement the change, which no agent surface carries",
 			Generation: 3, Entry: 8, Phase: phase.Implementing, QueuedAt: queuedAt,
@@ -367,9 +366,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 					"promptRetires":  current.Budgets.PromptRetires,
 				},
 			},
-			"pendingCause":   current.PendingCause,
-			"leakCheckCause": current.LeakCheckCause,
-			"launchProfile":  current.LaunchProfile,
+			"pendingCause":  current.PendingCause,
+			"launchProfile": current.LaunchProfile,
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the claim view is %s, want the record's own values, %s", got, wanted)

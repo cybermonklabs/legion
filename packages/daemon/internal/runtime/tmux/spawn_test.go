@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -436,8 +434,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
-		SessionDSNFile:          "/etc/legion/session-dsn",
-		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
+		SessionDSNFile: "/etc/legion/session-dsn",
 	}
 	owned := maps.Clone(runtimeOwned)
 	maps.Copy(owned, composed)
@@ -449,72 +446,6 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	}
 	if !reflect.DeepEqual(told, owned) {
 		t.Errorf("a pane is told %v by the runtime, and runtimeOwned with the composed names is %v", slices.Sorted(maps.Keys(told)), slices.Sorted(maps.Keys(owned)))
-	}
-	in.LeakCheck = "/opt/machine/public-leak-check.sh"
-	withCheck := map[string]bool{}
-	pairs = panePairs(spec, in, secretFiles("/state", spec))
-	for i := 1; i < len(pairs); i += 2 {
-		name, _, _ := strings.Cut(pairs[i], "=")
-		withCheck[name] = true
-	}
-	want := maps.Clone(owned)
-	want["PUBLIC_LEAK_CHECK"] = true
-	if !reflect.DeepEqual(withCheck, want) {
-		t.Errorf("a pane told a resolved check is told %v, want the runtime's own names and PUBLIC_LEAK_CHECK", slices.Sorted(maps.Keys(withCheck)))
-	}
-	if ownedNames["PUBLIC_LEAK_CHECK"] {
-		t.Error("PUBLIC_LEAK_CHECK is in ownedNames, so a spec that points its pane at another copy of the check is refused")
-	}
-}
-
-func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
-	t.Parallel()
-	checker := strings.Repeat("5e", 32)
-	for _, tc := range []struct {
-		name, sha string
-		want      []string
-	}{
-		{name: "a deployment that names a check", sha: checker, want: []string{checker}},
-		{name: "a deployment that names none", sha: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spec := testSpec()
-			in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", LeakCheckManifestSHA256: tc.sha}
-			var told []string
-			for _, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
-				if value, ok := strings.CutPrefix(pair, leakguard.CheckerVar+"="); ok {
-					told = append(told, value)
-				}
-			}
-			if !slices.Equal(told, tc.want) {
-				t.Errorf("the pane was told %s %q, want %q", leakguard.CheckerVar, told, tc.want)
-			}
-		})
-	}
-}
-
-func TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt(t *testing.T) {
-	t.Parallel()
-	name := leakguard.BytecodeCheckerVar
-	spec := testSpec()
-	in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", LeakCheck: "/opt/machine/public-leak-check.sh",
-		LeakCheckManifestSHA256: strings.Repeat("5e", 32)}
-	for _, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
-		if strings.HasPrefix(pair, name+"=") {
-			t.Errorf("a pane is told %s, which only a pod's launcher tells", pair)
-		}
-	}
-	spec.Env[name] = "cpython-313:" + strings.Repeat("6f", 32)
-	if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
-		t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
-	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil, true, false),
-		"tmux runtime: pane variable "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
-		t.Errorf("CheckOperatorNames with the pane variable %s = %v, want %q", name, err, want)
-	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true, false),
-		"tmux runtime: provider key "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
-		t.Errorf("CheckOperatorNames with the provider key %s = %v, want %q", name, err, want)
 	}
 }
 

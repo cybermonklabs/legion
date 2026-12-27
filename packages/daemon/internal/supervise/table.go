@@ -2088,7 +2088,6 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
-		m.claim.LeakCheckCause = ""
 		switch ev := ev.(type) {
 		case RequestAskedRetry:
 			m.clearLaunchFailures()

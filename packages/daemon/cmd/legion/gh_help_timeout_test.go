@@ -26,7 +26,6 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	passes := func(string, string) string { return leakguardtest.Passes }
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -38,33 +37,29 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 	}
 	answersHelp := func(string, string) string { return ghStandInPrefix(help) + "exit 0\n" }
 	for _, held := range []struct {
-		name           string
-		seconds        string
-		gh, check, git func(pidFile, seconds string) string
-		fromRemotes    bool
-		keepsNothing   bool
+		name         string
+		seconds      string
+		gh, git      func(pidFile, seconds string) string
+		fromRemotes  bool
+		keepsNothing bool
 	}{
 		{
-			name: "the configuration read", seconds: "86394", check: passes, gh: answersHelp, keepsNothing: true,
+			name: "the configuration read", seconds: "86394", gh: answersHelp, keepsNothing: true,
 			git: holdsGit("config --show-origin"),
 		},
 		{
-			name: "the remotes read", seconds: "86393", check: passes, gh: answersHelp, fromRemotes: true,
+			name: "the remotes read", seconds: "86393", gh: answersHelp, fromRemotes: true,
 			git: holdsGit("remote -v"),
 		},
 		{
-			name: "the help read", seconds: "86397", check: passes, keepsNothing: true,
+			name: "the help read", seconds: "86397", keepsNothing: true,
 			gh: func(pidFile, seconds string) string {
 				return "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n  cat " + shellprefix.Literal(filepath.Join(help, "gh.txt")) + "\n" +
 					ghroutetest.HoldsStandIn(pidFile, seconds) + "fi\nexit 0\n"
 			},
 		},
 		{
-			name: "the shared check", seconds: "86396", check: ghroutetest.HoldsStandIn,
-			gh: answersHelp,
-		},
-		{
-			name: "the guard's visibility read", seconds: "86395", check: passes,
+			name: "the guard's visibility read", seconds: "86395",
 			gh: func(pidFile, seconds string) string {
 				return ghStandInHelp(help) +
 					"case \" $* \" in\n" + ghVisibilityReadArgv + ")\n" + ghroutetest.HoldsStandIn(pidFile, seconds) + ";;\nesac\nexit 0\n"
@@ -88,7 +83,6 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 				state, roleState := t.TempDir(), t.TempDir()
 				env := map[string]string{
 					"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-					"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), held.check(pidFile, held.seconds)),
 					"XDG_STATE_HOME":       state,
 					testRoleStateEnv:       roleState,
 					leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),

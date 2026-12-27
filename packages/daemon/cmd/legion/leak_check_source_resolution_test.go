@@ -13,8 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -38,11 +36,10 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 	t.Parallel()
 	head := func(sourceCommits) string { return "HEAD" }
 	for _, tc := range []struct {
-		name    string
-		source  func(c sourceCommits) string
-		before  func(git fixturegit.Runner, repo string, c sourceCommits)
-		during  func(git fixturegit.Runner, repo string, c sourceCommits) sourceOutcome
-		trusted bool
+		name   string
+		source func(c sourceCommits) string
+		before func(git fixturegit.Runner, repo string, c sourceCommits)
+		during func(git fixturegit.Runner, repo string, c sourceCommits) sourceOutcome
 	}{
 		{name: "an unchanged source", source: head},
 		{
@@ -132,14 +129,6 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 				return sourceOutcome{kind: sourceMoves, now: c.first}
 			},
 		},
-		{
-			name: "a commit made during the trusted push step", source: head, trusted: true,
-			during: func(git fixturegit.Runner, repo string, _ sourceCommits) sourceOutcome {
-				git.Run(repo, "git", "commit", "--allow-empty", "-qm", "during the step")
-				return sourceOutcome{kind: sourceMoves, now: git.Run(repo, "git", "rev-parse", "HEAD")}
-			},
-		},
-		{name: "an unchanged source passes the trusted push step", source: head, trusted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, repo := t.TempDir(), t.TempDir()
@@ -168,25 +157,20 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			git.Run(repo, "git", "remote", "add", "origin", url)
 			marker, release := filepath.Join(root, "holding"), filepath.Join(root, "release")
 			holds := "cat > " + shellprefix.Literal(marker+".tmp") + "\nmv " + shellprefix.Literal(marker+".tmp") + " " + shellprefix.Literal(marker) + "\nwhile [ ! -f " + shellprefix.Literal(release) + " ]; do sleep 0.05; done\n"
-			check := leakguardtest.Write(t, t.TempDir(), holds)
-			env := slices.Concat(git.Env, []string{"GIT_ALLOW_PROTOCOL=http:file", testMainEnv + "=1"}, legionCopyEnviron())
-			if tc.trusted {
-				check = leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
-				step, list := filepath.Join(root, "prepush-check"), filepath.Join(root, "prepush-repositories.txt")
-				if err := execfile.Write(step, []byte("#!/bin/sh\n"+holds), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(list, []byte(url+"\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				env = append(env, testPrepushListEnv+"="+list, testPrepushCheckEnv+"="+step)
+			step, list := filepath.Join(root, "prepush-check"), filepath.Join(root, "prepush-repositories.txt")
+			if err := execfile.Write(step, []byte("#!/bin/sh\n"+holds), 0o700); err != nil {
+				t.Fatal(err)
 			}
+			if err := os.WriteFile(list, []byte(url+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := slices.Concat(git.Env, []string{"GIT_ALLOW_PROTOCOL=http:file", testMainEnv + "=1", testPrepushListEnv + "=" + list, testPrepushCheckEnv + "=" + step}, legionCopyEnviron())
 			if err := execfile.Write(filepath.Join(repo, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(legionCopy(t))+" leak-check pre-push \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.CommandContext(testwait.Context(t), "git", "push", "origin", source+":refs/heads/result")
 			cmd.Dir = repo
-			cmd.Env = append(env, leakguard.CheckVar+"="+check)
+			cmd.Env = env
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output
 			if err := cmd.Start(); err != nil {
