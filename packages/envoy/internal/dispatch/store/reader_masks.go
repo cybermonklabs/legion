@@ -203,7 +203,7 @@ func readerMaskDefinition(classes RowSecurityList) (string, error) {
 			when e.actor->>'kind'='session' and not exists (
 				select 1 from public.agent_sessions session join public.projects session_project
 				on session_project.key=` + sessionKey + ` and session_project.visibility='public'
-				where session.id=e.actor->>'id' and session.owner is null) then ''
+				where session.id=e.actor->>'id') then ''
 			else e.actor->>'id' end) as actor,
 		e.created_at,e.artifact_id,e.project_key
 		from public.events e where ` + predicate + ";\n", nil

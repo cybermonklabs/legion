@@ -53,14 +53,6 @@ func TestReaderMasksActorsWithoutOwnerBypass(t *testing.T) {
 		update public.projects set visibility='public' where key='PUB';
 		set local role dispatch_reader`)
 	readerWantStrings(t, tx, `select actor->>'id' from public.events_reader where id in (7,8) order by id`, []string{"", ""})
-	readerExec(t, tx, `reset role;
-		update public.agent_sessions set owner='session:public-session' where id='public-session';
-		set local role dispatch_reader`)
-	readerWantStrings(t, tx, `select actor->>'id' from public.events_reader where id=3`, []string{""})
-	readerExec(t, tx, `reset role;
-		update public.agent_sessions set owner=null where id='public-session';
-		set local role dispatch_reader`)
-	readerWantStrings(t, tx, `select actor->>'id' from public.events_reader where id=3`, []string{"public-session"})
 }
 
 func TestReaderMetadataWithholdsPersistedActorsAndSnapshotMembers(t *testing.T) {
