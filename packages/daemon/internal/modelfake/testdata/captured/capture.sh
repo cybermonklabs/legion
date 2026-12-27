@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# capture.sh takes again the model gateway's answers that modelfake's contract tests hold the
-# stand-in to (README.md beside this file says what each one is). Run it on a Google VM whose
-# service account the gateway accepts (skill://calling-the-model-gateway, steps 1 and 2), with
-# GATEWAY and AUDIENCE set as theorem-labs/agent-infra model-gateway/README.md gives them: GATEWAY
-# the https:// address of "The cluster gateway's tailnet door", AUDIENCE the audience of a Google
-# service account's identity token in "How a caller signs in".
+# capture.sh records model gateway responses for the stand-in. See README.md for the captures.
+# Run it on a Google Compute Engine VM that can reach the gateway, with an attached service
+# account the gateway accepts for these requests. Set GATEWAY to the installation's HTTPS base
+# address without a trailing slash. Set AUDIENCE to the audience that installation expects in
+# Google VM identity tokens.
 #
 # No key exists on this path. Each request's credential is the VM's Google identity token, fetched
 # from the metadata server inside that request's own pipe: it is never printed, never written to a
 # file and never an argument of a process. A token lasts an hour, and each request fetches its own.
 #
-# Each answer's body is written to the file the call names, and its status and Content-Type to
-# manifest.tsv beside it, which the contract tests read. No header is kept. One value is replaced:
-# the `safety_identifier` the gateway gives OpenAI for its account (redact_account).
+# Each answer's body goes to the file named by the call. The manifest records the status and
+# Content-Type, not the headers. The script replaces the gateway's OpenAI safety_identifier
+# (redact_account) and the UUIDs in the web search result (redact_blob_uuids).
 set -euo pipefail
 
 : "${GATEWAY:?GATEWAY names no gateway address}"
@@ -38,9 +37,8 @@ capture() {
 	printf '%s\t%s\n' "$file" "$meta"
 }
 
-# redact_account FILE replaces, in FILE, the value of each `safety_identifier`, which names the
-# gateway's account at OpenAI, with `example-safety-identifier`. The contract tests compare no value
-# of it.
+# redact_account FILE replaces each `safety_identifier` in FILE with `example-safety-identifier`.
+# This value names the gateway's account at OpenAI and is not part of the response shape.
 redact_account() {
 	sed -i -E 's/"safety_identifier":"[^"]*"/"safety_identifier":"example-safety-identifier"/g' "$here/$1"
 }
@@ -48,8 +46,7 @@ redact_account() {
 # redact_blob_uuids FILE replaces, in FILE, the UUID that each `encrypted_content` and
 # `encrypted_index` of a web search carries in plain text inside its base64 (a protobuf header)
 # with a made-up one of the same length, 00000000-0000-4000-8000-000000000000, so each blob
-# stays well formed. Nobody has said what that UUID names; the contract tests compare no value of
-# a blob, and nothing replays one.
+# stays well formed. The blobs are kept for response shape comparisons, not for replay.
 redact_blob_uuids() {
 	local file=$here/$1 blob fixed
 	while IFS= read -r blob; do
@@ -70,8 +67,7 @@ capture anthropic-thinking.sse anthropic-thinking /v1/messages "$AUDIENCE" "${an
 capture anthropic-web-search.json anthropic-web-search /v1/messages "$AUDIENCE" "${anthropic[@]}"
 # A forced tool choice, which the gateway refuses for this model with a 400.
 capture anthropic-tool-use-forced.json anthropic-tool-use-forced /v1/messages "$AUDIENCE" "${anthropic[@]}"
-# A token of another audience: the one the gateway's own VM mints for its calls to Anthropic, which
-# the gateway refuses ("What is refused" in that README).
+# The gateway must refuse this request because the token has a different audience.
 capture anthropic-error-401.json anthropic-text /v1/messages https://api.anthropic.com "${anthropic[@]}"
 
 capture responses-function-call.sse responses-function-call /v1/responses "$AUDIENCE"
