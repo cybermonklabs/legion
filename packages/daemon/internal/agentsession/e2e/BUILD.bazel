@@ -533,7 +533,10 @@ _RUN_CONTROLS = [
         "e2e_request_bytes_test",
         "TestProviderRequestBytesAcrossTurns/run",
         "^TestProviderRequestBytesAcrossTurns$",
-        ["large image 4 ended provider_error", "provider request byte limit exceeded"],
+        [
+            "large image 4 ended provider_error",
+            "provider request byte limit exceeded",
+        ],
     ),
     (
         "loader_reads_and_discards_older",
