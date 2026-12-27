@@ -21,7 +21,8 @@ out=/work/out/measure
 mkdir -p "$out" || exit 1
 testlogs=$(bazel info --config=ci bazel-testlogs 2>/dev/null)
 echo "PROBE bazel-testlogs: ${testlogs:-none}"
-[ -d "$testlogs" ] || { echo "PROBE UNKNOWN: bazel info names no test log directory"; exit 1; }
+# The directory itself is made by the first test that runs, so only its name is read here.
+case $testlogs in /*/testlogs) ;; *) echo "PROBE UNKNOWN: bazel info names no test log directory"; exit 1 ;; esac
 status=0
 
 keep() { # <name> <testlogs directory>
