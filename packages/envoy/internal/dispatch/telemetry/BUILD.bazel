@@ -366,8 +366,6 @@ _TIMEOUT_FOR_SIZE = {
 # keep
 _EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 
-# clickhouse_migrated keeps its server's files in /dev/shm, which holds 64 MiB in a container by
-# default. A test whose server directory grows past 12 MB takes _EXPANDED_MIGRATED_CLICKHOUSE.
 _MIGRATED_CLICKHOUSE = ("clickhouse_migrated", 1500)
 
 _EXPANDED_MIGRATED_CLICKHOUSE = ("clickhouse_volume_migrated", 2500)

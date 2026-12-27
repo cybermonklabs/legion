@@ -59,13 +59,16 @@ The daemon's `internal/ompsessions` takes its owned servers from its runfiles al
 Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child processes, each on a unix socket in a directory of the test's own, so `ompsessions_test` and `ompsessions_left_settings_test` run in the sandbox and are cached; without those variables the tests fail under Bazel or `GITHUB_ACTIONS=true`, and skip elsewhere.
 
 Two ClickHouse services keep their server's files in a private directory in `/dev/shm`, so that the ClickHouse server does not wait for the disk to take a write: `clickhouse_migrated`, and `clickhouse_volume_timeline` for the timeline history part (`telemetry_containers_8_test`).
-`clickhouse_migrated` needs 24 MiB free in that memory filesystem and `clickhouse_volume_timeline` needs 256 MiB; the launcher must also be able to write there.
-Without that, the launcher logs why and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
+The launcher reserves 12 MiB of that memory filesystem for a `clickhouse_migrated` server and 256 MiB for a `clickhouse_volume_timeline` server.
+It counts, under a lock, what the servers that already run may still take, so that servers that start together do not count the same free space.
+A server whose reservation does not fit uses the test's disk directory, and so does one whose launcher cannot take the lock or write there; the launcher logs why.
+On the disk, only the settings that turn syncs off protect the test from a busy disk.
 Both routes use the same replicated fixture and table settings; other ClickHouse parts keep their existing storage.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
-Put a test on `clickhouse_migrated` only where its server's directory stays under 12 MB, so that four such servers fit in those 64 MiB together.
+Put a test on `clickhouse_migrated` only where its server's directory stays under 12 MB, because a server that takes more than its reservation can fill the space of the others.
+Five such servers fit in those 64 MiB together.
 A test that needs more goes on `clickhouse_volume_migrated`, which restores the same state and keeps its files on the disk: `telemetry_containers_versions_blockers_test` fills 37 MB.
-The launcher checks the free space and reserves none, so ten or more tests on `clickhouse_migrated` that start together can fill a 64 MiB `/dev/shm` and fail; give a run of that many a larger one, for example with the `--shm` option of `$LEGION_REMOTE_TEST`.
+A directory that a killed server left keeps its reservation until someone deletes it.
 The health check follows the test directory's restore marker to the memory-backed data directory.
 An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.
 
