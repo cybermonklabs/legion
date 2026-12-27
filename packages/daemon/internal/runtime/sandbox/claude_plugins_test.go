@@ -115,10 +115,7 @@ type claudePluginLayoutRow struct {
 
 func TestClaudePluginLayoutInventory(t *testing.T) {
 	t.Parallel()
-	roles := runtime.Backends[runtime.BackendClaude].Roles
-	if len(roles) == 0 {
-		t.Fatal("the Claude backend names no built-in roles for the inventory")
-	}
+	roles := claim.Roles
 	rows := []claudePluginLayoutRow{
 		{id: "D1-current", roles: roles, current: "usable"},
 		{id: "D2-legacy", roles: roles, legacy: "usable", legacyLayout: true},

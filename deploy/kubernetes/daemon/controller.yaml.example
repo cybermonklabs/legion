@@ -1,5 +1,5 @@
 # legion controller start --config controller.yaml [--daemon-url http://127.0.0.1:13370]
-# The operator-side file: the same key names as legion.yaml, only the fourteen keys the controller
+# The operator-side file: the same key names as legion.yaml, only the fifteen keys the controller
 # needs; any other key is refused naming it. Relative paths resolve against this file's directory
 # (no ~ expansion). The command also writes the controller's gh files (the review App's read-only
 # token for every owner that App is installed on, and for each owner a configured rename moved a
@@ -45,6 +45,13 @@ dispatch_token_file: ./dispatch-token
 # dispatch_token_broker: true
 # The deployment's standing rules, appended to the controller's system prompt like every pane's.
 instructions: ./instructions.md
+# The program this command runs: omp (the default), claude or codex. This key alone chooses it:
+# worker_backends.controller in the daemon's legion.yaml names the program of a controller the
+# daemon launches, and does not reach a controller you start by hand. The command runs at your
+# terminal, so it refuses claude and codex by name before it reads any file this one names: Legion
+# starts both through its bridge, which speaks a machine protocol over stdin and stdout. To run the
+# controller on one of those, have the daemon launch it (controller: daemon).
+# backend: omp
 # How Oh My Pi is launched on this machine (defaults: no prefix and no pinned invocation — set
 # omp_invocation, or set LEGION_OMP_PATH to an absolute omp, and it resolves the invocation as the
 # Legion daemon does).

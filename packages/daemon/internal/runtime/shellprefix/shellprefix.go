@@ -24,10 +24,10 @@ func For(dirs ...string) string {
 
 func Literal(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
 
-var shellUnsafe = regexp.MustCompile(`[^A-Za-z0-9_./:-]`)
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:-]+$`)
 
 func Word(value string) string {
-	if !shellUnsafe.MatchString(value) {
+	if shellSafe.MatchString(value) {
 		return value
 	}
 	return Literal(value)

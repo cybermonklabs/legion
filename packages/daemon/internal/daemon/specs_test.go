@@ -172,7 +172,9 @@ func TestARoleThatIsNoneOfLegionsIsToldTheTypeOfItsStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}}
+	cfg := config.Config{WorkerBackends: map[claim.Role]runtime.Backend{
+		claim.RoleImplementer: runtime.BackendClaude, "sketcher": runtime.BackendCodex, "fuzzer": runtime.BackendClaude,
+	}}
 	planned := map[claim.Role]record.PlanRole{
 		"prober":   {Issue: "S1-2", Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."},
 		"sketcher": {Issue: "S1-2", Role: "sketcher", Type: "design", Prompt: "# Sketcher\n\nDesign the change."},
@@ -192,8 +194,8 @@ func TestARoleThatIsNoneOfLegionsIsToldTheTypeOfItsStep(t *testing.T) {
 		want    string
 	}{
 		{role: "prober", backend: runtime.BackendOmp, model: "m-one", told: true, want: "testing"},
-		{role: "sketcher", backend: runtime.BackendOmp, told: true, want: "design"},
-		{role: "fuzzer", backend: runtime.BackendOmp, told: true, want: "fuzzing"},
+		{role: "sketcher", backend: runtime.BackendCodex, told: true, want: "design"},
+		{role: "fuzzer", backend: runtime.BackendClaude, told: true, want: "fuzzing"},
 		{role: "drafter", backend: runtime.BackendOmp, model: "m-one"},
 		{role: claim.RoleTester, backend: runtime.BackendOmp},
 		{role: claim.RoleImplementer, backend: runtime.BackendClaude},

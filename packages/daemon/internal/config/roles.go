@@ -49,8 +49,27 @@ func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 	return types, nil
 }
 
+const workerBackendsKey = "worker_backends"
+
+const workerBackendRoleWords = "it must be the controller or a role's name"
+
+var reservedRoleNames = append([]claim.Role{claim.RoleSubOwner}, claim.PodNames...)
+
+func checkWorkerBackendRoles(backends map[claim.Role]runtime.Backend) error {
+	for _, role := range slices.Sorted(maps.Keys(backends)) {
+		switch {
+		case role == claim.RoleController, claim.IsRole(role):
+		case slices.Contains(reservedRoleNames, role):
+			return fmt.Errorf("%s names %q, which Legion keeps for itself: name the controller or a role an issue's plan runs", workerBackendsKey, role)
+		default:
+			return fmt.Errorf("%s names %q, which is no role's name: %s", workerBackendsKey, role, roleGrammarWords)
+		}
+	}
+	return nil
+}
+
 func checkDeploymentRoleKeys(cfg Config) error {
-	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
+	if err := checkWorkerBackendRoles(cfg.WorkerBackends); err != nil {
 		return err
 	}
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {
@@ -105,7 +124,14 @@ func (c Config) Deployment() plan.Deployment {
 		role.Backend = string(c.BackendFor(claim.Role(name)))
 		roles[name] = role
 	}
-	d := plan.Deployment{Roles: roles, Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
+	var backends map[string]string
+	for role, backend := range c.WorkerBackends {
+		if backends == nil {
+			backends = make(map[string]string, len(c.WorkerBackends))
+		}
+		backends[string(role)] = string(backend)
+	}
+	d := plan.Deployment{Roles: roles, Backends: backends, Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
 	if c.Runtime.Kubernetes != nil {
 		d.PodSlots = true
 		for _, volume := range c.Runtime.Kubernetes.Pod.Volumes {

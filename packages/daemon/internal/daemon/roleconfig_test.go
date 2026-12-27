@@ -97,6 +97,10 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
 		claudeWorkers[role] = runtime.BackendClaude
 	}
+	everyRole := map[claim.Role]runtime.Backend{}
+	for _, role := range claim.Roles {
+		everyRole[role] = runtime.BackendClaude
+	}
 	for _, tc := range []struct {
 		name, help, version string
 		backends            map[claim.Role]runtime.Backend
@@ -111,6 +115,7 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 			[]string{", whose version could not be read, does not take --resume-in-cwd"}},
 		{"every phase worker on Claude Code", "printf '      --resume=<value>  Resume a session\\n'", "echo omp/18.18.6", claudeWorkers,
 			[]string{"does not take --resume-in-cwd"}},
+		{"every role on Claude Code", "printf '      --resume=<value>  Resume a session\\n'", "echo omp/18.18.6", everyRole, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

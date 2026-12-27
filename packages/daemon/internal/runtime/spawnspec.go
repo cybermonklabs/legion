@@ -104,12 +104,8 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 			return refuse("the variant instructions %q is not an absolute path", instruction.Path)
 		}
 	}
-	backend, err := LookupBackend(spec.Backend)
-	if err != nil {
+	if _, err := LookupBackend(spec.Backend); err != nil {
 		return refuse("%v", err)
-	}
-	if !backend.Runs(spec.Role) {
-		return refuse("the %s does not run on %s (%s), which runs only %s: %s", spec.Role, Of(spec.Backend), backend.Name, backend.RunsWhat(), backend.Why)
 	}
 	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {
 		switch {

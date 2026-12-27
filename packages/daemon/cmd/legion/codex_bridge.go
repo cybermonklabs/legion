@@ -67,26 +67,21 @@ func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
 		ResumeTranscript: shimwire.EnvValue(env, "LEGION_CODEX_RESUME_TRANSCRIPT"),
 		Marketplace:      shimwire.EnvValue(env, "LEGION_CODEX_MARKETPLACE"),
 	}
-	if gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable); gatewayPath != "" {
-		home := shimwire.EnvValue(env, runtime.CodexHomeVariable)
-		bootToken := shimwire.EnvValue(env, "LEGION_BOOT_TOKEN_FILE")
-		cfg.ShellArgs = func(privateDir string) ([]string, error) {
-			return runtime.CodexShellPolicy(home, privateDir, bootToken, gatewayPath)
-		}
-	}
 	entry := shimwire.EnvValue(env, "LEGION_CODEX_ROLE_ENTRY")
 	if role := shimwire.EnvValue(env, "LEGION_ROLE"); role != "" {
-		if role != "implementer" {
-			return codexbridge.Config{}, errors.New("the native Codex worker is available only for the implementer role")
-		}
 		if entry == "" || cfg.Marketplace == "" {
-			return codexbridge.Config{}, errors.New("a Codex implementer requires LEGION_CODEX_ROLE_ENTRY and LEGION_CODEX_MARKETPLACE")
+			return codexbridge.Config{}, errors.New("a Codex role requires LEGION_CODEX_ROLE_ENTRY and LEGION_CODEX_MARKETPLACE")
 		}
 	}
 	if entry != "" {
 		bun := shimwire.EnvValue(env, "LEGION_CODEX_BUN")
 		if !filepath.IsAbs(bun) || !filepath.IsAbs(entry) {
 			return codexbridge.Config{}, errors.New("LEGION_CODEX_BUN and LEGION_CODEX_ROLE_ENTRY must be absolute")
+		}
+		home, bootToken := shimwire.EnvValue(env, runtime.CodexHomeVariable), shimwire.EnvValue(env, "LEGION_BOOT_TOKEN_FILE")
+		gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable)
+		cfg.ShellArgs = func(privateDir string) ([]string, error) {
+			return runtime.CodexShellPolicy(home, dir, privateDir, bootToken, gatewayPath)
 		}
 		cfg.Register = func(ctx context.Context, nativeEnv []string) error {
 			cmd := exec.CommandContext(ctx, bun, runtime.CodexRoleArgs(entry, "register")...)

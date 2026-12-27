@@ -1,9 +1,12 @@
 package tmux
 
 import (
+	"cmp"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,18 +16,147 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+func writeCodexFile(t *testing.T, path, body string, mode os.FileMode) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func codexSignIn(t *testing.T, config string) map[string]any {
+	t.Helper()
+	_, rest, found := strings.Cut(config, "[model_providers.legion.auth]\n")
+	block, _, closed := strings.Cut(rest, "\n[")
+	if !found || !closed {
+		t.Fatalf("the configuration signs its provider in nowhere:\n%s", config)
+	}
+	auth := map[string]any{}
+	for line := range strings.SplitSeq(block, "\n") {
+		key, value, _ := strings.Cut(line, " = ")
+		var read any
+		if err := json.Unmarshal([]byte(value), &read); err != nil {
+			t.Fatalf("read %q of the provider's sign-in: %v", line, err)
+		}
+		auth[key] = read
+	}
+	return auth
+}
+
+func printedCredential(t *testing.T, auth map[string]any, checkout string, env ...string) string {
+	t.Helper()
+	var args []string
+	for _, arg := range auth["args"].([]any) {
+		args = append(args, arg.(string))
+	}
+	cwd, _ := auth["cwd"].(string)
+	cmd := exec.Command(auth["command"].(string), args...)
+	cmd.Dir, cmd.Env = cmp.Or(cwd, checkout), append([]string{"PATH=/usr/bin:/bin"}, env...)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("run the provider's sign-in %v: %v", auth, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+type codexPane struct {
+	dir, prompt, legion string
+	install             runtime.CodexInstall
+}
+
+func newCodexPane(t *testing.T) codexPane {
+	t.Helper()
+	dir := t.TempDir()
+	p := codexPane{dir: dir, install: runtime.CodexInstall{Binary: "/bin/true", Bun: "/bin/true", Plugin: filepath.Join(dir, "plugin")}}
+	for _, file := range []string{".codex-plugin/plugin.json", "hooks/hooks.json", "dist/envoy-channel.js"} {
+		writeCodexFile(t, filepath.Join(p.install.Plugin, file), "{}", 0o600)
+	}
+	p.install.RoleEntry = writeCodexFile(t, filepath.Join(dir, "legion", "codex-role-server.js"), "", 0o600)
+	p.legion = writeCodexFile(t, filepath.Join(dir, "legion-bin"), "#!/bin/sh\nprintf '%s\\n' \"$LEGION_CODEX_SHELL_GATEWAY_PATH\"\n", 0o700)
+	p.prompt = writeCodexFile(t, filepath.Join(dir, "system-prompt.md"), "Implement the current phase.", 0o600)
+	return p
+}
+
+func (p codexPane) home(spec runtime.SpawnSpec, generation string) string {
+	return filepath.Join(p.dir, "codex", string(spec.Claim), generation)
+}
+
+func (p codexPane) start(t *testing.T, credential runtime.CodexCredential, spec runtime.SpawnSpec) (string, error) {
+	t.Helper()
+	inner, pairs, err := NewCodexLauncher(p.install, "https://models.example/v1", "codex-example", credential).
+		Launch(spec, Host{StateDir: p.dir, Legion: p.legion}, p.prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := exec.Command("/bin/sh", "-c", inner)
+	start.Env = []string{"PATH=/usr/bin:/bin"}
+	for i := 1; i < len(pairs); i += 2 {
+		start.Env = append(start.Env, pairs[i])
+	}
+	out, err := start.CombinedOutput()
+	return strings.TrimSuffix(string(out), "\n"), err
+}
+
+func TestCodexSignsInWithTheDeploymentsCommandOrItsTokenFile(t *testing.T) {
+	t.Parallel()
+	const command = `printf '%s minted in %s\n' "$GATEWAY_ACCOUNT" "$(pwd)"`
+	const minted = "worker@example minted in /"
+	const codexDefaultTimeout = 5000
+	for _, tc := range []struct{ name, command, file, want, refusal string }{
+		{name: "the command alone", command: command, want: minted},
+		{name: "the token file alone", file: "file-credential\n", want: "file-credential"},
+		{name: "the command beside a token file", command: command, file: "file-credential\n", want: minted},
+		{name: "the command beside an empty token file", command: command, refusal: "readable gateway credential file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, spec := newCodexPane(t), testSpec()
+			spec.Backend = runtime.BackendCodex
+			credential := runtime.CodexCredential{Command: tc.command}
+			if tc.file != "" || tc.refusal != "" {
+				credential.TokenFile = writeCodexFile(t, filepath.Join(p.dir, "gateway-token"), tc.file, 0o600)
+			}
+			denied, err := p.start(t, credential, spec)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(denied, tc.refusal) {
+					t.Fatalf("start the Codex pane = %q, %v, want a refusal naming a %s", denied, err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("start the Codex pane: %v: %s", err, denied)
+			}
+			if denied != credential.TokenFile {
+				t.Errorf("the launch hides %q from the worker's shell, want the token file %q", denied, credential.TokenFile)
+			}
+			config, err := os.ReadFile(filepath.Join(p.home(spec, "2"), "config.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			auth := codexSignIn(t, string(config))
+			if got := printedCredential(t, auth, p.dir, "GATEWAY_ACCOUNT=worker@example"); got != tc.want {
+				t.Errorf("Codex signs in with %q, want %q", got, tc.want)
+			}
+			if tc.command == "" {
+				want := map[string]any{"command": "/bin/cat", "args": []any{credential.TokenFile}, "refresh_interval_ms": 300000.0}
+				if !reflect.DeepEqual(auth, want) {
+					t.Errorf("a token file signs Codex in by %v, want %v", auth, want)
+				}
+				return
+			}
+			if limit, _ := auth["timeout_ms"].(float64); limit <= codexDefaultTimeout {
+				t.Errorf("Codex ends the command after %v ms, want longer than its default of %d: a command that mints a credential calls the network", auth["timeout_ms"], codexDefaultTimeout)
+			}
+		})
+	}
+}
+
 func TestCodexTmuxBootstrapsItsOwnHouseAndRefusesForeignRollouts(t *testing.T) {
 	dir := t.TempDir()
-	write := func(path, body string, mode os.FileMode) string {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), mode); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
+	write := func(path, body string, mode os.FileMode) string { return writeCodexFile(t, path, body, mode) }
 	plugin := filepath.Join(dir, "plugin")
 	write(filepath.Join(plugin, ".codex-plugin", "plugin.json"), "{}", 0o600)
 	write(filepath.Join(plugin, "hooks", "hooks.json"), "{}", 0o600)
@@ -44,7 +176,7 @@ printf '%s\n' "$CODEX_HOME"
 `, 0o700)
 	install := runtime.CodexInstall{Binary: "/bin/true", Bun: bun, Plugin: plugin, RoleEntry: roleEntry}
 	token := filepath.Join(dir, "gateway-token")
-	launcher := NewCodexLauncher(install, "https://models.example/v1", "codex-example", token)
+	launcher := NewCodexLauncher(install, "https://models.example/v1", "codex-example", runtime.CodexCredential{TokenFile: token})
 	spec := testSpec()
 	spec.Backend, spec.Role, spec.Claim = "codex", claim.RoleImplementer, "legion-omp-legion-43-implementer"
 	spec.Repository = ghrepo.MustParse("example/widgets")
@@ -95,6 +227,7 @@ printf '%s\n' "$CODEX_HOME"
 	}
 	for _, want := range []string{
 		`wire_api = "responses"`, `base_url = "https://models.example/v1"`, `model = "gpt-6.2-sol-daybreak"`, `model_reasoning_effort = "xhigh"`,
+		"[agents]\nmax_concurrent_threads_per_session = 5\n",
 		`command = "/bin/cat"`, `args = ["` + token + `"]`, `refresh_interval_ms = 300000`, `model_instructions_file = "` + prompt + `"`,
 		`"GH_CONFIG_DIR"`, `"LEGION_GH_OWNERS_DIR"`, `"LEGION_GH_PATH"`, `"GIT_TERMINAL_PROMPT"`,
 		`"GIT_CONFIG_COUNT"`, `"GIT_CONFIG_KEY_0"`, `"GIT_CONFIG_VALUE_0"`, `"GIT_CONFIG_KEY_1"`, `"GIT_CONFIG_VALUE_1"`,
@@ -243,7 +376,7 @@ func TestCodexTmuxRuntimeNeedsNoSharedDispatchBearerUntilClaudeIsSelected(t *tes
 	opts := paneEnvOptions(t, nil, nil)
 	opts.Environ, _ = brokerEnviron(t, "https://broker.example")
 	opts.DispatchURL, opts.DispatchTokenBroker = "https://dispatch.example", true
-	opts.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/var/run/operator/token")
+	opts.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", runtime.CodexCredential{TokenFile: "/var/run/operator/token"})
 	r, err := New(opts)
 	if err != nil || r.dispatchToken != "" || r.paneBroker == nil {
 		t.Fatalf("Codex and Oh My Pi with a broker and no shared bearer: %v", err)

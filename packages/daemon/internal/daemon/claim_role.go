@@ -72,9 +72,8 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
 	resolved.def, resolved.source = stepplan.RoleOf(string(role), planned, legion)
 	if resolved.source == stepplan.SourcePlan {
 		resolved.prompt = planned.Prompt
-	} else {
-		resolved.def.Backend = string(backend)
 	}
+	resolved.def.Backend = string(backend)
 	if resolved.source != stepplan.SourceNone {
 		app, err := appauth.AppRoleFor(role, appauth.Planned{Defines: resolved.source == stepplan.SourcePlan, Type: resolved.def.Type})
 		if err != nil {

@@ -28,12 +28,12 @@ func RolePluginDirs(pluginDir string, row claim.Role) []string {
 }
 
 func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
-	return filepath.Join(pluginDir, "legion", "roles", string(row), plugin)
+	return filepath.Join(pluginDir, "legion", "roles", string(runtime.BundleRow(row)), plugin)
 }
 
 func PluginFiles() []string {
 	files := []string{"dist/envoy-channel.js"}
-	for _, role := range claim.Roles {
+	for _, role := range runtime.BundleRows {
 		for _, dir := range RolePluginDirs("", role) {
 			files = append(files, filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json")))
 		}

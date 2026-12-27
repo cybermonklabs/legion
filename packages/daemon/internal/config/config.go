@@ -70,6 +70,7 @@ type Config struct {
 	OmpInvocation           string
 	OmpLaunchPrefix         []string
 	ProviderKeys            []ProviderKey
+	ModelKeyCommand         string
 	InstructionsPath        string
 	instructionsUnshaped    bool
 	PlanGuidancePath        string
@@ -220,6 +221,7 @@ type fileConfig struct {
 	WorkerStreamPort *int
 
 	BlockerMergeEndsWait *bool
+	ModelKeyCommand      *string
 
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
@@ -708,6 +710,17 @@ func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	return prefix, nil
 }
 
+func readKeyCommand(value *yaml.Node, key string) (*string, error) {
+	command, err := readNonEmptyString(value, key)
+	if err != nil || command == nil {
+		return command, err
+	}
+	if words := strings.Fields(*command); len(words) == 1 && !filepath.IsAbs(words[0]) && !pathShape(words[0]) {
+		return nil, fmt.Errorf("%s must be the command that prints the credential, never the credential itself: write a command such as cat /path/to/key, or a program's absolute path, or name the key in provider_keys", key)
+	}
+	return command, nil
+}
+
 var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 const envNameRule = "must be an environment variable name (letters, digits, and underscores, not starting with a digit)"
@@ -1135,6 +1148,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := cfg.CheckCodex(); err != nil {
 		return Config{}, err
 	}
+	if err := cfg.CheckClaude(); err != nil {
+		return Config{}, err
+	}
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
@@ -1262,6 +1278,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	cfg.OmpLaunchPrefix = file.OmpLaunchPrefix
 	cfg.ProviderKeys = file.ProviderKeys
+	if file.ModelKeyCommand != nil {
+		cfg.ModelKeyCommand = *file.ModelKeyCommand
+	}
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)

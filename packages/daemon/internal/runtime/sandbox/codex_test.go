@@ -342,3 +342,126 @@ func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testin
 		t.Fatalf("want no Sandbox for the refused virtual issue, got object=%t and err=%v", obj != nil, err)
 	}
 }
+
+func codexControllerRuntime(t *testing.T, edits ...func(*Options)) *Runtime {
+	t.Helper()
+	opts := testOptions()
+	codexSandboxOptions(&opts)
+	for _, edit := range edits {
+		edit(&opts)
+	}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func codexControllerSpec(t *testing.T) runtime.SpawnSpec {
+	t.Helper()
+	spec := controllerSpec(t)
+	spec.Backend = runtime.BackendCodex
+	return spec
+}
+
+func TestACodexControllerRunsOnItsPodsOwnDurableDisk(t *testing.T) {
+	t.Parallel()
+	r := codexControllerRuntime(t)
+	l := launchOf(t, r, codexControllerSpec(t))
+	root := "/legion/scratch/state/controller/codex/" + string(controllerToken)
+	if l.codex.home != root+"/1" || l.codex.work != root+"/work" {
+		t.Fatalf("the Codex controller's home is %q and its working directory %q, want them under %s", l.codex.home, l.codex.work, root)
+	}
+	if want := []string{TreeRoot, l.codex.work}; !slices.Equal(l.codex.writableRoots, want) {
+		t.Fatalf("the Codex controller writes %q, want its pod's own durable home and its working directory %q", l.codex.writableRoots, want)
+	}
+	templates, source := l.kind.disk(r, l)
+	if source.PersistentVolumeClaim == nil || len(templates) != 1 || templates[0].Metadata.Name != issueVolume {
+		t.Fatalf("the controller's pod mounts %+v from %+v, want the claim its own Sandbox owns, or this case proves nothing", templates, source)
+	}
+}
+
+func TestACodexControllerWithoutAMicroVMIsRefused(t *testing.T) {
+	t.Parallel()
+	r := codexControllerRuntime(t, func(o *Options) {
+		o.Sandbox = SandboxConfig{Type: SandboxGVisor, CanaryIssues: []string{testTree}, MicroVM: keptMicroVM()}
+	})
+	if _, err := r.prepare(codexControllerSpec(t)); err == nil || !strings.Contains(err.Error(), "microVM") {
+		t.Fatalf("the launch of a Codex controller in gVisor = %v, want a refusal naming the microVM it needs", err)
+	}
+}
+
+type ephemeralControllerPod struct{ controllerPod }
+
+func (ephemeralControllerPod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.VolumeSource) {
+	return nil, ephemeralDisk(r.diskSpec(l))
+}
+
+func TestACodexControllerWhoseDiskDiesWithItsPodIsRefused(t *testing.T) {
+	t.Parallel()
+	r := codexControllerRuntime(t)
+	l := launchOf(t, r, codexControllerSpec(t))
+	l.kind = ephemeralControllerPod{}
+	if _, err := r.codexInputs(l); err == nil || !strings.Contains(err.Error(), "outlives its pod") {
+		t.Fatalf("the Codex inputs of a controller whose disk dies with its pod = %v, want a refusal naming the disk it needs", err)
+	}
+}
+
+func TestTheCodexRelaunchGuardReadsEachPodKindsOwnDisk(t *testing.T) {
+	t.Parallel()
+	r := codexControllerRuntime(t)
+	manifest := r.sandboxManifest(launchOf(t, r, codexControllerSpec(t)))
+	controller := &manifest
+	if ownsKeptVolume(controller) {
+		t.Fatal("the controller's Sandbox owns a kept issue volume, so this case proves nothing about its own disk")
+	}
+	if !codexDiskOwned(controllerPod{}, controller) {
+		t.Fatalf("the controller's Sandbox claims %+v, which the Codex relaunch guard reads as no disk of its own", controller.Spec.VolumeClaimTemplates)
+	}
+	if codexDiskOwned(controllerPod{}, &sandbox{}) {
+		t.Error("a controller Sandbox that claims no volume passes the Codex relaunch guard")
+	}
+	if codexDiskOwned(issuePod{}, controller) {
+		t.Error("an issue Sandbox whose disk carries no kept mark passes the Codex relaunch guard")
+	}
+}
+
+func TestACodexControllerRelaunchesOnItsOwnDisk(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		recreated bool
+	}{
+		{name: "into its live pod"},
+		{name: "into a new pod on the same disk", recreated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(codexSandboxOptions))
+			spec := codexControllerSpec(t)
+			loc := g.spawn(spec)
+			built := g.sandbox(loc.Sandbox.Name)
+			if built == nil || ownsKeptVolume(built) {
+				t.Fatalf("the controller's Sandbox = %+v, want one with no kept issue volume, or this case proves nothing", built)
+			}
+			if tc.recreated {
+				g.recreatePod(loc.Sandbox.Name, loc.Sandbox.PodUID)
+			}
+			next := nextGeneration(spec, spec.Generation+1)
+			next.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
+			home := "/legion/scratch/state/controller/codex/" + string(controllerToken) + "/1"
+			next.ResumeSessionFile = home + "/sessions/rollout-2026-01-01T12-00-00-" + next.ResumeSessionID + ".jsonl"
+			resumed, err := g.r.Resume(g.ctx, &loc, next)
+			if err != nil {
+				t.Fatalf("relaunch the Codex controller: %v", err)
+			}
+			if moved := resumed.Sandbox.PodUID != loc.Sandbox.PodUID; moved != tc.recreated {
+				t.Fatalf("the relaunch runs in pod %s after %s, want a new pod: %t", resumed.Sandbox.PodUID, loc.Sandbox.PodUID, tc.recreated)
+			}
+			if s := g.sandbox(resumed.Sandbox.Name); s == nil || s.UID != built.UID {
+				t.Fatalf("the relaunch left the Sandbox %+v, want %s, which owns the controller's disk", s, built.UID)
+			}
+			if env := startEnv(lastStart(t, g, controllerToken)); env["CODEX_HOME"] != home || env["LEGION_CODEX_RESUME_TRANSCRIPT"] != next.ResumeSessionFile {
+				t.Fatalf("the relaunch starts in home %q on transcript %q, want its recorded ones", env["CODEX_HOME"], env["LEGION_CODEX_RESUME_TRANSCRIPT"])
+			}
+		})
+	}
+}

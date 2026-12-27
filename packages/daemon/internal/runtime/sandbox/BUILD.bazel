@@ -128,6 +128,7 @@ go_test(
         "busy_test.go",
         "claims_reads_test.go",
         "claude_plugins_test.go",
+        "claude_settings_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
         "codex_test.go",

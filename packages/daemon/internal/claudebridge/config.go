@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 type Config struct {
@@ -59,10 +61,13 @@ func Configure(argv, env []string) (Config, error) {
 	}
 	if fresh {
 		role, issue := envValue(env, "LEGION_ROLE"), envValue(env, "LEGION_ISSUE")
-		if role == "" || issue == "" {
-			return Config{}, errors.New("LEGION_ROLE and LEGION_ISSUE are required to title a fresh session")
+		if role == "" || issue == "" && claim.Role(role) != claim.RoleController {
+			return Config{}, errors.New("LEGION_ROLE and LEGION_ISSUE are required to title a fresh session, and the controller, which works no issue, is titled by LEGION_ROLE alone")
 		}
-		cfg.Title = "Legion " + role + " · " + issue
+		cfg.Title = "Legion " + role
+		if issue != "" {
+			cfg.Title += " · " + issue
+		}
 	}
 	return cfg, nil
 }

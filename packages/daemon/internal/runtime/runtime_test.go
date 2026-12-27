@@ -5,6 +5,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,12 +79,12 @@ func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
 				if err := os.Symlink(t.TempDir(), receipts); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := runtime.CodexShellPolicy(home, private, boot, gateway); err == nil {
+				if _, err := runtime.CodexShellPolicy(home, t.TempDir(), private, boot, gateway); err == nil {
 					t.Fatal("the worker accepted a symlink in place of the retained receipt directory")
 				}
 				return
 			}
-			args, err := runtime.CodexShellPolicy(home, private, boot, gateway)
+			args, err := runtime.CodexShellPolicy(home, t.TempDir(), private, boot, gateway)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,12 +101,151 @@ func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, profile := range []string{"legion_shell", "legion_side", "legion_working_copy"} {
-				_, rest, found := strings.Cut(string(config), "[permissions."+profile+"]\n")
-				policy, _, _ := strings.Cut(rest, "\n[")
-				if !found || !strings.Contains(policy, denied) {
+				if policy := codexShellProfile(string(config), profile); !strings.Contains(policy, denied) {
 					t.Fatalf("the stored %s profile did not deny the receipt directory: %s", profile, config)
 				}
 			}
 		})
+	}
+}
+
+func codexShellProfile(config, name string) string {
+	_, rest, _ := strings.Cut(config, "[permissions."+name+"]\n")
+	policy, _, _ := strings.Cut(rest, "\n[")
+	return policy
+}
+
+func TestCodexShellProfilesOnlyReadTheCodexHome(t *testing.T) {
+	t.Parallel()
+	real, private, secrets := t.TempDir(), t.TempDir(), t.TempDir()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(real, home); err != nil {
+		t.Fatal(err)
+	}
+	configFile, boot := filepath.Join(home, "config.toml"), filepath.Join(secrets, "boot")
+	for _, path := range []string{configFile, boot} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args, err := runtime.CodexShellPolicy(home, t.TempDir(), private, boot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{home, real} {
+		only := fmt.Sprintf(`%q = "read"`, path)
+		if !strings.Contains(strings.Join(args, "\n"), only) {
+			t.Errorf("the native shell configuration does not hold the Codex home %s to reads: %v", path, args)
+		}
+		for _, profile := range []string{"legion_shell", "legion_side", "legion_working_copy"} {
+			if !strings.Contains(codexShellProfile(string(config), profile), only) {
+				t.Errorf("the stored %s profile does not hold the Codex home %s to reads: %s", profile, path, config)
+			}
+		}
+	}
+}
+
+var codexReadRule = regexp.MustCompile(`"([^"]+)" = "read"`)
+
+func codexReadOnly(policy string) []string {
+	var paths []string
+	for _, rule := range codexReadRule.FindAllStringSubmatch(policy, -1) {
+		paths = append(paths, rule[1])
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+func TestCodexShellProfilesHoldTheWayToAHomeInsideTheWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, workDir string
+		held          []string
+	}{
+		{"a home inside the working directory cannot be replaced by renaming a parent", ".", []string{"scratch"}},
+		{"a home outside the working directory adds no rule", "workspaces/widgets", nil},
+		{"a working directory whose name begins the home's path adds no rule", "scr", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			home, private := filepath.Join(tree, "scratch", "state", "codex", "claim", "1"), t.TempDir()
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			configFile, boot := filepath.Join(home, "config.toml"), filepath.Join(t.TempDir(), "boot")
+			for _, path := range []string{configFile, boot} {
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args, err := runtime.CodexShellPolicy(home, filepath.Join(tree, tc.workDir), private, boot, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			config, err := os.ReadFile(configFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{home}
+			for _, dir := range tc.held {
+				want = append(want, filepath.Join(tree, dir))
+			}
+			slices.Sort(want)
+			for profile, policy := range map[string]string{
+				"command line": strings.Join(args, "\n"),
+				"legion_shell": codexShellProfile(string(config), "legion_shell"),
+				"legion_side":  codexShellProfile(string(config), "legion_side"),
+			} {
+				if got := codexReadOnly(policy); !slices.Equal(got, want) {
+					t.Errorf("the %s policy holds %q to reads, want %q", profile, got, want)
+				}
+			}
+			copying := append(slices.Clone(want), filepath.Join(home, runtime.CodexWorkingCopyDirectory))
+			slices.Sort(copying)
+			if got := codexReadOnly(codexShellProfile(string(config), "legion_working_copy")); !slices.Equal(got, copying) {
+				t.Errorf("the legion_working_copy policy holds %q to reads, want %q", got, copying)
+			}
+		})
+	}
+}
+
+func TestCodexShellProfilesDenyEveryOtherPathWhereNoFileHoldsTheCredential(t *testing.T) {
+	t.Parallel()
+	home, private, secrets := t.TempDir(), t.TempDir(), t.TempDir()
+	configFile, boot := filepath.Join(home, "config.toml"), filepath.Join(secrets, "boot")
+	for _, path := range []string{configFile, boot} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runtime.CodexShellPolicy(home, t.TempDir(), private, "", ""); err == nil {
+		t.Fatal("the worker's shell was protected with no boot token to deny it")
+	}
+	args, err := runtime.CodexShellPolicy(home, t.TempDir(), private, boot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{private, boot, filepath.Join(home, ".legion-phase-news")} {
+		denied := fmt.Sprintf(`%q = "deny"`, path)
+		if !strings.Contains(strings.Join(args, "\n"), denied) {
+			t.Errorf("the native shell configuration allowed %s: %v", path, args)
+		}
+		for _, profile := range []string{"legion_shell", "legion_side", "legion_working_copy"} {
+			if !strings.Contains(codexShellProfile(string(config), profile), denied) {
+				t.Errorf("the stored %s profile did not deny %s: %s", profile, path, config)
+			}
+		}
 	}
 }

@@ -426,6 +426,28 @@ func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffe
 	}, &logged
 }
 
+func TestTheControllerProbeRunsNothingForAProgramATerminalCannotRun(t *testing.T) {
+	t.Parallel()
+	for backend, name := range map[runtime.Backend]string{runtime.BackendClaude: "Claude Code", runtime.BackendCodex: "Codex"} {
+		t.Run(string(backend), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			omp, ran := filepath.Join(dir, "omp"), filepath.Join(dir, "ran")
+			if err := execfile.Write(omp, []byte("#!/bin/sh\n: >"+shellprefix.Word(ran)+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := ProbeController(context.Background(), ControllerProbe{Backend: backend, Omp: omp, WorkDir: dir,
+				Env: map[string]string{"PATH": os.Getenv("PATH")}, Contract: api.DaemonAPIVersion(), Log: quietLogger()})
+			if err == nil || !strings.Contains(err.Error(), name+" has no terminal launch") {
+				t.Errorf("the probe of a controller on %s = %v, want a refusal naming the program", backend, err)
+			}
+			if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the probe of a controller on %s ran Oh My Pi (%v), want nothing run", backend, err)
+			}
+		})
+	}
+}
+
 func TestAProbeAttemptRunsUnderTheGatesTimeout(t *testing.T) {
 	t.Parallel()
 	const timeout = 7 * time.Second

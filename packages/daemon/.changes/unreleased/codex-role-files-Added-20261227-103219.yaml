@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A Codex session may run 5 agents at once, where Codex's default is 3.
+time: 2026-12-27T10:32:19Z
+custom:
+  Issue: INFRA-8609

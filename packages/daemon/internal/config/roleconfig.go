@@ -123,8 +123,8 @@ func checkDeclaredOverlays(cfg Config, field, owner string, files []string, role
 	if roles != nil {
 		fix = "put every role its roles names on " + string(runtime.BackendOmp)
 	}
-	for _, role := range claim.Roles {
-		if roles != nil && !slices.Contains(roles, role) {
+	for _, role := range cfg.ConfiguredRoles() {
+		if role == claim.RoleController || (roles != nil && !slices.Contains(roles, role)) {
 			continue
 		}
 		if backend := cfg.BackendFor(role); backend != runtime.BackendOmp {

@@ -226,10 +226,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if !replace && l.runsCodex() {
 		_, otherImage := imageDrift(pod, r.image)
-		if !ownsKeptVolume(s) || otherImage {
+		if !codexDiskOwned(l.kind, s) || otherImage {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
 				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-				Reason: fmt.Sprintf("pod %s needs the configured worker image and a kept issue volume before Codex can start", pod.Name),
+				Reason: fmt.Sprintf("pod %s needs the configured worker image and a disk that outlives it before Codex can start", pod.Name),
 			})
 		}
 	}

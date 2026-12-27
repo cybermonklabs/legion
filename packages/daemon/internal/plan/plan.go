@@ -132,7 +132,7 @@ type PlanRole struct {
 	Prompt string
 }
 
-const planRoleBackend = "omp"
+const defaultBackend = "omp"
 
 type Plan struct {
 	ArtifactID string
@@ -144,6 +144,7 @@ type Plan struct {
 
 type Deployment struct {
 	Roles            map[string]RoleDef
+	Backends         map[string]string
 	Models           []string
 	ModelsShown      []string
 	PodVolumes       []string
@@ -171,6 +172,14 @@ func SourceOf(name string, planned bool) Source {
 	return SourceNone
 }
 
+// BackendOf names the backend the deployment runs the role on, Oh My Pi where it names none.
+func (d Deployment) BackendOf(name string) string {
+	if backend := d.Backends[name]; backend != "" {
+		return backend
+	}
+	return defaultBackend
+}
+
 func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 	def, deployed := d.Roles[name]
 	source := SourceOf(name, planned != nil)
@@ -180,7 +189,7 @@ func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 			def = RoleDef{Name: name}
 		}
 	case SourcePlan:
-		def = RoleDef{Name: name, Type: planned.Type, Model: planned.Model, Backend: planRoleBackend}
+		def = RoleDef{Name: name, Type: planned.Type, Model: planned.Model, Backend: d.BackendOf(name)}
 	}
 	return def, source
 }
@@ -281,11 +290,11 @@ func BuiltinRolesInOrder() []RoleDef {
 }
 
 var builtinRoles = []RoleDef{
-	{Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: planRoleBackend},
-	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing, Backend: planRoleBackend},
-	{Name: "tester", Type: TypeTesting, Phase: phase.Testing, Backend: planRoleBackend},
-	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing, Backend: planRoleBackend},
-	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting, Backend: planRoleBackend},
+	{Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: defaultBackend},
+	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing, Backend: defaultBackend},
+	{Name: "tester", Type: TypeTesting, Phase: phase.Testing, Backend: defaultBackend},
+	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing, Backend: defaultBackend},
+	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting, Backend: defaultBackend},
 }
 
 func IsLegionName(name string) bool {

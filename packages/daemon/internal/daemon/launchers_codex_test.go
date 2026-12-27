@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -68,6 +69,106 @@ func TestCodexTmuxBootRefusesMissingExecutableAndBundle(t *testing.T) {
 	}
 	if boot.newRuntime == nil {
 		t.Fatal("normal boot did not install the tmux runtime")
+	}
+}
+
+func codexTmuxBoot(t *testing.T) (config.Config, func(string) (string, bool), func(string) string) {
+	t.Helper()
+	dir := t.TempDir()
+	plugin, role := filepath.Join(dir, "codex-envoy"), filepath.Join(dir, "claude-envoy")
+	tokenFile := filepath.Join(dir, "gateway-token")
+	cfg := config.Config{
+		StateDir: dir,
+		Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneEnv: map[string]string{
+			"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example",
+			"LEGION_CODEX_TOKEN_FILE": tokenFile,
+		}}},
+	}
+	files := []string{filepath.Join(plugin, ".codex-plugin", "plugin.json"), filepath.Join(plugin, "hooks", "hooks.json"),
+		filepath.Join(plugin, "dist", "envoy-channel.js"), filepath.Join(role, "legion", "codex-role-server.js"), tokenFile}
+	for _, file := range append(files, filepath.Join(dir, "codex")) {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("fixture"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := map[string]string{
+		"PATH": dir, "LEGION_BUN_PATH": "/bin/true",
+		"LEGION_CODEX_PLUGIN_DIR": plugin, "LEGION_CLAUDE_PLUGIN_DIR": role,
+	}
+	return cfg, func(name string) (string, bool) { value, ok := env[name]; return value, ok }, func(name string) string { return env[name] }
+}
+
+func TestTheCodexLaunchIsResolvedForEveryRoleOnCodex(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		backends map[claim.Role]runtime.Backend
+		launch   config.ControllerLaunch
+	}{
+		{"a role an issue's plan defines", map[claim.Role]runtime.Backend{"prober": runtime.BackendCodex}, ""},
+		{"the controller", map[claim.Role]runtime.Backend{claim.RoleController: runtime.BackendCodex}, config.ControllerLaunchDaemon},
+		{"the architect", map[claim.Role]runtime.Backend{claim.RoleArchitect: runtime.BackendCodex}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, lookup, getenv := codexTmuxBoot(t)
+			cfg.WorkerBackends, cfg.ControllerLaunch = tc.backends, tc.launch
+			if got := codexGatewayTokenFile(cfg); got != cfg.Runtime.Tmux.PaneEnv["LEGION_CODEX_TOKEN_FILE"] {
+				t.Errorf("codexGatewayTokenFile = %q, want the pane environment's gateway token file", got)
+			}
+			launchers, err := resolveLaunchers(cfg, lookup, getenv, false)
+			if err != nil || launchers[runtime.BackendCodex].launcher == nil {
+				t.Fatalf("resolveLaunchers with %v on codex: %v", tc.backends, err)
+			}
+		})
+	}
+}
+
+func TestACodexPaneNeedsTheKeyCommandOrATokenFile(t *testing.T) {
+	const command = "print-gateway-key --audience example"
+	for _, tc := range []struct {
+		name, command string
+		tokenFile     func(present string) string
+		refusals      []string
+	}{
+		{"the key command alone", command, func(string) string { return "" }, nil},
+		{"the token file alone", "", func(present string) string { return present }, nil},
+		{"both", command, func(present string) string { return present }, nil},
+		{"neither", "", func(string) string { return "" }, []string{"model_key_command", "LEGION_CODEX_TOKEN_FILE"}},
+		{"the key command beside a token file that is not there", command, func(present string) string { return present + "-absent" },
+			[]string{"LEGION_CODEX_TOKEN_FILE", "no such file"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, lookup, getenv := codexTmuxBoot(t)
+			cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}
+			cfg.ModelKeyCommand = tc.command
+			env := cfg.Runtime.Tmux.PaneEnv
+			tokenFile := tc.tokenFile(env["LEGION_CODEX_TOKEN_FILE"])
+			env["LEGION_CODEX_TOKEN_FILE"] = tokenFile
+			launchers, err := resolveLaunchers(cfg, lookup, getenv, false)
+			if len(tc.refusals) > 0 {
+				for _, want := range tc.refusals {
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("resolveLaunchers = %v, want a refusal naming %s", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := runtime.SpawnSpec{Claim: "legion-omp-legion-43-implementer", Role: claim.RoleImplementer, Backend: runtime.BackendCodex, Generation: 1}
+			pane, _, err := launchers[runtime.BackendCodex].launcher.Launch(spec, tmux.Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}, "/state/p.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for part, want := range map[string]bool{command: tc.command != "", env["LEGION_CODEX_TOKEN_FILE"]: true} {
+				if strings.Contains(pane, part) != want {
+					t.Errorf("the pane's command names %q: %t, want %t", part, !want, want)
+				}
+			}
+		})
 	}
 }
 

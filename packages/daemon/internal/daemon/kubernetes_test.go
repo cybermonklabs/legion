@@ -724,24 +724,35 @@ func TestEveryReservationReachesTheSandboxRuntimeAsRequestAndLimit(t *testing.T)
 func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T) {
 	t.Parallel()
 	claudeWorkers := map[claim.Role]runtime.Backend{}
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+	for _, role := range claim.Roles {
 		claudeWorkers[role] = runtime.BackendClaude
 	}
-	for name, backends := range map[string]map[claim.Role]runtime.Backend{
-		"the default backends":              nil,
-		"every phase worker on Claude Code": claudeWorkers,
-		"the reviewer alone on Claude Code": {claim.RoleReviewer: runtime.BackendClaude},
+	phaseWorkers := map[claim.Role]runtime.Backend{}
+	for _, role := range claim.Roles {
+		if role != claim.RoleArchitect {
+			phaseWorkers[role] = runtime.BackendClaude
+		}
+	}
+	for name, tc := range map[string]struct {
+		backends map[claim.Role]runtime.Backend
+		want     bool
+	}{
+		"the default backends":              {nil, true},
+		"every phase worker on Claude Code": {phaseWorkers, true},
+		"the reviewer alone on Claude Code": {map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendClaude}, true},
+		"every role on Claude Code":         {claudeWorkers, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-			cfg.WorkerBackends = backends
+			cfg.WorkerBackends = tc.backends
 			probe, err := imageProbe(cfg, promptrefs.New())
 			if err != nil {
 				t.Fatalf("imageProbe: %v", err)
 			}
-			if !probe.RequireResumeInCWD {
-				t.Errorf("imageProbe under %v requires no --resume-in-cwd, want it required: the architect resumes on Oh My Pi", backends)
+			if probe.RequireResumeInCWD != tc.want {
+				t.Errorf("imageProbe under %v requires --resume-in-cwd %t, want %t: the flag is required where a role resumes on Oh My Pi",
+					tc.backends, probe.RequireResumeInCWD, tc.want)
 			}
 		})
 	}

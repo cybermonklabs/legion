@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A hook's `moves` may name `testing-testing` and `reviewing-reviewing` again. The daemon refused a
+  `legion.yaml` that named either, as a move no task's line makes, while a stored task that reads one
+  input and does not merge still runs its tester or reviewer with no implementation step before it,
+  and counts each fail of that step under the pair.
+time: 2026-12-27T09:25:41Z
+custom:
+  Issue: INFRA-8609

@@ -12,12 +12,13 @@ import (
 )
 
 type codexLauncher struct {
-	install                runtime.CodexInstall
-	base, model, tokenFile string
+	install     runtime.CodexInstall
+	base, model string
+	credential  runtime.CodexCredential
 }
 
-func NewCodexLauncher(install runtime.CodexInstall, base, model, tokenFile string) Launcher {
-	return codexLauncher{install: install, base: base, model: model, tokenFile: tokenFile}
+func NewCodexLauncher(install runtime.CodexInstall, base, model string, credential runtime.CodexCredential) Launcher {
+	return codexLauncher{install: install, base: base, model: model, credential: credential}
 }
 
 func (codexLauncher) Marker() string { return " codex-bridge -- " }
@@ -63,5 +64,5 @@ func (l codexLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile stri
 		}
 		writableRoots = []string{filepath.Join(located.Clone, ".git"), filepath.Join(located.Clone, ".jj")}
 	}
-	return shellprefix.Command(l.install.Argv(host.Legion, l.base, model, promptFile, l.tokenFile, writableRoots...)), pairs, nil
+	return shellprefix.Command(l.install.Argv(host.Legion, l.base, model, promptFile, l.credential, writableRoots...)), pairs, nil
 }

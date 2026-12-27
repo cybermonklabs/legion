@@ -1,7 +1,7 @@
 # Worker image
 
 Every Legion agent process under `runtime: kubernetes` runs from the public `ghcr.io/cybermonklabs/legion-worker` image.
-The image supports Oh My Pi, phase workers on Claude Code and the Codex implementer on a microVM with a kept issue volume.
+The image supports every role on Oh My Pi, on Claude Code, and on Codex in a microVM with a kept volume.
 It carries:
 
 - the Oh My Pi fork build `.omp-pin` names
