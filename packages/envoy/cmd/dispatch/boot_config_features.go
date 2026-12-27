@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -236,6 +237,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
 	}
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
+	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
+	problems.invalid(privacyStoresSetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 
@@ -258,6 +261,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
+	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
+	problems.invalid("DISPATCH_DEPLOY_RECORDER_ROWS", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).

@@ -22,8 +22,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/api/option"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -190,7 +190,9 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	if len(alerts) != 1 {
 		t.Fatalf("the deliveries wrote %d alert lines, want the one of the failed nightly run: %v", len(alerts), alerts)
 	}
-	want := map[string]any{"level": "WARN", "project": "CAPTURE", "kind": WorkflowRunFailed, "issue": "CAPTURE",
+	const summary = "workflow-run-failed on CAPTURE: acme/gadgets/nightly.yaml"
+	kind, _, _ := strings.Cut(summary, " on ")
+	want := map[string]any{"level": "WARN", "project": "CAPTURE", "kind": kind, "issue": "CAPTURE",
 		"key": "run/acme/gadgets/41000000001/1", "text": text}
 	for key, value := range want {
 		if alerts[0][key] != value {
@@ -204,11 +206,14 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	if len(taken) != 1 {
 		t.Fatalf("the alert topic took %v, want the failed nightly run's alert once", taken)
 	}
-	wantPublished := map[string]string{"origin": "agent-infra", "program": "Legion daemon of CAPTURE",
-		"subject": "Legion daemon of CAPTURE: " + WorkflowRunFailed + " on CAPTURE: acme/gadgets/nightly.yaml",
+	wantPublished := map[string]string{"origin": "legion", "level": "notification", "program": "Legion daemon of CAPTURE",
+		"subject": "Legion daemon of CAPTURE: " + summary,
 		"url":     "https://github.com/acme/gadgets/actions/runs/41000000001",
 		"key":     "legion/CAPTURE/run/acme/gadgets/41000000001/1", "state": "firing",
-		"summary": WorkflowRunFailed + " on CAPTURE: acme/gadgets/nightly.yaml", "instructions": text}
+		"summary": summary, "instructions": text}
+	if len(taken[0]) != len(wantPublished) {
+		t.Errorf("the topic took %v, want exactly %v", taken[0], wantPublished)
+	}
 	for key, value := range wantPublished {
 		if taken[0][key] != value {
 			t.Errorf("the published alert's %s is %q, want %q", key, taken[0][key], value)
@@ -673,7 +678,7 @@ func TestAWatchedRunsNotificationNamesTheWorkflowAndRunLink(t *testing.T) {
 	if len(taken) != 2 {
 		t.Fatalf("published %d notifications, want 2", len(taken))
 	}
-	const wantSubject = "Legion daemon of INFRA: " + WorkflowRunFailed + " on INFRA: acme/gadgets/nightly.yaml"
+	const wantSubject = "Legion daemon of INFRA: workflow-run-failed on INFRA: acme/gadgets/nightly.yaml"
 	if taken[0]["subject"] != wantSubject || taken[0]["url"] != "https://github.com/acme/gadgets/actions/runs/99" {
 		t.Errorf("with run_id: got subject=%q url=%q, want %q and run URL", taken[0]["subject"], taken[0]["url"], wantSubject)
 	}

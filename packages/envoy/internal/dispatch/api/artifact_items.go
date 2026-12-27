@@ -25,7 +25,7 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks, _, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
+	asks, _, err := s.readOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -53,14 +53,15 @@ func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	owner, ok := s.documentOwnerForHandler(w, r, readsDeleted)
 	if !ok {
 		return
 	}
-	s.answerCommentList(w, r, owner, "", r.PathValue("id"))
+	s.answerCommentList(w, r, who, owner, "", r.PathValue("id"))
 }
 
 func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
@@ -100,5 +101,8 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
-	WriteJSON(w, http.StatusOK, events)
+	if _, limited := restrictedPersonViewer(r.Context()); limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	WriteJSON(w, http.StatusOK, scopedEvents(events))
 }

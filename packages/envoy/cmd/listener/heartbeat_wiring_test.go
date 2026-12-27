@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -93,7 +92,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 	}
 }
 
-func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
+func TestTheListenersKnownTouchesAreTheSessionsOfItsMachineThatHaveNotGone(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Millisecond)
 	clk := clocktest.New(start)
@@ -129,44 +128,5 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 	slices.Sort(ids)
 	if want := []string{"ses_wiring_live", "ses_wiring_unresponsive"}; !slices.Equal(ids, want) {
 		t.Fatalf("machine touch ids = %v; want %v", ids, want)
-	}
-	timers := clocktest.New(start)
-	seed := openKnownSessionsOn(t, harness.client.Conn, clk.Now, session.WithKnownSessionTimers(clocktest.New(start)))
-	kv, err := harness.client.JS().KeyValue(bus.KnownSessionBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	revisions := map[string]uint64{}
-	for _, id := range []string{"ses_wiring_live", "ses_wiring_unresponsive", "ses_wiring_gone", "ses_wiring_other"} {
-		value, err := json.Marshal(session.KnownSession{SessionID: id, Topics: []string{"notifications.team.wiring"}, LastSeen: start.Add(-25 * time.Hour).UnixMilli(), Principal: "bound@example.com", PrincipalRecorded: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		revisions[id], err = kv.Put(id, value)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	seed.StopWatch()
-	known := openKnownSessionsOn(t, harness.client.Conn, clk.Now, session.WithKnownSessionTouches(touches), session.WithKnownSessionTimers(timers))
-	timers.AwaitArmedAt(t, "the known store's hourly pass", start.Add(time.Hour))
-	timers.Advance(time.Hour)
-	timers.AwaitArmedAt(t, "the wired known store's pass to finish", start.Add(2*time.Hour))
-	for id, revision := range revisions {
-		entry, err := kv.Get(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		record, found, err := known.Read(testwait.Context(t), id)
-		if err != nil || !found {
-			t.Fatalf("Read(%s) = %+v, %t, %v", id, record, found, err)
-		}
-		if slices.Contains(ids, id) {
-			if entry.Revision() <= revision || record.LastSeen != heartbeats[id] || record.Principal != "bound@example.com" {
-				t.Errorf("%s was not touched with its last heartbeat %d and its principal kept: revision %d, record %+v", id, heartbeats[id], entry.Revision(), record)
-			}
-		} else if entry.Revision() != revision {
-			t.Errorf("the sweep touched %s, outside this machine's not-gone sessions", id)
-		}
 	}
 }

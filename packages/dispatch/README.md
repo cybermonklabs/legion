@@ -365,10 +365,17 @@ that no reference allows fails. The clean comes first so that every run checks e
 CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
 `:typecheck_e2e`). A program that references others reads their declarations, which
-`bun run typecheck:declarations` writes under `.tsbuild/` without checking them
-(`tsgo -b --noCheck` over `web/tsconfig.test.json`, which references the app and
-the scripts). To check one program by hand, run `bun run typecheck:declarations`,
-then `bun x --no-install tsgo -p e2e/tsconfig.json --noEmit` (or the program you changed).
+`bun run typecheck:declarations` writes under `.tsbuild/` with `tsgo -b --noCheck`
+over `web/tsconfig.test.json`, which references the app and the scripts. The
+Bazel declaration build uses the generated API files from
+`//packages/contracts:api_generated` and runs only `typecheck:declarations:emit`.
+To check one program locally, run `bun run typecheck:declarations`, then
+`bun x --no-install tsgo -p e2e/tsconfig.json --noEmit` (or use the config for
+the program you changed).
+
+Shared list marks import no issue-page vocabulary.
+Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
+The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 
@@ -487,13 +494,13 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
 `e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
-A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
-machine with no container.
+Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
+container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
+comparisons and any newly captured baselines under its test outputs.
 
 `bun run e2e:layout` checks that issue tabs remain reachable and open their panels at narrow and
-wide widths, and that resizing an open Inbox approval raises no browser error. The Delivery and
-machine sign-in specs check their real pages for columns that exceed the available room.
+wide widths, and that resizing an open Inbox approval raises no browser error. The machine
+sign-in spec checks its real page for columns that exceed the available room.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a

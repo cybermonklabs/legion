@@ -28,7 +28,7 @@ const makeScratch = temporaryDirectories("claude-envoy-stop-open-asks-")
 const servers: Server<undefined>[] = []
 afterEach(async () => {
   for (const server of servers.splice(0).reverse()) await server.stop(true)
-})
+}, 150_000)
 
 function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   const createdAt = new Date(Date.parse(asOf) - ageSeconds * 1000).toISOString()

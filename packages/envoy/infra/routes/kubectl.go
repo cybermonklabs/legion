@@ -27,8 +27,6 @@ import (
 
 const natsContainer = "nats"
 
-// Target is the hub a command reads, and how: the namespace and the StatefulSet, the kubectl to
-// run and the kubeconfig context to give it, and the pods' monitoring and route ports.
 type Target struct {
 	Namespace   string
 	StatefulSet string
@@ -38,28 +36,28 @@ type Target struct {
 	RoutePort   int
 }
 
-// Opener opens the Source a command reads target through.
 type Opener func(target Target) (Source, error)
 
-// OpenKubectl is the Source a command reads a live hub through: kubectl, as the caller's
-// kubeconfig allows it. It needs get on the StatefulSet and on each of its pods, and create on
-// pods/portforward and get on pods/log of each pod, each of which a Role can grant by name.
 func OpenKubectl(target Target) (Source, error) {
+	return openKubectl(target, nil, serviceAccountCA)
+}
+
+func openKubectl(target Target, env []string, caFile string) (Source, error) {
 	path, err := exec.LookPath(target.Kubectl)
 	if err != nil {
 		return nil, fmt.Errorf("find %s: %w", target.Kubectl, err)
 	}
-	return &kubectlSource{Target: target, path: path, forwards: map[string]*forward{}}, nil
+	return &kubectlSource{Target: target, path: path, env: env, caFile: caFile, forwards: map[string]*forward{}}, nil
 }
 
-// ErrClusterNotRead is OpenKubectl's Source's refusal of a read before Cluster: it learns there the
-// kubeconfig text that kubectl's errors must not show (redact), so it runs no other kubectl before.
 var ErrClusterNotRead = errors.New("kubectl's Source reads the cluster first, to learn what kubectl's errors must not show, " +
 	"and its Cluster has not been read")
 
 type kubectlSource struct {
 	Target
 	path        string
+	env         []string
+	caFile      string
 	mu          sync.Mutex
 	forwards    map[string]*forward
 	clusterRead bool
@@ -100,8 +98,17 @@ func (k *kubectlSource) redact(stderr string) string {
 
 func (k *kubectlSource) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, k.path, k.args(args...)...)
-	cmd.Env = append(os.Environ(), "KUBERC=off")
+	cmd.Env = append(append(os.Environ(), k.env...), "KUBERC=off")
 	return cmd
+}
+
+func (k *kubectlSource) getenv(key string) string {
+	for _, entry := range slices.Backward(k.env) {
+		if name, value, ok := strings.Cut(entry, "="); ok && name == key {
+			return value
+		}
+	}
+	return os.Getenv(key)
 }
 
 func (k *kubectlSource) args(args ...string) []string {
@@ -132,35 +139,20 @@ func (k *kubectlSource) clusterCA(ctx context.Context) ([]byte, error) {
 
 const inClusterContext = "in-cluster"
 
-var serviceAccountCA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+const serviceAccountCA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
-// Cluster reads the context kubectl reads through, the one given or its kubeconfig's current one,
-// and that context's API server, from `kubectl config view --minify`, which keeps that context and
-// its cluster alone and reads no object of the cluster; it reads the server as kubectl does, and
-// refuses one that carries user information or is no URL (clusterServer), naming the context and
-// not the value, so no later kubectl call runs against it; and the digests of that cluster's CA
-// certificates (caCertificates) from its certificate-authority-data, which `--flatten` gives for a
-// CA held as data or as a file, and a jsonpath of that field alone keeps the user's credentials out
-// of kubectl's output. In a pod with no kubeconfig, as the operator's Job runs, kubectl reads the
-// cluster through the pod's ServiceAccount (client-go's in-cluster configuration), and `config
-// view --minify` fails, having no current context: with no context given, and
-// KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT set, as the kubelet sets them in every pod,
-// the cluster is in-cluster, at that address, with the digests of the pod's ServiceAccount CA.
-// Through a kubeconfig, it keeps the cluster's proxy-url when it carries user information, so
-// that no later error shows it (redact). Every other read refuses until it has returned a cluster
-// (ErrClusterNotRead).
 func (k *kubectlSource) Cluster(ctx context.Context) (Cluster, error) {
 	out, err := k.run(ctx, "config", "view", "--minify", "--output", "json")
 	if err != nil {
-		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
+		host, port := k.getenv("KUBERNETES_SERVICE_HOST"), k.getenv("KUBERNETES_SERVICE_PORT")
 		if k.Context == "" && host != "" && port != "" {
-			bundle, caErr := os.ReadFile(serviceAccountCA)
+			bundle, caErr := os.ReadFile(k.caFile)
 			if caErr != nil && !errors.Is(caErr, os.ErrNotExist) {
 				return Cluster{}, fmt.Errorf("read the pod's ServiceAccount CA certificate: %w", caErr)
 			}
 			ca, caErr := caCertificates(bundle)
 			if caErr != nil {
-				return Cluster{}, fmt.Errorf("the pod's ServiceAccount CA, %s, %w", serviceAccountCA, caErr)
+				return Cluster{}, fmt.Errorf("the pod's ServiceAccount CA, %s, %w", k.caFile, caErr)
 			}
 			k.clusterRead = true
 			return Cluster{Context: inClusterContext, Server: "https://" + net.JoinHostPort(host, port), CA: ca}, nil
@@ -236,12 +228,6 @@ func caCertificates(bundle []byte) ([]string, error) {
 	return slices.Compact(digests), nil
 }
 
-// Pods reads the StatefulSet's replica count and the state of its latest roll, and then each of its
-// pods by name, <statefulset>-<i>, as a Role that names the pods allows; a list of the namespace's
-// pods would need more. A pod is Updated when the roll has finished, the StatefulSet's controller
-// having observed its spec's generation, every replica updated and the current revision the update
-// revision, and the pod's controller-revision-hash is that revision. Until the controller observes
-// a new generation, the status is the last roll's, finished as it may be.
 func (k *kubectlSource) Pods(ctx context.Context) ([]Pod, error) {
 	out, err := k.kubectl(ctx, "get", "statefulset", k.StatefulSet, "--output", "json")
 	if err != nil {
@@ -422,7 +408,6 @@ func (k *kubectlSource) forwardTo(ctx context.Context, pod string, port int) (*f
 
 var monitorClient = &http.Client{Timeout: 10 * time.Second}
 
-// Monitor answers a GET of path on the pod's monitoring port through its port-forward.
 func (k *kubectlSource) Monitor(ctx context.Context, pod, path string) ([]byte, error) {
 	f, err := k.forwardTo(ctx, pod, k.MonitorPort)
 	if err != nil {
@@ -447,17 +432,12 @@ func (k *kubectlSource) Monitor(ctx context.Context, pod, path string) ([]byte, 
 	return body, nil
 }
 
-// Log is the pod's nats container log, as `kubectl logs --timestamps` returns it: the running
-// container's newest file, each line after the time the container runtime read it at.
 func (k *kubectlSource) Log(ctx context.Context, pod string) ([]byte, error) {
 	return k.kubectl(ctx, "logs", "pod/"+pod, "--container", natsContainer, "--timestamps")
 }
 
 const exchangeTimeout = 10 * time.Second
 
-// RouteExchange is Exchange with the pod's route port through its port-forward: the INFO a server
-// sends every route connection it accepts at once (route.go:1981, :2097-2100), and its answer to
-// send.
 func (k *kubectlSource) RouteExchange(ctx context.Context, pod string, send []byte) ([]byte, []byte, error) {
 	f, err := k.forwardTo(ctx, pod, k.RoutePort)
 	if err != nil {
@@ -466,9 +446,6 @@ func (k *kubectlSource) RouteExchange(ctx context.Context, pod string, send []by
 	return Exchange(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(f.port)), send)
 }
 
-// Exchange dials address and returns the first line it sends; and, when send is not empty, writes
-// send and returns the first line after it that is no INFO and no PING, the answer; all within
-// exchangeTimeout. The connection is closed after that, so a route login it sends never stays.
 func Exchange(ctx context.Context, address string, send []byte) ([]byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
 	defer cancel()
@@ -504,7 +481,6 @@ func Exchange(ctx context.Context, address string, send []byte) ([]byte, []byte,
 	}
 }
 
-// Close stops every port-forward and waits for each to exit.
 func (k *kubectlSource) Close() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()

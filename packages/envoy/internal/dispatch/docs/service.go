@@ -27,7 +27,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -654,7 +654,6 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
-	// kept for one release: decisions-step
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}
@@ -1298,7 +1297,7 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
-	durableLatest, err := readLastPerson(ctx, tx, room)
+	durableLatest, err := transactionLastPerson(ctx, tx, room)
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}

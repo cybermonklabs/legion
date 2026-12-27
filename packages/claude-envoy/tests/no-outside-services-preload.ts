@@ -1,7 +1,6 @@
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
-import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
 
-const named: readonly string[] = [...BROKER_VARIABLES, METADATA_HOST_VAR].filter(
+const named: readonly string[] = BROKER_VARIABLES.filter(
   (name) => name !== "HOME" && name !== "XDG_STATE_HOME",
 )
 const families = /^(AGENT_SECRETS|DISPATCH|ENVOY|NATS)_/

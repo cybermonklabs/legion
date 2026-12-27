@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
@@ -11,6 +11,7 @@ go_library(
         "claude_plugins.go",
         "cleanup.go",
         "clients.go",
+        "codex.go",
         "drift.go",
         "end_reading.go",
         "gateway_class.go",
@@ -53,7 +54,6 @@ go_library(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -73,6 +73,7 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
@@ -102,9 +103,21 @@ go_library(
     ],
 )
 
+POSTGRES_TESTS = [
+    "TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn",
+    "TestAKeptPodTheStoreCannotRecordStartsNoRoleUntilItCan",
+    "TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume",
+    "TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart",
+    "TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole",
+    "TestChildIssueSuspensionKeepsItsParentRunning",
+    "TestIssueSuspensionReadmissionResumesTheRetainedSession",
+    "TestStoredPlanSlotCountDoesNotGrowRoleContainerMounts",
+    "TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey",
+]
+
 go_test(
     name = "sandbox_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -117,6 +130,7 @@ go_test(
         "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
+        "codex_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
         "controller_test.go",
@@ -146,9 +160,9 @@ go_test(
         "kept_overlays_paths_test.go",
         "kept_overlays_test.go",
         "kept_pod_record_test.go",
-        "kept_release_end_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
+        "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
@@ -200,8 +214,6 @@ go_test(
         "origin_held_test.go",
         "out_of_memory_test.go",
         "overlay_holding_test.go",
-        "pause_stopped_launch_test.go",
-        "pause_stopped_merged_heads_test.go",
         "plain_cause_test.go",
         "plan_inventory_test.go",
         "plan_read_test.go",
@@ -223,6 +235,7 @@ go_test(
         "relaunch_deleted_pod_test.go",
         "relaunch_test.go",
         "release_settle_test.go",
+        "released_kept_fixture_test.go",
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
@@ -252,19 +265,25 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(POSTGRES_TESTS),
+    ],  # keep
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
+        "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
     embed = [":sandbox"],
     env = {
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
-    services = ["postgres"],  # keep
+    shards = 4,  # keep
     tags = [
+        "cpu:4",
         "resources:memory:2100",
         "x86_64",
     ],  # keep
@@ -283,8 +302,6 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fault",
@@ -317,6 +334,7 @@ go_test(
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
@@ -326,6 +344,8 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
@@ -361,7 +381,30 @@ go_test(
 )
 
 # keep
+go_test_part(
+    name = "sandbox_postgres_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES_TESTS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
 required_cases_check(
     name = "memory_guard_kill_retry_check",
     cases = "memory-guard-kill-retry.json",
+)
+
+# keep
+exports_files(
+    ["testdata/golden/pod-with-dispatch-broker.json"],
+    visibility = ["//scripts:__pkg__"],
 )

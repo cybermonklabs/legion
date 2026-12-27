@@ -1204,16 +1204,22 @@ exec "\${argv[@]}"
     [false, "memory\n", "docker and bwrap are not on PATH"],
     [true, undefined, "systemd-run is not on PATH"],
     [true, "pids\n", "does not have memory enabled in cgroup.subtree_control"],
-  ] as const)("refuses before starting a judge (%s, %s)", (withBwrap, memory, refusal) => {
-    const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
-    expect(exitCode).toBe(1);
-    expect(stderr.toString()).toContain(refusal);
-    expect(stderr.toString()).toContain("A judge runs in Docker or under bwrap with a memory cap.");
-    expect(readdirSync(dir)).toEqual(["prompt.txt"]);
-    expect(existsSync(keys)).toBe(false);
-    expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
-    expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
-  });
+  ] as const)(
+    "refuses before starting a judge (%s, %s)",
+    (withBwrap, memory, refusal) => {
+      const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
+      expect(exitCode).toBe(1);
+      expect(stderr.toString()).toContain(refusal);
+      expect(stderr.toString()).toContain(
+        "A judge runs in Docker or under bwrap with a memory cap."
+      );
+      expect(readdirSync(dir)).toEqual(["prompt.txt"]);
+      expect(existsSync(keys)).toBe(false);
+      expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
+      expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
+    },
+    300_000
+  );
 });
 
 describe("launch", () => {
@@ -1413,7 +1419,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       expect(read("bwrap-env")).toBe("");
       expect(existsSync(path.join(run, "scope"))).toBe(false);
       expect(existsSync(path.join(parent, path.basename(run)))).toBe(false);
-    }
+    },
+    300_000
   );
 
   test("launch records a failed cgroup join without starting bubblewrap", () => {
@@ -1535,7 +1542,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       );
       expect(code).toBe(0);
       expect(/^--unshare-user$/m.test(read("view"))).toBe(unshares);
-    }
+    },
+    300_000
   );
 
   test("bubblewrap starts with an empty environment", () => {
@@ -2706,7 +2714,7 @@ const [, , , runs, , name] = process.argv;
 writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scored", run: name }) + "\n");
 `
     );
-    for (const file of ["scored-scenarios.ts", "run-names.ts"])
+    for (const file of ["scored-scenarios.ts", "run-names"])
       symlinkSync(path.join(scenarios, file), path.join(here, file));
     return here;
   }

@@ -68,7 +68,6 @@ func (m *memStore) WriteSentinel(_ context.Context, state StoreState, revision u
 	return m.seq, nil
 }
 
-// The contract plants values that bypass the writer's family check.
 func (m *memStore) PutSentinel(data []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

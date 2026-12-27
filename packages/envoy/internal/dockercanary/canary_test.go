@@ -1,12 +1,3 @@
-// Package dockercanary checks what a requires-docker test is given and what it is denied
-// (bazel/sh/defs.bzl): the images its target declared start, an image no target declared does
-// not, and neither the test nor a container it starts reaches anything outside its own containers:
-// not the internet, not a resolver, not a server of the job on the runner's loopback, not the
-// runner through the containers' bridge. Without those, a container test's result is no function
-// of its declared inputs, and caching it would serve a pass that the runner, not the tree, earned.
-// Each refused reach stands beside one that must succeed by the same means, so a probe that cannot
-// connect at all fails rather than passes. It is the Docker counterpart of
-// tools/testservices/sandboxcanary, which checks the sandbox of every other test.
 package dockercanary
 
 import (
@@ -24,6 +15,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
@@ -275,11 +267,11 @@ func sleeper(t *testing.T, modify func(*container.HostConfig)) testcontainers.Co
 	return started
 }
 
-func shell(t *testing.T, started testcontainers.Container) func(string) (int, string) {
+func shell(t testing.TB, started testcontainers.Container) func(string) (int, string) {
 	t.Helper()
 	return func(script string) (int, string) {
 		t.Helper()
-		code, reader, err := started.Exec(t.Context(), []string{"sh", "-c", script})
+		code, reader, err := started.Exec(t.Context(), []string{"sh", "-c", script}, tcexec.Multiplexed())
 		if err != nil {
 			t.Fatalf("run %q in the container: %v", script, err)
 		}

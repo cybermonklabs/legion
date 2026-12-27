@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -79,6 +80,7 @@ type relaySocketRigConfig struct {
 	closeGrace                time.Duration
 	writeWait                 time.Duration
 	held                      *heldWrites
+	newExpiryTimer            func(time.Duration) clock.Timer
 	connectOptions            []bus.ConnectOption
 }
 
@@ -120,6 +122,10 @@ func withWriteWait(wait time.Duration) relaySocketRigOption {
 
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
+}
+
+func withExpiryTimer(newTimer func(time.Duration) clock.Timer) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.newExpiryTimer = newTimer }
 }
 
 func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySocketRig {
@@ -201,6 +207,9 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	}
 	if config.closeGrace > 0 {
 		sockets.closeGrace = config.closeGrace
+	}
+	if config.newExpiryTimer != nil {
+		sockets.newExpiryTimer = config.newExpiryTimer
 	}
 	if config.writeWait > 0 {
 		sockets.writeWait = config.writeWait
