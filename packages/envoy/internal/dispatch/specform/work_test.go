@@ -222,12 +222,6 @@ func workTable() []workRow {
 	}
 }
 
-// workParts holds the rows of workTable, by name, that each of
-// TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart1 to Part5 runs. Bazel runs each part in a
-// test process of its own (BUILD.bazel's COUNTED), since every wait of one process ends at one
-// instant, its deadline less testwait's margin, and the counted children of the whole table need
-// longer than that. A new row goes in the part with the least work, and no part holds more than
-// two of the heaviest rows.
 var workParts = [5][]string{
 	{
 		"many short lines",
@@ -315,6 +309,7 @@ func TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart5(t *testing.T) {
 }
 
 func workGrowth(t *testing.T, names []string) {
+	requireEachRowInOnePart(t)
 	binary := countedBinary(t)
 	for _, row := range workRows(raceEnabled) {
 		if !slices.Contains(names, row.name) {
@@ -342,7 +337,10 @@ func workGrowth(t *testing.T, names []string) {
 	}
 }
 
-func TestEachRowOfTheWorkTableRunsInOnePart(t *testing.T) {
+const workPlacement = "a new row goes in the part with the least work, and no part holds more than two of the heaviest rows"
+
+func requireEachRowInOnePart(t *testing.T) {
+	t.Helper()
 	rows := workTable()
 	part := make(map[string]int, len(rows))
 	for _, row := range rows {
@@ -357,7 +355,7 @@ func TestEachRowOfTheWorkTableRunsInOnePart(t *testing.T) {
 			case !ok:
 				t.Errorf("part %d holds %q, which is no row of the work table", index+1, name)
 			case earlier != 0:
-				t.Errorf("%q is in part %d and in part %d, so it runs twice", name, earlier, index+1)
+				t.Errorf("%q is in part %d and in part %d, so it runs twice: %s", name, earlier, index+1, workPlacement)
 			default:
 				part[name] = index + 1
 			}
@@ -365,7 +363,7 @@ func TestEachRowOfTheWorkTableRunsInOnePart(t *testing.T) {
 	}
 	for _, row := range rows {
 		if part[row.name] == 0 {
-			t.Errorf("%q is in no part, so no test runs it", row.name)
+			t.Errorf("%q is in no part of workParts, so no test runs it: %s", row.name, workPlacement)
 		}
 	}
 }
