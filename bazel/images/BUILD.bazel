@@ -32,4 +32,5 @@ harness_test(
         "@bsd_tar_toolchains//:resolved_toolchain",
     ],
     deadline = 30,
+    env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
 )
