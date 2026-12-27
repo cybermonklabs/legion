@@ -90,10 +90,6 @@ const acceptCommentByAuthor = `coalesce(
 // DELIVERY_NOT_FOUND at /api/v2. It writes accepted_at as the transaction's now(), the time its
 // comment.accepted event takes, so a read at a cut dates both alike.
 func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.AcceptForbidden, "a take requires an agent bearer token") {
-		return
-	}
 	s.takeCommentDeliveryOf(w, r, v2Body[commentTakeInput](r))
 }
 

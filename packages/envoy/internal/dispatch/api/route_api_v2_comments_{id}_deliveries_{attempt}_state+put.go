@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Auth: authBearer,
+		Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Caller: callerRule{Kind: callerBearer, Refusal: apicode.AcceptForbidden},
 		Sight: sightPath,
 		Description: "The attempt's session records that it took a direct post as its user's own turn, under a bearer " +
 			"credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and " +

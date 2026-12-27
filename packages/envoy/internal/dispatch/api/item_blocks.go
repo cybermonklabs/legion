@@ -23,7 +23,7 @@ func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
 	if !s.admitsDirectPostRead(w, r) {
 		return
 	}
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)

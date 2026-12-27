@@ -276,9 +276,9 @@ func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bo
 // listener's confirmation of its successor is what admitted the read, which a message route's
 // read names in replaced_session; "" where anything else admitted it.
 func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) (string, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return "", true
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return "", false
 	}
 	direct, owner, head, found, err := s.directPostOwner(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -343,16 +343,20 @@ func (s *server) inDirectConversation(r *http.Request, owner *string, head, sess
 	if wrote {
 		return true, false, nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return false, false, err
+	actor, _, ok := admittedCallerOf(r)
+	if !ok {
+		return false, false, errNoAdmittedCaller
 	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
 		return false, false, nil
 	}
 	actor.Kind, actor.ID = "session", session
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return false, false, err
+	}
 	route := "session:" + *owner
-	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, owner, actor, s.callerPrincipal(r))
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, owner, actor, principal)
 	if err != nil {
 		return false, false, err
 	}
@@ -385,11 +389,8 @@ func (s *server) confirmedSuccessorOwner(r *http.Request, caller model.Actor, id
 // refusedDirectPostWrite answers a write of a post of a direct conversation through a comment
 // route other than its own acts - an edit, a delete, a state, a follow - 409
 // NOT_AN_ISSUE_MESSAGE with no text of the post, as a direct message's edit and delete are
-// refused, and reports whether it did. An unauthenticated request is the route's to refuse.
+// refused, and reports whether it did.
 func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {
-	if _, _, err := s.optionalActor(r); err != nil {
-		return false
-	}
 	direct, _, _, found, err := s.directPostOwner(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -427,10 +428,6 @@ type directReplyInput struct {
 // holds is a Define side question's definition, whose answer that route keeps with the
 // definition, or else 404 COMMENT_NOT_FOUND.
 func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "an answer at direct-replies is a session's, made with an agent's credential") {
-		return
-	}
 	id := r.PathValue("id")
 	direct, _, _, found, err := s.directPostOwner(r.Context(), id)
 	if err != nil {
@@ -547,9 +544,8 @@ var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`ITEM_OWNER`", ac
 // ACTOR_SESSION_MISMATCH, a credential proving no session 400 SESSION_REQUIRED, and one proving
 // another session than the path's 403 THREAD_FORBIDDEN, before any row is read.
 func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	session, err := requestSessionID(r)

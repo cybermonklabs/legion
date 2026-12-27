@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Auth: authBearer,
+		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden},
 		Sight: sightPath,
 		Description: "A session's answer to one attempt of a post of a direct conversation, the id a direct post's " +
 			"frame names in delivery.comment_id: actor, the answering session, attempt, the frame's delivery.attempt, " +

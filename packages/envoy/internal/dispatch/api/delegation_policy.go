@@ -150,6 +150,14 @@ func delegatedRequest(r *http.Request) bool {
 	return credential != nil && credential.Delegated
 }
 
+func delegatedCaller(r *http.Request) (bool, error) {
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return false, errNoAdmittedCaller
+	}
+	return caller.Credential != nil && caller.Credential.Delegated, nil
+}
+
 func delegationAdmits(route apiRoute) bool {
 	return route.CallerIntrospection || route.Delegation != "" || route.DelegationRead ||
 		(route.Method == http.MethodGet && route.Read.Writes == readWritesNothing)
@@ -160,8 +168,12 @@ func delegationRefusal(reason string) *apiError {
 		"this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; %s", reason)
 }
 
-func projectScopeRefusal(r *http.Request, route apiRoute, covers string) *apiError {
-	if delegatedRequest(r) && !route.DelegationRead {
+func projectScopeRefusal(r *http.Request, route apiRoute, covers string) error {
+	delegated, err := delegatedCaller(r)
+	switch {
+	case err != nil:
+		return err
+	case delegated && !route.DelegationRead:
 		return delegationRefusal("this write does not resolve within the delegated project")
 	}
 	return outsideProjectScopeError(covers)
@@ -246,13 +258,18 @@ func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next htt
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !delegatedRequest(r) {
+		delegated, err := delegatedCaller(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !delegated {
 			next(w, r)
 			return
 		}
 		var data []byte
 		if decoder != nil {
-			decoded, err := decoder.readBody(r)
+			decoded, err := decoder.readBody(markedDelegated(r))
 			if err != nil {
 				s.writeV2DecodeError(w, r, err)
 				return
@@ -263,7 +280,6 @@ func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next htt
 				s.writeHandlerError(w, r, delegationRefusal("this operation accepts JSON text, not an upload or form"))
 				return
 			}
-			var err error
 			data, err = readBounded(r, route.BodyLimit)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -330,7 +346,10 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 			if err != nil {
 				return err
 			}
-			covers, _ := s.callerProject(r)
+			covers, _, err := s.callerProject(r)
+			if err != nil {
+				return err
+			}
 			if artifact.Project == "" || artifact.Project != covers {
 				return delegationRefusal("the anchor does not resolve within this write's project")
 			}
@@ -404,11 +423,18 @@ func (s *server) delegationCommentDelivery(r *http.Request, attempt int, target 
 	if err != nil {
 		return err
 	}
-	actor, _ := s.brokerCredentialActor(r)
+	actor, _, err := s.brokerCredentialActor(r)
+	if err != nil {
+		return err
+	}
 	if session != nil && *session == actor.ID {
 		return nil
 	}
-	roleReply, err := s.lookUpRoleHolderReply(r.Context(), mention, session, actor, s.callerPrincipal(r))
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return err
+	}
+	roleReply, err := s.lookUpRoleHolderReply(r.Context(), mention, session, actor, principal)
 	if err != nil {
 		return err
 	}
@@ -430,7 +456,10 @@ func (s *server) delegationTarget(r *http.Request, lookup func(context.Context, 
 	if err != nil {
 		return err
 	}
-	covers, scoped := s.callerProject(r)
+	covers, scoped, err := s.callerProject(r)
+	if err != nil {
+		return err
+	}
 	if !scoped || project == "" || project != covers {
 		return delegationRefusal("a referenced target does not resolve within the delegated project")
 	}

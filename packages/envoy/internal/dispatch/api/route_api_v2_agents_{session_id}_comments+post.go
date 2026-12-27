@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Caller: callerRule{Kind: callerPerson},
 		Sight: sightUntilPrivate,
 		Description: "Post to one session's direct conversation, which needs the person scope: a comment the session " +
 			"owns, whose direct_session_id names it, and, with reply_to, the person's next post in that conversation, " +
@@ -22,10 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"read back (send_request_key). " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  s.createDirectPost,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: directPostInput{}},
-		Shape:       routeShape{Status: http.StatusCreated, Response: shapedComment{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeSession, SessionPath: "session_id",
+		Body:  requestBody{Kind: bodyJSON, Type: directPostInput{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: shapedComment{}},
+		Scope: scopeSession, SessionPath: "session_id",
 		Replay: replayRecovered(s, s.replayComment),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentInvalidRefusal, mentionInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,

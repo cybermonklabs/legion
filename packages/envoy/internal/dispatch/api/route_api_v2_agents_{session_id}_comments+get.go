@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/comments", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/comments", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightUntilPrivate,
 		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 		Description: "A session's conversations, the one that moved last first: every root post to the session - its " +

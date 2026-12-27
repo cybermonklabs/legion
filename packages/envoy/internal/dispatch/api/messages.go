@@ -49,10 +49,6 @@ type agentConversationRead struct {
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
 	var input createMessageInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -82,7 +78,11 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	if target == nil && input.InReplyTo != nil {
-		if actor, err := s.actorFrom(r, input.Actor); err == nil && actor.Kind == "user" {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if actor, err := recordedActor(r, caller, human, input.Actor); err == nil && actor.Kind == "user" {
 			if target, delivery, err = s.threadDelivery(r.Context(), key, *input.InReplyTo); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -316,7 +316,7 @@ func validateMessageDelivery(target *string, delivery *string) (*string, string,
 
 func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 	r = asMessageRoute(r, true)
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
+	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -343,7 +343,7 @@ func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	r = asMessageRoute(r, true)
 	replaced, ok := s.admitsDirectPostReadAs(w, r)
-	if !ok || !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
+	if !ok || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
 	read, err := s.readMessageConversation(r.Context(), s.requestReader(r), r.PathValue("id"), wantsDisplayTrees(r))
@@ -495,9 +495,8 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) agentMessageRoots(w http.ResponseWriter, r *http.Request, unread bool) (model.Actor, model.Actor, []any, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, model.Actor{}, nil, false
 	}
 	who, ok := s.actingPerson(w, r)
