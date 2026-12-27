@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -51,7 +52,7 @@ const sessionConsumerDrain = 2 * time.Second
 type deliveryRefusal struct {
 	status     int
 	Error      string
-	Reason     registrationRefusal
+	Reason     refusal.Cause
 	filtered   bool
 	unanswered error
 }
@@ -770,7 +771,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			status: http.StatusConflict,
 			Error: fmt.Sprintf("%s asked for no session consumer: a session receives only what its own consumer holds, so register with delivery.consumer true; %s",
 				body.SessionID, noConsumerRemedy(body)),
-			Reason: refusedNotRequested,
+			Reason: refusal.NotRequested,
 		}, noUnlock
 	}
 	if _, ok := bus.SessionConsumerName(body.SessionID); !ok {
@@ -778,14 +779,14 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			status: http.StatusConflict,
 			Error: fmt.Sprintf("%q names no session consumer: a session id must be non-empty valid UTF-8 and contain no dots, wildcards (* or >), slashes, backslashes, whitespace, or control characters",
 				body.SessionID),
-			Reason: refusedInvalidSessionID,
+			Reason: refusal.InvalidSessionID,
 		}, noUnlock
 	}
 	if m == nil || m.consumers == nil {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  "this listener holds no session-consumer connection, so it can give " + body.SessionID + " no consumer",
-			Reason: refusedConsumerError,
+			Reason: refusal.ConsumerError,
 		}, noUnlock
 	}
 	if m.grantRefused() {
@@ -1208,7 +1209,7 @@ func (m *sessionDelivery) lockRefused(sessionID string, err error) *deliveryRefu
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
 		Error:  "the session consumer of " + sessionID + " could not be read or created: another call held the session's lock for the whole of the consumer call's budget",
-		Reason: refusedConsumerError,
+		Reason: refusal.ConsumerError,
 	}
 }
 
@@ -1216,7 +1217,7 @@ func noGrantRefusal(sessionID string) *deliveryRefusal {
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
 		Error:  "this listener may not manage session consumers, so it can give " + sessionID + " none",
-		Reason: refusedNoGrant,
+		Reason: refusal.NoGrant,
 	}
 }
 
@@ -1225,7 +1226,7 @@ func consumerLimitRefusal(sessionID string) *deliveryRefusal {
 		status: http.StatusServiceUnavailable,
 		Error: "the " + bus.Stream + " stream holds as many consumers as its max_consumers allows, so it can give " +
 			sessionID + " none and that session receives nothing: raise the stream's max_consumers",
-		Reason: refusedConsumerLimit,
+		Reason: refusal.ConsumerLimit,
 	}
 }
 
@@ -1240,7 +1241,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 			status: http.StatusRequestEntityTooLarge,
 			Error: fmt.Sprintf("the session consumer of %s cannot be created or updated: %s. A wildcard topic that covers many of the topics makes the filter smaller",
 				sessionID, err),
-			Reason: refusedTooLarge,
+			Reason: refusal.TooLarge,
 		}
 	}
 	if consumerLimitReached(err) {
@@ -1252,7 +1253,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
 	}
 	level, line := slog.LevelWarn, "session consumer call failed; the registration is refused"
-	refusal := "the session consumer of " + sessionID + " could not be read or created"
+	message := "the session consumer of " + sessionID + " could not be read or created"
 	const selectionRefused = "session consumer selection refused; the registration is refused"
 	switch {
 	case errors.Is(err, bus.ErrMarkerUnread):
@@ -1263,15 +1264,15 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 		// absent or malformed sentinel among them, is wrapped in it, and the fresh mode's cases
 		// below would read those as the fresh mode's lost selection state.
 		line = "session consumer naming has not read the cutover marker on this connection; the registration is refused"
-		refusal = "no read of the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
+		message = "no read of the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
 			" on this listener's NATS connection since it last connected has said the cutover left the store unconverted, so " + sessionID + " gets no consumer until one does"
 	case errors.Is(err, consumernames.ErrMalformedRecord):
 		level, line = slog.LevelError, selectionRefused
-		refusal = "the key " + sessionID + " of the selection bucket " + consumernames.SessionBucket +
+		message = "the key " + sessionID + " of the selection bucket " + consumernames.SessionBucket +
 			" holds no selection record of its own, so " + sessionID + " gets no consumer until an operator repairs that key"
 	case errors.Is(err, consumernames.ErrUnexpectedConsumer):
 		level, line = slog.LevelError, selectionRefused
-		refusal = "the session consumer of " + sessionID + " that the selection bucket " + consumernames.SessionBucket +
+		message = "the session consumer of " + sessionID + " that the selection bucket " + consumernames.SessionBucket +
 			" names as its candidate is not as this listener creates it (" + err.Error() + "), so " + sessionID +
 			" gets no consumer until an operator repairs that key"
 	case errors.Is(err, consumernames.ErrCutoverNotRun) || consumernames.IsSelectionStateLost(err) || errors.Is(err, consumernames.ErrNoSafeStart):
@@ -1280,8 +1281,8 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 	m.logger.LogEvent(level, line, slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
-		Error:  refusal,
-		Reason: refusedConsumerError,
+		Error:  message,
+		Reason: refusal.ConsumerError,
 	}
 }
 

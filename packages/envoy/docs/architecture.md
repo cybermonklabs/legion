@@ -1270,7 +1270,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `answer_store_error` (`answerRegistration`): the known-session record's write failed otherwise, answered with the store's error; fault-only
 
-- `other` (`registrationRefusals.countUncaused`): an answer of status 400 or above the route wrote before it counted a cause, or a cause outside this list, such as a value made at run time; no site names it, and a test holds it at 0 for every refusal it drives.
+- `other` (`registrationRefusals.countUncaused`): an answer of status 400 or above the route wrote before it counted a cause, or the zero `refusal.Cause`, the one value outside this list; no site names it, and a test holds it at 0 for every refusal it drives.
 <!-- registration-refusal-causes:end -->
 
 ## Relay log records

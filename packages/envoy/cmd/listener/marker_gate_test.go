@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,14 +121,14 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
 	t.Parallel()
 	delivery := &sessionDelivery{logger: logging.NewWithWriter("test", io.Discard), now: time.Now}
-	refusal := delivery.refused("ses_gated", fmt.Errorf("bus: create: %w", bus.ErrMarkerUnread))
-	if refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError ||
-		!strings.Contains(refusal.Error, consumernames.SentinelKey) || !strings.Contains(refusal.Error, consumernames.SessionBucket) {
-		t.Fatalf("the gate's refusal = %d %s %q; want 503 %s naming %s of %s", refusal.status, refusal.Reason, refusal.Error, refusedConsumerError, consumernames.SentinelKey, consumernames.SessionBucket)
+	gated := delivery.refused("ses_gated", fmt.Errorf("bus: create: %w", bus.ErrMarkerUnread))
+	if gated.status != http.StatusServiceUnavailable || gated.Reason != refusal.ConsumerError ||
+		!strings.Contains(gated.Error, consumernames.SentinelKey) || !strings.Contains(gated.Error, consumernames.SessionBucket) {
+		t.Fatalf("the gate's refusal = %d %s %q; want 503 %s naming %s of %s", gated.status, gated.Reason, gated.Error, refusal.ConsumerError, consumernames.SentinelKey, consumernames.SessionBucket)
 	}
 	control := delivery.refused("ses_gated", errors.New("bus: create: the server did not answer"))
-	if control.Reason != refusedConsumerError || strings.Contains(control.Error, consumernames.SentinelKey) {
-		t.Fatalf("control: another failed call = %s %q; want %s naming no marker", control.Reason, control.Error, refusedConsumerError)
+	if control.Reason != refusal.ConsumerError || strings.Contains(control.Error, consumernames.SentinelKey) {
+		t.Fatalf("control: another failed call = %s %q; want %s naming no marker", control.Reason, control.Error, refusal.ConsumerError)
 	}
 }
 
@@ -177,10 +178,10 @@ func TestARegistrationAfterAReconnectReadsTheMarkerItself(t *testing.T) {
 			const sessionID = "ses_marker_after_reconnect"
 			body := consumerRegistration(sessionID, "epoch-1")
 			if tc.unreadable {
-				refusal := rig.refusedSubscribe(t, body)
-				refusal.requireRefused(t, http.StatusServiceUnavailable, string(refusedConsumerError))
-				if !strings.Contains(refusal.Error, consumernames.SentinelKey) {
-					t.Fatalf("the refusal over an unreadable sentinel = %s; want it naming the marker %s", refusal.raw, consumernames.SentinelKey)
+				refused := rig.refusedSubscribe(t, body)
+				refused.requireRefused(t, http.StatusServiceUnavailable, refusal.ConsumerError.String())
+				if !strings.Contains(refused.Error, consumernames.SentinelKey) {
+					t.Fatalf("the refusal over an unreadable sentinel = %s; want it naming the marker %s", refused.raw, consumernames.SentinelKey)
 				}
 				rig.requireNothingWritten(t, sessionID)
 				if info, err := rig.consumers.Info(ctx, sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {

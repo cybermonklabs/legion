@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -273,14 +274,14 @@ func registerConsumerSession(port int, sessionID string) (refused bool, err erro
 }
 
 func retriedRefusal(body []byte) bool {
-	var refusal struct {
+	var answer struct {
 		Error  string `json:"error"`
 		Reason string `json:"reason"`
 	}
-	if json.Unmarshal(body, &refusal) != nil {
+	if json.Unmarshal(body, &answer) != nil {
 		return false
 	}
-	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == string(refusedConsumerError)
+	return strings.HasPrefix(answer.Error, busUnansweredPrefix) || answer.Reason == refusal.ConsumerError.String()
 }
 
 func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
@@ -290,8 +291,8 @@ func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
 		retry bool
 	}{
 		{`{"error":"` + busUnansweredPrefix + `read ses_x's interest record: context deadline exceeded"}`, true},
-		{`{"error":"the session consumer could not be created","reason":"` + string(refusedConsumerError) + `"}`, true},
-		{`{"error":"the stream holds as many consumers as it allows","reason":"` + string(refusedConsumerLimit) + `"}`, false},
+		{`{"error":"the session consumer could not be created","reason":"` + refusal.ConsumerError.String() + `"}`, true},
+		{`{"error":"the stream holds as many consumers as it allows","reason":"` + refusal.ConsumerLimit.String() + `"}`, false},
 		{`not json`, false},
 	} {
 		if got := retriedRefusal([]byte(tc.body)); got != tc.retry {
