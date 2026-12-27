@@ -1446,6 +1446,9 @@ func (d *daemon) requestWithBearer(ctx context.Context, method, path string, bod
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	if strings.HasPrefix(path, "/legion/v1/operator/") {
+		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
+	}
 	response, err := d.client.Do(req)
 	if err != nil {
 		d.t.Fatalf("%s %s: %v", method, path, err)
