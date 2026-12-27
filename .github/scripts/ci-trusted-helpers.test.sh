@@ -76,6 +76,10 @@ outside_merge=$(merge_of "$outside" "$head" 8)
 base_lacks_merge=$(merge_of "$old_base" "$head" 9)
 both_lack_merge=$(merge_of "$old_base" "$helperless_head" 10)
 source_merge=$(merge_of "$source_base" "$head" 11)
+removes_source_merge=$(git -C "$origin" commit-tree "$merge^{tree}" -p "$source_base" -p "$head" -m merge)
+git -C "$origin" update-ref refs/pull/12/merge "$removes_source_merge"
+adds_source_merge=$(git -C "$origin" commit-tree "$source_merge^{tree}" -p "$new_base" -p "$head" -m merge)
+git -C "$origin" update-ref refs/pull/13/merge "$adds_source_merge"
 
 step_script() {
   python3 -B - "$workflow" "$1" <<'PY'
@@ -100,8 +104,10 @@ checkout() {
   git -C "$directory" checkout -q --detach FETCH_HEAD
 }
 
+cases=()
 run_job() {
   local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed name line status=0
+  cases+=("$case")
   proposed=$(git -C "$origin" rev-parse "$tested^2")
   mkdir -p "$work/$case/temp"
   checkout "$root" "$event_base"
@@ -127,8 +133,10 @@ run_job() {
 
 root_commit() { git -C "$work/$1/root" rev-parse HEAD; }
 tested_tree_kept() {
+  local changes
+  changes=$(git -C "$work/$1/root/source" status --porcelain)
   check "source/ still holds the merge commit" "$(is "$(git -C "$work/$1/root/source" rev-parse HEAD)" "$(<"$work/$1/tested")")"
-  check "the tested tree's files and index match its commit" "$(is "$(git -C "$work/$1/root/source" status --porcelain)" '')"
+  check "the tested tree's files and index match its commit" "$(is "$changes" '')"
   check "the tested tree keeps its own proposed.txt" "$(is "$(<"$work/$1/root/source/proposed.txt")" 'proposed source')"
 }
 refused() {
@@ -175,12 +183,15 @@ echo "case: the tested base tracks a top-level source"
 run_job source-tested 11 "$old_base" "$source_merge"
 refused source-tested "::error::Commit $source_base tracks a top-level source" "$old_base"
 
-echo "case: the root already holds a tested base that tracks a top-level source"
-run_job source-still 11 "$source_base" "$source_merge"
+echo "case: the pull request removes a top-level source from the tested base, which the root already holds"
+run_job source-still 12 "$source_base" "$removes_source_merge"
 check "the job passes" "$(is "$(<"$work/source-still/status")" 0)"
 tested_tree_kept source-still
 
-cases=(stale current outside base-lacks both-lack source-event source-tested source-still)
+echo "case: the pull request adds a top-level source"
+run_job source-added 13 "$new_base" "$adds_source_merge"
+refused source-added "::error::The pull request's merge tracks a top-level source" "$new_base"
+
 for case in "${cases[@]}"; do
   check "no helper from outside the target ran ($case)" \
     "$(is "$(grep -c -E 'the proposed helper ran|a helper from outside the target ran' "$work/$case/output" || true)" 0)"

@@ -16,7 +16,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
   The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
-  Add no top-level `source` to the repository, because the job checks out the merge there.
+  The job checks out the merge in `source/`, so it refuses a pull request whose merge tracks a top-level `source`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
   Bazel-diff selects the affected targets.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.

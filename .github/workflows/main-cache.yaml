@@ -175,6 +175,11 @@ jobs:
             done
             git -C "$GITHUB_WORKSPACE" checkout --quiet --force --detach "$LEGION_BASE_SHA"
           fi
+          source_entry=$(git ls-tree HEAD -- source)
+          if [[ -n "$source_entry" ]]; then
+            echo "::error::The pull request's merge tracks a top-level source, which the job uses for its checkout."
+            exit 1
+          fi
           bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
           printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
           for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
