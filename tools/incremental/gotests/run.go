@@ -209,7 +209,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 	run := uses.Of(p.marks, b)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	shared := sharedLine{Name: name, Asked: []any{f.number(own(kindBuild, b.Path), b.Build), f.number(own(kindOrder, b.Path), b.Order)}}
+	shared := sharedLine{Name: name, Asked: []any{f.number(own(kindBuild, b.Name), b.Build), f.number(own(kindOrder, b.Name), b.Order)}}
 	decl := func(i int32) any { return f.number(own(kindCode, b.Uses[i].ID), b.Uses[i].Code) }
 	for _, i := range run.Shared {
 		shared.Asked = append(shared.Asked, decl(i))

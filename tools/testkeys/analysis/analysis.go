@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
@@ -33,7 +35,31 @@ type Options struct {
 	Settings []string
 }
 
-// Binary is the analysis of one test binary.
+// Name names the test binary of a package as it is built: the package's import path, and after it, where
+// there are any, the build tags and the race detector, as in "example.com/p[race,tags=a,b]". Two builds
+// of one package have different answers to the same question, so a question has to say which it means.
+func (o Options) Name(path string) string {
+	var how []string
+	if o.Race {
+		how = append(how, "race")
+	}
+	if len(o.Tags) > 0 {
+		how = append(how, "tags="+strings.Join(o.Tags, ","))
+	}
+	if len(how) == 0 {
+		return path
+	}
+	return path + "[" + strings.Join(how, ",") + "]"
+}
+
+// PathOf is the import path in what Name gives.
+func PathOf(name string) string {
+	path, _, _ := strings.Cut(name, "[")
+	return path
+}
+
+// Binary is the analysis of one test binary. Path is the import path of the package under test, and Name
+// what Options.Name gives for it.
 //
 // Unknown says why nothing here can be trusted. Tests are the top-level tests, fuzz targets and
 // examples that a plain go test runs. Build hashes the toolchain, its settings and the version of
@@ -41,6 +67,7 @@ type Options struct {
 type Binary struct {
 	Format   string            `json:"format"`
 	Path     string            `json:"path"`
+	Name     string            `json:"name"`
 	Unknown  string            `json:"unknown,omitempty"`
 	Tests    []string          `json:"tests"`
 	Build    string            `json:"build"`
@@ -74,7 +101,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	if err != nil {
 		return nil, err
 	}
-	b := &Binary{Format: Format, Path: listed.Target, Packages: listed.Packages, Stats: res.Stats, Keys: map[string]string{}}
+	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Keys: map[string]string{}}
 	if res.Graph == nil {
 		return nil, fmt.Errorf("%s: the analysis gave no graph", pattern)
 	}
@@ -96,6 +123,16 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	b.Order = store.Key(append([]string{"go-order/v1"}, b.Inits...)...)
 	b.Uses, b.Closed = res.Graph.Uses(), res.Graph.DeclKeys()
 	return b, nil
+}
+
+// Digest covers everything that an answer about the binary can say, so while it is the same, so is each of
+// them.
+func (b *Binary) Digest() string {
+	parts := append([]string{Format, b.Unknown, b.Build, b.Order, strconv.Itoa(len(b.Tests))}, b.Tests...)
+	for _, u := range b.Uses {
+		parts = append(parts, u.ID, u.Code)
+	}
+	return store.Key(parts...)
 }
 
 // Version is the hash of the running program, which an analysis by another program is never mixed with.

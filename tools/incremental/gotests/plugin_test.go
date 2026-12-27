@@ -352,11 +352,23 @@ func project(t *testing.T) string {
 
 func newHost(t *testing.T) *host {
 	t.Helper()
-	rewriter := filepath.Join(t.TempDir(), "rewrite")
+	rewriter := os.Getenv("GOTESTS_REWRITE")
+	if rewriter != "" {
+		// Bazel names it from the directory that holds the checkout's files, two or more above this one.
+		if out, err := filepath.Abs(filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), rewriter)); err == nil {
+			rewriter = out
+		}
+	} else if rewriter = filepath.Join(t.TempDir(), "rewrite"); true {
+		buildRewriter(t, rewriter)
+	}
+	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", t.TempDir()}, records: map[string]kept{}}
+}
+
+func buildRewriter(t *testing.T, rewriter string) {
+	t.Helper()
 	if out, err := exec.Command("go", "build", "-o", rewriter, "github.com/sjawhar/legion/tools/reusego/rewrite").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", t.TempDir()}, records: map[string]kept{}}
 }
 
 func (h *host) write(name, text string) {
@@ -379,21 +391,23 @@ func (h *host) edit(name, from, to string) {
 }
 
 func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
+	h := newHost(t)
+	edits(h, func() []string { return slices.Sorted(maps.Keys(h.settle())) })
+}
+
+// edits makes one edit after the other, and compares the tests that settle says ran after each with those
+// that used what the edit changed.
+func edits(h *host, settle func() []string) {
+	t := h.t
 	always := []string{"TestSkips"}
 	all := []string{"ExampleGreeting", "TestArea", "TestConfig", "TestCount", "TestDescribe", "TestGreeting", "TestHookIsRead", "TestHookIsSet", "TestServerFirst", "TestServerSecond", "TestSkips", "TestWritesItsOwn"}
-	h := newHost(t)
 	expect := func(what string, tests ...string) {
 		t.Helper()
 		if len(tests) < len(all) {
 			tests = append(slices.Clone(always), tests...)
 		}
 		slices.Sort(tests)
-		var got []string
-		for test := range h.settle() {
-			got = append(got, test)
-		}
-		slices.Sort(got)
-		if !slices.Equal(got, tests) {
+		if got := settle(); !slices.Equal(got, tests) {
 			t.Errorf("after %s these ran:\n  %s\nwant\n  %s", what, strings.Join(got, " "), strings.Join(tests, " "))
 		}
 	}

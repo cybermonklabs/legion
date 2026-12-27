@@ -12,6 +12,7 @@ go_library(
         "load.go",
         "reach.go",
         "record.go",
+        "uses.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/testkeys/internal/keys",
     visibility = ["//tools/testkeys:__subpackages__"],

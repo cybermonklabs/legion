@@ -121,8 +121,8 @@ func (h *hired) end() error {
 // those that do not.
 func (h *hired) hold(b *analysis.Binary, tests []string) ([]string, error) {
 	known := []any{
-		fact{own(kindBuild, b.Path), b.Build},
-		fact{own(kindOrder, b.Path), b.Order},
+		fact{own(kindBuild, b.Name), b.Build},
+		fact{own(kindOrder, b.Name), b.Order},
 	}
 	for _, u := range b.Uses {
 		known = append(known, fact{own(kindCode, u.ID), u.Code})
@@ -130,16 +130,16 @@ func (h *hired) hold(b *analysis.Binary, tests []string) ([]string, error) {
 	units := make([]unit, len(tests))
 	var general []any
 	for i, test := range tests {
-		units[i] = unit{Unit: unitName(b.Path, test), Asker: b.Path}
+		units[i] = unit{Unit: unitName(b.Name, test), Asker: b.Name}
 		may := [2]any{question{kind: "may_keep", of: units[i].Unit}, nil}
 		if b.Unknown == "" && slices.Contains(b.Tests, test) {
 			may[1] = "yes"
 		}
-		general = append(general, may, [2]any{question{kind: "asks", of: units[i].Unit}, full{Value: knownBefore(b.Path)}})
+		general = append(general, may, [2]any{question{kind: "asks", of: units[i].Unit}, full{Value: knownBefore(b.Name)}})
 	}
 	for _, one := range []map[string]any{
 		{"found": map[string]any{"asker": nil, "facts": general}},
-		{"found": map[string]any{"asker": b.Path, "facts": known}},
+		{"found": map[string]any{"asker": b.Name, "facts": known}},
 		{"hold": map[string]any{"units": units}},
 	} {
 		if err := h.to.say(one); err != nil {
@@ -209,7 +209,7 @@ func (h *hired) run(b *analysis.Binary, binary, dir, work, root string, all [][]
 		if one.exit != 0 {
 			code = 1
 		}
-		return one.say(h.to, f, b, root, fmt.Sprintf("process %d", i), isolated, func(test string) string { return unitName(b.Path, test) })
+		return one.say(h.to, f, b, root, fmt.Sprintf("process %d", i), isolated, func(test string) string { return unitName(b.Name, test) })
 	})
 	if err != nil {
 		return 2, err

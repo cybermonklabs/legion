@@ -21,15 +21,26 @@ func (h *host) engine(program, store string) (ran []string, analysed int) {
 		h.t.Fatalf("the engine: %v\n%s%s", err, out, stderr.String())
 	}
 	for line := range strings.Lines(string(out)) {
-		word, rest, _ := strings.Cut(line, " ")
-		_, rest, _ = strings.Cut(rest, "example.com/project ")
-		test, _, _ := strings.Cut(rest, " ")
-		if word != "kept" {
-			ran = append(ran, test)
+		// Such as "kept example.com/project TestArea".
+		if words := strings.Fields(line); words[0] != "kept" {
+			ran = append(ran, words[2])
 		}
 	}
 	slices.Sort(ran)
 	return ran, strings.Count(stderr.String(), "gotests: analysed ")
+}
+
+func TestAnEditRunsTheSameTestsUnderTheEngine(t *testing.T) {
+	program := os.Getenv("INCREMENTAL_ENGINE")
+	if program == "" {
+		t.Skip("INCREMENTAL_ENGINE names no program")
+	}
+	h := newHost(t)
+	store := t.TempDir()
+	edits(h, func() []string {
+		ran, _ := h.engine(program, store)
+		return ran
+	})
 }
 
 // The engine keeps the analysis of a binary while what the plug-in says it rests on has not changed. So a

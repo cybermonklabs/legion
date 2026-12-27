@@ -144,29 +144,34 @@ func version() string {
 	return v[:16]
 }
 
-func (p *plugin) binary(ctx context.Context, path string) (*analysis.Binary, error) {
+// binary analyses the test binary of a name once.
+func (p *plugin) binary(ctx context.Context, name string) (*analysis.Binary, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if b := p.today[path]; b != nil {
+	if b := p.today[name]; b != nil {
 		return b, nil
 	}
-	b, err := analysis.Load(ctx, p.root, path, p.flags.options(p.keep))
+	o := p.flags.options(p.keep)
+	if o.Name(analysis.PathOf(name)) != name {
+		return nil, fmt.Errorf("%s is built with other flags than these", name)
+	}
+	b, err := analysis.Load(ctx, p.root, analysis.PathOf(name), o)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", path, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
-	p.today[path] = b
+	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
+	p.today[name] = b
 	return b, nil
 }
 
 // run does the work of these units, which are tests of one package.
 func (p *plugin) run(ctx context.Context, units []string) error {
-	path, _, _ := strings.Cut(units[0], " ")
+	of, _, _ := strings.Cut(units[0], " ")
 	names := make([]string, len(units))
 	for i, u := range units {
-		names[i] = strings.TrimPrefix(u, path+" ")
+		names[i] = strings.TrimPrefix(u, of+" ")
 	}
-	b, err := p.binary(ctx, path)
+	b, err := p.binary(ctx, of)
 	if err != nil {
 		return err
 	}
@@ -182,11 +187,11 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := command(ctx, p.root, "go", append(append([]string{"list", "-f", "{{.Dir}}"}, p.flags.args()...), path)...)
+	dir, err := command(ctx, p.root, "go", append(append([]string{"list", "-f", "{{.Dir}}"}, p.flags.args()...), b.Path)...)
 	if err != nil {
 		return err
 	}
-	if err := p.each(ctx, b, binary, dir, work, path+" "+number, names); err != nil {
+	if err := p.each(ctx, b, binary, dir, work, of+" "+number, names); err != nil {
 		return err
 	}
 	if p.marks != "" {
@@ -199,6 +204,6 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 
 func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work, run string, names []string) error {
 	return inTurn(ctx, binary, dir, work, batches(names, p.alone), max(1, runtime.GOMAXPROCS(0)/2), limitOr(p.limit), os.Stderr, func(i int, one process) error {
-		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.isolated, func(test string) string { return unitName(b.Path, test) })
+		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.isolated, func(test string) string { return unitName(b.Name, test) })
 	})
 }

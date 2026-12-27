@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
-// The plug-in's own questions. Each but the last two names the import path of a package under test, which is
+// The plug-in's own questions. Each but the last three names a test binary (analysis.Options.Name), which is
 // also the asker of all its tests, and rests on the first.
 //
 //	binary   the analysis of the test binary; it rests on every file that the analysis read, and on every
@@ -21,7 +21,7 @@ import (
 //	build    how the binary is built, and the version of each module in it
 //	order    what fixes when each package's initialization runs
 //	code     what one declaration is to a test that executed it (keys.Use); it names the declaration
-//	packages the packages with tests that the plug-in was given; it names their patterns
+//	packages the test binaries of the packages that the plug-in was given; it names their patterns
 //	names    the names of the repository's files, which an include of C or assembly code could find
 const (
 	kindBinary   = "binary"
@@ -68,7 +68,7 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 	return p.say.tell("answers", answers)
 }
 
-// unitName is "<import path> <test>". An import path holds no space.
+// unitName is "<test binary> <test>". The name of a binary holds no space.
 func unitName(of, test string) string { return of + " " + test }
 
 func first(questions ...question) any { return map[string][]question{"first": questions} }
@@ -96,7 +96,7 @@ func (a *answering) one(q question) (any, error) {
 	}
 	switch q.of {
 	case kindPackages:
-		paths, err := a.packages(strings.Fields(q.name))
+		paths, err := a.packages(a.patterns)
 		return full{Value: paths}, err
 	case kindNames:
 		names, err := analysis.RepositoryNames(a.ctx, a.root)
@@ -110,7 +110,9 @@ func (a *answering) one(q question) (any, error) {
 			return nil, err
 		}
 		rests, complete, err := a.restsOn(b)
-		return full{Value: summaryOf(b), RestsOn: rests, Complete: complete}, err
+		// The answer is not the digest of the value, which leaves the declarations out: every answer about
+		// one of them rests on this one, and has to be asked again where any of them changed.
+		return full{Answer: b.Digest(), Value: summaryOf(b), RestsOn: rests, Complete: complete}, err
 	case kindBuild, kindOrder:
 		s, need := a.summary(q.name)
 		if need != nil {
@@ -178,7 +180,7 @@ func knownBefore(of string) asks {
 }
 
 func (a *answering) units() (any, error) {
-	list := own(kindPackages, strings.Join(a.patterns, " "))
+	list := own(kindPackages, a.flags.options("").Name(strings.Join(a.patterns, " ")))
 	value, ok := a.values[list]
 	if !ok {
 		return first(list), nil
@@ -207,7 +209,11 @@ func (a *answering) units() (any, error) {
 func (a *answering) packages(patterns []string) ([]string, error) {
 	args := append([]string{"list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, a.flags.args()...)
 	out, err := command(a.ctx, a.root, "go", append(args, patterns...)...)
-	return append([]string{}, strings.Fields(out)...), err
+	names := []string{}
+	for _, one := range strings.Fields(out) {
+		names = append(names, a.flags.options("").Name(one))
+	}
+	return names, err
 }
 
 // restsOn lists what the analysis of a binary looked at, and says why the list is not complete, where it is
