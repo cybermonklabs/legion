@@ -598,7 +598,7 @@ func holdHarnessDeliveryBounds(t *testing.T, harness *listenerDeliveryHarness) *
 	held := holdDeliveryBounds(&harness.config)
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	harness.handler = durableTestHandler(t, harness.config)
-	harness.coreHandler = coreNATSDeliveryHandler(harness.config)
+	harness.coreHandler = coreTestHandler(t, harness.config)
 	return held
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -106,6 +107,40 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		{Kind: graphstore.KindSession, ID: copies[contracts.NoProject]},
 		{Kind: graphstore.KindSession, ID: copies["TT"]},
 	})
+}
+
+func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *testing.T) {
+	t.Parallel()
+	const key = "T-1"
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, key, nil)
+	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	commentID := seedComment(t, database, key, alice, "for three sessions", nil)
+	created := appendEvent(t, database, broker, model.Event{
+		IssueKey: new(key), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new(key), Body: "for three sessions"}},
+	})
+	created.Payload = map[string]any{"id": commentID}
+	sessions := []string{"019a1c0a-1111-7000-8000-000000000004", "019a1c0a-1111-7000-8000-000000000005", "019a1c0a-1111-7000-8000-000000000006"}
+	reached := []string{dispatchForm(t, "TT", sessions[0]), dispatchForm(t, contracts.NoProject, sessions[1]), contracts.LegacyAgentSubject(sessions[2])}
+	settled := outcome{id: created.ID, state: published, reached: reached}
+	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: created}, outcome: settled}}, nil, time.Now())
+	if holds, err := recordBatch(context.Background(), deps, []outcome{settled}, holding(t, deps).instance, graph); err != nil || !holds {
+		t.Fatalf("record the published event: holds %t, %v", holds, err)
+	}
+	var recorded []string
+	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from events where id = $1`, created.ID).Scan(&recorded); err != nil {
+		t.Fatalf("read the event's published destinations: %v", err)
+	}
+	slices.Sort(recorded)
+	if want := slices.Sorted(slices.Values(reached)); !slices.Equal(recorded, want) {
+		t.Fatalf("the event's published destinations are %q, want %q", recorded, want)
+	}
+	for _, session := range sessions {
+		requireTuple(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo, graphstore.KindSession, session, true)
+	}
 }
 
 func requireBaseAttributes(t *testing.T, database *store.Store, written []graphstore.Node) {

@@ -158,11 +158,12 @@ func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newRelayScopeRig(t)
 			at := time.Now()
-			rig.sockets.repositories = &edgeRepositories{now: func() time.Time { return at }, withheld: newEdgeWithheldCounter(metrics.New()), answers: map[string]repositoryAnswer{
+			repositories := &edgeRepositories{now: func() time.Time { return at }, withheld: newEdgeWithheldCounter(metrics.New()), answers: map[string]repositoryAnswer{
 				relaySocketProject: {repositories: []string{"acme/pub"}, readAt: at},
 			}}
+			rig := newRelayScopeRig(t, func(relays *sessionRelays) { relays.repositories = repositories })
+			rig.sockets.repositories = repositories
 			client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
 			const calibration = 512
 			row.send(t, rig, row.scope, strings.Repeat("m", calibration))
