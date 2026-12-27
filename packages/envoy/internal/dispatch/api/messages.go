@@ -537,7 +537,7 @@ func (s *server) createStoredMessage(
 		}
 	}
 	if input.searchIntake {
-		if _, err := tx.Exec(ctx, `lock table new_issue_settings in share mode`); err != nil {
+		if err := lockNewIssueSettings(ctx, tx); err != nil {
 			return model.Message{}, nil, err
 		}
 		set, err := s.configuredNewIssue(ctx, tx)

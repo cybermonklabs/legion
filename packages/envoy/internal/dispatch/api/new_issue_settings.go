@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -32,6 +33,10 @@ func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 		}
 	}
 	return set, ""
+}
+
+func lockNewIssueSettings(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `lock table new_issue_settings in share mode`)
 }
 
 func (s *server) configuredNewIssue(ctx context.Context, db queryer) (newIssueSettings, error) {
