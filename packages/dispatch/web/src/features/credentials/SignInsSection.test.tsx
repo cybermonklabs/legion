@@ -11,6 +11,7 @@ test("Sign-ins names the agent-secrets login command as code in its description,
   const list = spyOn(api, "getSignIns").mockResolvedValue({
     signins: [
       {
+        approve: false,
         created_at: "2026-10-03T12:00:00Z",
         last_used_at: "2026-10-03T12:30:00Z",
         machine: "devbox.example.com",
@@ -19,7 +20,6 @@ test("Sign-ins names the agent-secrets login command as code in its description,
       },
     ],
   });
-  // The reader answers no, so the question is read and no revoke is sent.
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
