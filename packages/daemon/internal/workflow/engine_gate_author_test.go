@@ -90,6 +90,35 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 				t.Logf("EVIDENCE %s: task %q attester %q position %d entry %d attempt %d source %q read %q verdict %q step %q",
 					tc.name, a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Step)
 			}
+			// Which term refuses, read from the engine's own conjuncts rather than guessed.
+			onTask(t, f.pool, f.engine, f.issue.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				stored, err := records.Plan(ctx, tx, f.issue.Key, 1)
+				if err != nil {
+					return err
+				}
+				onMain, err := f.engine.onMainTasks(ctx, tx, s.issue, stored)
+				if err != nil {
+					return err
+				}
+				task, _ := stored.TaskOf("c")
+				done, err := f.engine.inputsDone(ctx, tx, s.issue, stored, task)
+				if err != nil {
+					return err
+				}
+				current, err := f.engine.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
+				if err != nil {
+					return err
+				}
+				t.Logf("TERMS %s: joinedCurrent %t, taskAttested %t, attesterCovered %t, containsAttestationHeads %t, inputsDone %t, passedHeadCurrent %t",
+					tc.name, joinedCurrent(stored, task), taskAttested(stored, "c", evidence, onMain),
+					attesterCovered(stored, "c", "c", evidence, onMain), containsAttestationHeads(stored, task, evidence), done, current)
+				ready, err := f.engine.mergeAttested(ctx, tx, &s)
+				if err != nil {
+					return err
+				}
+				t.Logf("GATE %s: the engine's own mergeAttested answers %t", tc.name, ready)
+				return nil
+			})
 			t.Logf("OUTCOME %s: released %t; a completed %t", tc.name, merger > 0, tasks["a"].State == record.TaskDone)
 		})
 	}
