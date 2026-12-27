@@ -1233,7 +1233,8 @@ delete goes into the grant before that release reaches the daemon.
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
 not just the daemon's four: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
-consumers included, so only each daemon's own filter keeps another project's notices from it. It
+consumers included, so only each daemon's own filter keeps another project's notices from it (a
+`daemon/-/-` entry's grant names each consumer of the account's projects with its filter instead). It
 can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
