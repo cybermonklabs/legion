@@ -14,7 +14,7 @@ body: |-
   stated epoch cost the same read and get the same answer when the session bucket's leader
   stalls. A registration whose unchanged path renewed and whose admission fence then failed never
   refuses the claim its own first renewal wrote, also where the answer of that write was lost: it
-  knows that claim by its session, grant and epoch, so its own adoption passes and a grant made
+  knows that claim by its session, process, grant and epoch, so its own adoption passes and a grant made
   after it is refused as superseded, one to the same process included. A role that path refused is
   answered again with nothing written, and its refusal is logged once. The log line of a renewal
   refused as superseded names the refusing claim's `holder_epoch` again.
@@ -51,8 +51,8 @@ body: |-
   relay sends that message's notice in the earlier form. So while a relay and an edge socket run
   builds on either side of this change, in either direction or in a rollback, an edge of
   `legion-envoy-v45.0.0` or later refuses a message's notice at most once for each relay that sends
-  it, or once more where its answer comes after the relay forgot the frame, and the session's later
-  messages are not held.
+  it, or once more where its answer comes after the relay forgot the frame or the relay's refusal
+  record drops the message, and the session's later messages are not held.
 time: 2026-12-23T09:14:02Z
 custom:
     Issue: INFRA-7348

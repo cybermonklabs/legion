@@ -601,8 +601,9 @@ func (s HolderStatement) Epoch(roleKey string) uint64 {
 // renewal's own write of the role stored is not refused: an adoption raises the claim's epoch past
 // the one stated, so the request's own write refuses nothing it stated. That holds whether the
 // write was answered or its answer was lost, which leaves unknown whether it landed. The claim is
-// the request's own where it carries the session, the grant and the epoch the write sent, so a
-// claim granted after that write, to the same process too, is refused as superseded.
+// the request's own where it carries the session, the process, the grant and the epoch the write
+// sent, so a claim granted after that write, to the same process too, and one that another process of
+// the session adopted are refused as superseded.
 func (s HolderStatement) JudgedBy(renewal RoleRenewal) HolderStatement {
 	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent, judged: renewal.Set}
 	if len(renewal.Superseded) > 0 {
@@ -644,7 +645,8 @@ type roleEpochStatement struct {
 }
 
 func (s roleEpochStatement) sent(claim RoleClaim) bool {
-	return claim.HolderSessionID == s.own.HolderSessionID && claim.HolderEpoch() == s.own.HolderEpoch() && claim.sameGrant(s.own)
+	return claim.HolderSessionID == s.own.HolderSessionID && claim.ClientInstanceID == s.own.ClientInstanceID &&
+		claim.HolderEpoch() == s.own.HolderEpoch() && claim.sameGrant(s.own)
 }
 
 func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) bool {

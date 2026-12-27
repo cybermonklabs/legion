@@ -688,10 +688,22 @@ func TestARenewalWhoseAnswerWasLostAcceptsTheClaimItTriedToWriteAlone(t *testing
 	adoption := func(t *testing.T, reg *Registry, tried RoleClaim) {
 		t.Helper()
 		following := Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}
-		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimSecondInstance, following, 0, nil, HolderStatement{})
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, following, 0, nil, HolderStatement{})
 		standing := storedRoleClaim(t, reg, role)
-		if err != nil || len(renewal.Renewed) != 1 || standing.ClientInstanceID != roleClaimSecondInstance || !standing.sameGrant(tried) || standing.HolderEpoch() == tried.HolderEpoch() {
-			t.Fatalf("UNKNOWN: the second process's adoption answered %+v with %v and left %+v, not the grant that the first renewal tried to write, %+v, at another epoch, so the row tests nothing", renewal, err, standing, tried)
+		if err != nil || len(renewal.Renewed) != 1 || standing.ClientInstanceID != tried.ClientInstanceID || !standing.sameGrant(tried) || standing.HolderEpoch() == tried.HolderEpoch() {
+			t.Fatalf("UNKNOWN: the adoption by another request of the process answered %+v with %v and left %+v, not the process and grant that the first renewal tried to write, %+v, at another epoch, so the row tests nothing", renewal, err, standing, tried)
+		}
+	}
+	adoptionAtTheTriedEpoch := func(t *testing.T, reg *Registry, tried RoleClaim) {
+		t.Helper()
+		standing := tried
+		standing.ClientInstanceID = roleClaimSecondInstance
+		data, err := encodeRoleClaim(standing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reg.roleKV.Legacy().Put(role, data); err != nil {
+			t.Fatalf("store the second process's adoption of %s: %v", role, err)
 		}
 	}
 	for _, row := range []struct {
@@ -708,8 +720,10 @@ func TestARenewalWhoseAnswerWasLostAcceptsTheClaimItTriedToWriteAlone(t *testing
 			then: []func(*testing.T, *Registry, RoleClaim){grantAtTheTriedEpoch(winner)}},
 		{name: "the write did not land, and the same session was granted the role again at the epoch it tried", refused: true,
 			then: []func(*testing.T, *Registry, RoleClaim){grantAtTheTriedEpoch(holder)}},
-		{name: "the write did not land, and another process of the session adopted the claim", refused: true,
+		{name: "the write did not land, and another request of the process adopted the claim", refused: true,
 			then: []func(*testing.T, *Registry, RoleClaim){adoption}},
+		{name: "the write did not land, and another process of the session adopted the claim at the epoch it tried", refused: true,
+			then: []func(*testing.T, *Registry, RoleClaim){adoptionAtTheTriedEpoch}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

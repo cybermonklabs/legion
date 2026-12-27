@@ -133,9 +133,9 @@ func heartbeatRefusals(t *testing.T, what string, answer subscribeAnswer) []list
 // each path renews the session's claims (store.HolderStatement.JudgedBy). The full path answers each
 // refusal the unchanged path made again, with no read of its claim. It weighs every other role the
 // heartbeat states an epoch for against the stated epoch, but never refuses the claim that the
-// unchanged path's own write sent, told by its session, grant and epoch: the request's own adoption
-// refuses nothing it stated, also where that write's answer was lost, and a claim granted after it is
-// refused as superseded. Each row keeps the session on the unchanged path and fails the fence's
+// unchanged path's own write sent, told by its session, process, grant and epoch: the request's own
+// adoption refuses nothing it stated, also where that write's answer was lost, and a claim granted
+// after it is refused as superseded. Each row keeps the session on the unchanged path and fails the fence's
 // leader read of the session's known-session record (fenceFailure.heartbeat). Controls: JudgedBy
 // keying a renewed role by its name alone renews the later grant with no refusal, and a renewal that
 // forgets the claim of a write that ended in an error refuses the adoption whose answer was lost.
