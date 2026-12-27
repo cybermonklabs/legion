@@ -1724,8 +1724,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   credentials in reach (`docs/kubernetes/a-shell-on-an-issues-disk.md` in the repository, "A shell on an issue's disk").
 
   On a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), a failure of an init
-  container can come from the volume itself. So the issue's next launch gives the issue a new,
-  empty volume, except in these cases, which keep the volume:
+  container can come from the volume itself. So the issue's next launch that can reset the
+  volume gives the issue a new, empty one, except in these cases, which keep the volume:
 
   - The container exited with code 2 or 3.
   - The container ended as `OOMKilled`, or as `ContainerStatusUnknown`, which the kubelet writes
@@ -1734,19 +1734,26 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   - The kubelet ended the pod itself, for example in an eviction for node pressure or for a
     storage limit, or in a graceful node shutdown.
 
+  On an ordinary kept volume, a Codex launch that needs its saved session home there fails
+  instead of resetting the volume, and a later launch can reset it; the reset deletes that session
+  home with the rest of the volume. An issue admitted under `codex_issues` is never reset this way:
+  it keeps its volume after any failed init container.
   The full rule is in `docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository ("A kept volume on a microVM pod",
   "The reset").
 - **An issue's work is gone after its pod was replaced.** That is the shape of the runtime, not a
   failure: an issue's disk is its pod's own and is deleted with the pod, so a stop, a close, a
   node loss or a launch that replaces the pod takes the workspace with it. What survives is what
-  was pushed to `legion/<issue>` and each role's conversation, which lives in the session
-  database; the next pod provisions the workspace from that branch, and the agent is told its
-  workspace is newer than its conversation before its next turn.
+  was pushed to `legion/<issue>` and each Oh My Pi or Claude Code role's conversation, which the
+  session database holds; the next pod provisions the workspace from that branch, and the agent
+  is told its workspace is newer than its conversation before its next turn. A Codex role's
+  session home is on the issue's volume, so it survives only where that volume does.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume` is the exception: its
   volume stays through a node loss and a replacement of the pod, and the next pod finds the
-  workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
-  disk's shape changes, or when the daemon resets it after a failed init container
-  (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  workspace as the last pod left it. That volume goes when the issue leaves the workflow, or when a
+  launch replaces its Sandbox after its disk's shape changes or resets it after a failed init
+  container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  An issue admitted under `codex_issues` keeps its volume the same way without `keep_volume`, but
+  no launch deletes it: a changed storage class or size stops its launches instead.
 - **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
   working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
   Nothing to do.

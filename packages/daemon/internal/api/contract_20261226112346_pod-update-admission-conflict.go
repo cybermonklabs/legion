@@ -3,8 +3,9 @@ package api
 // 20261226112346 pod-update-admission-conflict: `POST /legion/v1/issues/pod-update` answers
 // `409 POD_UPDATE_ADMISSION_CONFLICT` when an issue's selection in `codex_issues` disagrees with
 // its recorded admission. The refusal says which selection restores agreement.
-// It answers `409 POD_UPDATE_DISK_INCOMPATIBLE` when the configured storage class or size
-// cannot reuse the issue's retained scoped disk.
+// It answers `409 POD_UPDATE_DISK_INCOMPATIBLE` when the daemon reads the pod the request
+// checks as the issue's current pod and the configured storage class or size cannot reuse that
+// pod's retained scoped disk. A pod that is gone or cannot be read gives no disk refusal.
 // Neither request opens a new round, replaces the pod or deletes its disk,
 // but either can end a round that is already open.
 // An independent deletion can still end the pod.
