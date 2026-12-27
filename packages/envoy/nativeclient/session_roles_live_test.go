@@ -112,6 +112,15 @@ func newRoleService(r *liveRig) *roleService {
 		receipts: &recorded[roleCall[native.RoleReceiptRequest]]{},
 		leases:   &recorded[roleCall[native.RoleLeaseReadRequest]]{},
 	}
+	t.Cleanup(func() {
+		if err := svc.conn.Drain(); err != nil {
+			t.Errorf("drain the role service stand-in: %v", err)
+			return
+		}
+		testwait.Until(t, "the role service stand-in to answer the requests it holds", func() (string, bool) {
+			return svc.conn.Status().String(), svc.conn.IsClosed()
+		})
+	})
 	read, err := native.RoleCatchupSubject(liveSession, r.ctx)
 	if err != nil {
 		t.Fatal(err)

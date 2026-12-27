@@ -10,8 +10,12 @@ body: |-
   space alone is no envelope, so its dead letter names no notice.
 
   The listener's publish and send routes now answer 400 to a message whose `expires_at` is past
-  2^53 - 1, such as one in nanoseconds. The answer names the field, and nothing is published.
-  `publish.EnvelopeBody` refuses the same values. Both use the new `Envelope.ValidateSend`.
+  2^53 - 1, such as one in nanoseconds, and to one whose `source_session` is white space alone,
+  which no reader took. The answer names the field, and nothing is published.
+  `publish.EnvelopeBody`, and so `Publisher.Stored` and a native session's `Send`, refuses a message
+  that holds any bounded field past its bound: `issued_at`, `expires_at`, `kept_at`, `holder_epoch`,
+  `github_body_omitted.body_bytes`, or a `github_body` of one character. All of them use the new
+  `Envelope.ValidateSend`.
   `Envelope.Validate` is unchanged, so the live listener still delivers such a message where it was
   stored before.
 time: 2026-12-27T01:05:00Z

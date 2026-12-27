@@ -17,7 +17,7 @@ func memoryFilesystem(path string) error {
 	case unix.TMPFS_MAGIC, unix.RAMFS_MAGIC:
 		return nil
 	default:
-		return fmt.Errorf("is on a filesystem of type %#x, not tmpfs (%#x) or ramfs (%#x)", magic, unix.TMPFS_MAGIC, unix.RAMFS_MAGIC)
+		return fmt.Errorf("is on a filesystem of type %#x, not tmpfs (%#x) or ramfs (%#x)", magic, uint32(unix.TMPFS_MAGIC), uint32(unix.RAMFS_MAGIC))
 	}
 }
 

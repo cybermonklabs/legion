@@ -3549,18 +3549,21 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
 }
 
-// A message stored while the publish and send routes took any expires_at still goes to its
-// recipient: the listener ends a stored message it cannot decode with no retry and no notice.
-func TestDecodeStoredEnvelopeTakesAnExpiryTheRoutesNowRefuse(t *testing.T) {
+// A message stored before a send held the readers' bounds still goes to its recipient: the listener
+// ends a stored message it cannot decode with no retry and no notice.
+func TestDecodeStoredEnvelopeTakesWhatASendNowRefuses(t *testing.T) {
 	t.Parallel()
 	const past = 1 << 53
-	body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1","expires_at":9007199254740992}`)
+	body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1","expires_at":9007199254740992,"github_body":"x"}`)
 	var item contracts.Envelope
 	if err := decodeStoredEnvelope(body, &item); err != nil {
 		t.Fatalf("decodeStoredEnvelope = %v; want the stored message", err)
 	}
-	if item.ExpiresAt == nil || *item.ExpiresAt != past {
-		t.Fatalf("the stored message expires at %v, want %d", item.ExpiresAt, past)
+	if item.ExpiresAt == nil || *item.ExpiresAt != past || item.GithubBody != "x" {
+		t.Fatalf("the stored message expires at %v with the body %q, want %d and x", item.ExpiresAt, item.GithubBody, past)
+	}
+	if err := item.ValidateSend(); err == nil {
+		t.Fatal("a send takes the message, so it is no message that a send refuses")
 	}
 }
 

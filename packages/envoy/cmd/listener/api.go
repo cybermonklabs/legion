@@ -330,6 +330,9 @@ func validateMessageBody(body listenerwire.MessageBody) (string, string, listene
 			return field.name + " must not be empty", field.name, listenerwire.ExpectsReplyUnset
 		}
 	}
+	if body.SourceSession != "" && strings.TrimSpace(body.SourceSession) == "" {
+		return "source_session must not be blank", "source_session", listenerwire.ExpectsReplyUnset
+	}
 	if body.Urgency != nil {
 		if *body.Urgency == "" || (*body.Urgency != "low" && *body.Urgency != "med" && *body.Urgency != "high" && *body.Urgency != "blocking") {
 			return "urgency must be one of low, med, high, blocking", "urgency", listenerwire.ExpectsReplyUnset

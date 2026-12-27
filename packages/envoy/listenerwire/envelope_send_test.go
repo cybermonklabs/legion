@@ -7,10 +7,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestASendPassesNoEnvelopeThatAReaderRefuses gives each bounded field its values at and past each
-// bound. A sender checks a message with ValidateSend, so a value it passes and DecodeEnvelope
-// refuses is a message every reader refuses for good, and the sender learns of it from a dead
-// letter. Validate takes each, since the live listener drops a stored message that fails it.
+// ValidateSend and DecodeEnvelope agree on each bounded field at and past its bounds. Validate takes
+// each value, since the live listener drops a stored message that fails it.
 func TestASendPassesNoEnvelopeThatAReaderRefuses(t *testing.T) {
 	t.Parallel()
 	const most = 1<<53 - 1

@@ -410,8 +410,10 @@ func jsNumber(raw json.RawMessage) (float64, bool) {
  unsigned := strings.TrimPrefix(number, "-")
  whole, fraction, _ := strings.Cut(unsigned, ".")
  digits := strings.TrimLeft(whole+fraction, "0")
- shift, _ := strconv.ParseInt(exponent, 10, 64)
- shift = max(min(shift, math.MaxInt32), math.MinInt32) + int64(len(digits)-len(fraction))
+ const pastEveryDouble = 400
+ stated, _ := strconv.ParseInt(exponent, 10, 64)
+ moved := int64(len(digits) - len(fraction))
+ shift := max(min(stated, pastEveryDouble-moved), -pastEveryDouble-moved) + moved
  value, err := strconv.ParseFloat(number[:len(number)-len(unsigned)]+"0."+digits+"e"+strconv.FormatInt(shift, 10), 64)
  return value, err == nil
 }

@@ -57,6 +57,8 @@ tool_harness_test(
         "//tools/tagged-tests",
         "//tools/test-selectors",
     ],
+    parts = "--parts",
+    shard_count = 6,
     tools = ["go"],
 )
 

@@ -160,7 +160,7 @@ The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generat
 They return the empty string for any other body and for an envelope with no sender.
 Fan-out and the role service hash that string, so a message must give one sender in both languages.
 In Go one generated reader, `native.ReadEnvelope`, serves both `StatedSender` and `DecodeEnvelope`.
-`Envelope.ValidateSend`, the check of a new message, passes none that this reader refuses.
+`Envelope.ValidateSend` holds a new message to the bounds that this reader holds on its fields, and passes a `format` that no reader takes yet; `publish.EnvelopeBody` and the listener's send and publish routes call it.
 `Envelope.Validate` holds none of the integer bounds, so the live listener still delivers a message that was stored before a send held them.
 A body that is not UTF-8 is no envelope, and a sender with no UTF-8 encoding gives the empty string.
 `statedSender` takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate.

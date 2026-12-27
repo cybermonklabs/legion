@@ -245,19 +245,22 @@ func (r *runnerConsumerRig) publish(t *testing.T, kind, run string) *natsgo.PubA
 
 // publishRunner publishes run's kind event of repository under the identity the runner gives it,
 // "<run id>:<kind>".
-func (r *runnerConsumerRig) publishRunner(t *testing.T, kind, run, repository string) *natsgo.PubAck {
+func (r *runnerConsumerRig) publishRunner(t *testing.T, kind, run, repository string, change ...func(*listenerwire.Envelope)) *natsgo.PubAck {
 	t.Helper()
 	id := run + ":" + kind
 	// The runner writes push as a JSON number, not as a string.
 	body := []byte(fmt.Sprintf(`{"source_event_id":%q,"run_id":%q,"repository":%q,"staging_id":"stage-a","push":1,"sha":"a","arch":"x86_64","occurred_at":"2026-12-20T08:00:00Z"}`, id, run, repository))
-	return r.publishEnvelope(t, contracts.MergeBotRunSubject("infra", kind), "envoy", id, body)
+	return r.publishEnvelope(t, contracts.MergeBotRunSubject("infra", kind), "envoy", id, body, change...)
 }
 
-func (r *runnerConsumerRig) publishEnvelope(t *testing.T, subject, source, id string, body []byte) *natsgo.PubAck {
+func (r *runnerConsumerRig) publishEnvelope(t *testing.T, subject, source, id string, body []byte, change ...func(*listenerwire.Envelope)) *natsgo.PubAck {
 	t.Helper()
 	envelope := listenerwire.Envelope{
 		EventID: id, Source: source, SourceEventID: id, Topic: subject, DedupeKey: id,
 		IssuedAt: 1, PayloadSummary: "test event", Payload: string(body), TraceID: id,
+	}
+	for _, c := range change {
+		c(&envelope)
 	}
 	wire, err := json.Marshal(envelope)
 	if err != nil {
@@ -570,6 +573,31 @@ func TestRunnerConsumerReadsNoWorkflowEnvelopeAndNoPublishedEvent(t *testing.T) 
 	}
 	if writes, identities := r.counts(t); writes != 0 || identities != 0 {
 		t.Fatalf("a published event wrote %d times and %d identities, want none", writes, identities)
+	}
+}
+
+// An event stored before a send held the readers' bounds is still applied: the consumer parks a
+// stored event it cannot decode.
+func TestRunnerConsumerAppliesAStoredEventThatASendNowRefuses(t *testing.T) {
+	r := newRunnerConsumerRig(t)
+	c := r.consumer(t, "acme/widgets")
+	if err := c.Bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.publishRunner(t, "started", "run-a", "acme/widgets", func(stored *listenerwire.Envelope) {
+		past := int64(1 << 53)
+		stored.ExpiresAt, stored.GithubBody = &past, "x"
+		if err := stored.ValidateSend(); err == nil {
+			t.Fatal("a send takes the event, so it is no event that a send refuses")
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := c.ReadOne(ctx); err != nil {
+		t.Fatalf("read the stored event: %v", err)
+	}
+	if writes, identities := r.counts(t); writes != 1 || identities != 1 {
+		t.Fatalf("the stored event wrote %d times and %d identities, want one of each", writes, identities)
 	}
 }
 

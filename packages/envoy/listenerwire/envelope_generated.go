@@ -210,8 +210,8 @@ func (e Envelope) Validate() error {
 	return nil
 }
 
-// ValidateSend is Validate and each bound that DecodeEnvelope and the TypeScript readers hold, so a
-// new message that passes it is one they take. Validate alone takes a message that was stored
+// ValidateSend is Validate and each bound on a field that DecodeEnvelope and the TypeScript readers
+// hold. It also passes a format they do not read yet. Validate alone takes a message that was stored
 // before the bounds held.
 func (e Envelope) ValidateSend() error {
 	if err := e.Validate(); err != nil {
