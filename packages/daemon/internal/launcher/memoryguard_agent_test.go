@@ -176,6 +176,37 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
+	t.Parallel()
+	const binary = "/opt/legion/codex/bin/codex"
+	const (
+		initPID = 3000 + iota
+		shimPID
+		bridgePID
+		serverPID
+		toolPID
+		lookalikePID
+	)
+	exe, parent := launcherExe(t), os.Getpid()
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: initPID, ppid: parent, exe: exe, args: []string{"legion", "launcher", "role-init"}},
+		guardProcess{pid: shimPID, ppid: initPID, exe: exe, args: []string{"legion", "worker-shim"}},
+		guardProcess{pid: bridgePID, ppid: shimPID, exe: exe, args: []string{"legion", "codex-bridge", "--", binary, "app-server"}},
+		guardProcess{pid: serverPID, ppid: bridgePID, exe: binary, args: []string{binary, "app-server", "--listen", "unix://"}},
+		guardProcess{pid: toolPID, ppid: serverPID, exe: "/bin/sh", args: []string{"/bin/sh", "-c", "make"}},
+		guardProcess{pid: lookalikePID, ppid: toolPID, exe: binary, args: []string{binary, "app-server"}},
+	)
+	managers := []*manager{{role: "implementer", child: &child{pid: initPID}}}
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
+	for pid, want := range map[int]bool{bridgePID: true, serverPID: true, toolPID: false, lookalikePID: false} {
+		if got := classes[pid]; got.Role != "implementer" || got.Protected != want {
+			t.Errorf("pid %d: class %+v, want implementer and Protected=%t", pid, got, want)
+		}
+	}
+}
+
 func TestControllerClassifierMarksNoAgent(t *testing.T) {
 	t.Parallel()
 	pod := controllerTree(t, nil)
