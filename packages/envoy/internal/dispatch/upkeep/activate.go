@@ -247,6 +247,9 @@ func (r *runner) waitForOwners(ctx context.Context, waited *bool) error {
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
 	var found bool
 	err := r.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+			return err
+		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
@@ -384,6 +387,9 @@ var ageFillBatch = `select kind, id from embeddings
 func (r *runner) fillAges(ctx context.Context) (bool, error) {
 	var done bool
 	err := r.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+			return err
+		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
@@ -463,6 +469,11 @@ const WholeInputTimeout = 30 * time.Minute
 // Without it a killed process leaves a statement of WholeInputTimeout running, and the next
 // activation waits for that transaction (awaitWriters).
 const EndWithClient = `set local client_connection_check_interval = '1s'`
+
+// PlanByKey keeps a statement that takes its rows by key from reading a whole table. PostgreSQL keeps
+// one plan of a statement for each connection, and a plan made while a table was empty reads all of
+// it, however large it grows, until the table is analyzed.
+const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
 const hasText = `case when left(text_snapshot, 64) ~ '[^[:space:]]' then true else text_snapshot ~ '[^[:space:]]' end`
 

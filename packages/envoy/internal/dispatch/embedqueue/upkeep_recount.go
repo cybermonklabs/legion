@@ -295,7 +295,7 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	if err != nil {
 		return nil, err
 	}
-	if _, err := probe.Exec(ctx, planGuard); err != nil {
+	if _, err := probe.Exec(ctx, upkeep.PlanByKey); err != nil {
 		return nil, err
 	}
 	rows, err := probe.Query(ctx, upkeepRecountMarks, upkeep.OwnSources)
@@ -322,8 +322,6 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	}
 	return marked, probe.Rollback(ctx)
 }
-
-const planGuard = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
 const upkeepRecountMarks = `with marks as materialized (
 	select source, kind, key, items from search_upkeep_marks where source = any($1::text[])
@@ -354,7 +352,7 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 	if err != nil || !same {
 		return err
 	}
-	if _, err := tx.Exec(ctx, planGuard); err != nil {
+	if _, err := tx.Exec(ctx, upkeep.PlanByKey); err != nil {
 		return err
 	}
 	return upkeep.RepairIssueClasses(ctx, tx, keys)

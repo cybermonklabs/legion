@@ -35,6 +35,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "activate_plan_test.go",
+        "activation_reads_test.go",
         "batch_test.go",
         "counts_test.go",
         "coverage_test.go",
