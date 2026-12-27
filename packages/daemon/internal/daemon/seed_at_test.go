@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -13,12 +14,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
+type seedOption func(*seedOptions)
+
+type seedOptions struct{ unanswered bool }
+
+func withNoDispatchAnswer() seedOption { return func(o *seedOptions) { o.unanswered = true } }
+
+func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase, opts ...seedOption) (record.Issue, error) {
+	var o seedOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	seeded, err := recordtest.SeedAt(ctx, tx, records, issue, at)
 	if err != nil {
 		return record.Issue{}, err
 	}
-	return seeded, writesAsSeeded(ctx, tx, records, seeded)
+	if err := writesAsSeeded(ctx, tx, records, seeded); err != nil || o.unanswered {
+		return seeded, err
+	}
+	project := seeded.Project
+	if project == "" {
+		project = claim.ProjectOfKey(seeded.Key)
+	}
+	if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: seeded.Key, Project: project, Eligible: record.Carry(true)}); err != nil {
+		return seeded, fmt.Errorf("give %s Dispatch's answer that it is eligible: %w", seeded.Key, err)
+	}
+	return seeded, nil
 }
 
 func writesAsSeeded(ctx context.Context, tx pgx.Tx, records record.Store, seeded record.Issue) error {

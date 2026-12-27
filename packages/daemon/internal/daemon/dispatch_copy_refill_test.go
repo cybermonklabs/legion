@@ -120,7 +120,7 @@ func TestTheBootFillsTheEligibilityTheUpgradeLeftUnknownWhateverTheListingsAge(t
 	})
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "CAPTURE",
 		Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true,
-		LastDispatchSeq: 5})
+		LastDispatchSeq: 5}, withNoDispatchAnswer())
 	if _, err := pool.Exec(context.Background(), `insert into dispatch_issues (key, project, dispatch_seq, status, status_seq, labels, labels_seq)
 		values ($1, 'CAPTURE', 5, 'todo', 5, '{legion}', 5)`, root); err != nil {
 		t.Fatalf("seed the copy of %s as migration 20261225055545 leaves it, its eligibility null and never read: %v", root, err)

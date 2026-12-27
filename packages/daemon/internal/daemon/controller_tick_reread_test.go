@@ -391,10 +391,10 @@ func seedTickChild(t *testing.T, pool *store.Pool, key, parent, status string, s
 	}
 }
 
-func seedTickIssue(t *testing.T, pool *store.Pool, issue record.Issue) {
+func seedTickIssue(t *testing.T, pool *store.Pool, issue record.Issue, opts ...seedOption) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase)
+		_, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase, opts...)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the record of %s: %v", issue.Key, err)
