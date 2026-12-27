@@ -232,7 +232,7 @@ func storedAtStands(ctx context.Context, client *bus.Client, seq uint64, at time
 	if seq == 0 {
 		return false, nil
 	}
-	stored, err := client.StoredMessageAt(ctx, seq)
+	stored, err := client.StoredMessageAtOn(ctx, bus.KeptTopicPrefix+">", seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return false, nil
 	}

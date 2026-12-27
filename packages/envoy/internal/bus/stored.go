@@ -90,6 +90,17 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 	return stored, err
 }
 
+// StoredMessageAtOn is StoredMessageAt for a sequence the caller knows was stored on subject. When
+// the exact read misses and the leader still lists seq as subject's newest message, it reads once
+// more and answers ErrUnreadableSubject if that read misses too. A miss below subject's newest
+// message stays nats.ErrMsgNotFound: telling a deleted message from an unreadable one there would
+// take a read by subject from seq, the walk StoredMessageAt exists to avoid.
+func (c *Client) StoredMessageAtOn(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "at", from: seq}, func() (StoredMessage, error) {
+		return c.StoredMessageAt(ctx, seq)
+	}, func(end storedEnd) bool { return end.seq != 0 && end.seq == seq })
+}
+
 // ReadFloor is the lowest sequence a filtered read of the notification stream may start at so that
 // it walks no more than window of the stream's newest messages and, by the stream's mean message
 // size, no more than maxBytes of them, with that message's store time; false when the stream holds

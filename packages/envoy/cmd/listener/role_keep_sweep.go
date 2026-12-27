@@ -64,13 +64,17 @@ func newKeptRoleSweep() *keptRoleSweep {
 const keptSweepRecordRefresh = 5 * time.Minute
 
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	last, ok := sweep.begin(ctx, cfg)
+	last, ok, unreadable := sweep.begin(ctx, cfg)
 	if !ok {
+		if unreadable {
+			handOverTakenRoles(ctx, cfg, sweep)
+		}
 		return
 	}
 	if sweep.through == 0 {
 		cfg.keptIndex.clear()
 		if !sweep.adopt(ctx, cfg, last) {
+			handOverTakenRoles(ctx, cfg, sweep)
 			return
 		}
 	}
@@ -89,6 +93,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}()
 	end, endAt, ok := keptEnd(ctx, cfg)
 	if !ok {
+		handOverTakenRoles(ctx, cfg, sweep)
 		return
 	}
 	floor, floorRead := keptPassFloor(ctx, cfg, sweep.stream)
@@ -96,6 +101,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the read floor, so this pass does not walk the kept copies",
 			slog.Uint64("through", sweep.through),
 			slog.Uint64("end", end))
+		handOverTakenRoles(ctx, cfg, sweep)
 		return
 	}
 	listBelowFloor := floorRead && sweep.through != 0 && sweep.through+1 < floor.seq
@@ -176,26 +182,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 				left = append(left, lane)
 			}
 		}
-		records, takenRole := taken[role]
-		if !takenRole && len(left) == 0 {
-			<-sweep.slots
-			continue
-		}
-		release, held := cfg.roleKeepDrains.tryHold(role)
-		if !held {
-			<-sweep.slots
-			continue
-		}
-		admitted := cfg.roleKeepDrains.run(func(context.Context) {
-			waiting := handOverSweptRole(ctx, cfg, role, records, left, release)
-			if len(waiting) != 0 {
-				raiseKeptRoleWake(ctx, cfg, role, waiting)
-			}
-			<-sweep.slots
-		})
-		if !admitted {
-			release()
-			<-sweep.slots
+		if !handOverSweptRoleOnce(ctx, cfg, sweep, role, taken, left) {
 			return
 		}
 	}
@@ -239,6 +226,57 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		slog.Uint64("through", sweep.through))
 	completed = true
 	sweep.adopted = false
+}
+
+// handOverTakenRoles runs the handovers of every taken role without a walk, so a pass that cannot
+// read where its last walk ended still serves other roles' pending handovers.
+func handOverTakenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
+	taken := takenRoles(ctx, cfg)
+	roleNames := make([]string, 0, len(taken))
+	for role := range taken {
+		roleNames = append(roleNames, role)
+	}
+	slices.Sort(roleNames)
+	for _, role := range roleNames {
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case sweep.slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		if !handOverSweptRoleOnce(ctx, cfg, sweep, role, taken, nil) {
+			return
+		}
+	}
+}
+
+// handOverSweptRoleOnce runs role's handover in a drain while holding the sweep slot the caller
+// took; false when the drains admit no more work.
+func handOverSweptRoleOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep, role string, taken map[string][]bus.StoredTakeoverRecord, left []keptLane) bool {
+	records, takenRole := taken[role]
+	if !takenRole && len(left) == 0 {
+		<-sweep.slots
+		return true
+	}
+	release, held := cfg.roleKeepDrains.tryHold(role)
+	if !held {
+		<-sweep.slots
+		return true
+	}
+	admitted := cfg.roleKeepDrains.run(func(context.Context) {
+		waiting := handOverSweptRole(ctx, cfg, role, records, left, release)
+		if len(waiting) != 0 {
+			raiseKeptRoleWake(ctx, cfg, role, waiting)
+		}
+		<-sweep.slots
+	})
+	if !admitted {
+		release()
+		<-sweep.slots
+	}
+	return admitted
 }
 
 func (s *keptRoleSweep) unstage() {
@@ -539,7 +577,7 @@ func keptEnd(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, ti
 	end, err := cfg.client.LastStoredSequence(ctx, filter)
 	if err == nil && end != 0 {
 		var stored bus.StoredMessage
-		stored, err = cfg.client.StoredMessageAt(ctx, end)
+		stored, err = cfg.client.StoredMessageAtOn(ctx, filter, end)
 		if err == nil {
 			return end, stored.Time, true
 		}
@@ -783,7 +821,7 @@ func (s *keptRoleSweep) reset() {
 	s.recorded, s.recordedAt = nil, time.Time{}
 }
 
-func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, bool) {
+func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (last uint64, ok, unreadable bool) {
 	stream, last, err := cfg.client.StreamIDAndLastSequence(ctx)
 	if errors.Is(err, bus.ErrNoStreamID) {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream carrying no identity, so it records nothing another listener starts from",
@@ -796,20 +834,20 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the stream's identity",
 				slog.String("error", err.Error()))
 		}
-		return 0, false
+		return 0, false, false
 	case stream != s.stream:
 		s.reset()
 		s.stream = stream
-		return last, true
+		return last, true, false
 	case last < s.through:
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream ending before the sequence its last pass read through (its sequences went back), so it starts again from the state a pass recorded that the stream still holds, or from each kept lane's cursor",
 			slog.Uint64("through", s.through),
 			slog.Uint64("last", last),
 			slog.String("stream", stream))
 		s.reset()
-		return last, true
+		return last, true, false
 	case s.through == 0:
-		return last, true
+		return last, true, false
 	}
 	stands, err := storedAtStands(ctx, cfg.client, s.through, s.throughAt)
 	if err != nil {
@@ -818,7 +856,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 				slog.Uint64("sequence", s.through),
 				slog.String("error", err.Error()))
 		}
-		return 0, false
+		return 0, false, errors.Is(err, bus.ErrUnreadableSubject)
 	}
 	if !stands {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's last pass read through a message the stream no longer holds at its sequence (its sequences went back), so it starts again from the state a pass recorded that the stream still holds, or from each kept lane's cursor",
@@ -826,7 +864,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 			slog.String("stream", stream))
 		s.reset()
 	}
-	return last, true
+	return last, true, false
 }
 
 func (s *keptRoleSweep) adopt(ctx context.Context, cfg listenerDeliveryHandlerConfig, last uint64) bool {
