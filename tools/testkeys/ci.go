@@ -125,7 +125,7 @@ func (c *common) builtBy(ctx context.Context, st store.Store, root, target, baze
 	if err != nil {
 		return nil, err
 	}
-	run.attempts = slices.DeleteFunc(run.attempts, func(a attempt) bool { return a.public > view.shards })
+	run.keep(view.shards)
 	bin, err := golist.Load(ctx, root, pkg, golist.Options{Tags: append(c.tagList(), view.tags...), Race: view.race, Env: []string{"CGO_ENABLED=1"}})
 	if err != nil {
 		return nil, err
@@ -137,11 +137,11 @@ func (c *common) builtBy(ctx context.Context, st store.Store, root, target, baze
 	if err != nil {
 		return nil, err
 	}
-	caps, err := view.caps(root)
+	contents, err := view.contents(root)
 	if err != nil {
 		return nil, err
 	}
-	e.Settings = slices.Concat(e.Settings, view.settings, caps, run.options)
+	e.Settings = slices.Concat(e.Settings, view.settings, contents, run.options)
 	e.BazelRoot = root
 	return &built{bin: bin, engine: e, run: run, differ: differ}, nil
 }
@@ -151,7 +151,7 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root, bazel
 	if err != nil {
 		return err
 	}
-	r.differ = b.differ
+	r.differ, r.apart = b.differ, b.run.apart
 	if r.keys, err = runIn(ctx, b.engine, root, b.bin); err != nil {
 		return err
 	}
@@ -187,6 +187,7 @@ type report struct {
 	shards   int
 	cached   int
 	noReport int
+	apart    []string
 	covered  []string
 	wrong    []string
 	written  int
@@ -248,9 +249,11 @@ var (
 )
 
 // bazelRun is what the build event file says of one bazel test command. config is the checksum of
-// the configuration the target's test ran in.
+// the configuration the target's test ran in, and apart names the test targets whose results are left
+// out of attempts, since their names say shard and the target's arguments do not.
 type bazelRun struct {
 	attempts []attempt
+	apart    []string
 	config   string
 	options  []string
 	unknown  string
@@ -365,6 +368,18 @@ func readBEP(path, target string) (*bazelRun, error) {
 		out.unknown = "the build event file does not list the options of the bazel command"
 	}
 	return out, sc.Err()
+}
+
+// keep leaves in attempts the results of the public tests that share out the tests of the target's binary,
+// and names the others in apart: a macro can number test targets of their own in the same way.
+func (r *bazelRun) keep(shards int) {
+	r.attempts = slices.DeleteFunc(r.attempts, func(a attempt) bool {
+		if a.public > shards && !slices.Contains(r.apart, a.name) {
+			r.apart = append(r.apart, a.name)
+		}
+		return a.public > shards
+	})
+	slices.Sort(r.apart)
 }
 
 func shardOf(label, target string) (int, bool) {
@@ -554,6 +569,9 @@ func (r *report) markdown() string {
 	fmt.Fprintf(&b, "Bazel ran %d shard attempts of the target, %d of them copied from its cache.\n\n", r.shards, r.cached)
 	if r.noReport > 0 {
 		fmt.Fprintf(&b, "%d of them left no test report, so their tests count as not run.\n\n", r.noReport)
+	}
+	if len(r.apart) > 0 {
+		fmt.Fprintf(&b, "Not counted: the results of %s. Each is named like a shard of the target, but the target's arguments do not make it one, so it is a test of its own.\n\n", strings.Join(r.apart, ", "))
 	}
 	if len(reasons) > 0 {
 		b.WriteString("<details><summary>Why tests are not reusable</summary>\n\n")

@@ -13,8 +13,9 @@
 # The files hold Bazel's own words, less what testkeys does not read. Of the events: all but the
 # options of the command and how each test ended, since the rest holds the machine's environment, and
 # the file the events went to. Of the graph: the build options that are alike in every configuration,
-# and the checksum that repeats an edge's configuration ID. So a second run writes the same files, but
-# for the order in which shards ended and whether Bazel found a result in its cache.
+# the checksum that repeats an edge's configuration ID, and the order of a rule's edges, which are by
+# label here. So a second run writes the same files, but for the order in which shards ended and
+# whether Bazel found a result in its cache.
 set -euo pipefail
 
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
@@ -43,7 +44,8 @@ events='
 
 # shellcheck disable=SC2016 # jq's variables
 graph='
-  ([.results[] | select(.target.rule.name | startswith($held)) | del(.target.rule.configuredRuleInput[]?.configurationChecksum)]
+  ([.results[] | select(.target.rule.name | startswith($held)) | del(.target.rule.configuredRuleInput[]?.configurationChecksum)
+      | (.target.rule.configuredRuleInput // empty) |= sort_by(.label, .configurationId)]
     | sort_by(.target.rule.name, .configurationId)) as $results
   | ($results | map(.configurationId)) as $used
   | [.configurations[] | select(.id | IN($used[]))] as $built
@@ -70,8 +72,17 @@ capture() {
 capture '' //packages/envoy/clock:clock_test
 # The race detector, a deadline, Bazel's own shards, and libraries of other modules.
 capture '' //packages/envoy/internal/oidc:oidc_test
-# Four public tests of one binary, with their runfiles written only as a test needs them. The graph is
-# 400 rules, so this keeps those of its own package.
+# No size and no timeout, case caps of its own, and a library that embeds a file.
+capture '' //packages/envoy/internal/dispatch/specform/ste:ste_test
+# The graphs of the rest hold hundreds of libraries, so these keep the rules of the target's own package.
+# Four public tests of one binary, with their runfiles written only as a test needs them.
 options+=(--nobuild_runfile_links)
 cistore=//packages/envoy/internal/cistore:cistore_test
 capture "${cistore%:*}:" "$cistore" "${cistore}"_shard_{2,3,4}
+# A server and tools: the service rule runs the rule that sets the tools up.
+token=//packages/envoy/internal/ciphertoken:ciphertoken_test
+capture "${token%:*}:" "$token"
+# A server under a deadline, which is one rule more, and a second target that is named like a shard of
+# the first and is none. The package has hundreds of files, so this keeps the target's own rules alone.
+margin=//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test
+capture "$margin" "$margin" "${margin}_shard_2"

@@ -12,7 +12,7 @@ import (
 )
 
 // Rules of the capture of oidc_test: its binary, the library that embeds, one that library links, and
-// one of another module.
+// one of another module. And the library that ste_test embeds.
 const (
 	oidcInner  = oidcTest + "_inner"
 	oidc       = "//packages/envoy/internal/oidc:oidc"
@@ -20,6 +20,7 @@ const (
 	redact     = redactDir + ":redact"
 	redactPath = "github.com/sjawhar/envoy/internal/redact"
 	jose       = "@com_github_go_jose_go_jose_v4//:go-jose"
+	ste        = "//packages/envoy/internal/dispatch/specform/ste:ste"
 )
 
 func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T) {
@@ -36,11 +37,11 @@ func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T
 	}{
 		"nothing": {func(*captured) {}, "", ""},
 
-		"a compiler option of a dependency":                {func(c *captured) { c.set(redact, "gc_goopts", []string{"-N", "-l"}) }, redactPath, redact + ` with gc_goopts = "-N -l"`},
+		"a compiler option of a dependency":                {func(c *captured) { c.set(redact, "gc_goopts", []string{"-N", "-l"}) }, redactPath, redact + ` with gc_goopts = ["-N" "-l"]`},
 		"a compiler option of another module's library":    {func(c *captured) { c.set(jose, "gc_goopts", []string{"-N"}) }, "", ""},
-		"a compiler option of the library the test embeds": {func(c *captured) { c.set(oidc, "gc_goopts", []string{"-N"}) }, ownPackage, oidc + ` with gc_goopts = "-N"`},
+		"a compiler option of the library the test embeds": {func(c *captured) { c.set(oidc, "gc_goopts", []string{"-N"}) }, ownPackage, oidc + ` with gc_goopts = ["-N"]`},
 		"an empty list of compiler options":                {func(c *captured) { c.set(redact, "gc_goopts", []string{}) }, "", ""},
-		"build tags of a dependency's own":                 {func(c *captured) { c.set(redact, "gotags", []string{"special"}) }, redactPath, redact + ` with gotags = "special"`},
+		"build tags of a dependency's own":                 {func(c *captured) { c.set(redact, "gotags", []string{"special"}) }, redactPath, redact + ` with gotags = ["special"]`},
 		"the race detector on a library":                   {func(c *captured) { c.set(redact, "race", "on") }, redactPath, redact + ` with race = "on"`},
 		"another architecture":                             {func(c *captured) { c.set(oidcInner, "goarch", "arm64") }, ownPackage, `with goarch = "arm64"`},
 		"another directory to run in":                      {func(c *captured) { c.set(oidcInner, "rundir", "/tmp") }, ownPackage, `with rundir = "/tmp"`},
@@ -92,6 +93,9 @@ func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T
 			c.edge(redact, failure, c.result(redact)["configurationId"])
 		}, redactPath, redact + " takes " + failure + ", which is no file of the source tree and no rule that cquery shows"},
 		"a file that no edge leads to": {func(c *captured) { c.cut(redact, failure) }, redactPath, "cquery shows " + redact + " take " + failure + " in 0 configurations"},
+		"a file that the test's rule names and no edge leads to": {func(c *captured) {
+			c.set(oidcTest, "env", map[string]string{"RUNNER": "$(rlocationpath //bazel/go:other.sh)"})
+		}, ownPackage, oidcTest + " names //bazel/go:other.sh, which cquery does not show it take"},
 
 		"a library by another name": {func(c *captured) {
 			c.add(redact, redactDir+":alias", "alias")
@@ -212,86 +216,192 @@ func TestAConfigurationThatTheRuleDoesNotExplainLeavesNoKey(t *testing.T) {
 	}
 }
 
-// What the public test says of the run is in the settings, whether or not the binary's own rule holds
-// it: a part of another test shares that test's rule and passes arguments of its own.
-func TestWhatBazelSetsForTheTestJoinsTheSettings(t *testing.T) {
-	const inner = clockTest + "_inner"
-	plain := capture(t, clockTest).view().settings
-	for want, edit := range map[string]func(c *captured){
-		"x_def clock.V=2": func(c *captured) { c.set("//packages/envoy/clock:clock", "x_defs", map[string]string{"clock.V": "2"}) },
-		"x_def test.V=1":  func(c *captured) { c.set(inner, "x_defs", map[string]string{"test.V": "1"}) },
-		"argument 1 -test.run=^TestA$": func(c *captured) {
-			c.set(clockTest, "args", []string{"$(rootpath :clock_test_inner)", "-test.paniconexit0", "-test.run=^TestA$"})
-		},
-		"runner argument 0 900": func(c *captured) {
-			c.set(clockTest, "args", []string{"900", "$(rootpath :clock_test_inner)", "-test.paniconexit0"})
-		},
-		"test env MODE=ci": func(c *captured) { c.set(inner, "env", map[string]string{"MODE": "ci"}) },
-		"test env PART=a": func(c *captured) {
-			c.set(clockTest, "env", map[string]string{"PART": "a", "GO_TEST_RUN_FROM_BAZEL": "1", "LEGION_CASE_CAPS": "default"})
-		},
-		"test env LEGION_CASE_CAPS=x": func(c *captured) { c.set(clockTest, "env", map[string]string{"LEGION_CASE_CAPS": "x"}) },
-		"public test env_inherit X":   func(c *captured) { c.set(clockTest, "env_inherit", []string{"X"}) },
-		"public test size medium":     func(c *captured) { c.set(clockTest, "size", "medium") },
-		"public test tags external":   func(c *captured) { c.set(clockTest, "tags", []string{"external", "go-case-cap"}) },
-		"public test new_attribute x": func(c *captured) { c.set(clockTest, "new_attribute", "x") },
-	} {
-		c := capture(t, clockTest)
-		edit(c)
-		got := c.view().settings
-		if added := slices.DeleteFunc(slices.Clone(got), func(s string) bool { return slices.Contains(plain, s) }); !slices.Equal(added, []string{want}) || len(got) != len(plain)+1 {
-			t.Errorf("the settings gain %q, want %q alone", added, want)
+// One rule holds for each attribute of each rule from the public test down to its binary and to the
+// library that the test embeds: its value is in every key, or no test has a key and it is named, or it is
+// on the list of those that change nothing. The rules are those that Bazel wrote for a test with a server
+// and tools, for one with a server under a deadline, for one with a deadline and Bazel's own shards, and
+// for one with nothing but its binary.
+func TestEveryAttributeFromThePublicTestToItsBinaryIsKeyedOrNamedOrListed(t *testing.T) {
+	another := func(a node) {
+		for _, field := range []string{"stringListValue", "stringDictValue"} {
+			if old, _ := a[field].([]any); len(old) > 0 {
+				a[field] = append(slices.Clone(old), map[string]any{"stringListValue": "x", "stringDictValue": node{"key": "X", "value": "x"}}[field])
+				return
+			}
+		}
+		switch value := a["stringValue"].(type) {
+		case string:
+			a["stringValue"] = value + "x"
+		default:
+			if number, ok := a["intValue"].(float64); ok {
+				a["intValue"] = number + 1
+			} else if a["type"] == "STRING_DICT" {
+				a["stringDictValue"] = []any{node{"key": "X", "value": "x"}}
+			} else {
+				a["stringListValue"] = []any{"x"}
+			}
 		}
 	}
-	// A timed service test names the target that holds its env.
-	c := capture(t, clockTest)
-	c.add("//bazel/casecap:check", "//packages/envoy/clock:clock_test_service", "service_test_binary")
-	c.edge(clockTest, "//packages/envoy/clock:clock_test_service", c.result("//bazel/casecap:check")["configurationId"])
-	c.set(clockTest, "args", []string{"$(rootpath :clock_test_service)", "$(rootpath :clock_test_inner)", "-test.paniconexit0"})
-	c.set("//packages/envoy/clock:clock_test_service", "env", map[string]string{"SERVER": "x"})
-	c.set("//packages/envoy/clock:clock_test_service", "services", []string{"//bazel/postgres:server"})
-	if got := c.view().settings; !slices.Contains(got, "test env SERVER=x") || !slices.Contains(got, "public test services //bazel/postgres:server") {
-		t.Errorf("the settings are %q, want the environment and the services of the target it names in them", got)
+	for target, between := range map[string][]string{
+		tokenTest:  {tokenTest, tokenTest + "_run", tokenTest + "_inner"},
+		marginTest: {marginTest, marginTest + "_service", marginTest + "_run", marginTest + "_inner"},
+		oidcTest:   {oidcTest, oidcInner, oidc},
+		steTest:    {steTest, steTest + "_inner", ste},
+	} {
+		whole := capture(t, target)
+		switch target {
+		case tokenTest:
+			whole.alone("deps")
+		case marginTest:
+			whole.alone("deps", "embed")
+		}
+		before := whole.view()
+		bin := before.listed()
+		if differ := before.mismatches("/r", bin); len(differ) != 0 {
+			t.Fatalf("%s has no key as Bazel wrote it: %v", target, differ)
+		}
+		// moved is whether an edit of a rule's attributes changes what every key holds, or leaves no key.
+		moved := func(label string, edit func(attributes []any) []any) bool {
+			c := whole.again()
+			rule := in(c.result(label), "target", "rule")
+			rule["attribute"] = edit(rule["attribute"].([]any))
+			after, err := c.read()
+			return err != nil || !slices.Equal(after.settings, before.settings) || len(after.mismatches("/r", bin)) != 0
+		}
+		for _, label := range between {
+			for _, a := range list(in(whole.result(label), "target", "rule")["attribute"]) {
+				name := a["name"].(string)
+				if a["explicitlySpecified"] != true {
+					continue
+				}
+				at := func(attributes []any) int {
+					return slices.IndexFunc(attributes, func(a any) bool { return a.(node)["name"] == name })
+				}
+				if moved(label, func(as []any) []any { another(as[at(as)].(node)); return as }) == (inert[name] != "") {
+					t.Errorf("%s = %v of %s is on the list of what changes nothing: %t, and another value moves the keys: %[4]t too", name, a, label, inert[name] != "")
+				}
+				// The go command embeds nothing either where a rule has no embedsrcs or an empty one.
+				if name == "embedsrcs" && a["stringListValue"] == nil {
+					continue
+				}
+				if moved(label, func(as []any) []any { i := at(as); return slices.Delete(as, i, i+1) }) == (inert[name] != "") {
+					t.Errorf("%s = %v of %s is on the list of what changes nothing: %t, and the rule without it moves the keys: %[4]t too", name, a, label, inert[name] != "")
+				}
+			}
+			for want, value := range map[string]any{`"x"`: "x", `""`: []string{}} {
+				c := whole.again()
+				c.set(label, "new_attribute", value)
+				if got, want := c.view().builds[ownPackage], "Bazel builds "+label+" with new_attribute = "+want+", which testkeys does not model"; got != want {
+					t.Errorf("an attribute that testkeys does not know leaves no key because %q, want %q", got, want)
+				}
+			}
+		}
 	}
 }
 
-func TestTheContentOfATestsOwnCaseCapsJoinsTheSettings(t *testing.T) {
-	const caps = "bazel/casecap/fragments/packages/envoy/clock/clock_test.tsv"
-	c := capture(t, clockTest)
-	c.set(clockTest, "env", map[string]string{"LEGION_CASE_CAPS": "$(rlocationpath //bazel/casecap/fragments:packages/envoy/clock/clock_test.tsv)"})
-	view, root := c.view(), t.TempDir()
-	if _, err := view.caps(root); err == nil {
-		t.Error("caps that are not in the checkout are read without an error")
-	}
-	read := func(body string) []string {
-		t.Helper()
-		file := filepath.Join(root, filepath.FromSlash(caps))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
+// An edit to what a rule says of the run moves the line of that attribute of that rule, and no other. A
+// part of another test shares that test's binary, so what only the part's own rules say has to be there.
+func TestWhatTheRulesOfTheRunSayJoinsTheSettings(t *testing.T) {
+	const run, service = tokenTest + "_run", marginTest + "_service"
+	env := func(c *captured, label string, edit func(env map[string]string)) {
+		pairs := map[string]string{}
+		for _, a := range list(in(c.result(label), "target", "rule")["attribute"]) {
+			for _, pair := range list(a["stringDictValue"]) {
+				pairs[pair["key"].(string)], _ = pair["value"].(string)
+			}
 		}
-		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		lines, err := view.caps(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return lines
+		edit(pairs)
+		c.set(label, "env", pairs)
 	}
-	if five, one := read("TestA\t5\n"), read("TestA\t1\n"); len(five) != 1 || !strings.HasPrefix(five[0], "case caps "+caps+" ") || slices.Equal(five, one) {
-		t.Errorf("caps of 5 and of 1 give the settings %q and %q, want one line each that differ", five, one)
+	for name, c := range map[string]struct {
+		target, line string
+		edit         func(c *captured)
+	}{
+		"a variable of a tool":         {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { e["LEGION_SOURCE_TREE"] = "git" }) }},
+		"a tool less":                  {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { delete(e, "LEGION_TOOL_PATH") }) }},
+		"a memory cap":                 {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { e["RACE_MEM_LIMIT_KB"] = "1" }) }},
+		"another server":               {marginTest, service + " services", func(c *captured) { c.set(service, "services", []string{"//bazel/postgres:server_bun"}) }},
+		"a variable of the service":    {marginTest, service + " env", func(c *captured) { env(c, service, func(e map[string]string) { e["MODE"] = "ci" }) }},
+		"a variable to inherit":        {marginTest, service + " env_inherit", func(c *captured) { c.set(service, "env_inherit", []string{"X"}) }},
+		"the default size, given":      {steTest, steTest + " size", func(c *captured) { c.set(steTest, "size", "medium") }},
+		"small where no size was":      {steTest, steTest + " size", func(c *captured) { c.set(steTest, "size", "small") }},
+		"another tag":                  {steTest, steTest + " tags", func(c *captured) { c.set(steTest, "tags", []string{"external", "go-case-cap"}) }},
+		"another deadline":             {oidcTest, oidcTest + " args", func(c *captured) { c.set(oidcTest, "args", append([]string{"90"}, c.labels(oidcTest, "args")[1:]...)) }},
+		"other tests of the binary":    {oidcTest, oidcTest + " args", func(c *captured) { c.set(oidcTest, "args", append(c.labels(oidcTest, "args"), "-test.run=^TestA$")) }},
+		"a value that the linker sets": {oidcTest, redact + " x_defs", func(c *captured) { c.set(redact, "x_defs", map[string]string{"redact.V": "2"}) }},
+	} {
+		captured := capture(t, c.target)
+		before := captured.view().settings
+		c.edit(captured)
+		after := captured.view().settings
+		change := append(slices.DeleteFunc(slices.Clone(before), func(s string) bool { return slices.Contains(after, s) }),
+			slices.DeleteFunc(slices.Clone(after), func(s string) bool { return slices.Contains(before, s) })...)
+		if len(change) == 0 || slices.ContainsFunc(change, func(s string) bool { return s != "rule "+c.line && !strings.HasPrefix(s, "rule "+c.line+" ") }) {
+			t.Errorf("%s changes the settings %q, want those of %s alone", name, change, c.line)
+		}
 	}
-	if lines, err := capture(t, clockTest).view().caps(root); err != nil || len(lines) != 0 {
-		t.Errorf("a test with the default caps gains %q (%v)", lines, err)
+}
+
+// The rules of a test name files that decide how it runs or is judged and that no analysis reads: its
+// own case caps, and the scripts that run its binary and set up its tools.
+func TestTheContentOfAFileThatTheRulesOfTheRunNameJoinsTheSettings(t *testing.T) {
+	for target, want := range map[string][]string{
+		steTest:    {"bazel/casecap/fragments/packages/envoy/internal/dispatch/specform/ste/ste_test.tsv", "bazel/go/wrapper.sh"},
+		tokenTest:  {"bazel/go/service-test-run.sh", "bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"},
+		oidcTest:   {"bazel/go/wrapper.sh", "bazel/sh/deadline.sh"},
+		marginTest: {"bazel/go/service-test-run.sh", "bazel/go/wrapper.sh"},
+	} {
+		view, root := capture(t, target).view(), t.TempDir()
+		if got := slices.Compact(slices.Sorted(slices.Values(view.named))); !slices.Equal(got, want) {
+			t.Errorf("the rules of %s name the files %q, want %q", target, got, want)
+		}
+		write := func(name, body string) {
+			t.Helper()
+			file := filepath.Join(root, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := view.contents(root); err == nil {
+			t.Error("files that are not in the checkout are read without an error")
+		}
+		for _, name := range want {
+			write(name, "TestA\t5\n")
+		}
+		five, err := view.contents(root)
+		if err != nil || len(five) != len(want) {
+			t.Fatalf("the files give the settings %q (%v), want one for each of %q", five, err, want)
+		}
+		for i, name := range want {
+			write(name, "TestA\t1\n")
+			one, err := view.contents(root)
+			if err != nil || one[i] == five[i] || !strings.HasPrefix(one[i], "file "+name+" ") {
+				t.Errorf("an edit to %s gives the setting %q (%v), want another than %q", name, one[i], err, five[i])
+			}
+		}
 	}
 }
 
 func TestATargetThatTheOutputDoesNotTellApartIsRefusedByName(t *testing.T) {
 	other := "//packages/envoy/internal/oidc:other_inner"
+	const service, run = marginTest + "_service", marginTest + "_run"
 	for name, c := range map[string]struct {
 		edit func(c *captured)
 		want string
 	}{
+		"a service that no edge has": {func(c *captured) { c.set(marginTest, "service", service+"_2") },
+			"the attribute service = \"" + service + "_2\" of " + marginTest + " leads to no rule that runs the test: cquery shows"},
+		"a service that the output does not hold": {func(c *captured) { c.drop(service) },
+			"the attribute service = \"" + service + "\" of " + marginTest + " leads to no rule that runs the test: "},
+		"a service rule that runs a file": {func(c *captured) {
+			c.cut(service, run)
+			c.edge(service, run, 0)
+		}, "the attribute test = \"" + run + "\" of " + service + " leads to no rule that runs the test: it is a file"},
+		"a service rule that runs no test":      {func(c *captured) { c.set(service, "test", "") }, "the attribute test = \"\" of " + service + " leads to no rule that runs the test: "},
+		"a rule that no macro puts there today": {func(c *captured) { in(c.result(run), "target", "rule")["ruleClass"] = "py_binary" }, run + " is a py_binary, and testkeys does not know how that runs a Go test binary"},
 		"runs in two configurations": {func(c *captured) {
 			r := clone(c, c.events[len(c.events)-1])
 			in(r, "id", "testResult", "configuration")["id"] = "b4e45519"
@@ -322,6 +432,9 @@ func TestATargetThatTheOutputDoesNotTellApartIsRefusedByName(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			captured := capture(t, oidcTest)
+			if strings.Contains(c.want, marginTest) {
+				captured = capture(t, marginTest)
+			}
 			c.edit(captured)
 			if _, err := captured.read(); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("the output is read with the error %v, want one that holds %q", err, c.want)

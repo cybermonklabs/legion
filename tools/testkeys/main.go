@@ -21,16 +21,18 @@
 // Every key also covers the files of the checkout that decide how Bazel builds and runs every Go
 // test binary and that no package's files show: the module file and the files it includes, its
 // lock, the Bazel configuration and version, every patch, the files of the Go rules and of the test
-// wrappers, the checker of each test's cases, and each other .bzl file below bazel that the Go test macro loads. A macro elsewhere
-// can only set attributes of the test's rule, which ci reads. Every key covers the platform too:
+// wrappers, the package of the checker of each test's cases, and each other .bzl file below bazel
+// that the Go test macro loads. A macro elsewhere can only set attributes of the test's rules, which
+// ci reads. Every key covers the platform too:
 // CI's LEGION_PLATFORM digest of the system programs and libraries a test can read outside its
 // declared inputs, libc and the dynamic loader among them. Without that digest the keys are local,
 // a developer's own: keys, explain and check say so, and ci compares no key and writes no pass.
 //
 // ci lists the packages with cgo, as rules_go builds them unless a rule says pure, which testkeys
 // does not model. It takes two more things from Bazel, each by a list of what it knows, so that something new
-// leaves tests with no key until someone lists it. A rule of the repository that sets an attribute
-// testkeys neither reads nor lists leaves its package's tests with no key; the rules of a module
+// leaves tests with no key until someone lists it. An attribute that a rule of the repository sets is
+// read and compared with the go command, or is in every key with its value, or is on the list of
+// those that change nothing, or leaves the binary with no key and is named; the rules of a module
 // dependency need no check, since its version and MODULE.bazel, whose directives and patches shape
 // them, are in every key. And of the options of the bazel test command, those that only select,
 // schedule, cache or report are ignored, those that can change how a test runs and the linker's
@@ -50,9 +52,10 @@
 // holds. It picks nothing where the output leaves a choice: a label that leads to no file of the
 // source tree, a linked rule that is no go_library, an edge into two configurations, and a build
 // option that neither the command nor the race and gotags attributes of the test's rule explain each
-// leave no key and are named. Every key holds what the public test's rule says of the run, since the
-// rule of a binary that several public tests run does not: the arguments for the binary and for the
-// programs around it, the environment, and the attributes, such as the size, the tags and the services.
+// leave no key and are named. The attributes are those of every rule from the public test to the
+// binary, since the rule of a binary that several public tests run says nothing of what each passes,
+// and a test with services has its deadline, its servers and its tools in a rule each. The content of
+// each file that these rules run or name, such as the test's own case caps, is in every key too.
 package main
 
 import (

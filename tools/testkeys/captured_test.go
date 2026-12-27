@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
+	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
 )
 
 // The targets that testdata/bazel/capture.sh captured, which says why it has each.
@@ -18,6 +19,9 @@ const (
 	clockTest   = "//packages/envoy/clock:clock_test"
 	oidcTest    = "//packages/envoy/internal/oidc:oidc_test"
 	cistoreTest = "//packages/envoy/internal/cistore:cistore_test"
+	steTest     = "//packages/envoy/internal/dispatch/specform/ste:ste_test"
+	tokenTest   = "//packages/envoy/internal/ciphertoken:ciphertoken_test"
+	marginTest  = "//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test"
 )
 
 type node = map[string]any
@@ -57,21 +61,29 @@ func capture(t *testing.T, target string) *captured {
 	return c
 }
 
-// moved is the capture with the target's package at //pkg/sub, and its library and test named after
-// that, for a test that writes such a package. The library and the test take these sources, and no
-// library but the first of them.
-func (c *captured) moved(library, test []string) *captured {
+// again is a copy of the capture for one more edit, with each of these texts replaced by the next.
+func (c *captured) again(replace ...string) *captured {
 	c.t.Helper()
-	pkg, name, _ := strings.Cut(strings.TrimSuffix(c.target, "_test"), ":")
 	raw, err := json.Marshal([]any{c.Results, c.Configurations, c.events})
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	text := strings.NewReplacer(pkg+":"+name, "//pkg/sub:sub", ":"+name, ":sub", pkg+":", "//pkg/sub:").Replace(string(raw))
-	out := &captured{t: c.t, target: "//pkg/sub:sub_test"}
-	if err := json.Unmarshal([]byte(text), &[]any{&out.Results, &out.Configurations, &out.events}); err != nil {
+	out := &captured{t: c.t, target: c.target}
+	if err := json.Unmarshal([]byte(strings.NewReplacer(replace...).Replace(string(raw))), &[]any{&out.Results, &out.Configurations, &out.events}); err != nil {
 		c.t.Fatal(err)
 	}
+	return out
+}
+
+// moved is the capture with the target's package at //pkg/sub of the module example.com/ci, and its
+// library and test named after that, for a test that writes such a package. The library and the test
+// take these sources, and no library but the first of them.
+func (c *captured) moved(library, test []string) *captured {
+	c.t.Helper()
+	pkg, name, _ := strings.Cut(strings.TrimSuffix(c.target, "_test"), ":")
+	out := c.again(pkg+":"+name, "//pkg/sub:sub", ":"+name, ":sub", pkg+":", "//pkg/sub:")
+	out.target = "//pkg/sub:sub_test"
+	out.set("//pkg/sub:sub", "importpath", "example.com/ci/pkg/sub")
 	for label, srcs := range map[string][]string{"//pkg/sub:sub": library, "//pkg/sub:sub_test_inner": test} {
 		out.set(label, "deps", []string{})
 		out.take(label, "srcs", srcs...)
@@ -241,13 +253,25 @@ func (c *captured) drop(label string) {
 	c.Results = slices.DeleteFunc(c.Results, func(r node) bool { return in(r, "target", "rule")["name"] == label })
 }
 
+// alone takes these attributes away from every rule, for a capture that does not keep the libraries that
+// they name.
+func (c *captured) alone(names ...string) *captured {
+	c.t.Helper()
+	for _, r := range c.Results {
+		rule := in(r, "target", "rule")
+		rule["attribute"] = slices.DeleteFunc(rule["attribute"].([]any), func(a any) bool { return slices.Contains(names, a.(node)["name"].(string)) })
+	}
+	return c
+}
+
 // labels are those that an attribute of a rule names.
 func (c *captured) labels(label, name string) []string {
 	c.t.Helper()
 	var out []string
 	for _, a := range list(in(c.result(label), "target", "rule")["attribute"]) {
 		if a["name"] == name {
-			for _, l := range a["stringListValue"].([]any) {
+			held, _ := a["stringListValue"].([]any)
+			for _, l := range held {
 				out = append(out, l.(string))
 			}
 		}
@@ -272,6 +296,20 @@ func (c *captured) option(label, name, value string) {
 		}
 	}
 	c.t.Fatalf("the capture of %s holds no Starlark option of the configuration of %s", c.target, label)
+}
+
+// place writes each file that the rules of the run name into a checkout, for a test that has one.
+func (c *captured) place(dir string) {
+	c.t.Helper()
+	for _, name := range c.view().named {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			c.t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(name), 0o600); err != nil {
+			c.t.Fatal(err)
+		}
+	}
 }
 
 func (c *captured) write(dir string) string {
@@ -310,7 +348,8 @@ func (c *captured) view() *bazelView {
 }
 
 // listed is what the go command lists where it builds each package from the files that this view
-// names, in a checkout at /r. A Job showed that it does for the captured targets.
+// names, in a checkout at /r, and embeds those that Bazel can. A Job showed that it does for the
+// captured targets.
 func (v *bazelView) listed() *golist.Binary {
 	bin := &golist.Binary{}
 	for _, key := range slices.Sorted(maps.Keys(v.files)) {
@@ -320,7 +359,7 @@ func (v *bazelView) listed() *golist.Binary {
 		}
 		p := &golist.Package{ID: key, Path: key}
 		if key == ownPackage {
-			p.Path = "the/package/under/test"
+			p.Path = strings.Join(v.embedded, "")
 			bin.Tests = append(bin.Tests, p)
 		}
 		for _, f := range files {
@@ -330,6 +369,9 @@ func (v *bazelView) listed() *golist.Binary {
 			p.GoFiles = append(p.GoFiles, f)
 		}
 		p.Dir = path.Dir(p.GoFiles[0])
+		for _, f := range slices.Sorted(maps.Keys(v.embeds[key])) {
+			p.Embeds = append(p.Embeds, strings.TrimPrefix(path.Join("/r", f), p.Dir+"/"))
+		}
 		bin.Packages = append(bin.Packages, p)
 	}
 	return bin
@@ -337,11 +379,15 @@ func (v *bazelView) listed() *golist.Binary {
 
 // Bazel's own words on real targets give every package its files and leave nothing open.
 func TestTheBuildOfThisRepositorysOwnTargetsIsRead(t *testing.T) {
+	env := func(target string) string {
+		return ` env ["GO_TEST_RUN_FROM_BAZEL=1" "LEGION_CASE_CAPS=default" "LEGION_CASE_CAP_TARGET=` + target + `" "LEGION_CASE_CAP_CHECK=$(rlocationpath //bazel/casecap:check)"]`
+	}
 	for _, c := range []struct {
 		target             string
 		race               bool
 		shards, own, third int
-		// has is a file of each of these packages, and settings what the rules say of the run.
+		// has is a file of each of these packages, and settings what the rules say of the run, each after the
+		// target's label.
 		has      map[string]string
 		settings []string
 	}{
@@ -350,13 +396,15 @@ func TestTheBuildOfThisRepositorysOwnTargetsIsRead(t *testing.T) {
 			"github.com/sjawhar/envoy/clock":             "packages/envoy/clock/deadline.go",
 			"github.com/sjawhar/envoy/testwait":          "packages/envoy/testwait/watch.go",
 			"github.com/sjawhar/envoy/internal/testwait": "packages/envoy/internal/testwait/arm.go",
-		}, settings: []string{"argument 0 -test.paniconexit0"}},
+		}, settings: []string{` args ["$(rootpath :clock_test_inner)" "-test.paniconexit0"]`, env(clockTest), ` env_inherit`, ` is a sh_test`, ` size "small"`,
+			` srcs ["//bazel/go:wrapper.sh"]`, ` tags ["go-case-cap"]`, `_inner args ["-test.paniconexit0"]`, `_inner env`, `_inner tags ["ci-inner"]`}},
 		{target: oidcTest, race: true, shards: 3, own: 15, third: 12, has: map[string]string{
 			ownPackage:                               "packages/envoy/internal/oidc/verifier.go",
 			"github.com/sjawhar/envoy/internal/fold": "packages/envoy/internal/fold/fold.go",
 			"github.com/go-jose/go-jose/v4":          "jws.go",
-		}, settings: []string{"argument 0 -test.paniconexit0", "public test shard_count 3", "public test srcs //bazel/sh:deadline.sh",
-			"public test tags deadline:60", "public test timeout short", "runner argument 0 60", "runner argument 1 $(rootpath //bazel/go:wrapper.sh)"}},
+		}, settings: []string{` args ["60" "$(rootpath //bazel/go:wrapper.sh)" "$(rootpath :oidc_test_inner)" "-test.paniconexit0"]`, env(oidcTest), ` env_inherit`,
+			` is a sh_test`, ` shard_count 3`, ` size "small"`, ` srcs ["//bazel/sh:deadline.sh"]`, ` tags ["deadline:60" "go-case-cap"]`, ` timeout "short"`,
+			`_inner args ["-test.paniconexit0"]`, `_inner env`, `_inner tags ["ci-inner"]`}},
 	} {
 		t.Run(c.target, func(t *testing.T) {
 			captured := capture(t, c.target)
@@ -387,8 +435,11 @@ func TestTheBuildOfThisRepositorysOwnTargetsIsRead(t *testing.T) {
 					t.Errorf("%s is read to be compiled from %v, want %s among them", pkg, slices.Sorted(maps.Keys(view.files[pkg])), file)
 				}
 			}
+			for i := range c.settings {
+				c.settings[i] = "rule " + c.target + c.settings[i]
+			}
 			if !slices.Equal(view.settings, c.settings) {
-				t.Errorf("the settings are %q, want %q", view.settings, c.settings)
+				t.Errorf("the settings are\n%s\nwant\n%s", strings.Join(view.settings, "\n"), strings.Join(c.settings, "\n"))
 			}
 		})
 	}
@@ -411,11 +462,32 @@ func TestAShardedTestIsReadThroughItsPublicTest(t *testing.T) {
 	if !slices.Contains(command.([]any), any("--nobuild_runfile_links")) {
 		t.Errorf("the captured command is %v, and this one is to write runfiles only as a test needs them", command)
 	}
-	if want := []string{"argument 0 -test.paniconexit0", "runner argument 0 --shard", "runner argument 1 0", "runner argument 2 4"}; !slices.Equal(view.settings, want) {
-		t.Errorf("the settings are %q, want %q", view.settings, want)
+	if want := "rule " + cistoreTest + ` args ["--shard" "0" "4" "$(rootpath :cistore_test_inner)" "-test.paniconexit0"]`; !slices.Contains(view.settings, want) {
+		t.Errorf("the settings are %q, want %q among them", view.settings, want)
 	}
 	if want := "//packages/envoy/internal/cistore:cistore_test_inner takes //packages/envoy/checknames:checknames, which is no file of the source tree and no rule that cquery shows"; view.builds[ownPackage] != want {
 		t.Errorf("the test's own package has no key because %q, want %q", view.builds[ownPackage], want)
+	}
+}
+
+// A macro numbers these two targets as if they were shards, and gives each tests of its own. The other
+// target's result is no result of this one, and the report says that it left one out.
+func TestATargetThatIsOnlyNamedLikeAShardIsLeftOutByName(t *testing.T) {
+	_, name, _ := strings.Cut(marginTest, ":")
+	for target, want := range map[string]struct {
+		results int
+		apart   []string
+	}{marginTest: {1, []string{name + "_shard_2"}}, cistoreTest: {4, nil}} {
+		c := capture(t, target)
+		run, all := c.run(), len(c.run().attempts)
+		run.keep(c.view().shards)
+		if len(run.attempts) != want.results || !slices.Equal(run.apart, want.apart) || all != want.results+len(want.apart) {
+			t.Errorf("of the %d results named like %s, %d count and %q do not, want %d and %q", all, target, len(run.attempts), run.apart, want.results, want.apart)
+		}
+		r := &report{target: target, keys: &keys.Result{}, apart: run.apart}
+		if said := strings.Contains(r.markdown(), "Not counted: the results of "+name+"_shard_2."); said != (len(want.apart) > 0) {
+			t.Errorf("the report of %s names a target that it left out: %t", target, said)
+		}
 	}
 }
 
