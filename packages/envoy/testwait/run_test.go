@@ -68,8 +68,24 @@ func TestOuterBudgetIsTheWholeTimeOfWhateverBoundsTheRun(t *testing.T) {
 	if err := os.Unsetenv(deadlineEndVariable); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Unsetenv(deadlineBudgetVariable); err != nil {
+		t.Fatal(err)
+	}
 	if budget, set := OuterBudget(); !set || budget != 40*time.Second {
 		t.Fatalf("OuterBudget() = %s, %t with no deadline.sh; want TEST_TIMEOUT's 40 s, true", budget, set)
+	}
+	// bazel/bun/runner.sh names an end where nothing has, and exports the whole of TEST_TIMEOUT as
+	// the budget beside it, so a process under it reads the same budget as with no end named.
+	t.Setenv(deadlineEndVariable, "1766246400")
+	t.Setenv(deadlineBudgetVariable, "40")
+	if budget, set := OuterBudget(); !set || budget != 40*time.Second {
+		t.Fatalf("OuterBudget() = %s, %t under bazel/bun/runner.sh's end; want TEST_TIMEOUT's 40 s, true", budget, set)
+	}
+	if err := os.Unsetenv(deadlineEndVariable); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Unsetenv(deadlineBudgetVariable); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Unsetenv("TEST_TIMEOUT"); err != nil {
 		t.Fatal(err)

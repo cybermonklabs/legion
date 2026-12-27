@@ -174,7 +174,7 @@ budget() (
   export LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//held:budget
   mkdir "$TEST_TMPDIR"
   shift
-  unset LEGION_DEADLINE_END TEST_TIMEOUT
+  unset LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET TEST_TIMEOUT
   while [[ "${1:-}" == [A-Z]*=* ]]; do export "${1?}"; shift; done
   bash "$runner" bun - held "$@"
 )
@@ -182,21 +182,21 @@ clock=PATH=$scratch/clock:$PATH
 assert_end() {
   local want=$1 name=$2 got
   shift 2
-  got=$(budget "$name" "$clock" "$@" -- bun -e 'console.log(process.env.LEGION_DEADLINE_END ?? "unset")')
+  got=$(budget "$name" "$clock" "$@" -- bun -e 'const { LEGION_DEADLINE_END: end, LEGION_DEADLINE_BUDGET: budget } = process.env; console.log(`${end ?? "unset"} ${budget ?? "unset"}`)')
   if [ "$got" != "$want" ]; then
-    printf 'runner.sh exported LEGION_DEADLINE_END=%s, want %s\n' "$got" "$want" >&2
+    printf 'runner.sh exported LEGION_DEADLINE_END and LEGION_DEADLINE_BUDGET %s, want %s\n' "$got" "$want" >&2
     exit 1
   fi
 }
-assert_end 1028 end-30 TEST_TIMEOUT=30
-assert_end 1004 end-floor TEST_TIMEOUT=4
-assert_end 1500 end-given TEST_TIMEOUT=30 LEGION_DEADLINE_END=1500
-assert_end unset end-none
+assert_end '1028 30' end-30 TEST_TIMEOUT=30
+assert_end '1004 4' end-floor TEST_TIMEOUT=4
+assert_end '1500 unset' end-given TEST_TIMEOUT=30 LEGION_DEADLINE_END=1500
+assert_end 'unset unset' end-none
 if budget malformed "$clock" TEST_TIMEOUT=soon -- bun -e '' > "$scratch/malformed.log" 2>&1; then
   echo 'the Bazel runner accepted a TEST_TIMEOUT that is not whole seconds' >&2
   exit 1
 fi
-grep -F 'TEST_TIMEOUT is soon, not whole seconds' "$scratch/malformed.log"
+grep -F 'TEST_TIMEOUT is soon, not whole seconds above 0' "$scratch/malformed.log"
 cat > "$runfiles/_main/held/budget.test.ts" <<'EOF'
 import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
