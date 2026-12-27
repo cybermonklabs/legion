@@ -1,0 +1,13 @@
+# nats-verify-alias-reserved-token-ack: jsapi-alias leaves ACK out of the reserved JetStream tokens, so an alias under $JS.ACK.API. passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-reserved-token
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -869,6 +869,6 @@
+ func jsapiAlias(j *judge) {
+ 	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
+-	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
++	reserved := []string{"FC", "SNAPSHOT", "EVENT"}
+ 	for _, a := range j.l.Accounts {
+ 		if a.JetStream == nil {
+ 			continue

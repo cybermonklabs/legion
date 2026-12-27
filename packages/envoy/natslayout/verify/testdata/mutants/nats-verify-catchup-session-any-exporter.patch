@@ -1,0 +1,17 @@
+# nats-verify-catchup-session-any-exporter: catchup-session-import takes CLIENTS' import of catch-up's session subjects from any exporter, not from SERVING alone.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-from-another-exporter
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1057,11 +1057,6 @@
+ 	}
+ 	for _, a := range j.l.Accounts {
+ 		if a.Name == natslayout.ClientsAccount {
+-			for _, i := range a.ServiceImports {
+-				if i.From != natslayout.ServingAccount && natsgrant.SubjectsOverlap(i.LocalSubject(), bus.CatchupSessionSubjects) {
+-					j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "%s takes %s from %s, not %s", a.Name, bus.CatchupSessionSubjects, i.From, natslayout.ServingAccount)
+-				}
+-			}
+ 			continue
+ 		}
+ 		for _, i := range a.ServiceImports {
