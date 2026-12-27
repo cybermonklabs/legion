@@ -11,20 +11,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func rawCheckReport(value, superseded json.RawMessage, head string, generation int64, snapshot string) (*record.CheckRunReport, []string) {
+func rawCheckReport(value, superseded, byApp json.RawMessage, head string, generation int64, snapshot string) (*record.CheckRunReport, []string) {
 	report := &record.CheckRunReport{Head: head, Generation: generation, Snapshot: snapshot, Unknown: true}
+	hidden, unread := rawAppRuns(byApp)
+	report.Hidden = hidden
 	if value == nil || string(value) == "null" {
-		return report, nil
+		return report, unread
 	}
 	unknown := func(defect string) (*record.CheckRunReport, []string) {
-		return report, []string{"check_run_details " + defect + ": the run-level result of " + head + " is unknown"}
+		return report, append(unread, "check_run_details "+defect+": the run-level result of "+head+" is unknown")
 	}
 	var incoming []json.RawMessage
 	if err := json.Unmarshal(value, &incoming); err != nil {
 		return unknown("is not a list of runs")
 	}
 	if len(incoming) == 0 {
-		return report, nil
+		return report, unread
 	}
 	details := make([]record.CheckRunDetail, 0, len(incoming))
 	seen := make(map[int64]bool, len(incoming))
@@ -42,13 +44,37 @@ func rawCheckReport(value, superseded json.RawMessage, head string, generation i
 	slices.SortFunc(details, func(a, b record.CheckRunDetail) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
-	report.Unknown, report.Details = false, details
+	report.Unknown, report.Details, report.Hidden = false, details, nil
 	ids, defect := rawSuperseded(superseded, seen)
 	if defect != "" {
 		return report, []string{"superseded_run_ids " + defect + ": no run of " + head + " is taken as replaced"}
 	}
 	report.Superseded = ids
 	return report, nil
+}
+
+func rawAppRuns(value json.RawMessage) (runs []record.CheckRunDetail, unread []string) {
+	if value == nil || string(value) == "null" {
+		return nil, nil
+	}
+	var incoming []json.RawMessage
+	if err := json.Unmarshal(value, &incoming); err != nil {
+		return nil, []string{"check_runs_by_app is not a list of runs: no run is read from it"}
+	}
+	for _, entry := range incoming {
+		var run record.CheckRunDetail
+		if err := json.Unmarshal(entry, &run); err != nil || run.Name == "" || run.ID <= 0 || run.AppID < 0 || run.Conclusion != "" && !conclusionWord.MatchString(run.Conclusion) {
+			unread = append(unread, "check_runs_by_app has an entry without a name, a positive run id or a readable conclusion: that run is not read")
+			continue
+		}
+		if run.Conclusion == "" {
+			continue
+		}
+		group, _ := detailGroup("completed", run.Conclusion)
+		runs = append(runs, record.CheckRunDetail{Name: run.Name, ID: run.ID, Status: "completed", Conclusion: run.Conclusion, Group: group,
+			Disposition: record.DispositionUnresolved, AppID: run.AppID})
+	}
+	return runs, unread
 }
 
 func rawSuperseded(value json.RawMessage, listed map[int64]bool) ([]int64, string) {

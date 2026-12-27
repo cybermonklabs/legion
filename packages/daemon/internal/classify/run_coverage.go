@@ -17,6 +17,11 @@ func acceptedReport(pr record.PullRequest, in SettlementCandidate) *record.Check
 	}
 	report.Head, report.Generation, report.Snapshot = in.Head, in.Generation, in.Snapshot
 	report.Unknown = report.Unknown || len(report.Details) == 0
+	named, byApp := nameLevelRuns(stampedRuns(in)), report.Hidden
+	byApp = slices.DeleteFunc(byApp, func(run record.CheckRunDetail) bool {
+		return slices.ContainsFunc(named, func(of record.CheckRunDetail) bool { return of.ID == run.ID })
+	})
+	report.Hidden = nil
 	if report.Unknown {
 		report.Details, report.Superseded = nil, nil
 	}
@@ -57,11 +62,11 @@ func acceptedReport(pr record.PullRequest, in SettlementCandidate) *record.Check
 		told[run.ID] = run
 	}
 	hold(heldRuns(pr), func(record.CheckRunDetail) bool { return false })
-	hold(nameLevelRuns(stampedRuns(in)), func(run record.CheckRunDetail) bool {
+	hold(named, func(run record.CheckRunDetail) bool {
 		prior := told[run.ID]
-		red := run.Group == record.GroupFailed || run.Group == record.GroupCancelled
-		return run.Conclusion != "" && run.Conclusion != prior.Conclusion || red && run.Group != prior.Group
+		return run.Conclusion != "" && run.Conclusion != prior.Conclusion || redRun(run) && run.Group != prior.Group
 	})
+	hold(byApp, redRun)
 	if report.Unknown {
 		report.Hidden = byNameAndID(held)
 	} else {
@@ -69,6 +74,10 @@ func acceptedReport(pr record.PullRequest, in SettlementCandidate) *record.Check
 	}
 	report.NamedOnly = namedOnly(pr, in)
 	return report
+}
+
+func redRun(run record.CheckRunDetail) bool {
+	return run.Group == record.GroupFailed || run.Group == record.GroupCancelled
 }
 
 func byNameAndID(runs []record.CheckRunDetail) []record.CheckRunDetail {

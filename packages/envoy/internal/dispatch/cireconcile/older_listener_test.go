@@ -802,21 +802,15 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 	for _, row := range []struct {
 		name    string
 		emitted bool
-		alias   bool
 	}{
 		{name: "before_first_settlement"},
 		{name: "after_emitted_settlement", emitted: true},
-		{name: "unmarked_incomplete_alias_after_emitted_settlement", emitted: true, alias: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
 			h.listHead()
-			settlements, err := h.bus.Conn.SubscribeSync("notifications.github.*.*.pr." + pullNumber + ".checks")
-			if err != nil {
-				t.Fatalf("subscribe to settlements under both repository spellings: %v", err)
-			}
-			t.Cleanup(func() { _ = settlements.Unsubscribe() })
+			settlements := h.subscribe()
 			failed := checkRun(101, "test", "completed", "failure", otherApp, "2026-11-05T02:58:00Z")
 			passed := checkRun(102, "test", "completed", "success", otherApp+1, "2026-11-05T02:59:00Z")
 			h.post("check_run", webhookBody("check_run", failed), "complete-failed")
@@ -847,14 +841,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				t.Fatalf("the pre-rewrite head has the wrong census/publication state: %+v, found %t", complete, ok)
 			}
 			requireMixedRunCensus(t, cistore.SummaryOf(complete))
-			targetRepository, targetOwner, targetName := gitHubRepository, gitHubOwner, gitHubName
-			before := complete
-			if row.alias {
-				targetRepository, targetOwner, targetName = rowRepository, rowOwner, rowName
-				before.Owner, before.Repo = rowOwner, rowName
-				before.Webhook, before.WebhookAt = false, 0
-			}
-			raw, err := json.Marshal(before)
+			raw, err := json.Marshal(complete)
 			if err != nil {
 				t.Fatalf("encode the record before the earlier-writer rewrite: %v", err)
 			}
@@ -876,22 +863,16 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 			if err != nil {
 				t.Fatalf("encode the earlier writer's record: %v", err)
 			}
-			key := cistore.Key(targetOwner, targetName, pullNumber, headSHA)
-			if row.alias {
-				revision, err = h.ci.Put(key, raw)
-			} else {
-				revision, err = h.ci.Update(key, raw, revision)
-			}
-			if err != nil {
+			if revision, err = h.ci.Update(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA), raw, revision); err != nil {
 				t.Fatalf("rewrite the already-stamped head without its run census: %v", err)
 			}
-			incomplete, storedRevision := h.recordAt(targetRepository, 7, headSHA)
+			incomplete, storedRevision := h.recordAt(gitHubRepository, 7, headSHA)
 			if incomplete == nil || storedRevision != revision || incomplete.RunsWhole ||
-				incomplete.SettledEmitted != row.emitted || incomplete.Webhook == row.alias ||
+				incomplete.SettledEmitted != row.emitted || !incomplete.Webhook ||
 				incomplete.Generation != complete.Generation || incomplete.LastEventAt != complete.LastEventAt {
 				t.Fatalf("the earlier writer did not retain the intended incomplete record: %+v at %d, want revision %d", incomplete, storedRevision, revision)
 			}
-			before = *incomplete
+			before := *incomplete
 			requireIncompleteRunCensus(t, cistore.SummaryOf(before))
 			emitted := before.EmittedCount
 			if !row.emitted {
@@ -902,20 +883,13 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				}
 				emitted++
 				testwait.Until(t, "the incomplete settlement marked on its record", func() (cistore.State, bool) {
-					state, at := h.recordAt(targetRepository, 7, headSHA)
+					state, at := h.recordAt(gitHubRepository, 7, headSHA)
 					revision = at
 					return *state, state.SettledEmitted && state.Claim == nil
 				})
 			}
-			h.noSettlementAt(settlements, "after census loss on the stamped head", targetOwner, targetName, pullNumber)
-			if row.alias {
-				partial := h.settlement(settlements, "of the complete marked record beside its incomplete unmarked alias")
-				requireIncompleteRunCensus(t, partial)
-				if partial.Repo != gitHubRepository {
-					t.Fatalf("the settlement beside the incomplete alias is of %s, want %s", partial.Repo, gitHubRepository)
-				}
-				h.noSettlement(settlements, "once the complete marked record settled as incomplete")
-			}
+			h.noSettlement(settlements, "after census loss on the stamped head")
+
 			from = h.github.count()
 			h.pass()
 			for _, path := range []string{checkRunsPath, checkSuitesPath} {
@@ -932,9 +906,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				t.Fatalf("census loss changed the stamped version from %d to %d: %v", readVersion, retainedVersion, err)
 			}
 			bound := time.UnixMilli(before.LastEventAt).Add(10 * time.Minute)
-			if row.alias {
-				bound = time.UnixMilli(h.stateAt(gitHubRepository, 7, headSHA).LastEventAt).Add(10 * time.Minute)
-			}
+
 			h.advanceSummaryTo(bound.Add(-time.Millisecond))
 			if reads := h.readRequests(); len(reads) != 0 {
 				t.Fatalf("the incomplete census asked for a read before the existing ten-minute hold: %+v", reads)
@@ -942,15 +914,15 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 			h.advanceSummaryTo(bound.Add(listenerTick))
 			reads := h.readRequests()
 			if len(reads) != 1 || reads[0].Head != ciHeadOf(fakePull{number: 7, sha: headSHA}) {
-				t.Fatalf("the listener generated no unique canonical read request for the stamped incomplete head: %+v; emitted=%t, unmarked_alias=%t",
-					reads, row.emitted, row.alias)
+				t.Fatalf("the listener generated no unique canonical read request for the stamped incomplete head: %+v; emitted=%t",
+					reads, row.emitted)
 			}
 			if err := h.queuedSettlementError(settlements, "while the census is incomplete at its held-read bound"); err != nil {
 				t.Fatal(err)
 			}
 			from = h.github.count()
 			h.verifyPass()
-			recovered, after := h.recordAt(targetRepository, 7, headSHA)
+			recovered, after := h.recordAt(gitHubRepository, 7, headSHA)
 			if recovered == nil || !recovered.RunsWhole || after <= revision ||
 				recovered.Generation <= before.Generation || recovered.SettledEmitted ||
 				recovered.LastEventAt <= before.LastEventAt || recovered.LastEventAt != h.ciClock.Now().UnixMilli() {
@@ -966,28 +938,18 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 					t.Fatalf("the generated read's answer read %s %d times, want once", path, len(asked))
 				}
 			}
-			canonical := h.stateAt(gitHubRepository, 7, headSHA)
-			if canonical == nil || !canonical.RunsWhole ||
-				!cistore.MergeStates(*canonical, *recovered).RunsWhole {
-				t.Fatalf("the read answer left the effective folded census incomplete: canonical %+v, recovered %+v", canonical, recovered)
-			}
+
 			h.advanceSummaryTo(time.UnixMilli(recovered.LastEventAt).Add(listenerDebounce - time.Millisecond))
 			if err := h.queuedSettlementError(settlements, "before the recovered census's new quiet period"); err != nil {
 				t.Fatal(err)
 			}
 			settled := h.settlement(settlements, "after the generated read restored the stamped head's complete census")
-			if row.alias {
-				other := h.settlement(settlements, "of the head's other record once its alias is complete")
-				if settled.Repo != targetRepository {
-					settled, other = other, settled
-				}
-				requireMixedRunCensus(t, other)
-			}
+
 			requireMixedRunCensus(t, settled)
 			if settled.Generation != recovered.Generation || settled.Snapshot != recovered.Hash() {
 				t.Fatalf("the emitted settlement names another recovered version: %+v, record %+v", settled, recovered)
 			}
-			published, _ := h.settledRecordAt(targetRepository, 7, headSHA)
+			published, _ := h.settledRecord()
 			if published.EmittedCount != emitted+1 {
 				t.Fatalf("recovery published %d total settlements, want exactly one after %d", published.EmittedCount, emitted)
 			}
@@ -997,8 +959,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 			h.pass()
 			h.advanceSummaryTo(bound.Add(20*time.Minute + listenerTick))
 			h.verifyPass()
-			h.noSettlementAt(settlements, "after unchanged complete redelivery and the next old read-backoff boundary", targetOwner, targetName, pullNumber)
-			h.noSettlement(settlements, "after unchanged complete facts at the canonical head")
+			h.noSettlement(settlements, "after unchanged complete redelivery and the next old read-backoff boundary")
 			if left := h.readRequests(); len(left) != 0 {
 				t.Fatalf("complete recovery kept requesting reads: %+v", left)
 			}
@@ -1007,7 +968,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 					t.Fatalf("unchanged complete facts reread %s %d times", path, len(asked))
 				}
 			}
-			unchanged, _ := h.recordAt(targetRepository, 7, headSHA)
+			unchanged, _ := h.recordAt(gitHubRepository, 7, headSHA)
 			if unchanged == nil || unchanged.Generation != published.Generation ||
 				unchanged.LastEventAt != published.LastEventAt || unchanged.EmittedCount != published.EmittedCount ||
 				!unchanged.SettledEmitted || unchanged.Hash() != published.Hash() {
@@ -1207,63 +1168,6 @@ func TestAHeadWhoseSuiteCameWithNoRunCountSettlesOnceTheReadItAsksForGivesOne(t 
 	h.advanceSummaryTo(bound.Add(time.Hour))
 	if reads := h.readRequests(); len(reads) != 0 {
 		t.Fatalf("the settled head asked for another read: %+v", reads)
-	}
-}
-
-func TestAPassReadsAnIncompleteRunCensusBesideACompleteAlias(t *testing.T) {
-	t.Parallel()
-	for _, incompleteRepository := range []string{gitHubRepository, rowRepository} {
-		t.Run(incompleteRepository, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t, verdictAppID)
-			h.listHead()
-			settlements, err := h.bus.Conn.SubscribeSync("notifications.github.*.*.pr." + pullNumber + ".checks")
-			if err != nil {
-				t.Fatalf("subscribe to settlements under both repository spellings: %v", err)
-			}
-			t.Cleanup(func() { _ = settlements.Unsubscribe() })
-			passed := checkRun(102, "test", "completed", "success", otherApp, "2026-11-05T02:59:00Z")
-			before, _ := h.retainIncompleteRunCensus(passed)
-			alias := before
-			alias.RunsWhole = true
-			if incompleteRepository == gitHubRepository {
-				h.putRecordAt(rowOwner, rowName, fakePull{number: 7, sha: headSHA}, alias)
-			} else {
-				h.putOlderListenerRecord(alias)
-				h.putRecordAt(rowOwner, rowName, fakePull{number: 7, sha: headSHA}, before)
-			}
-			incomplete, revision := h.recordAt(incompleteRepository, 7, headSHA)
-			h.github.setCheckRuns(gitHubRepository, headSHA, passed)
-			requireIncompleteRunCensus(t, h.settlement(settlements, "of the complete record beside its incomplete one"))
-			h.noSettlement(settlements, "before the incomplete alias is recovered")
-			h.noSettlementAt(settlements, "before the incomplete alias is recovered", rowOwner, rowName, pullNumber)
-			from := h.github.count()
-
-			h.pass()
-
-			recovered, after := h.recordAt(incompleteRepository, 7, headSHA)
-			if recovered == nil || !recovered.RunsWhole || after <= revision ||
-				recovered.Generation <= incomplete.Generation || recovered.SettledEmitted ||
-				recovered.SettledHash != incomplete.SettledHash || recovered.Hash() != incomplete.Hash() ||
-				recovered.LastEventAt != h.ciClock.Now().UnixMilli() {
-				t.Fatalf("the ordinary pass did not recover the incomplete spelling %s: before %+v at %d, after %+v at %d",
-					incompleteRepository, incomplete, revision, recovered, after)
-			}
-			for _, path := range []string{checkRunsPath, checkSuitesPath} {
-				if asked := h.github.sincePath(from, path); len(asked) != 1 {
-					t.Fatalf("a complete alias hid the incomplete member or added a read: %s read %d times", path, len(asked))
-				}
-			}
-			folded := cistore.MergeStates(*h.stateAt(rowRepository, 7, headSHA), *h.stateAt(gitHubRepository, 7, headSHA))
-			if !folded.RunsWhole || !reflect.DeepEqual(cistore.SummaryOf(folded).RunCounts, &cistore.RunCounts{Passed: 1}) {
-				t.Fatalf("recovery did not make the effective alias census complete: %+v", folded)
-			}
-			settled := h.settlement(settlements, "after recovery beside the complete alias")
-			if !reflect.DeepEqual(settled.RunCounts, &cistore.RunCounts{Passed: 1}) ||
-				len(settled.CheckRunDetails) != 1 || settled.CheckRunDetails[0].ID != 102 {
-				t.Fatalf("recovery beside the complete alias did not publish the retained run: %+v", settled)
-			}
-		})
 	}
 }
 

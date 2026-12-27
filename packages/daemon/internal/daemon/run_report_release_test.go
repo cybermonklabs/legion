@@ -457,6 +457,9 @@ func assertReleasedReportNotice(t *testing.T, text string, number int, observati
 		if !strings.Contains(lower, "unknown") || strings.Contains(lower, "run counts:") || strings.Contains(text, "experiment-tests") || strings.Contains(text, "workflow run 701") || strings.Contains(text, "run 101,") {
 			t.Fatalf("notice = %q, want unknown without another version's detailed failed run", text)
 		}
+		if shown := []rune(lower); !strings.Contains(string(shown[:min(len(shown), 159)]), "unknown") {
+			t.Fatalf("notice = %q, want its first 159 characters, all an inbox shows, to call the result unknown", text)
+		}
 		return
 	}
 	found := map[int64][]string{}

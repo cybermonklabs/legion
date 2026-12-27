@@ -522,7 +522,7 @@ func TestEmittedDistinctRunFixtureKeepsTheLegacyDecoderCompatible(t *testing.T) 
 	if _, _, defect := rawCheckRuns(duplicateNames); defect == "" {
 		t.Fatal("the legacy decoder accepted repeated names; the compatibility proof no longer exercises its deployed refusal")
 	}
-	report, unread := rawCheckReport(fixture.Settlement["check_run_details"], fixture.Settlement["superseded_run_ids"], statusesHead, 1, "emitted")
+	report, unread := rawCheckReport(fixture.Settlement["check_run_details"], fixture.Settlement["superseded_run_ids"], fixture.Settlement["check_runs_by_app"], statusesHead, 1, "emitted")
 	if report.Unknown || len(report.Details) != 2 || len(unread) != 0 || report.Details[0].ID != 101 ||
 		report.Details[0].WorkflowRunID != "701" || report.Details[1].ID != 102 || report.Details[1].WorkflowRunID != "702" {
 		t.Fatalf("the emitted run-level view = %+v, unread %v, want failed 101/701 and passed 102/702 alongside its compatible projection", report, unread)

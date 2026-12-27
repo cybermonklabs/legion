@@ -19,6 +19,11 @@ import (
 
 const readLine = "checks asked Dispatch to read a held head from GitHub"
 
+func readSuite(ctx context.Context, s *Store, suite contracts.CIObservation) (bool, error) {
+	head := contracts.CIHead{Owner: suite.Owner, Repo: suite.Repo, Number: suite.Number, SHA: suite.SHA}
+	return (&Writer{store: s}).RecordHeadRuns(ctx, head, HeadListing{Suites: []contracts.CIObservation{suite}})
+}
+
 func readRequestOf(t *testing.T, s *Store, h head) (jetstream.KeyValueEntry, bool) {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), readKey(h.owner, h.repo, h.number, h.sha))
@@ -380,7 +385,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	}
 
 	waiting := forkSuiteWaiting(h, suiteID)
-	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || !changed {
+	if changed, err := readSuite(ctx, s, waiting); err != nil || !changed {
 		t.Fatalf("Dispatch's read of the suite waiting for approval changed the record %t (%v), want a change", changed, err)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -394,18 +399,18 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 		t.Fatalf("the record as the listener of the release before reads it is ready, want it held: %+v", older.Suites)
 	}
 
-	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || changed {
+	if changed, err := readSuite(ctx, s, waiting); err != nil || changed {
 		t.Fatalf("the same observation again changed the record %t (%v), want no change", changed, err)
 	}
 	running := suiteObservation(h, suiteID, fixtureActionsAppID, "in_progress", "", waiting.ObservedAt)
 	running.SuiteListsNoPullRequest = true
-	if changed, err := s.recordSuite(ctx, running, byRead); err != nil || changed {
+	if changed, err := readSuite(ctx, s, running); err != nil || changed {
 		t.Fatalf("GitHub's report of the suite in progress at the same updated_at changed the record %t (%v), want no change", changed, err)
 	}
 
 	approved := suiteObservation(h, suiteID, fixtureActionsAppID, "completed", "failure", "2026-11-30T06:10:00Z")
 	approved.SuiteListsNoPullRequest = true
-	if changed, err := s.recordSuite(ctx, approved, byRead); err != nil || !changed {
+	if changed, err := readSuite(ctx, s, approved); err != nil || !changed {
 		t.Fatalf("GitHub's approved suite changed the record %t (%v), want a change", changed, err)
 	}
 	if suite := getState(t, s, h.owner, h.repo, h.number, h.sha).Suites[suiteID]; suite.Status != "completed" || suite.Conclusion != "failure" {
@@ -492,7 +497,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 		h := head{"example-org", "example-repo", "52", "5e1d000000000000000000000000000000000052"}
 		r.record(h.check("deploy", 9601, "in_progress", "", "2026-11-30T01:01:00Z"))
 		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key(), getState(t, r.store, h.owner, h.repo, h.number, h.sha)); err != nil {
+		if err := r.store.markOverflowed(h.key()); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)

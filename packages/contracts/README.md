@@ -319,7 +319,7 @@ Skipped, neutral, and unresolved runs do not prove successful execution.
 
 For Actions, recorded members of the newest attempt are current.
 While that attempt's membership or completion is incomplete, other recorded runs of its suite are unresolved and settlement waits.
-Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts.
+Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts, except where GitHub counts no run in it: a rerun without a job says nothing of the earlier runs, which stay unresolved.
 A run of no recorded attempt is excluded only where it started before the newest attempt did; any other is unresolved, and holds the settlement while it is queued or running.
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
@@ -333,19 +333,21 @@ Such a settlement lists each surviving run of every App as `unresolved`, one tha
 A queued or running run there holds the settlement unless those rules replace it, as in a complete record.
 This case is apart from the missing Actions attempt or workflow facts above, and an erased run is not invented.
 A later full-head listing settles the commit again with its complete, current runs at a newer `generation`.
+A run that the record holds and the listing leaves out is not replaced by that: it stays in the report, and holds the settlement while it has not ended.
 Dispatch reads that listing only until `ci-lane serve`; after it, the settlements of such a record stay incomplete.
 
-A changed current result, newly known membership, and a run recorded late that was already replaced each settle the commit again at a newer `generation`, as does such news in another record of the commit; only a changed result of the record's own always moves `snapshot`.
+A changed current result, newly known membership, and a run recorded late that was already replaced each settle the commit again at a newer `generation`; only a changed result always moves `snapshot`.
 Unchanged redelivery, label-only improvements, and later news of a superseded run that the record already holds and no name-level field shows create no new settlement.
 A superseded run that a name-level field still shows, such as the newest id of its name, refreshes that field in a settlement whose `check_run_details` are unchanged.
-A settlement lists what the records of its commit hold, and a record expires a week after its last write, so one that began again can leave out a run an earlier settlement listed.
+A settlement lists what one record of its commit holds, and a record expires a week after its last write, so one that began again can leave out a run an earlier settlement listed.
 A consumer that holds such a run keeps it, unresolved, until a readable settlement lists its id or names it in `superseded_run_ids`; leaving it out, a higher id, and `superseded_settlement` prove no replacement.
 A settlement without readable details shows none of these runs, and accounts for none.
 The existing record and settlement bounds refuse overflow rather than truncating `check_run_details` or `superseded_run_ids`.
-A settlement reports the runs of each record that a commit has, one per case spelling of its repository's name, and lists every run as unresolved while one of those records lacks runs, cannot be read or overflowed.
-The expiry of one of them settles nothing again.
-A run that only the expired record held still holds the commit while it is queued or running, unless that record had overflowed, and then stays in later settlements as `unresolved`, with its observed status and conclusion, until another record of the commit holds it or the rules above show it replaced; a full listing that leaves it out proves neither.
-Where the expired record could not be read, was incomplete or had overflowed, its runs were never all known, and every run stays `unresolved` until a full listing.
+A settlement reports the one record stored under the repository name in `repo`, letter case included.
+A commit can have a second record, under another name of its repository, and each settles alone on the topic of its own name: one can lack a failure that the other holds, or hold an older result of the same run id, and neither names the other.
+That happens where the repository or its owner is renamed, or the repository moves to another owner, between two results of the commit, a change of letter case alone included, and where the repository's name has a capital letter and Dispatch stored the commit's statuses under the lower-case name before the commit had a check suite.
+With `ENVOY_CI_VERIFY` on, Dispatch reads the commit from GitHub into the record that is about to settle, so its settlement includes each failure that GitHub lists; with it off, a record without the failure can settle as all passed.
+A subscriber hears only the name that it asks for.
 `fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure.
 
 `check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.

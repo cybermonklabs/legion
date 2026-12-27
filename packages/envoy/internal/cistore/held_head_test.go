@@ -50,16 +50,15 @@ func newHeldRig(t *testing.T, options ...Option) *heldRig {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
+	store := openStore(t, conn, options...)
 	logs := &logtest.Buffer{}
-	logger := logging.NewWithWriter("test", logs)
-	store := openStoreLogging(t, conn, logger, options...)
 	return &heldRig{
 		t:      t,
 		store:  store,
 		z:      testSummarizer(store, heldDebounce),
 		pub:    &recPub{},
 		logs:   logs,
-		logger: logger,
+		logger: logging.NewWithWriter("test", logs),
 	}
 }
 
@@ -276,7 +275,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		r.record(finishedChecks(h)...)
 		r.record(actionsSuites(h)...)
 		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key(), getState(t, r.store, h.owner, h.repo, h.number, h.sha)); err != nil {
+		if err := r.store.markOverflowed(h.key()); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)

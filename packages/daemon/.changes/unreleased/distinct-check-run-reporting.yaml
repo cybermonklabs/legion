@@ -3,8 +3,8 @@ body: |-
   CI notices report distinct same-named check runs with their own outcomes and
   workflow identities. Run details survive persistence and
   replay separately from the existing check-ordering policy. Missing or unreadable
-  details report unknown instead of all passed, and malformed supplied counts no
-  longer hide readable failures. A failure that an earlier notice of its
+  details report unknown instead of all passed, before the list of checks, so an
+  inbox summary shows it. A failure that an earlier notice of its
   Dispatch check reported is listed again where the settlement gives its run details,
   since that notice names no run.
   Review-stuck notices also qualify legacy observations as an unknown complete
@@ -17,6 +17,8 @@ body: |-
   is kept by name and qualifies each later readable report of the head.
   A settlement without readable details still reads as unknown, and the runs it does
   not account for come back as unresolved with the next readable one.
+  A notice still reports one record of a commit, the one under the repository name
+  that the daemon is configured with.
   Historical session fixtures copy their completed event and output-chunk history
   in bounded batches before the driver starts, preserving checkpoint coverage and
   released session metadata without per-event database round trips.

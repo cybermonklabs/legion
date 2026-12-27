@@ -1,0 +1,587 @@
+package cistore
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type orderStep string
+
+const (
+	stepNewRun         orderStep = "a new run"
+	stepNewResult      orderStep = "a newer result of run 101"
+	stepListing        orderStep = "a whole listing"
+	stepShortListing   orderStep = "a whole listing without run 101"
+	stepOlderListing   orderStep = "a whole listing read before the newest result of run 101"
+	stepEarlierBuild   orderStep = "an earlier build's write"
+	stepClaim          orderStep = "a claim"
+	stepPublish        orderStep = "a publication"
+	stepRestart        orderStep = "a restart"
+	stepExpiry         orderStep = "the record's expiry"
+	publishedDuring              = "a publication during "
+	reportedApp                  = "57789"
+	orderedRun         uint64    = 101
+	replacingRun       uint64    = 111
+	longestReportOrder           = 4
+)
+
+var orderSteps = []orderStep{stepNewRun, stepNewResult, stepListing, stepShortListing, stepEarlierBuild, stepClaim, stepPublish, stepRestart, stepExpiry,
+	stepOlderListing, publishedDuring + stepNewResult, publishedDuring + stepListing, publishedDuring + stepShortListing, publishedDuring + stepEarlierBuild}
+
+type toldReport struct {
+	sum    Summary
+	stored map[uint64]string
+	doubt  bool
+}
+
+// reportOrder is one record taken through one order of steps, beside what a reader must be told of it: the newest result
+// stored of each run since the record began, and whether an earlier build's write stands with no whole listing after it.
+type reportOrder struct {
+	t       *testing.T
+	r       *missedRig
+	h       head
+	steps   []orderStep
+	github  []contracts.CIObservation
+	before  contracts.CIObservation
+	added   int
+	results int
+	stored  map[uint64]string
+	deleted map[uint64]bool
+	doubt   bool
+	pending func(Publisher)
+	told    []toldReport
+}
+
+func orderedResult(status, conclusion string) string {
+	return strings.TrimSpace(status + " " + conclusion)
+}
+
+func newReportOrder(t *testing.T, r *missedRig, number int, running bool) *reportOrder {
+	h := head{recordRunsOwner, recordRunsRepo, strconv.Itoa(number), fmt.Sprintf("%040x", number)}
+	o := &reportOrder{t: t, r: r, h: h, stored: map[uint64]string{}}
+	first := actionsRun(h, "test", orderedRun, "", "2026-11-19T15:20:00Z", "2026-11-19T15:35:00Z")
+	if running {
+		first = actionsRun(h, "test", orderedRun, "", "2026-11-19T15:20:00Z", "")
+	}
+	first.AppID = reportedApp
+	cancelled := actionsRun(h, "test", 102, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:36:00Z")
+	cancelled.Conclusion = "cancelled"
+	o.delivered(first)
+	o.delivered(cancelled)
+	return o
+}
+
+// from starts another record as start began, in one write.
+func (start *reportOrder) from(st State, r *missedRig, number int, steps []orderStep) *reportOrder {
+	o := *start
+	o.r, o.steps, o.stored = r, steps, maps.Clone(start.stored)
+	o.h.number, o.h.sha = strconv.Itoa(number), fmt.Sprintf("%040x", number)
+	o.github = slices.Clone(start.github)
+	for i := range o.github {
+		o.github[i].Number, o.github[i].SHA = o.h.number, o.h.sha
+	}
+	st.Number, st.SHA = o.h.number, o.h.sha
+	raw, err := json.Marshal(st)
+	o.must(err)
+	_, err = r.store.watcher.KV().WatchHandle().Put(testnats.Context(o.t), o.h.key(), raw)
+	o.must(err)
+	return &o
+}
+
+func (o *reportOrder) must(err error) {
+	o.t.Helper()
+	if err != nil {
+		o.t.Errorf("%q: %v", o.steps, err)
+		runtime.Goexit()
+	}
+}
+
+func (o *reportOrder) workflowRun(run contracts.CIObservation) contracts.SuiteEventObservation {
+	return contracts.SuiteEventObservation{Owner: o.h.owner, Repo: o.h.repo, Number: o.h.number, SHA: o.h.sha, SuiteID: run.SuiteID,
+		Event: "pull_request", Path: ".github/workflows/ci.yaml", Name: "ci", RunID: "7" + run.SuiteID, Attempt: 1, RunStartedAt: run.StartedAt}
+}
+
+func (o *reportOrder) delivered(run contracts.CIObservation) {
+	o.t.Helper()
+	o.stored[run.CheckRunID] = orderedResult(run.Status, run.Conclusion)
+	delete(o.deleted, run.CheckRunID)
+	if i := slices.IndexFunc(o.github, func(known contracts.CIObservation) bool { return known.CheckRunID == run.CheckRunID }); i >= 0 {
+		o.github[i] = run
+	} else {
+		o.github = append(o.github, run)
+	}
+	o.must(o.r.store.Record(o.t.Context(), run))
+	if run.SuiteID != "" {
+		o.must(o.r.store.RecordSuiteEvent(o.t.Context(), o.workflowRun(run)))
+		o.must(o.r.store.RecordSuite(o.t.Context(), completedSuite(o.h, run.SuiteID, 1, run.CompletedAt)))
+	}
+}
+
+func (o *reportOrder) listed(answer []contracts.CIObservation) {
+	o.t.Helper()
+	var listing HeadListing
+	var workflowRuns []contracts.SuiteEventObservation
+	var suites []string
+	brought := map[uint64]string{}
+	for _, run := range answer {
+		listing.Runs = append(listing.Runs, run)
+		brought[run.CheckRunID] = orderedResult(run.Status, run.Conclusion)
+		if run.SuiteID != "" {
+			suites, workflowRuns = append(suites, run.SuiteID), append(workflowRuns, o.workflowRun(run))
+			listing.Suites = append(listing.Suites, completedSuite(o.h, run.SuiteID, 1, run.CompletedAt))
+		}
+	}
+	at := contracts.CIHead{Owner: o.h.owner, Repo: o.h.repo, Number: o.h.number, SHA: o.h.sha}
+	writer := &Writer{store: o.r.store}
+	_, err := writer.RecordWorkflowRuns(o.t.Context(), at, workflowRuns, suites)
+	o.must(err)
+	_, err = writer.RecordHeadRuns(o.t.Context(), at, listing)
+	o.must(err)
+	maps.DeleteFunc(o.stored, func(id uint64, _ string) bool { return o.deleted[id] })
+	for id, result := range brought {
+		if _, newer := o.stored[id]; !newer {
+			o.stored[id] = result
+		}
+	}
+	o.deleted, o.doubt = nil, false
+}
+
+func (o *reportOrder) record() (st State, held bool) {
+	o.t.Helper()
+	entry, err := o.r.store.watcher.KV().WatchHandle().Get(testnats.Context(o.t), o.h.key())
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return State{}, false
+	}
+	o.must(err)
+	o.must(json.Unmarshal(entry.Value(), &st))
+	return st, true
+}
+
+func runIDsIn(value any, ids map[uint64]bool) {
+	switch value := value.(type) {
+	case map[string]any:
+		if id, held := value["check_run_id"].(float64); held {
+			ids[uint64(id)] = true
+		}
+		for _, member := range value {
+			runIDsIn(member, ids)
+		}
+	case []any:
+		for _, member := range value {
+			runIDsIn(member, ids)
+		}
+	}
+}
+
+func (o *reportOrder) rewritten() bool {
+	o.t.Helper()
+	if _, held := o.record(); !held || o.doubt {
+		return false
+	}
+	raw := rewriteHeadAsEarlierBuild(o.t, o.r.store, o.h, func(*State) {})
+	var wire any
+	o.must(json.Unmarshal(raw, &wire))
+	left := map[uint64]bool{}
+	runIDsIn(wire, left)
+	o.doubt, o.deleted = true, map[uint64]bool{}
+	for id := range o.stored {
+		if !left[id] {
+			o.deleted[id] = true
+		}
+	}
+	return true
+}
+
+func (o *reportOrder) claim() bool {
+	o.t.Helper()
+	st, held := o.record()
+	if !held || o.pending != nil {
+		return false
+	}
+	now := st.LastEventAt + 2*heldDebounce.Milliseconds()
+	claimed, ok, err := o.r.store.ClaimSettlement(o.h.key(), st.Hash(), st.Generation, now, heldDebounce)
+	o.must(err)
+	if !ok {
+		return false
+	}
+	o.pending = func(pub Publisher) {
+		testSummarizer(o.r.store, heldDebounce).publish(pub, o.r.logger, o.h.key(), o.h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+	}
+	return true
+}
+
+type orderPublisher struct {
+	o      *reportOrder
+	during func()
+}
+
+func (p orderPublisher) Publish(env contracts.Envelope) error {
+	var sum Summary
+	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
+		return err
+	}
+	p.o.told = append(p.o.told, toldReport{sum: sum, stored: maps.Clone(p.o.stored), doubt: p.o.doubt})
+	if p.during != nil {
+		p.during()
+	}
+	return nil
+}
+
+func (o *reportOrder) take(step orderStep) bool {
+	o.t.Helper()
+	if during, publishes := strings.CutPrefix(string(step), publishedDuring); publishes || step == stepPublish {
+		if o.pending == nil && !o.claim() {
+			return false
+		}
+		publish, taken := o.pending, step == stepPublish
+		o.pending = nil
+		pub := orderPublisher{o: o}
+		if publishes {
+			pub.during = func() { taken = o.take(orderStep(during)) }
+		}
+		publish(pub)
+		return taken
+	}
+	switch step {
+	case stepNewRun:
+		more := []contracts.CIObservation{
+			actionsRun(o.h, "test", replacingRun, "", "2026-11-19T15:46:00Z", "2026-11-19T15:47:00Z"),
+			actionsRun(o.h, "test", 201, "601", "2026-11-19T15:50:00Z", "2026-11-19T15:55:00Z"),
+		}
+		more[0].AppID = reportedApp
+		if o.added == len(more) {
+			return false
+		}
+		o.added++
+		o.delivered(more[o.added-1])
+	case stepNewResult:
+		run := o.github[0]
+		o.before = run
+		run.Status, run.Conclusion = "completed", []string{"failure", "success", "cancelled"}[o.results%3]
+		o.results++
+		run.CompletedAt = time.Date(2026, 11, 19, 16, o.results, 0, 0, time.UTC).Format(time.RFC3339)
+		run.ObservedAt = run.CompletedAt
+		o.delivered(run)
+	case stepListing:
+		o.listed(o.github)
+	case stepShortListing:
+		o.listed(o.github[1:])
+	case stepOlderListing:
+		if o.results == 0 {
+			return false
+		}
+		o.listed(append([]contracts.CIObservation{o.before}, o.github[1:]...))
+	case stepEarlierBuild:
+		return o.rewritten()
+	case stepClaim:
+		return o.claim()
+	case stepRestart:
+		lost := o.pending != nil
+		o.pending = nil
+		return lost
+	case stepExpiry:
+		if _, held := o.record(); !held {
+			return false
+		}
+		stream, err := o.r.store.kv().Streams().Stream(testnats.Context(o.t), "KV_"+bus.CIStateBucket)
+		o.must(err)
+		o.must(stream.Purge(testnats.Context(o.t), jetstream.WithPurgeSubject("$KV."+bus.CIStateBucket+"."+o.h.key())))
+		o.stored, o.deleted, o.doubt = map[uint64]string{}, nil, false
+	}
+	return true
+}
+
+func saysIncomplete(sum Summary) bool { return sum.RunCounts == nil || sum.RunCounts.Unresolved > 0 }
+
+func (o *reportOrder) wantNothingLost(what string, sum Summary, stored map[uint64]string, doubt bool) {
+	o.t.Helper()
+	if doubt {
+		if !saysIncomplete(sum) {
+			o.t.Errorf("%q: %s counts %+v, want it incomplete: an earlier build's write deleted what it does not know, and no whole listing followed", o.steps, what, sum.RunCounts)
+		}
+		return
+	}
+	listed := map[uint64]string{}
+	for _, run := range sum.CheckRunDetails {
+		listed[run.ID] = orderedResult(run.Status, run.Conclusion)
+	}
+	for id, result := range stored {
+		if listed[id] != result && !slices.Contains(sum.SupersededRunIDs, id) {
+			o.t.Errorf("%q: %s lists run %d as %q and calls %v replaced, want its newest stored result %q or its replacement named", o.steps, what, id, listed[id], sum.SupersededRunIDs, result)
+		}
+	}
+}
+
+func (o *reportOrder) run() (ran bool) {
+	o.t.Helper()
+	told := 0
+	for i, step := range o.steps {
+		told = len(o.told)
+		if !o.take(step) {
+			return false
+		}
+		if i < len(o.steps)-1 {
+			continue
+		}
+		for _, report := range o.told[told:] {
+			o.wantNothingLost("the settlement", report.sum, report.stored, report.doubt)
+		}
+		st, held := o.record()
+		if !held {
+			continue
+		}
+		o.wantNothingLost("the record's report", SummaryOf(st), o.stored, o.doubt)
+		if st.SettledEmitted && !o.doubt {
+			o.wantNothingLost("the settled record's last settlement", o.told[len(o.told)-1].sum, o.stored, false)
+		}
+	}
+	return true
+}
+
+func (o *reportOrder) wantNothingStuck(before int) {
+	o.t.Helper()
+	st, _ := o.record()
+	short := strings.HasSuffix(string(o.steps[len(o.steps)-1]), string(stepShortListing))
+	first, holdsFirst := o.stored[orderedRun]
+	_, replaced := o.stored[replacingRun]
+	if holdsFirst && !replaced && !strings.HasPrefix(first, "completed") {
+		if st.SettledEmitted || len(o.told) != before {
+			o.t.Errorf("%q: the commit settled as %+v while run 101 runs", o.steps, o.told[len(o.told)-1].sum.RunCounts)
+		}
+		return
+	}
+	if !st.SettledEmitted || st.Claim != nil || len(o.told) == 0 || o.told[len(o.told)-1].sum.Generation != st.Generation {
+		o.t.Errorf("%q: with nothing more to come the commit stands settled %t at generation %d after %d settlements, want its last one published", o.steps, st.SettledEmitted, st.Generation, len(o.told))
+		return
+	}
+	last := o.told[len(o.told)-1].sum
+	o.wantNothingLost("the last settlement", last, o.stored, false)
+	if (!short || !holdsFirst) && saysIncomplete(last) {
+		o.t.Errorf("%q: a listing that brought every run the record holds settled as %+v, want it complete", o.steps, last.RunCounts)
+	}
+}
+
+type orderPublishers map[string]*reportOrder
+
+func (p orderPublishers) Publish(env contracts.Envelope) error {
+	var sum Summary
+	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
+		return err
+	}
+	if order := p[sum.Number]; order != nil {
+		return orderPublisher{o: order}.Publish(env)
+	}
+	return nil
+}
+
+func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
+	const atOnce = 32
+	for _, tc := range []struct {
+		name    string
+		running bool
+		longest int
+	}{{"run 101 passed", false, longestReportOrder}, {"run 101 still runs", true, longestReportOrder - 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			settling, passing := newMissedRig(t), newMissedRig(t)
+			start := newReportOrder(t, passing, 1, tc.running)
+			seeded, _ := start.record()
+			ended := orderPublishers{}
+			orders, number := [][]orderStep{nil}, 1
+			total := 0
+			for length := 1; length <= tc.longest && !t.Failed(); length++ {
+				var taken [][]orderStep
+				var mu sync.Mutex
+				var running sync.WaitGroup
+				free := make(chan struct{}, atOnce)
+				for _, prefix := range orders {
+					for _, step := range orderSteps {
+						steps := append(slices.Clone(prefix), step)
+						if length == longestReportOrder && slices.ContainsFunc(steps, func(step orderStep) bool {
+							return step == stepOlderListing || strings.HasPrefix(string(step), publishedDuring)
+						}) {
+							continue
+						}
+						number++
+						number := number
+						free <- struct{}{}
+						running.Go(func() {
+							defer func() { <-free }()
+							r, listing := passing, step == stepOlderListing || strings.HasSuffix(string(step), string(stepListing)) || strings.HasSuffix(string(step), string(stepShortListing))
+							if listing {
+								r = settling
+							}
+							order := start.from(seeded, r, number, steps)
+							if !order.run() {
+								if listing {
+									_ = r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), order.h.key())
+								}
+								return
+							}
+							mu.Lock()
+							defer mu.Unlock()
+							taken = append(taken, steps)
+							if listing {
+								ended[order.h.number] = order
+							}
+						})
+					}
+				}
+				running.Wait()
+				orders = taken
+				total += len(taken)
+			}
+			t.Logf("%d orders of at most %d steps, %d of them ending with a whole listing", total, tc.longest, len(ended))
+			before := map[string]int{}
+			for number, order := range ended {
+				before[number] = len(order.told)
+				awaitRowAtStored(t, settling.store, order.h)
+			}
+			for range 4 {
+				settling.fake.Advance(heldBound)
+				runSummaryTick(settling.store, ended, heldDebounce, settling.logger)
+			}
+			for number, order := range ended {
+				order.wantNothingStuck(before[number])
+			}
+		})
+	}
+}
+
+func TestARecordSettlesFromItsOwnContentWhateverAnotherSpellingHolds(t *testing.T) {
+	stillRunning := func(st *State) {
+		run := st.Checks["test"]
+		run.Status, run.Conclusion = "in_progress", ""
+		st.Checks["test"] = run
+	}
+	for _, tc := range []struct {
+		name      string
+		unsettled bool
+		running   bool
+		edit      func(*State)
+		after     func(*testing.T, *missedRig, head)
+	}{
+		{name: "it holds a failure of another run"},
+		{name: "it holds a newer failure of the same run", edit: func(st *State) {
+			st.Checks = map[string]Check{"test": {Name: "test", CheckRunID: 102, AppID: "271000", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:59:00Z"}}
+		}},
+		{name: "it still runs", running: true, edit: stillRunning},
+		{name: "it still runs before this one settles", unsettled: true, running: true, edit: stillRunning},
+		{name: "its run list is not whole", edit: func(st *State) { st.RunsWhole = false }},
+		{name: "it changes", after: func(t *testing.T, r *missedRig, second head) {
+			run := appRun(second, "test", 101, "cancelled")
+			run.ObservedAt = "2026-11-19T15:58:00Z"
+			r.record(run)
+		}},
+		{name: "it overflows", after: func(t *testing.T, r *missedRig, second head) { r.put(second, func(st *State) { st.Overflowed = true }) }},
+		{name: "it cannot be read", after: func(t *testing.T, r *missedRig, second head) {
+			if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), second.key(), []byte("not a record")); err != nil {
+				t.Fatal(err)
+			}
+			waitCacheStateMissing(t, r.store, second.owner, second.repo, second.number, second.sha)
+		}},
+		{name: "it is deleted", after: func(t *testing.T, r *missedRig, second head) {
+			if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), second.key()); err != nil {
+				t.Fatal(err)
+			}
+			waitCacheStateMissing(t, r.store, second.owner, second.repo, second.number, second.sha)
+		}},
+		{name: "it expires", after: func(t *testing.T, r *missedRig, second head) {
+			r.store.mu.Lock()
+			r.store.dropExpiredLocked(second.key())
+			r.store.mu.Unlock()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			first := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			second := head{"Example-Org", "Example-Repo", first.number, first.sha}
+			r.record(passedAppRun(first))
+			var revision uint64
+			settle := func() {
+				r.settle(first)
+				_, revision = recordRunsStored(t, r.store)
+			}
+			if !tc.unsettled {
+				settle()
+			}
+			failed := appRun(second, "test", 101, "failure")
+			r.record(failed)
+			if tc.edit != nil {
+				r.put(second, tc.edit)
+			}
+			reports := func() []Summary {
+				t.Helper()
+				awaitRowAtStored(t, r.store, first)
+				for range 3 {
+					r.fake.Advance(heldBound)
+					runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+				}
+				seconds := 0
+				var sums []Summary
+				for _, env := range r.pub.all() {
+					var sum Summary
+					if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
+						t.Fatal(err)
+					}
+					at := first
+					if sum.Repo != first.owner+"/"+first.repo {
+						at = second
+					}
+					if env.Topic != contracts.GithubSubject(at.owner, at.repo, "pr."+at.number+".checks") {
+						t.Fatalf("the settlement of %s went out on %s", sum.Repo, env.Topic)
+					}
+					if at == first {
+						sums = append(sums, sum)
+						continue
+					}
+					if len(sum.CheckRunDetails) != 1 || sum.CheckRunDetails[0].Conclusion == "success" || sum.RunCounts.Passed != 0 {
+						t.Fatalf("the second record settled as %+v, want its own run alone", sum.CheckRunDetails)
+					}
+					seconds++
+				}
+				if settled := seconds > 0; settled == tc.running {
+					t.Fatalf("the second record published %d settlements on its own topic, want some unless its run still runs", seconds)
+				}
+				return sums
+			}
+			check := func(when string) {
+				t.Helper()
+				sums := reports()
+				if _, now := recordRunsStored(t, r.store); now != revision {
+					t.Fatalf("%s the first record moved from revision %d to %d", when, revision, now)
+				}
+				if len(sums) != 1 || len(sums[0].CheckRunDetails) != 1 || sums[0].CheckRunDetails[0].ID != 102 || sums[0].RunCounts.Passed != 1 {
+					t.Fatalf("%s the first record's settlements are %+v, want the one of its own passed run", when, sums)
+				}
+			}
+			testwait.Until(t, "the copy to hold the second record", func() (string, bool) {
+				_, held := r.store.cached(second.key())
+				return second.key(), held
+			})
+			if tc.unsettled {
+				settle()
+			}
+			check("beside the second record")
+			if tc.after != nil {
+				tc.after(t, r, second)
+				check("once " + tc.name)
+			}
+		})
+	}
+}

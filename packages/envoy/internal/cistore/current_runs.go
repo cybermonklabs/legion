@@ -3,6 +3,7 @@ package cistore
 import (
 	"cmp"
 	"hash"
+	"iter"
 	"slices"
 	"strconv"
 	"time"
@@ -18,10 +19,6 @@ type projectedRun struct {
 type runView struct {
 	runs       []projectedRun
 	superseded []checkRunID
-}
-
-func viewOf(st State) runView {
-	return observed(st, projectRuns(st))
 }
 
 func observed(st State, view runView) runView {
@@ -42,7 +39,6 @@ type actionsSuite struct {
 	began       time.Time
 	known       bool
 	whole       bool
-	excluded    bool
 }
 
 func (s actionsSuite) sourced() bool {
@@ -123,23 +119,47 @@ func looseRuns(st State) []Check {
 		held[run.CheckRunID] = true
 	}
 	var loose []Check
-	add := func(run Check) {
-		if !held[run.CheckRunID] {
-			held[run.CheckRunID] = true
-			loose = append(loose, run)
-		}
-	}
-	for name, apps := range st.ChecksByApp {
-		for app, run := range apps {
-			add(Check{Name: name, CheckRunID: run.CheckRunID, Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt, AppID: app})
-		}
-	}
-	for name, check := range st.Checks {
-		for _, run := range [2]ConcludedRun{check.Concluded, check.BeforeCIOKEnd.ConcludedRun} {
-			add(Check{Name: name, CheckRunID: run.CheckRunID, URL: run.URL, Status: "completed", Conclusion: run.Conclusion, ObservedAt: run.ObservedAt})
+	for name := range st.names() {
+		for _, run := range rowRuns(st, name) {
+			if !held[run.CheckRunID] {
+				held[run.CheckRunID] = true
+				loose = append(loose, run)
+			}
 		}
 	}
 	return loose
+}
+
+func (s State) names() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for name := range s.Checks {
+			if !yield(name) {
+				return
+			}
+		}
+		for name := range s.ChecksByApp {
+			if _, held := s.Checks[name]; !held && !yield(name) {
+				return
+			}
+		}
+	}
+}
+
+func rowRuns(st State, name string) []Check {
+	var runs []Check
+	for app, run := range st.ChecksByApp[name] {
+		if run.CheckRunID == 0 {
+			continue
+		}
+		runs = append(runs, Check{Name: name, CheckRunID: run.CheckRunID, Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt, AppID: app})
+	}
+	check := st.Checks[name]
+	for _, run := range [2]ConcludedRun{check.Concluded, check.BeforeCIOKEnd.ConcludedRun} {
+		if run.CheckRunID != 0 {
+			runs = append(runs, Check{Name: name, CheckRunID: run.CheckRunID, URL: run.URL, Status: "completed", Conclusion: run.Conclusion, ObservedAt: run.ObservedAt})
+		}
+	}
+	return runs
 }
 
 func sortRuns(runs []projectedRun) {
@@ -195,7 +215,7 @@ func reportingSuites(st State, all []Check) map[string]actionsSuite {
 		suite, held := st.Suites[id]
 		began, _ := attemptStart(facts, n)
 		suites[id] = actionsSuite{
-			path: facts.Path, event: facts.Event, attempt: n, began: began, known: known, excluded: len(st.DroppedRuns[id]) > 0,
+			path: facts.Path, event: facts.Event, attempt: n, began: began, known: known,
 			whole: known && held && suite.Status == "completed" && !suiteHolds(suite) && suite.LatestRuns > 0 &&
 				(n == 1 || completionCurrent(st, suite, n, members)) &&
 				heldInAttempt(st, id, n, members) >= suite.LatestRuns,
@@ -255,7 +275,7 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 }
 
 func replaces(next, old actionsSuite) bool {
-	return next.whole && old.whole && !next.excluded && !old.excluded && next.sourced() && next.path == old.path && next.event == old.event
+	return next.whole && old.whole && next.sourced() && next.path == old.path && next.event == old.event
 }
 
 func startsAfter(runs []projectedRun, next, old []int) bool {

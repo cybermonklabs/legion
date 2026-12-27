@@ -30,8 +30,8 @@ type suiteGap struct {
 // and the record holds every check of its commit, which an overflowed one does not. It is exported
 // for a reader of the bucket in another package, and reads one run of each name and no verdict App.
 // The listener's own rule differs both ways: it also holds a head for a run of a repeated name, for
-// a finished suite whose run count GitHub never gave and for the head's other records, and where its
-// verdict App is GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
+// a finished suite whose run count GitHub never gave, and where its verdict App is GitHub Actions
+// (WithVerdictApp) it settles some records this calls not ready.
 func SettlementReady(st State) bool {
 	return namesReady(st) && suitesWhole(st, "")
 }

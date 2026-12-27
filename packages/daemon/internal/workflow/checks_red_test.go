@@ -533,10 +533,14 @@ func saysTheSettlement(t *testing.T, body, settled string) string {
 			wantStatuses = append(wantStatuses, listedStatus{context: context, state: states[i]})
 		}
 	}
+	beforeList, _, listed := strings.Cut(body, listedChecksLead)
+	if !listed {
+		beforeList, _, listed = strings.Cut(body, listedNoChecks)
+	}
 	switch {
 	case !strings.HasPrefix(body, "Pull request sjawhar/legion#42: "):
 		return "it is not of pull request 42"
-	case !strings.Contains(body, " "+head+listedChecksLead) && !strings.Contains(body, " "+head+listedNoChecks):
+	case !listed || !strings.Contains(beforeList, " "+head+"."):
 		return "it does not name the head " + head + " before its list"
 	case strings.Contains(body, skippedRanNothing) != strings.Contains(settled, skippedRanNothing):
 		return "it does not say what a skipped check is as the line does"

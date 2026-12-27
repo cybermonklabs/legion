@@ -78,7 +78,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("the writer's check run: %v", err)
 	}
-	if _, err := writer.RecordSuite(ctx, contracts.CIObservation{
+	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}, cistore.HeadListing{Suites: []contracts.CIObservation{{
 		Owner:      owner,
 		Repo:       repo,
 		Number:     number,
@@ -90,7 +90,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		ObservedAt: "2026-09-07T03:01:05Z",
 
 		SuiteNoRuns: true,
-	}); err != nil {
+	}}}); err != nil {
 		t.Fatalf("the writer's check suite: %v", err)
 	}
 
@@ -488,13 +488,16 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		ObservedAt: "2026-09-07T03:02:05Z",
 	}
 
+	recordSuite := func() (bool, error) {
+		return writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}, cistore.HeadListing{Suites: []contracts.CIObservation{newSuite}})
+	}
 	callers := []func() (bool, error){
 		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
 		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
 		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
 		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
-		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
-		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
+		recordSuite,
+		recordSuite,
 	}
 	const wantChanged = 2
 

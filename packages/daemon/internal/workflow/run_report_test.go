@@ -150,6 +150,14 @@ func assertUnknownReport(t *testing.T, text string) {
 	}
 }
 
+func assertUnknownNotice(t *testing.T, text string) {
+	t.Helper()
+	assertUnknownReport(t, text)
+	if listed := strings.Index(text, `"test"`); listed >= 0 && strings.Index(text, "unknown") > listed {
+		t.Fatalf("notice = %q, want it to call the result unknown before it lists a check, since an inbox shows its start alone", text)
+	}
+}
+
 func unknownReportControl(t *testing.T, details any, counts any) {
 	t.Helper()
 	rig := reportNoticeRig(t)
@@ -160,7 +168,7 @@ func unknownReportControl(t *testing.T, details any, counts any) {
 		t.Fatalf("persisted record = %+v, want unknown at the accepted version in the row and head memory", pr)
 	}
 	for _, message := range generatedReportNotices(t, rig, 1) {
-		assertUnknownReport(t, message.Body)
+		assertUnknownNotice(t, message.Body)
 	}
 }
 
@@ -314,7 +322,7 @@ func TestSettlementNewerLegacyReportClearsDetailsAcrossReplayAndGeneratedNotices
 		t.Fatalf("report after newer legacy-only observation = %+v, want unknown at generation 2", pr.Report)
 	}
 	for _, message := range latestGeneratedReportNotices(t, rig, 2) {
-		assertUnknownReport(t, message.Body)
+		assertUnknownNotice(t, message.Body)
 		if strings.Contains(message.Body, "run 101") {
 			t.Fatalf("newer unknown report retains obsolete failure: %s", message.Body)
 		}
@@ -488,6 +496,35 @@ func TestRunReportBoundKeepsBadOutcomesAndCountsOmittedRuns(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAFailureWithNoConclusionWordIsShownFailed(t *testing.T) {
+	t.Parallel()
+	for _, disposition := range []record.CheckRunDisposition{record.DispositionCurrent, record.DispositionUnresolved} {
+		entry := reportEntry(record.CheckRunDetail{Name: "build", ID: 101, Status: "completed", Group: record.GroupFailed, Disposition: disposition})
+		if !strings.Contains(entry, "failed") || strings.Contains(entry, "completed") {
+			t.Fatalf("a %s failure without GitHub's word reads %q, want it called failed", disposition, entry)
+		}
+	}
+}
+
+func TestAFailureThatOnlyTheRunsByAppNamedIsStillReported(t *testing.T) {
+	t.Parallel()
+	rig := reportNoticeRig(t)
+	legacy := reportPayload(1, nil, nil)
+	legacy["check_runs_by_app"] = []map[string]any{{"name": "test", "id": 102, "conclusion": "success", "app_id": 15368},
+		{"name": "test", "id": 101, "conclusion": "failure", "app_id": 57789}, {"name": "lint", "id": 103, "app_id": 57789}}
+	replayReportPayload(t, rig, legacy)
+	for _, message := range generatedReportNotices(t, rig, 1) {
+		assertUnknownNotice(t, message.Body)
+	}
+	replayReportPayload(t, rig, reportPayload(2, reportPair("success", "current")[1:], nil))
+	for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+		if !strings.Contains(message.Body, `"test" unresolved (run 101, observed failure, App 57789)`) || !strings.Contains(message.Body, "1 passed, 0 failed") ||
+			!strings.Contains(message.Body, "incomplete") || strings.Contains(message.Body, "run 103") {
+			t.Fatalf("notice = %q, want the failure that only check_runs_by_app named kept beside run 102, and no run without a result", message.Body)
+		}
+	}
 }
 
 func TestRunReportSkippedAndNeutralNeverClaimExecutionSuccess(t *testing.T) {
@@ -717,6 +754,30 @@ func TestSettlementRerunWithUnchangedOutcomesGeneratesNoRepeatNotices(t *testing
 			t.Fatalf("changed workflow outcome notice = %q, want the failure on run 102", message.Body)
 		}
 	}
+	t.Run("two workflow runs of one file swap outcomes in one re-run", func(t *testing.T) {
+		rig := reportNoticeRig(t)
+		of := func(generation int64, first int64, conclusions ...string) map[string]any {
+			pair := reportPair(conclusions[0], "current")
+			pair[1]["conclusion"], pair[1]["group"] = conclusions[1], map[string]string{"success": "passed", "failure": "failed"}[conclusions[1]]
+			for i, run := range pair {
+				run["id"], run["workflow"], run["workflow_path"] = first+int64(i), "experiment-tests", ".github/workflows/experiment-tests.yaml"
+			}
+			payload := reportPayload(generation, pair, nil)
+			payload["check_runs"] = []map[string]any{{"name": "test", "id": 102, "conclusion": conclusions[1]}}
+			payload["passed"], payload["failed"] = map[string]any{"count": 0, "checks": []string{}}, map[string]any{"count": 1, "checks": []string{"test"}}
+			return payload
+		}
+		before := of(1, 101, "success", "failure")
+		replayReportPayload(t, rig, before)
+		after := of(2, 201, "failure", "success")
+		after["check_runs"], after["superseded_run_ids"] = before["check_runs"], []int64{101, 102}
+		replayReportPayload(t, rig, after)
+		for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+			if !strings.Contains(message.Body, `"test" failure (run 201,`) {
+				t.Fatalf("notice of the swap = %q, want workflow run 701's failed run 201", message.Body)
+			}
+		}
+	})
 	t.Run("same-suite outcomes swap between existing run IDs", func(t *testing.T) {
 		rig := reportNoticeRig(t)
 		pair := reportPair("failure", "current")

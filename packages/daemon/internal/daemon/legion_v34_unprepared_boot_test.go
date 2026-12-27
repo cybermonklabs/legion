@@ -982,7 +982,6 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				return err
 			}
 			if !c.pull.branchless() {
-				// The writer names check_run_report, a column that legion-v34.1.0 does not have.
 				if _, err := tx.Exec(ctx, `alter table pull_requests add column check_run_report jsonb`); err != nil {
 					return err
 				}

@@ -272,7 +272,7 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 	if left := len(names) - len(listedChecks); left > 0 {
 		checks += fmt.Sprintf(listedLeftOut, left)
 	}
-	checks += "; " + runResultUnknown
+	checks = reportUnknown + checks
 	if len(kept) > 0 {
 		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
 	}

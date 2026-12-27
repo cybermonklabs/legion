@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -294,11 +292,6 @@ func (q *deadlineQueue) set(key string, at int64) {
 	heap.Push(q, queueEntry{at: at, key: key})
 }
 
-func (q *deadlineQueue) dueBefore(key string, at int64) bool {
-	i, queued := q.index[key]
-	return queued && q.entries[i].at < at
-}
-
 func (q *deadlineQueue) remove(key string) {
 	if i, ok := q.index[key]; ok {
 		heap.Remove(q, i)
@@ -345,11 +338,7 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 
 func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
 	z.mu.Lock()
-	keys, reset, loaded := z.store.takeChanges()
-	if !loaded {
-		defer z.mu.Unlock()
-		return len(z.held), now, true
-	}
+	keys, reset := z.store.takeChanges()
 	if reset {
 		z.queue = deadlineQueue{index: map[string]int{}}
 		z.held = map[string]struct{}{}
@@ -364,22 +353,13 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		}
 	}
 	var batch []string
-	review := map[string]cachedRecord{}
-	reviews := func(key string) {
-		if row, cached := z.store.cached(key); cached {
-			review[key] = row
-		}
-	}
 	for key := range keys {
 		if _, attempt := z.fileLocked(key, now); attempt {
 			batch = append(batch, key)
 		}
-		reviews(key)
 	}
 	for z.queue.Len() > 0 && z.queue.entries[0].at <= now {
-		key := heap.Pop(&z.queue).(queueEntry).key
-		batch = append(batch, key)
-		reviews(key)
+		batch = append(batch, heap.Pop(&z.queue).(queueEntry).key)
 	}
 	z.mu.Unlock()
 
@@ -387,14 +367,6 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	for _, key := range waits {
 		if wait, waiting := z.waitOf(key); waiting {
 			z.checkVerify(ctx, pub, logger, key, wait, now)
-		}
-	}
-
-	var unread []string
-	for _, key := range slices.Sorted(maps.Keys(review)) {
-		if err := z.store.reviewHead(key, review[key]); err != nil {
-			unread = append(unread, key)
-			logger.Warn("checks head's other records unread", slog.String("error", err.Error()), slog.String("sha", review[key].SHA))
 		}
 	}
 
@@ -406,36 +378,12 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		if !attempt {
 			continue
 		}
-		waits, owesCount, err := z.store.headWaits(key, st)
-		if err != nil {
-			logger.Warn("checks head's other records unread", slog.String("error", err.Error()), slog.String("sha", st.SHA))
-		} else if !waits {
-			z.settle(ctx, pub, logger, key, st, now)
-		}
+		z.settle(ctx, pub, logger, key, st, now)
 		z.mu.Lock()
 		delete(z.held, key)
-		switch at := heldLineAt(st); {
-		case !waits:
-			z.queue.set(key, now)
-		case now < at:
-			z.queue.set(key, at)
-		default:
-			z.oweHeldLocked(key, st)
-			z.queue.set(key, now+heldAfter.Milliseconds())
-			st.owesCount = owesCount && st.webhook
-			if st.owesCensus || st.owesCount {
-				z.oweReadLocked(key, st, now)
-			}
-		}
+		z.queue.set(key, now)
 		z.mu.Unlock()
 	}
-	z.mu.Lock()
-	for _, key := range unread {
-		if at := now + readAskRetry.Milliseconds(); !z.queue.dueBefore(key, at) {
-			z.queue.set(key, at)
-		}
-	}
-	z.mu.Unlock()
 
 	z.logOwed(logger)
 	z.askOwedReads(ctx, logger, now)
@@ -508,9 +456,6 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 	for _, line := range owed {
 		st, err := z.store.storedAt(line.key, line.row.Revision)
 		if err == nil {
-			if report, shared, err := z.store.headReport(line.key, st); err == nil && shared {
-				st = report.state
-			}
 			logHeld(logger, line, st, z.store.verdictApp)
 			continue
 		}
@@ -657,24 +602,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if !held {
 		return publishRefused
 	}
-	report, shared, err := store.headReport(key, state)
-	if err != nil {
-		logger.Warn("checks head's other records unread", slog.String("error", err.Error()), slog.String("sha", sha))
-		return publishUnread
-	}
-	read, sum := state, SummaryOf(state)
-	state.Others, state.SettledDigest, state.SettledUnheld = report.others, "", report.unheld
-	if shared {
-		if report.waits {
-			return publishUnread
-		}
-		sum.reportRuns(report.state, report.view)
-		state.RunsWhole = report.runsWhole
-		if report.digest != reportAlone(state).digest {
-			state.SettledDigest = report.digest
-		}
-	}
-	env, err := envelopeOf(state, sum, contracts.NowMillis())
+	env, err := settlementEnvelope(state, contracts.NowMillis())
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
 		return publishEnded
@@ -686,7 +614,10 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		}
 		return publishEnded
 	}
-	err = publicationBound(key, env, read, state)
+	size, err := envelopeSize(env)
+	if err == nil {
+		err = settlementRefusal(key, size)
+	}
 	if err == nil {
 		err = pub.Publish(env)
 	}
@@ -697,7 +628,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 				slog.String("topic", env.Topic),
 				slog.String("sha", state.SHA),
 			)
-			if err := store.markOverflowed(key, read); err != nil {
+			if err := store.markOverflowed(key); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded
@@ -722,7 +653,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
 	)
-	marked, err := store.MarkSettled(key, read, state)
+	marked, err := store.MarkSettled(key, state)
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 		return publishEnded
@@ -740,10 +671,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 }
 
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	return envelopeOf(state, SummaryOf(state), issuedAt)
-}
-
-func envelopeOf(state State, sum Summary, issuedAt int64) (contracts.Envelope, error) {
+	sum := SummaryOf(state)
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err

@@ -232,49 +232,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 	})
 }
 
-func TestHeadRunListingSharesOneDeadlineAcrossRequestedAndAliasWrites(t *testing.T) {
-	r := newBoundRig(t)
-	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
-	r.put(h, nil)
-	alias := head{"Example-Org", "Example-Repo", h.number, h.sha}
-	r.put(alias, func(st *State) { st.RunsWhole = false })
-	r.writer.store.casHook = func(key string) {
-		if key == h.key() {
-			r.fake.Advance(time.Second)
-		}
-	}
-	held := r.withhold("$KV."+bus.CIStateBucket+"."+alias.key(), "")
-	type answer struct {
-		changed bool
-		err     error
-	}
-	done := make(chan answer, 1)
-	go func() {
-		changed, err := r.writer.RecordHeadRuns(t.Context(), contracts.CIHead{
-			Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		}, HeadListing{Runs: []contracts.CIObservation{
-			h.check("build", 801, "completed", "success", "2026-11-22T01:00:00Z"),
-			h.check("lint", 802, "completed", "success", "2026-11-22T01:00:00Z"),
-		}})
-		done <- answer{changed, err}
-	}()
-	held()
-	if elapsed := r.fake.Now().Sub(r.start); elapsed != time.Second {
-		t.Fatalf("the requested write used %s of the shared deadline, want one second", elapsed)
-	}
-	r.fake.Advance(RecordWait - time.Second - time.Nanosecond)
-	select {
-	case got := <-done:
-		t.Fatalf("the alias write returned before the shared deadline: %+v", got)
-	default:
-	}
-	r.fake.Advance(time.Nanosecond)
-	got := testwait.Receive(t, "the alias write to end at the original RecordWait", done)
-	if !got.changed || got.err == nil || !strings.Contains(got.err.Error(), context.DeadlineExceeded.Error()) {
-		t.Fatalf("the alias write restarted its deadline or hid the requested write: %+v", got)
-	}
-}
-
 type boundRig struct {
 	t        *testing.T
 	fake     *clocktest.Fake

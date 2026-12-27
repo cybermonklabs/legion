@@ -14,6 +14,7 @@ import (
 const runResultUnknown = "run-level check result unknown; legacy check names are not a complete run list"
 
 const (
+	reportUnknown    = ". The run-level check result is unknown: the check names below are not a complete run list"
 	reportIncomplete = ". The run-level check result is incomplete"
 	reportNamedOnly  = ". Known by name alone, with no run id: "
 	reportNamedMore  = " and %d more"
@@ -62,6 +63,9 @@ func sortedReport(r *record.CheckRunReport) []record.CheckRunDetail {
 
 func reportEntry(run record.CheckRunDetail) string {
 	word := cmp.Or(run.Conclusion, run.Status, string(run.Group))
+	if word == "completed" {
+		word = string(run.Group)
+	}
 	about := []string{"run " + strconv.FormatInt(run.ID, 10)}
 	if run.Disposition == record.DispositionUnresolved {
 		about = append(about, "observed "+word)
@@ -119,23 +123,26 @@ func reportChangesOnlySkipped(now, told *record.CheckRunReport) bool {
 }
 
 type runNews struct {
-	name, path, event, status, conclusion string
-	app                                   int64
-	group                                 record.CheckRunGroup
-	disposition                           record.CheckRunDisposition
+	name, path, event, workflowRun, status, conclusion string
+	app                                                int64
+	group                                              record.CheckRunGroup
+	disposition                                        record.CheckRunDisposition
 }
 
 func sameReportRuns(a, b *record.CheckRunReport, omitSkipped bool) bool {
-	previous := make(map[int64]runNews, len(b.Details))
+	previous, workflowRuns := make(map[int64]runNews, len(b.Details)), map[string]bool{}
 	for _, run := range b.Details {
-		previous[run.ID] = newsOfRun(run)
+		previous[run.ID], workflowRuns[run.WorkflowRunID] = newsOfRun(run), false
 	}
 	for _, run := range a.Details {
 		if before, shared := previous[run.ID]; shared && before != newsOfRun(run) {
 			return false
 		}
+		if _, shared := workflowRuns[run.WorkflowRunID]; shared {
+			workflowRuns[run.WorkflowRunID] = true
+		}
 	}
-	return slices.Equal(a.NamedOnly, b.NamedOnly) && maps.Equal(reportNews(a, omitSkipped), reportNews(b, omitSkipped))
+	return slices.Equal(a.NamedOnly, b.NamedOnly) && maps.Equal(reportNews(a, workflowRuns, omitSkipped), reportNews(b, workflowRuns, omitSkipped))
 }
 
 func newsOfRun(run record.CheckRunDetail) runNews {
@@ -143,13 +150,19 @@ func newsOfRun(run record.CheckRunDetail) runNews {
 		status: run.Status, conclusion: run.Conclusion, app: run.AppID, group: run.Group, disposition: run.Disposition}
 }
 
-func reportNews(report *record.CheckRunReport, omitSkipped bool) map[runNews]int {
+// reportNews tells apart the workflow runs that both reports name (inBoth), so two of them that swap results are news and
+// a new workflow run with the results of the one it replaced is not.
+func reportNews(report *record.CheckRunReport, inBoth map[string]bool, omitSkipped bool) map[runNews]int {
 	news := make(map[runNews]int, len(report.Details))
 	for _, run := range report.Details {
 		if omitSkipped && run.Disposition == record.DispositionCurrent && run.Conclusion == "skipped" {
 			continue
 		}
-		news[newsOfRun(run)]++
+		of := newsOfRun(run)
+		if inBoth[run.WorkflowRunID] {
+			of.workflowRun = run.WorkflowRunID
+		}
+		news[of]++
 	}
 	return news
 }
