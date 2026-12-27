@@ -700,7 +700,7 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 	for _, row := range []struct {
 		name, project, condition string
 		seed                     []string
-		hold                     string
+		hold, writer             string
 	}{
 		{name: "nothing it cannot keep", project: "INVREFNONE"},
 		{name: "a start that needs a newer plugin", project: "INVREFFLOOR", condition: "plugin contract above 411",
@@ -733,6 +733,7 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 		{name: "a lossy version applied with no capture", project: "INVREFCAPTURE", condition: inverseUncapturedCondition,
 			seed: []string{`update upgrade_cutover set capture = capture || '{"20261225235259": "unavailable_history"}'`}},
 		{name: "the project's own daemon", project: "INVREFOWN", condition: retireHoldCondition, hold: "INVREFOWN"},
+		{name: "the project's own writer gate", project: "INVREFWRITER", condition: retireWriterCondition, writer: "INVREFWRITER"},
 		{name: "another project's daemon", project: "INVREFOTHER", condition: censusHoldCondition, hold: "INVREFELSE"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -741,6 +742,9 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 			execAll(t, st, row.seed...)
 			if row.hold != "" {
 				takeHeld(t, st, row.hold, holderOptions())
+			}
+			if row.writer != "" {
+				takeWriterGate(t, st, row.writer)
 			}
 			data := logicalDump(t, dsn, "--data-only")
 
