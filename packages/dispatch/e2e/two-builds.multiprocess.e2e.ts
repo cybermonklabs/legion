@@ -45,24 +45,16 @@ import {
   pinnedTo,
   processPinCookie,
   processPinHeader,
+  responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
-import { modKey } from "./keyboard-palette";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import {
-  type Browser,
-  type BrowserContext,
-  expect,
-  type Locator,
-  type Page,
-  type Request,
-  test,
-} from "./test";
+import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import {
   type Dist,
   distCommit,
@@ -138,7 +130,7 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
-  answer: "The release is waiting on the canary.",
+  answer: "Both builds serve the rollout.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -155,6 +147,8 @@ const agentReplyNotes = Math.ceil(markdownWorkerThreshold / agentReplyNote.lengt
 const agentReply = `${shown.agentReply}\n\n${agentReplyNote.repeat(agentReplyNotes)}`;
 
 const diagram = { from: "Canary", to: "Rollout" };
+
+const askedInBar = "two builds";
 
 const messageAuthor = {
   actor: { id: "e2e-two-builds-agent", kind: "session" as const },
@@ -173,6 +167,14 @@ interface Seeded {
 }
 
 async function seedEveryRoute(): Promise<Seeded> {
+  expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
+  expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: { text: JSON.stringify({ answer: shown.answer, block: { kind: "none" } }) },
+    },
+  ]);
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
   await seedFakeGithub({
@@ -290,6 +292,7 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
+  readonly asks?: string;
   readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
@@ -306,8 +309,15 @@ function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
 
+function searchBar(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: "Search" });
+}
+
 async function pressFor(page: Page, visit: Visit): Promise<void> {
   if (visit.press !== undefined) await visit.press(page).click();
+  if (visit.asks !== undefined) {
+    await searchBar(page).getByRole("combobox", { name: "Search" }).fill(visit.asks);
+  }
 }
 
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
@@ -322,32 +332,11 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
-function hasChunk(dist: Dist, name: string): boolean {
-  return [...dist.files.keys()].some(
-    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
-  );
-}
+const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
-async function visitInboxOverlays(page: Page, seed: Seeded, dist: Dist): Promise<void> {
-  if (hasChunk(dist, "TooltipPopup")) {
-    const priority = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
-    const words = `P1, from ${seed.issue}`;
-    await expect(priority).toHaveAccessibleName(words);
-    await priority.hover();
-    await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();
-  }
-  if (hasChunk(dist, "GoingCard")) {
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    const search = page.getByRole("dialog", { name: "Search" });
-    const query = search.getByRole("combobox", { name: "Search" });
-    await query.fill("rollout canary");
-    const answer = search.getByTestId("going-answer");
-    await expect(answer).toHaveAttribute("data-state", "ended");
-    await expect(answer.getByTestId("going-answer-text")).toHaveText(shown.answer);
-    await query.press("Escape");
-    await expect(search).toBeHidden();
-  }
-}
+const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
+
+const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
 
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
@@ -356,9 +345,19 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
+  const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
+  const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   return [
     {
-      after: (page) => visitInboxOverlays(page, seed, dist),
+      after: async (page) => {
+        if (!tooltipPopup) return;
+        const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
+        const words = `P1, from ${seed.issue}`;
+        await expect(tag).toHaveAccessibleName(words);
+        await tag.hover();
+        await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();
+      },
       route: "/",
       shows: (page) => [heading(page, "Inbox")],
       url: "/",
@@ -654,7 +653,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
       after: async (page) => {
-        if (!hasChunk(dist, "PRList")) return;
+        if (!prList) return;
         await page.getByRole("button", { exact: true, name: "List" }).click();
         await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
       },
@@ -678,6 +677,28 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/people/alice",
     },
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
+    {
+      after: async (page) => {
+        const search = searchBar(page);
+        if (answersInBar) {
+          await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
+        }
+        await search.getByRole("combobox", { name: "Search" }).press("Escape");
+        await expect(search).toBeHidden();
+      },
+      asks: askedInBar,
+      loads: ["answer-card"],
+      press: (page) => page.getByRole("button", { name: /^Search/ }),
+      route: "/settings",
+      shows: (page) =>
+        answersInBar
+          ? [
+              searchBar(page).getByTestId("going-answer").and(page.locator('[data-state="ended"]')),
+              searchBar(page).getByTestId("going-answer-text").filter({ hasText: shown.answer }),
+            ]
+          : [searchBar(page).locator(`[id^="search-option-issue-${seed.issue}"]`)],
+      url: "/settings",
+    },
     {
       outline: true,
       route: "/issues/:key/*",
@@ -787,23 +808,9 @@ function measuredLoad<T>(
   );
 }
 
-async function prepareWalkingContext(context: BrowserContext, dist: Dist): Promise<void> {
-  if (!hasChunk(dist, "GoingCard")) return;
-  expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
-  expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
-  await setModelRules([
-    {
-      model: "stand-in-command-bar",
-      reply: {
-        text: JSON.stringify({
-          answer: shown.answer,
-          block: { kind: "none", title: "", spec: "" },
-        }),
-      },
-    },
-  ]);
-  await withAnswerCard(context, "alice");
-}
+const assetTrailKept = 6;
+
+const missedReported = 20;
 
 async function walk(
   browser: Browser,
@@ -816,8 +823,8 @@ async function walk(
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
-  await prepareWalkingContext(context, dist);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -834,6 +841,14 @@ async function walk(
   const page = await context.newPage();
 
   const answers = new Map<string, number[]>();
+  const trails = new Map<string, { requests: number; readonly events: string[] }>();
+  let visitAt = "no visit";
+  const trace = (path: string, event: string) => {
+    const trail = trails.get(path) ?? { events: [], requests: 0 };
+    trails.set(path, trail);
+    if (trail.events.length < assetTrailKept) trail.events.push(`${event} during ${visitAt}`);
+    return trail;
+  };
   const rumReplies = new Map<string, number>();
   const pending = new Map<Request, number>();
   let documents = 0;
@@ -846,14 +861,19 @@ async function walk(
     for (const [request, document] of pending) if (document < documents) pending.delete(request);
   });
   page.on("request", (request) => {
-    if (isAsset(new URL(request.url()))) pending.set(request, documents);
+    const url = new URL(request.url());
+    if (!isAsset(url)) return;
+    pending.set(request, documents);
+    trace(url.pathname, "requested").requests += 1;
   });
   page.on("requestfinished", (request) => pending.delete(request));
   page.on("requestfailed", (request) => {
     const document = pending.get(request);
     pending.delete(request);
     const url = new URL(request.url());
-    if (isAsset(url) && document === documents) {
+    if (!isAsset(url)) return;
+    trace(url.pathname, `failed: ${request.failure()?.errorText}`);
+    if (document === documents) {
       problems.push(`${url.pathname} from ${assetsFrom} failed: ${request.failure()?.errorText}`);
     }
   });
@@ -868,6 +888,8 @@ async function walk(
     }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
+    const proxy = response.headers()[responseAttributionHeader.toLowerCase()];
+    trace(url.pathname, `answered ${response.status()}, proxy ${proxy ?? "attribution absent"}`);
     if (response.status() >= 400) {
       problems.push(`${url.pathname} from ${assetsFrom} answered ${response.status()}`);
     }
@@ -876,7 +898,8 @@ async function walk(
 
   const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
   try {
-    for (const visit of planned) {
+    for (const [index, visit] of planned.entries()) {
+      visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
       const shows = visit.shows(page);
       try {
@@ -891,11 +914,14 @@ async function walk(
         }
         await pressFor(page, visit);
         await expect
-          .poll(async () => {
-            if (problems.length > 0) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
+          .poll(
+            async () => {
+              if (problems.length > 0) return true;
+              for (const locator of shows) if (!(await locator.isVisible())) return false;
+              return true;
+            },
+            { intervals: [20, 50, 100] }
+          )
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
@@ -931,6 +957,27 @@ async function walk(
       !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
       !answers.get(file)?.includes(200)
   );
+  if (missed.length > 0) {
+    const forwarded = await proxied();
+    const lines = missed.slice(0, missedReported).map((file) => {
+      const trail = trails.get(file);
+      const seen =
+        trail === undefined
+          ? "the page never requested it"
+          : `the page requested it ${trail.requests} times: ${trail.events.join("; ")}`;
+      const proxy = forwarded.filter((request) => request.path === file);
+      const ids = proxy
+        .slice(0, assetTrailKept)
+        .map(({ id, upstream }) => `${id} to Dispatch ${upstream.toUpperCase()}`);
+      return `${file}: ${seen}; the proxy forwarded ${proxy.length} (${ids.join(", ") || "none"})`;
+    });
+    if (missed.length > missedReported) lines.push(`${missed.length - missedReported} more`);
+    const said =
+      `${missed.length} scripts and stylesheets of ${dist.dir}/assets had no 200 from ` +
+      `${assetsFrom}:\n${lines.join("\n")}`;
+    test.info().annotations.push({ description: said, type: "assets not answered 200" });
+    console.log(said);
+  }
   expect(
     missed,
     `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}`
@@ -940,17 +987,17 @@ async function walk(
 const walkTimeout = 300_000;
 
 // SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch A and every asset from Dispatch B", {
-  tag: "@two-builds-page-a",
-}, async ({ browser }) => {
+test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
+  browser,
+}) => {
   test.setTimeout(walkTimeout);
   await walk(browser, "a", "b");
 });
 
 // SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch B and every asset from Dispatch A", {
-  tag: "@two-builds-page-b",
-}, async ({ browser }) => {
+test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
+  browser,
+}) => {
   test.setTimeout(walkTimeout);
   await walk(browser, "b", "a");
 });
@@ -985,9 +1032,9 @@ async function focusedTab(
   return { builds, page };
 }
 
-test("a tab of build A focused while A and B are both live shows no new-version notice", {
-  tag: "@two-builds-page-a",
-}, async ({ browser }) => {
+test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
+  browser,
+}) => {
   const { builds: answer, page } = await focusedTab(browser, "a");
   try {
     expect(answer).toEqual({
@@ -1001,9 +1048,9 @@ test("a tab of build A focused while A and B are both live shows no new-version 
   }
 });
 
-test("a tab of build B focused once only build A is live shows the new-version notice", {
-  tag: "@two-builds-page-b",
-}, async ({ browser }) => {
+test("a tab of build B focused once only build A is live shows the new-version notice", async ({
+  browser,
+}) => {
   const { a, b } = given.dists;
   for (const entry of [a.entry, b.entry]) {
     expect(entry, "an entry chunk path safe to name in SQL").toMatch(/^\/assets\/[\w.-]+$/);
@@ -1094,8 +1141,8 @@ async function roll(
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
-  await prepareWalkingContext(context, from.dist);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 
@@ -1231,11 +1278,14 @@ async function roll(
         await navigateInApp(page, visit.url);
         await pressFor(page, visit);
         await expect
-          .poll(async () => {
-            if (refused.length > before.refused) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
+          .poll(
+            async () => {
+              if (refused.length > before.refused) return true;
+              for (const locator of shows) if (!(await locator.isVisible())) return false;
+              return true;
+            },
+            { intervals: [20, 50, 100] }
+          )
           .toBe(true);
         if (refused.length === before.refused) await visit.after?.(page);
       } catch (error) {
@@ -1274,9 +1324,9 @@ async function roll(
 }
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", {
-  tag: "@two-builds-roll-a",
-}, async ({ browser }) => {
+test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
+  browser,
+}) => {
   test.setTimeout(walkTimeout);
   try {
     await roll(
@@ -1291,9 +1341,9 @@ test("a tab of build A loads each of its lazy files from build B after a roll th
 });
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", {
-  tag: "@two-builds-roll-b",
-}, async ({ browser }) => {
+test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
+  browser,
+}) => {
   test.setTimeout(walkTimeout);
   try {
     await roll(
@@ -1307,9 +1357,9 @@ test("a tab of build B loads each of its lazy files from build A after a roll th
   }
 });
 
-test("a missing asset answers 404 with a JSON body from each build's process, never HTML", {
-  tag: "@two-builds-roll-a",
-}, async ({ page }) => {
+test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
+  page,
+}) => {
   const missing = "/assets/index-missing.js";
   for (const target of dispatchProcesses) {
     const from = `GET ${missing} from Dispatch ${target.toUpperCase()}`;
@@ -1482,16 +1532,16 @@ test.describe(() => {
   }
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", {
-    tag: "@two-builds-roll-a",
-  }, async ({ browser }) => {
+  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", async ({
+    browser,
+  }) => {
     await rollBesideRetention(browser, "a");
   });
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", {
-    tag: "@two-builds-roll-b",
-  }, async ({ browser }) => {
+  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", async ({
+    browser,
+  }) => {
     await rollBesideRetention(browser, "b");
   });
 });
