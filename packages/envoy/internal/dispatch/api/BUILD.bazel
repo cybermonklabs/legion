@@ -754,13 +754,17 @@ go_test_part(
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
-    deps = [":api_norace_test"],
+    deps = [
+        ":api",
+        "//packages/envoy/internal/testcleanup",
+    ],
 )
 
 go_coverage_test_binary(
     name = "api_counted_walk_binary",
     testonly = True,
     srcs = [
+        "spec_form_counted_walk_test.go",
         ":counted_go_srcs",
         "//:go_work",
     ],
