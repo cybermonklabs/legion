@@ -23,7 +23,7 @@ def own(kind, key):
 
 class PlugIn:
     def __init__(self, options, project):
-        env = {"HOME": os.environ["HOME"], "PATH": f"{options.toolchain}/bin:/usr/bin:/bin", "LEAN_SYSROOT": options.toolchain}
+        env = {"HOME": options.work, "PATH": f"{options.toolchain}/bin:/usr/bin:/bin", "LEAN_SYSROOT": options.toolchain}
         command = [*options.wrap.split(), options.plugin, options.cache]
         self.process = subprocess.Popen(command, cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.names, self.facts, self.runs = [], [], 0

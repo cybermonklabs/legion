@@ -33,8 +33,9 @@ class Builds:
         self.engine, self.plugin = options.engine, options.plugin
         self.wrap = options.wrap.split() if options.wrap else []
         self.jobs = str(options.jobs)
-        keep = ("HOME", "TMPDIR", "LANG", "USER")
+        keep = ("TMPDIR", "LANG", "USER")
         self.env = {k: os.environ[k] for k in keep if k in os.environ} | {
+            "HOME": str(self.work),
             "PATH": f"{self.toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
             "LEAN_SYSROOT": str(self.toolchain),
             "LAKE_ARTIFACT_CACHE": "false",
