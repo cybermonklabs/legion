@@ -208,6 +208,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		reach = RepositoriesClause(s.ownersOf(resolved.app))
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
+	if corrected != nil && s.runtimeName == "kubernetes" {
+		addressing += " " + fmt.Sprintf("If this pod was made before that change, it still holds the clone of %s: "+
+			"the issue has to move to `backlog` and then to `todo`, which makes a pod that clones %s.", corrected.Before, spec.Repository.String())
+	}
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)

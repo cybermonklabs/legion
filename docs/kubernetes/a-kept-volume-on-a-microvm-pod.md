@@ -207,7 +207,7 @@ An agent that resumes on a kept volume is told `LEGION_WORKSPACE_RECREATED=false
 A workspace's directory names its repository, `/legion/workspaces/<owner>/<name>/<issue key lowercased>` (`workspace.Location`), and so does its clone.
 So after a correction of the issue's repository, the next pod clones the new repository and provisions a new workspace beside the old one, and no role works in the old workspace again.
 The old clone and workspace stay on the volume, with the work that no role pushed, until a reset or the issue's close deletes the volume.
-Where the pod of the old repository was still running, the update round that replaces it asks each role to push its work first ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+A pod of the old repository that still runs is kept until the issue moves to `backlog` and then to `todo` ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 
 **What an agent plants.**
 On a kept volume, what an agent plants reaches the issue's next pod and its agents.

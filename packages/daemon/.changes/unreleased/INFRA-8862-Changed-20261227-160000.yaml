@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Under Kubernetes an update round opens over an issue pod only while a role waits for a new pod, or when the controller asks with `replace_pod`.
+  A pod that differs from the configuration, or that an earlier release made, is kept, and its roles are asked nothing.
+  An agent that a plan adds opens the round when it has to start, not when the plan names it.
+  A round that is open when you take this release runs to its end.
+
+  Before you take this release, look for running pods below the contract floor, and move each such issue to `backlog` and then `todo`, or let its round finish first.
+  A changed ServiceAccount or credential audience no longer reaches a running pod.
+  After an issue's repository is corrected, move the issue to `backlog` and then `todo`: a running pod keeps the clone of the old repository, and the daemon tells a role that starts there so.
+time: 2026-12-27T16:00:00Z
+custom:
+  Issue: INFRA-8862

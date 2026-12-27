@@ -52,6 +52,7 @@ func (s recordSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 
 func (r *podUpdateRig) corrects(repo, branch string) {
 	r.t.Helper()
+	r.podAwaited = true
 	correctRecord(r.t, r.pool, r.records, podUpdateIssue, repo, branch, r.clock.Now())
 }
 
