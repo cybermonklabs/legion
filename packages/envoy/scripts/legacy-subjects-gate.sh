@@ -18,7 +18,7 @@ usage() {
   echo "  --session-pin names the JSON file that daemon-release-gate.sh --clients reads for the session image (a1)" >&2
   echo "  --hub-statefulset names the hub's StatefulSet in LEGACY_SUBJECTS_NAMESPACE, and --hub-server a hub server outside it, each of which must answer the census (a2); the StatefulSet's auth.conf names the hub's users (a3)" >&2
   echo "  <pins> is the JSON list of the deployment's listener pins that daemon-release-gate.sh --listeners --listener-pins reads (a3)" >&2
-  echo "  <identity>=<pin name> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the name of the listener pin it runs in <pins> (a3)" >&2
+  echo "  <identity>=<pin name> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the name of the listener pin it runs in <pins> or, for the operator's entry, of the envoyInfra pin there (a3)" >&2
   echo "  <namespace>/<deployment> is the auth service's Deployment, whose BROKER_NATS_SERVICES names the services a hub behind an auth callout admits (a3)" >&2
   echo "  LEGACY_SUBJECTS_NAMESPACE (required) names the namespace of the listener Deployment, the hub's StatefulSet and the gate's Jobs; LEGACY_SUBJECTS_LISTENER_DEPLOYMENT (required) names the listener Deployment there, whose identity the NATS reads run as" >&2
   exit 2

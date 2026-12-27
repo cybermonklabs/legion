@@ -25,6 +25,15 @@ IMAGE = "example.invalid/listener@sha256:" + "a" * 64
 LAGGING_IMAGE = "example.invalid/lagging@sha256:" + "f" * 64
 LAGGING_REVISION = "fedcba0"
 BROKEN_IMAGE = "example.invalid/broken@sha256:" + "e" * 64
+RELEASE_REVISION = "d" * 40
+LAGGING_RELEASE_REVISION = "9" * 40
+PLUGIN_PATH = "stacks/plugin/Pulumi.yaml"
+PLUGIN_PIN = {"name": "plugin", "path": PLUGIN_PATH}
+
+
+def plugin_project(package="envoy-infra@3.0.0"):
+    return f"name: example-plugin\npackages:\n  envoy-infra: {package}\n".encode()
+
 
 HUB_PROGRAM = b"package main\n\nfunc main() {\n\tgcp.NewNatsHub(nil, \"hub\", nil)\n}\n"
 NO_HUB_PROGRAM = b"package main\n\nfunc main() {}\n"
@@ -62,6 +71,18 @@ case "$*" in
         ;;
     'api repos/cybermonklabs/legion/compare/{COMMIT}...{LAGGING_REVISION} --jq {{status,behind_by}}')
         printf '%s\\n' '{{"status":"behind","behind_by":2}}'
+        ;;
+    'api repos/cybermonklabs/legion/commits/refs/tags/envoy-infra-v3.0.0 --jq .sha')
+        printf '%s\\n' '{RELEASE_REVISION}'
+        ;;
+    'api repos/cybermonklabs/legion/commits/refs/tags/envoy-infra-v1.0.0 --jq .sha')
+        printf '%s\\n' '{LAGGING_RELEASE_REVISION}'
+        ;;
+    'api repos/cybermonklabs/legion/compare/{COMMIT}...{RELEASE_REVISION} --jq {{status,behind_by}}')
+        printf '%s\\n' '{{"status":"ahead","behind_by":0}}'
+        ;;
+    'api repos/cybermonklabs/legion/compare/{COMMIT}...{LAGGING_RELEASE_REVISION} --jq {{status,behind_by}}')
+        printf '%s\\n' '{{"status":"behind","behind_by":4}}'
         ;;
     *) printf 'unexpected gh call: %s\\n' "$*" >&2; exit 75 ;;
 esac
@@ -136,6 +157,7 @@ class GateFixture(Fixture):
         })
 
     def repository(self, files):
+        files = {PLUGIN_PATH: plugin_project(), **files}
         repo = self.scratch / "bin" / "repo"
         if repo.exists():
             shutil.rmtree(repo)
@@ -159,7 +181,7 @@ class GateFixture(Fixture):
                 {"name": "front", "path": "stacks/two/settings.yaml", "setting": "example-two:frontImage"},
                 {"name": "back", "path": "stacks/two/settings.yaml", "setting": "example-two:backImage"},
             ]
-        document = {"repository": DEPLOYMENT, "listeners": listeners, **extra}
+        document = {"repository": DEPLOYMENT, "listeners": listeners, "envoyInfra": PLUGIN_PIN, **extra}
         self.manifest.write_text(json.dumps(document), encoding="utf-8")
         return document
 
@@ -341,6 +363,7 @@ class ListenerPinsTest(GateFixture):
             ("name with space", {"name": "one two"}),
         ):
             documents[name] = {"repository": DEPLOYMENT, "listeners": [{**entry, **value}]}
+        documents = {name: {"envoyInfra": PLUGIN_PIN, **document} for name, document in documents.items()}
         cases = dict(raw_cases)
         cases.update({name: json.dumps(document).encode() for name, document in documents.items()})
         for name, contents in cases.items():
@@ -350,6 +373,28 @@ class ListenerPinsTest(GateFixture):
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertIn(f"listener pins {self.manifest}", result.stdout)
                 self.assertNotIn("PASS:", result.stdout)
+                self.assert_no_reads(result)
+
+    def test_envoy_infra_pin_schema_is_checked_before_any_read(self):
+        entry = {"name": "one", "path": "stacks/one/settings.yaml", "setting": "example-one:pinImage"}
+        for name, plugin, expected in (
+            ("absent", None, "it has no envoyInfra"),
+            ("not an object", "plugin", "its envoyInfra is not an object"),
+            ("without name", {"path": PLUGIN_PATH}, "its envoyInfra has no name"),
+            ("without path", {"name": "plugin"}, "its envoyInfra has no path"),
+            ("unknown field", {**PLUGIN_PIN, "setting": "example:image"}, 'its envoyInfra holds the field "setting"'),
+            ("upper-case name", {**PLUGIN_PIN, "name": "Plugin"}, "its envoyInfra's name \"Plugin\" is no pin name"),
+            ("path escapes", {**PLUGIN_PIN, "path": "stacks/../../Pulumi.yaml"}, "its envoyInfra's path"),
+            ("name repeats a listener", {**PLUGIN_PIN, "name": "one"}, "it names the pin one more than once"),
+        ):
+            with self.subTest(case=name):
+                document = {"repository": DEPLOYMENT, "listeners": [entry]}
+                if plugin is not None:
+                    document["envoyInfra"] = plugin
+                self.manifest.write_text(json.dumps(document), encoding="utf-8")
+                result = self.run_gate()
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn(f"UNKNOWN: listener pins {self.manifest}: {expected}", result.stdout)
                 self.assert_no_reads(result)
 
     def test_unreadable_pin_file_or_absent_setting_is_unknown(self):
@@ -416,6 +461,67 @@ class ListenerPinsTest(GateFixture):
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertNotIn("/contents/", self.requests())
                 self.assertNotIn("PASS:", result.stdout)
+
+
+class EnvoyInfraPinTest(GateFixture):
+    def reset_requests(self):
+        if self.calls.exists():
+            self.calls.unlink()
+
+    def test_envoy_infra_pin_is_judged_by_its_release_tag_at_the_resolved_head(self):
+        self.pins()
+        result = self.run_gate()
+        self.verdict(result, 0, "GATE OPEN")
+        self.assertIn(
+            f"PASS: plugin runs envoy-infra 3.0.0 from envoy-infra-v3.0.0 at {RELEASE_REVISION} (ahead of {COMMIT})",
+            result.stdout,
+        )
+        requests = self.requests()
+        self.assertIn(f"contents/{PLUGIN_PATH}?ref={HEAD} ", requests)
+        self.assertNotIn("envoy-cluster", requests)
+
+    def test_older_envoy_infra_release_shuts(self):
+        self.repository({
+            "stacks/one/settings.yaml": f"config:\n  example-one:pinImage: {IMAGE}\n".encode(),
+            PLUGIN_PATH: plugin_project("envoy-infra@1.0.0"),
+        })
+        self.pins([{"name": "one", "path": "stacks/one/settings.yaml", "setting": "example-one:pinImage"}])
+        result = self.run_gate()
+        self.verdict(result, 1, "GATE SHUT")
+        self.assertIn(
+            f"GATE SHUT: plugin runs envoy-infra 1.0.0 from envoy-infra-v1.0.0 at {LAGGING_RELEASE_REVISION} (behind {COMMIT} by 4)",
+            result.stdout,
+        )
+        self.assertIn(f"PASS: one runs {REVISION}", result.stdout)
+
+    def test_unpinned_or_unreadable_envoy_infra_is_unknown(self):
+        listener = {"name": "one", "path": "stacks/one/settings.yaml", "setting": "example-one:pinImage"}
+        prefix = f"UNKNOWN: plugin: {PLUGIN_PATH} at {HEAD}"
+        for name, project, path, expected in (
+            ("absent file", None, "stacks/gone/Pulumi.yaml", f"UNKNOWN: plugin: cannot read {DEPLOYMENT} stacks/gone/Pulumi.yaml"),
+            ("no package", b"name: example-plugin\n", PLUGIN_PATH, f"{prefix} pins no envoy-infra plugin"),
+            ("another source", plugin_project("github.com/example/envoy-infra@v3.0.0"), PLUGIN_PATH,
+             f"UNKNOWN: plugin: cannot read {PLUGIN_PATH} at {HEAD}: its envoy-infra package is"),
+            ("duplicate key", b"packages:\n  envoy-infra: envoy-infra@3.0.0\n  envoy-infra: envoy-infra@1.0.0\n", PLUGIN_PATH,
+             f"UNKNOWN: plugin: cannot read {PLUGIN_PATH} at {HEAD}: it is not YAML: duplicate mapping key"),
+            ("not a release version", plugin_project("envoy-infra@latest"), PLUGIN_PATH,
+             "UNKNOWN: plugin: envoy-infra latest is no exact release version"),
+            ("no release tag", plugin_project("envoy-infra@9.9.9"), PLUGIN_PATH,
+             "UNKNOWN: plugin: envoy-infra 9.9.9 has no release tag envoy-infra-v9.9.9 in cybermonklabs/legion"),
+        ):
+            with self.subTest(case=name):
+                self.reset_requests()
+                files = {"stacks/one/settings.yaml": f"config:\n  example-one:pinImage: {IMAGE}\n".encode()}
+                if project is not None:
+                    files[PLUGIN_PATH] = project
+                self.repository(files)
+                self.pins([listener], envoyInfra={**PLUGIN_PIN, "path": path})
+                result = self.run_gate()
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn(expected, result.stdout)
+                self.assertIn(f"PASS: one runs {REVISION}", result.stdout)
+                if name in ("absent file", "no package", "another source", "duplicate key"):
+                    self.assertNotIn("refs/tags/envoy-infra", self.requests())
 
 
 class VmHubTest(GateFixture):

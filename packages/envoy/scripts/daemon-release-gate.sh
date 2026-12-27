@@ -5,7 +5,7 @@ usage() {
   [ -z "${1:-}" ] || echo "daemon-release-gate.sh: $1" >&2
   echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha> | --listeners --listener-pins <pins> | --clients --session-pin <file> [--dotfiles <dir>]] <commit>" >&2
   echo "  <owner/repo> is the deployment repository for the listener and session pins" >&2
-  echo "  <pins> is the operator's JSON list of the deployment's listener pins, which --listeners reads: each pin's name, file and fully qualified setting, and the program that may declare a VM hub" >&2
+  echo "  <pins> is the operator's JSON list of the deployment's listener pins, which --listeners reads: each pin's name, file and fully qualified setting, the program that may declare a VM hub, and the name and Pulumi project file of the envoy-infra plugin pin (envoyInfra)" >&2
   echo "  --session-pin names the JSON file with the deployment repository and the sessions image pin for --clients" >&2
   echo "  DAEMON_RELEASE_GATE_PROJECTS names the deployment's JSON project manifest, required for daemon and client checks" >&2
   echo "  DAEMON_RELEASE_GATE_PROJECTS_RENDERER names the trusted deployment executable that renders the same production revision" >&2
@@ -822,11 +822,15 @@ def repository_path(where, field, value, kind):
     return value
 
 
-def pin(where, value):
-    fields(where, value, ("name", "path", "setting"))
-    name, setting = value["name"], value["setting"]
+def pin_name(where, name):
     if not (isinstance(name, str) and NAME.fullmatch(name)):
         sys.exit(f"{where}'s name {json.dumps(name)} is no pin name: lower-case letters, digits and inner hyphens")
+    return name
+
+
+def pin(where, value):
+    fields(where, value, ("name", "path", "setting"))
+    name, setting = pin_name(where, value["name"]), value["setting"]
     path = repository_path(where, "path", value["path"], "file")
     if not (isinstance(setting, str) and SETTING.fullmatch(setting)):
         sys.exit(f"{where}'s setting {json.dumps(setting)} is no fully qualified setting (<namespace>:<key>)")
@@ -850,7 +854,7 @@ except ValueError as error:
 if mode == "clients":
     fields("it", document, ("repository", "sessions"))
 else:
-    fields("it", document, ("repository", "listeners"), ("vmHub",))
+    fields("it", document, ("repository", "listeners", "envoyInfra"), ("vmHub",))
 repository = document["repository"]
 if not (isinstance(repository, str) and repository.lower() == deployment.lower()):
     sys.exit(f"its repository {json.dumps(repository)} is not the deployment {deployment}")
@@ -868,6 +872,10 @@ if "vmHub" in document:
     rows.append(["HUB", *pin("its vmHub's listener", hub["listener"]), program])
 for index, entry in enumerate(listeners, start=1):
     rows.append(["LISTENER", *pin(f"its listener {index}", entry)])
+plugin = document["envoyInfra"]
+fields("its envoyInfra", plugin, ("name", "path"))
+rows.append(["ENVOY_INFRA", pin_name("its envoyInfra", plugin["name"]),
+             repository_path("its envoyInfra", "path", plugin["path"], "file")])
 names = [row[1] for row in rows]
 for name in names:
     if names.count(name) > 1:
@@ -916,6 +924,54 @@ vm_listener() {
   fi
 }
 
+envoy_infra() {
+  local name=$1 path=$2
+  if ! fetch "$path" "$work/project.yaml"; then
+    printf 'UNKNOWN: %s: %s\n' "$name" "$fetch_error"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if ! gate_python "$work/python.out" "$work/project.yaml" <<'PY'; then
+import sys
+
+import yaml
+
+
+class ProjectLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise yaml.YAMLError("duplicate mapping key")
+        return mapping
+
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        document = yaml.load(handle, Loader=ProjectLoader)
+except UnicodeDecodeError:
+    sys.exit("it is not UTF-8 text")
+except yaml.YAMLError as error:
+    sys.exit(f"it is not YAML: {str(error).splitlines()[0]}")
+packages = document.get("packages") if isinstance(document, dict) else None
+pin = packages.get("envoy-infra") if isinstance(packages, dict) else None
+if pin is None:
+    sys.exit(0)
+if not isinstance(pin, str) or not pin.startswith("envoy-infra@"):
+    sys.exit(f"its envoy-infra package is {pin!r}, not envoy-infra@<version>")
+print(pin.removeprefix("envoy-infra@"))
+PY
+    printf 'UNKNOWN: %s: cannot read %s at %s: %s\n' "$name" "$path" "$deployment_head" "$(first_line "$work/err")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ ! -s "$work/python.out" ]; then
+    printf 'UNKNOWN: %s: %s at %s pins no envoy-infra plugin (packages: envoy-infra: envoy-infra@<version>)\n' "$name" "$path" "$deployment_head"
+    unknown=$((unknown + 1))
+    return
+  fi
+  judge_release "$name" envoy-infra "$(<"$work/python.out")"
+}
+
 load_image_pins() {
   local label=$1 manifest=$2 name
   if ! read_image_pins "$manifest"; then
@@ -933,11 +989,11 @@ load_image_pins() {
 listener_census() {
   local kind name path setting program
   while IFS=$'\t' read -r kind name path setting program; do
-    if [ "$kind" = HUB ]; then
-      vm_listener "$name" "$path" "$setting" "$program"
-    else
-      listener "$name" "$path" "$setting"
-    fi
+    case "$kind" in
+      HUB) vm_listener "$name" "$path" "$setting" "$program" ;;
+      ENVOY_INFRA) envoy_infra "$name" "$path" ;;
+      *) listener "$name" "$path" "$setting" ;;
+    esac
   done <"$work/image-pins"
 }
 

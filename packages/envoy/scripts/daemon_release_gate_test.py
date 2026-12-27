@@ -43,6 +43,7 @@ class ProjectsManifestTest(unittest.TestCase):
                 {"name": "dispatch", "path": "dispatch/Pulumi.prod.yaml", "setting": "example-dispatch:listenerImage"},
                 {"name": "dispatch-server", "path": "dispatch/Pulumi.prod.yaml", "setting": "example-dispatch:envoyImage"},
             ],
+            "envoyInfra": {"name": "envoy-infra", "path": "envoy-cluster/Pulumi.yaml"},
             "vmHub": {
                 "program": "envoy",
                 "listener": {"name": "envoy", "path": "envoy/Pulumi.prod.yaml", "setting": "example-envoy:listenerImage"},
@@ -370,6 +371,11 @@ cat "$(dirname "$0")/trusted.json"
         result = self.run_gate(*self.listeners)
         self.verdict(result, 0, "GATE OPEN")
         self.assertIn("PASS: dispatch-server", result.stdout)
+        self.assertIn(
+            f"PASS: envoy-infra runs envoy-infra 3.0.0 from envoy-infra-v3.0.0 at {RELEASE_REVISION} (ahead of {COMMIT})",
+            result.stdout,
+        )
+        self.assertIn(f"contents/envoy-cluster/Pulumi.yaml?ref={DEPLOYMENT_HEAD}", self.calls.read_text(encoding="utf-8"))
 
     def test_listener_alias_requires_a_matching_render(self):
         self.listener_graph()
