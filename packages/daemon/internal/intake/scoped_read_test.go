@@ -100,7 +100,7 @@ func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 func TestScopedReadConfirmsAbsenceAtTheStreamLeader(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	cluster := testnatsinprocess.StartCluster(t, 3)
+	cluster := testnatsinprocess.StartClusterOnMemoryFilesystem(t, 3)
 	conn, err := nats.Connect(cluster.URL())
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestScopedReadConfirmsAbsenceAtTheStreamLeader(t *testing.T) {
 func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	cluster := testnatsinprocess.StartCluster(t, 3)
+	cluster := testnatsinprocess.StartClusterOnMemoryFilesystem(t, 3)
 	conn, err := nats.Connect(cluster.URL())
 	if err != nil {
 		t.Fatal(err)
