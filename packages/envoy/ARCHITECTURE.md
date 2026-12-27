@@ -54,6 +54,8 @@ The three share one module, which pins their dependency versions, and one image;
   The public role reader resolves a claim and its holder without exposing either bucket.
   Redelivery reads and scans use the publisher's existing connection and retain the bucket's create-or-raise-replicas operation.
   Merge-state passes run through `envoybus.MergeStateReader` on the server's publisher connection without exposing the bucket or `internal/mergestate` to Dispatch.
+  The delivery, job and Legion-state push consumers share one private binding and lifecycle implementation.
+  It drops a delivery whose reply subject lacks the named consumer's acknowledgement prefix before any Dispatch callback runs; Dispatch keeps its holds, take-over positions, fencing and settlement policy.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.

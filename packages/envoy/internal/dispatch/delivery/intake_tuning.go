@@ -2,6 +2,7 @@
 package delivery
 
 import (
+	"context"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -25,7 +26,7 @@ type intakeTuning struct {
 	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
-	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
+	createDurable           func(context.Context, *bus.DispatchDurable, *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error)
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
 	drainWait               atomic.Int64
@@ -60,8 +61,8 @@ func newIntakeTuning() *intakeTuning {
 	return tuning
 }
 
-func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
-	return js.AddConsumer(bus.Stream, config, opts...)
+func addDurable(ctx context.Context, durable *bus.DispatchDurable, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
+	return durable.CreateTransport(ctx, *config)
 }
 
 // IntakeOption sets a part of an intake's tuning a caller outside this package may set:
