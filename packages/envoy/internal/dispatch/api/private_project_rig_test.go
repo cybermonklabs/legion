@@ -204,6 +204,37 @@ func TestIssueReferenceGraphUsesTheCallersVisibleIssues(t *testing.T) {
 	}
 }
 
+func TestScopedIssueParentUsesItsStoredProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent moved to a private project", nil)
+	child := rig.issue(t, brokerTestProject, "Child that stays public", map[string]any{"parent": parent})
+	path := "/api/v1/issues/" + child + "/references?graph=true"
+	checkParent := func(response *httptest.ResponseRecorder, visible bool) {
+		t.Helper()
+		requireTaken(t, "read the public child's graph", response, http.StatusOK)
+		graph := decodeBody[issueReferencesRead](t, response).Graph
+		if graph == nil || graph.Node.ID != child {
+			t.Fatalf("missing child graph: %s", response.Body)
+		}
+		if visible {
+			if graph.Node.Parent == nil || graph.Node.Parent.ID != parent {
+				t.Fatalf("missing readable parent: %s", response.Body)
+			}
+		} else if graph.Node.Parent != nil || strings.Contains(response.Body.String(), parent) {
+			t.Errorf("the public key prefix exposed the private parent: %s", response.Body)
+		}
+	}
+	checkParent(rig.send(t, scopedToken, http.MethodGet, path, nil), true)
+	rig.makePrivate(t)
+	seedExec(t, rig.database, "move the parent without changing its issue key",
+		"update issues set project_key = $1 where key = $2", privateTestProject, parent)
+	requireTaken(t, "the moved parent is private",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent+"/summary", nil), http.StatusNotFound)
+	checkParent(rig.asPerson(t, http.MethodGet, path, nil), true)
+	checkParent(rig.send(t, scopedToken, http.MethodGet, path, nil), false)
+}
+
 func TestScopedIssueReferenceGraphUsesConfiguredExcerptOrigins(t *testing.T) {
 	t.Parallel()
 	const active = "https://active.example.test"
