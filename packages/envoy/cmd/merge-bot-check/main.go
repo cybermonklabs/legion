@@ -28,6 +28,11 @@ import (
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
+// requestTimeout bounds each GitHub and Dispatch request, from its send to the end of its body,
+// except an artifact download, which artifactDeadline bounds. It is a variable only so a test can
+// lower it.
+var requestTimeout = 2 * time.Minute
+
 type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
 	run, self                                                            int64
@@ -271,7 +276,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 3
 		}
 	} else {
-		client := &apiClient{http: &http.Client{Timeout: 2 * time.Minute}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
+		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
 		if err := command.collect(ctx, client, o, data); err != nil {
 			collection.ReadError = err.Error()
 		}

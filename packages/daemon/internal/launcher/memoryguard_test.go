@@ -596,7 +596,7 @@ func scanTable(t *testing.T, pod *guardPod) *memoryguard.Table {
 	}()
 	defer func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the guard's return after its context ended", done)
 	}()
 	select {
 	case table := <-tables:

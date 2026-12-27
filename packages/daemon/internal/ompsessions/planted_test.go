@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -62,7 +63,8 @@ func ranPlant(err error) string {
 
 // planted is a database another login has planted objects in, and what reads it.
 type planted struct {
-	// conn is the package's own client, ConnectURL, signed in as the test's login.
+	// conn is the package's own client over a connection of the test's own (tracedConn), opened as
+	// ConnectURL opens one, signed in as the test's login.
 	conn *Conn
 	// admin is a second connection as the same login, for the test's own reads and writes.
 	admin *pgx.Conn
@@ -85,11 +87,7 @@ func plantDatabase(t *testing.T, prefix string, tables bool, plant func(login st
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Close(context.Background()) })
-	conn, err := ConnectURL(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	conn := tracedConn(t, dsn, &tracer{})
 	var login, database string
 	if err := admin.QueryRow(ctx, "SELECT current_user, current_database()").Scan(&login, &database); err != nil {
 		t.Fatal(err)
@@ -265,19 +263,18 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				t.Fatalf("%s: %v", statement, err)
 			}
 		}
-		// The reader's Conn is built as ConnectURL builds one, in the query mode ConnectURL gave
-		// db.conn, so it sends as the client sends whatever mode ConnectURL sets.
+		// Use the session-store dial with a tracer that survives reopen.
 		config := db.admin.Config().Copy()
 		config.User, config.Password = reader, password
 		trace := &tracer{}
 		config.Tracer = trace
-		config.DefaultQueryExecMode = db.conn.c.Config().DefaultQueryExecMode
-		conn, err := pgx.ConnectConfig(ctx, config)
+		dialled, err := pg.DialSessionStore(ctx, config, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		reading := &Conn{c: conn}
+		reading := &Conn{c: dialled}
 		t.Cleanup(func() { _ = reading.Close(context.Background()) })
+		conn := raw(reading)
 
 		live := t.Run("control: a read opened without its row_security line runs the policy", func(t *testing.T) {
 			opening := openingWithout(t, openingFor(conn, true), "SET LOCAL row_security = off")
@@ -302,9 +299,9 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				t.Errorf("%s = %v; want the read refused for the row-level security policy, which it does not run, naming SQLSTATE 42501",
 					what, err)
 			}
-			if len(pids) != tries || !distinct(pids) {
+			if len(pids) != pg.SessionStoreTries || !distinct(pids) {
 				t.Errorf("%s opened its transaction on %v, want %d distinct backends: each 42501 closes its connection and tries again on a new one",
-					what, pids, tries)
+					what, pids, pg.SessionStoreTries)
 			}
 			gone(t, db.admin, pids)
 		}
@@ -351,7 +348,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			}
 		})
 		live := t.Run("control: a read opened without its restrict line runs the view", func(t *testing.T) {
-			err := unrestricted(t, ctx, db.conn.c, func(tx pgx.Tx) error {
+			err := unrestricted(t, ctx, raw(db.conn), func(tx pgx.Tx) error {
 				var mtime int64
 				return tx.QueryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", podSessionFile).Scan(&mtime)
 			})
@@ -438,21 +435,21 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}{
 			{plantedFiles, "SELECT mtime_ms FROM omp_session_files WHERE path = $1", func() error {
 				var mtime int64
-				return db.conn.c.QueryRow(ctx, "SELECT mtime_ms FROM omp_session_files WHERE path = $1", podSessionFile).Scan(&mtime)
+				return raw(db.conn).QueryRow(ctx, "SELECT mtime_ms FROM omp_session_files WHERE path = $1", podSessionFile).Scan(&mtime)
 			}},
 			{plantedParts, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)", func() error {
-				_, err := db.conn.c.Exec(ctx, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
+				_, err := raw(db.conn).Exec(ctx, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
 					podSessionFile, len(session), "")
 				return err
 			}},
 			{plantedRight, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2", func() error {
 				var path string
-				return db.conn.c.QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
+				return raw(db.conn).QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 					utf8.RuneCountInString(suffix), suffix).Scan(&path)
 			}},
 			{plantedSubstr, "SELECT substr(content, 1, $1) FROM public.omp_session_files", func() error {
 				var head string
-				return db.conn.c.QueryRow(ctx, "SELECT substr(content, 1, $1) FROM public.omp_session_files", headBytes).Scan(&head)
+				return raw(db.conn).QueryRow(ctx, "SELECT substr(content, 1, $1) FROM public.omp_session_files", headBytes).Scan(&head)
 			}},
 		} {
 			err := control.run()
@@ -552,8 +549,8 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 	suffix := "_" + podSessionID + ".jsonl"
 	findByID := "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 LIMIT 1"
 	nested := t.Run("control: a read inside another transaction ends it, and the next statement runs unpinned", func(t *testing.T) {
-		err := unchecked(ctx, db.conn.c, false, func(outer pgx.Tx) error {
-			if err := unchecked(ctx, db.conn.c, true, func(inner pgx.Tx) error {
+		err := unchecked(ctx, raw(db.conn), false, func(outer pgx.Tx) error {
+			if err := unchecked(ctx, raw(db.conn), true, func(inner pgx.Tx) error {
 				var mtime int64
 				return inner.QueryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", podSessionFile).Scan(&mtime)
 			}); err != nil {
@@ -604,10 +601,10 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("a transaction whose context ended inside it = %v; want the context's error", err)
 		}
-		raw := dead.c
-		if status := raw.PgConn().TxStatus(); !raw.IsClosed() || status != 'T' {
+		deadPID := backendPID(dead)
+		if status := dead.c.TxStatus(); !dead.c.IsClosed() || status != 'T' {
 			t.Fatalf("after a transaction whose context ended inside it the connection is closed %t with status %q; "+
-				"want closed, with the status 'T' the server last sent", raw.IsClosed(), status)
+				"want closed, with the status 'T' the server last sent", dead.c.IsClosed(), status)
 		}
 		path, found, err := FindByID(ctx, dead, podSessionID)
 		if err != nil || !found || path != podSessionFile {
@@ -617,10 +614,11 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				t.Errorf("FindByID on the dead connection's Conn = %q, %t, %v; want %s, as on a live connection", path, found, err, podSessionFile)
 			}
 		}
-		if dead.c == raw || dead.IsClosed() || !raw.IsClosed() {
-			t.Errorf("after the call the Conn holds the dead connection %t and is closed %t, and the dead connection is closed %t; "+
-				"want a new connection, open, and the dead one closed", dead.c == raw, dead.IsClosed(), raw.IsClosed())
+		if backendPID(dead) == deadPID || dead.IsClosed() {
+			t.Errorf("after the call the Conn is on the dead connection's backend %t and is closed %t; want a new connection, open",
+				backendPID(dead) == deadPID, dead.IsClosed())
 		}
+		gone(t, db.admin, []uint32{deadPID})
 	})
 }
 

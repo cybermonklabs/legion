@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -95,6 +97,7 @@ func (v *projectVisibility) fetch(ctx context.Context, repo ghrepo.Repository) (
 	if v.tokens == nil {
 		return "", fmt.Errorf("GitHub credentials are unavailable")
 	}
+	ctx = githubrate.WithCaller(ctx, callerProjectVisibility)
 	lease, err := v.tokens.ReadToken(ctx, appauth.Implement, repo.Owner())
 	if err != nil {
 		return "", err

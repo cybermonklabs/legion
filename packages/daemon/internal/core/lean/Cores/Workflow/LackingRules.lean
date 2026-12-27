@@ -80,13 +80,13 @@ theorem joinedCurrent_of {tasks : List Task} {t : Task} (hr : (joinInputs tasks 
       · simp [h])]
   rfl
 
-private theorem containsAttestationHeads_of_named {s : State} {t : Task}
+private theorem heldAttestationHeads_of_named {s : State} {t : Task}
     (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
       t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead) :
-    containsAttestationHeads s t = true := by
-  unfold containsAttestationHeads
+    heldAttestationHeads s t = true := by
+  unfold heldAttestationHeads
   simp only [Id.run_bind]
   rw [forIn_good s.evidence (fun a (_ : Option Bool × Unit) =>
         if (!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass ||
@@ -123,21 +123,42 @@ private theorem containsAttestationHeads_of_named {s : State} {t : Task}
         · simp [h3])]
   rfl
 
+theorem heldAttestationHeads_of {s : State} {t : Task}
+    (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
+      reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
+      t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead) :
+    heldAttestationHeads s t = true :=
+  heldAttestationHeads_of_named fun a ha hi hp hr hf hh _ => h a ha hi hp hr hf hh
+
+private theorem containsAttestationHeads_of_named {s : State} {t : Task}
+    (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
+      reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
+      t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead) :
+    containsAttestationHeads s t = true := by
+  unfold containsAttestationHeads
+  rw [heldAttestationHeads_of_named h, Bool.or_true]
+
 theorem containsAttestationHeads_of {s : State} {t : Task}
     (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
       t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead) :
-    containsAttestationHeads s t = true :=
-  containsAttestationHeads_of_named fun a ha hi hp hr hf hh _ => h a ha hi hp hr hf hh
+    containsAttestationHeads s t = true := by
+  unfold containsAttestationHeads
+  rw [heldAttestationHeads_of h, Bool.or_true]
 
 /-- A task whose own head's read found every input its attesters need lacks none. -/
 theorem readFound_not_lacking {s : State} {T : Task} (h : ReadFound s T) : readLacksInput s T = false := by
   obtain ⟨-, -, h3, h4, h5⟩ := h
-  have hj := joinedCurrent_of h3 h4
-  have hc := containsAttestationHeads_of_named h5
-  unfold readLacksInput
-  simp [hj, hc]
+  cases hi : implements T
+  · unfold readLacksInput
+    simp [hi]
+  · have hj := joinedCurrent_of h3 h4
+    have hc := containsAttestationHeads_of_named (h5 (by simp [hi]))
+    unfold readLacksInput
+    simp [hj, hc]
 
 /-! ## What the finish keeps -/
 
@@ -185,7 +206,7 @@ theorem finishAttested_not_lacking (st : Stepping) (j : Nat)
   have hR := finishAttested_reads_own_head st j hd hp
   obtain ⟨he, hv, hf⟩ := finishAttested_keeps_read st
   obtain ⟨f1, f2, f3, f4⟩ := hf j
-  have hR' := ReadFound.congr hv he f1 f2 f3 f4 hR
+  have hR' := ReadFound.congr hv he f1 f2 f3 f4 (view_eq (getD_view hv j)).2.2.1 hR
   rw [readFound_not_lacking hR'] at hl
   exact absurd hl (by decide)
 

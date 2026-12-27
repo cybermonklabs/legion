@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/termsafe"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The live test's environment. TestMemoryGuardLiveSandbox runs only where liveEnv is 1, which the
@@ -649,10 +650,15 @@ func (r *liveRun) startGuard() {
 		g.Run(ctx)
 	}()
 	r.guard = g
-	r.stopGuard = sync.OnceFunc(func() {
+	stopped := false
+	r.stopGuard = func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		cancel()
-		<-done
-	})
+		testwait.Receive(r.t, "the guard's Run to return after its context ended", done)
+	}
 }
 
 // measureCPU runs the guard alone for the CPU window, with no scenario and no sampling, and

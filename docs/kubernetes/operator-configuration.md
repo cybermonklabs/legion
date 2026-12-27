@@ -215,6 +215,7 @@ each issue's pod (every role of it alike) and the image probe's.
   An issue's numeric priority gives no wake a preference.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
+  A start of the daemon's boot (`ruleResume`) writes no mark of its own, whatever its wake kind, since no message raised it (the boot's start of a closed tree's root architect that a project release stopped takes the kind of the retro's wake it restarts, `role_message`), and a mark the claim already holds, or one a listener's report writes while that start waits, still places it in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
 
   - A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
@@ -477,7 +478,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **`projects.<KEY>.experiments`** declares the experiments the project draws its trees and its issues into, as a mapping of an experiment's name to its block, read and kept in the file's order.
   An experiment's name is 1 to 32 characters of `a-z`, `0-9` and `-`, and the project names it once:
   every draw records it.
-  `mode` is `off`, `on` or `random`, and a block with no mode gets `off`.
+  `mode` is `off`, `on`, `random` or `hash`, and a block with no mode gets `off`.
   `off` gives every new unit no arm, and the daemon records that unit at the empty arm, with the mode `off` and the instant.
   The record keeps that arm as `""`, and `legion state --json` shows `""` too.
   The plain `legion state` line prints it as `none`.
@@ -488,7 +489,7 @@ each issue's pod (every role of it alike) and the image probe's.
     Where the block names none, every issue role loads them, each role an issue's plan defines included.
     A launch of a role the list leaves out loads none of this experiment's overlays or instructions while its unit keeps the arm it drew (the operator's and the role's own overlays, and other experiments' arms that reach it, still apply), so an experiment can leave the roles that judge the work (the reviewer, the tester, the architect who accepts it) out of what it changes.
 
-  `variants` are the arms it compares, and a mode other than `off` needs at least two of them, since a draw among one arm measures nothing.
+  List at least two variants unless the declaration is `off` or is a dated `mode: on` rollout.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole number above zero, `1` where the arm names none), `config_files`, the Oh My Pi overlays a role of a unit drawn into it names, `instructions`, one markdown file on the daemon's own disk, and `plan`, how the issues drawn into it are done (below).
   Neither file key is required:
   the arm that names no file at all is the control the others are measured against.
@@ -514,6 +515,18 @@ each issue's pod (every role of it alike) and the image probe's.
   ```
 
   (beside the block's other volumes and mounts).
+
+- **`mode: hash`** requires `unit: issue` and assigns each issue to an arm by its exact issue key.
+  It uses the GrowthBook v2 hash with the experiment name as the seed and compares its bucket to exact cumulative weight ratios.
+  Set `starts_at` to a future UTC timestamp with whole seconds.
+  Confirm both the daemon and any independent client use the same declaration before that time.
+  Do not backdate the cutoff: the daemon does not redraw already recorded issues.
+  Issues created in Dispatch before that time keep the ordinary text and are outside the trial.
+  Load both declarations before the handoff and set primary `ends_at` to the holdback `starts_at`.
+  `ends_at` is exclusive and does not change recorded arms.
+  End the holdback after two weeks and start the dated `mode: on` shipment declaration at that end.
+  Before applying the configuration, deploy a daemon that accepts both hash mode and a dated `mode: on` with one variant.
+  Remove the hash declarations and the dated shipment declaration before rolling back the daemon image.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues normally run the project's `default_steps`.

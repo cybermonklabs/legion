@@ -17,7 +17,7 @@ func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 			now := start.Add(10 * time.Second)
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport("", nil)}
 			server.set(real, 10)
 			call(t, client, path, "Bearer ghs_first", "api")
 			if anomaly {

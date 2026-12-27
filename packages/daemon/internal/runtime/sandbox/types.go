@@ -238,9 +238,11 @@ type Options struct {
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
 	// DispatchProject is the project the issues of Project are recorded under (config's project).
 	Namespace, Project, DispatchProject string
-	// RetireProjectRulesConfigMap names the ConfigMap whose legacy rules.md projection may be
-	// removed from stored Sandbox templates. Empty disables the migration.
+	// RetireProjectRulesConfigMap selects the ConfigMap for previewing removal of the
+	// legacy rules.md projection from stored Sandbox templates. Empty disables retirement.
 	RetireProjectRulesConfigMap string
+	// RetireProjectRulesApply writes the change instead of previewing it. It requires a target.
+	RetireProjectRulesApply bool
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -657,6 +659,14 @@ type Options struct {
 	// daemon that runs with no GitHub App, which refuses the start of every role whose launcher
 	// names a tag and starts a launcher that names none as it is.
 	LeakCheck LeakCheckReader
+	// ProjectReleaseHolds is whether the daemon's project release holds every pod of the project
+	// now (internal/daemon's projectRelease). While it answers true the
+	// runtime makes no pod: createSandbox, the Running patch of a relaunch and of a repository
+	// cache's pod, ensureCacheSandbox, createProbe, ReplacePod and ReplaceIssuePod (replaceRoundPod)
+	// each refuse with runtime.ErrProjectReleased before they write anything (releaseHolds). It is
+	// read at each of those acts rather than once, because the mark is set while the daemon runs
+	// and cleared again only when the release's record could not be written. Nil holds nothing.
+	ProjectReleaseHolds func() bool
 	// Now stamps observations and ages pods and orphans; time.Now when nil.
 	Now func() time.Time
 	// Log receives what the runtime decides without being asked; slog.Default() when nil.
@@ -697,10 +707,19 @@ type DispatchCredential struct {
 // started with DISPATCH_TOKEN in their start command's Files, whichever daemon started them: the
 // launcher deletes those files with the generation, so a token handed to a role lives exactly as
 // long as the generation it was handed to.
+//
+// Complete is whether LiveLaunches counts the current generation of every claim: true once a
+// reconciliation has adopted every known claim that names a process, and each claim it adopted has
+// been read running, has left the watch or has been launched again. A restarted daemon learns an
+// earlier daemon's generations only from those reads, so until then LiveLaunches can be lower than
+// the generations that carry a token. It can be true for a short time while a process its claim has
+// let go still holds a token: between a relaunch's start and the earlier process's stop, or after
+// a daemon stopped in the middle of a launch. The claim's next launch stops that process.
 type DispatchTokens struct {
 	TransitionLaunches   int
 	LastTransitionLaunch time.Time
 	LiveLaunches         int
+	Complete             bool
 }
 
 // AgentSecrets is the secrets broker the runtime enrolls every pod with: the URL the

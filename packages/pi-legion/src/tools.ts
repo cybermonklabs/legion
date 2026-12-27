@@ -718,6 +718,7 @@ function toolSchema(pi: PiApi): unknown {
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
     report: phaseOp.report,
+    merged_pull_request: phaseOp.merged_pull_request,
     event: phaseOp.event,
     body: phaseOp.body,
     comments: phaseOp.comments,
@@ -1035,8 +1036,9 @@ export function createLegionTool(deps: {
   readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
   readonly env?: PhaseOpRuntime["env"];
   /** The daemon supplies the completion phase (`completionPhase`), and a record that names none is
-   * refused; the delivered task supplies its working copy. A rated completion with no verdict whose
-   * record says the claim serves a retro of no phase (`completionRetroReport`) asks it nothing. */
+   * refused; the delivered task supplies its working copy. A completion that `handoff_complete`
+   * sends as a retro's report (`@legion/pi-shared/legion-phase-ops`'s rule on retro reports) asks
+   * it nothing. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
   /** Resolves to the pane's Dispatch, the one its `dispatch` commands reach, or to undefined where
@@ -1238,6 +1240,8 @@ export function createLegionTool(deps: {
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
+        "If Dispatch refuses the close because a check has not passed, close_root answers 409 CLOSE_CHECKS_NOT_PASSING and names the checks. " +
+        "Record each check's pass, or change the issue's Verification document, before calling close_root again. " +
         "Do what the refusal's own message says. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
@@ -1451,7 +1455,8 @@ export function createLegionTool(deps: {
         "other role stops with its conversation kept, an idle one at once and one in a turn when that turn ends, and the " +
         "pause deletes no pod. Each task, notice and wake for a stopped role waits for the resume. The answer is the " +
         "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED, naming the " +
-        "pause that stands) and a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting). " +
+        "pause that stands), a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting) and a pause " +
+        "while a project release runs (PROJECT_RELEASING, naming the release). " +
         "resume ends the pause whoever made it, the operator's included. Each role the pause held something for then " +
         "starts once, at the daemon's wake pacing, and every other role it stopped stays stopped until its next wake. " +
         "The answer is the pause with endedAt and endedBy, and released, how many held rows the resume let out. The " +

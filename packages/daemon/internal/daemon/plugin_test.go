@@ -33,12 +33,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -340,7 +343,7 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	if !ok {
 		t.Fatal("the claim is not supervised")
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if final := m.Claim(); final.Generation != 1 || final.State != supervise.StateLaunching {
 		t.Fatalf("claim after the boot pass = %+v, want untouched", final)
 	}
@@ -446,7 +449,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		return len(resumesOf(rt, live)) == 1
 	})
 	m, _ := sup.Machine(live)
-	m.Wait()
+	testwait.Returns(t, "the live claim's machine's decisions in flight to end", m.Wait)
 	if c := m.Claim(); c.State != supervise.StateLaunching {
 		t.Fatalf("the live claim after the boot's two passes is %s, want %s: the lane refreshes it in this same pass",
 			c.State, supervise.StateLaunching)
@@ -455,7 +458,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		t.Fatalf("resumed the suspended claim %v, want it left suspended: it has no process to replace", calls)
 	}
 	sus, _ := sup.Machine(suspended)
-	sus.Wait()
+	testwait.Returns(t, "the suspended claim's machine's decisions in flight to end", sus.Wait)
 	if c := sus.Claim(); c.State != supervise.StateSuspended {
 		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateSuspended)
 	}
@@ -495,7 +498,7 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 
 	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if held := m.Claim(); held.State != supervise.StateWorking {
 		t.Fatalf("the claim after the boot pass = %s, want it left %s: its turn is not the boot pass's to cut",
 			held.State, supervise.StateWorking)
@@ -565,6 +568,78 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	}
 	if c := d.claim(fresh); c.PluginContract != 1 || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the freshly registered stale claim = %+v, want pluginContract 1 recorded and uncharged", c)
+	}
+}
+
+// The stale-plugin pass still reports a stale plan role after replay spends the boot context.
+// It does not report the stale Claude Code claim because its launch installs no plugin.
+func TestTheBootsStalePluginPassRunsOnceTheBootsBudgetIsSpent(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg.Runtime.Name = "kubernetes"
+	cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleTester: runtime.BackendClaude}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := cfg.Project + "-1"
+	prober := previousClaim(t, cfg, issue, issue, "prober", supervise.StateIdle)
+	claude := previousClaim(t, cfg, issue, issue, claim.RoleTester, supervise.StateIdle)
+	prober.PluginContract, prober.Locator = api.DaemonAPIVersion()-1, pluginTestLocator(prober.Token)
+	claude.PluginContract, claude.Locator = api.DaemonAPIVersion()-1, pluginTestLocator(claude.Token)
+	claude.Locator.Incarnation, claude.Locator.Tmux.Pane = "4243:1", "%2"
+	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{prober, claude}})
+	st, err := testpg.OpenStore(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	putPlanRole(t, st, issue, record.PlanRole{Role: "prober", Type: "testing", Model: "prober-model", Prompt: "# Prober\n\nProbe the change."})
+
+	supervising, stop := context.WithCancel(t.Context())
+	rt := fake.NewRuntime()
+	sup := newSupervisor(supervising, st, project, cfg.Project, t.TempDir(), quietLogger())
+	sup.deps = supervise.Deps{
+		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		Limits:          supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:        supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:  api.DaemonAPIVersion(),
+		RefreshGate:     supervise.NewRefreshGate(0),
+		NoPluginInstall: noPluginInstall(cfg),
+		Worker:          func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+	}
+	logs := &syncBuffer{}
+	s := &supervision{
+		cfg: cfg, log: jsonLogger(logs), plan: plan{project: project, clock: stillClock{}, orphanSweep: time.Hour},
+		runtime: rt, supervisor: sup, refreshGate: sup.deps.RefreshGate,
+	}
+	t.Cleanup(func() {
+		stop()
+		testwait.Returns(t, "the supervision's lanes to return after the stop", s.wg.Wait)
+		sup.stop()
+	})
+	s.stream, err = stream.Listen(supervising, "tcp://127.0.0.1:0",
+		func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	s.claims, err = snapshotClaims(t.Context(), st, project)
+	if err != nil {
+		t.Fatalf("read the claims: %v", err)
+	}
+
+	boot, spend := context.WithCancel(pg.Track(t.Context(), pg.ClassBoot))
+	defer spend()
+	if err := s.start(boot, func() error { spend(); return nil }); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	lines := loggedLines(t, logs.String(), supervise.NoPluginSourceMessage)
+	if len(lines) != 1 || lines[0]["claim"] != string(prober.Token) {
+		t.Fatalf("the boot's no-source lines = %+v, want only %s on Oh My Pi, not %s on Claude Code; the boot logged:\n%s",
+			lines, prober.Token, claude.Token, logs.String())
 	}
 }
 

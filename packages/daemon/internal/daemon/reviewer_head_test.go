@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -121,7 +122,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	ready := func() {
 		t.Helper()
@@ -214,7 +215,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 
 	handle(supervise.StreamTurnStart{Claim: token})
@@ -450,7 +451,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 		attempt: func() error {
 			t.Helper()
 			err := runner.deliverHeld(ctx, row, held)
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			return err
 		}}
 }
@@ -486,7 +487,7 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	h.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.machine.Wait)
 	if err := h.attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
 	}

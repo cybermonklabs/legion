@@ -144,7 +144,7 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	testwait.Eventually(t, "the sweep to send the entry's work", func() bool { return len(sweptStarts(t, pool, member.Key)) == 1 })
 	first := sweptStarts(t, pool, member.Key)[0]
 	stop()
-	<-done
+	testwait.Receive(t, "the entry sweep loop to return after its cancel", done)
 	// The ticker is stopped and the sweeps that follow are driven by hand, since the gate answers
 	// that nothing is owed once the tick above sent the work: what a later sweep does is read
 	// from these three calls rather than from a period that now applies nothing.

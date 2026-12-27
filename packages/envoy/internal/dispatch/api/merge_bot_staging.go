@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,12 +100,11 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
+	if _, err := s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err = access.Resolve(r.Context(), pool, caller)
+	viewer, err = s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -392,8 +392,7 @@ func failedController(t *testing.T, h *harness) claim.Token {
 // it abandoned. A route that left nothing behind would prove nothing of the release.
 func wantLeftBehind(t *testing.T, h *harness, token claim.Token, session string) {
 	t.Helper()
-	m, _ := h.supervisor.Machine(token)
-	m.Wait()
+	settled(h, token)
 	if stored := h.stored(token); stored.Session == session || stored.Abandoned.Session != session {
 		t.Fatalf("%s records session %q and abandoned %q after the route, want %s left behind; this proves nothing",
 			token, stored.Session, stored.Abandoned.Session, session)

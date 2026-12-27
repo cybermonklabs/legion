@@ -402,7 +402,7 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			"an experiment's name twice": {body: experimentsFile("{"+token.text+": {variants: [{name: only}]}, "+token.text+": {variants: [{name: other}]}}", ""),
 				place: "projects.DEMO.experiments[1] names the experiment projects.DEMO.experiments[0] names", takes: asExperimentName},
 			"a refusal of an experiment the token names": {body: experimentsFile("{"+token.text+": {mode: bogus, variants: [{name: only}]}}", ""),
-				place: `projects.DEMO.experiments[0].mode must be off, on, or random (got "bogus")`, takes: asExperimentName},
+				place: `projects.DEMO.experiments[0].mode must be off, on, random, or hash (got "bogus")`, takes: asExperimentName},
 			"two experiments that set plan, one the token names": {body: experimentsFile("{"+token.text+": {unit: issue, variants: [{name: a, plan: default}]}, beta: {unit: issue, variants: [{name: b, plan: owner}]}}", ""),
 				place: "projects.DEMO.experiments[0] and projects.DEMO.experiments.beta both set plan", takes: asExperimentName},
 			"on_variant's list of variants, one the token names": {body: experimentsFile("{alpha: {mode: on, on_variant: other, variants: [{name: "+token.text+"}, {name: only}]}}", ""),

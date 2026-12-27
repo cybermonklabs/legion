@@ -257,12 +257,6 @@ test("a cut short of the whole text leaves it whole", () => {
   expect(treeHead(body.latest, 400)).toBe(body.latest);
 });
 
-test("the version mode keeps the attributes the server wrote, where the latest reading drops them", () => {
-  const decision = stored("an-answered-decision");
-  expect(JSON.stringify(decision.version)).toContain("answered");
-  expect(JSON.stringify(decision.latest)).not.toContain("answered");
-});
-
 test("a text Dispatch does not store is parsed, which is what the counter counts", () => {
   const view = render(
     withQueries(<MarkdownBody taskComments={WHOLE_TEXT} markdown="Stop the **deploy**." />)

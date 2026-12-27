@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cleangroups",
+    srcs = [
+        "bitset.go",
+        "gitrepo.go",
+        "order.go",
+        "plan.go",
+        "planner.go",
+        "probe.go",
+        "round.go",
+        "solve.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/cleangroups",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@org_golang_x_sync//errgroup"],
+)
+
+go_test(
+    name = "cleangroups_test",
+    srcs = [
+        "gitrepo_test.go",
+        "plan_test.go",
+        "solve_test.go",
+    ],
+    embed = [":cleangroups"],
+)

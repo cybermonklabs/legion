@@ -121,7 +121,11 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := exec.Command(self, "-test.run=^TestReviewRunnerHelper$")
+	// The helper's own -test.timeout ends it (reentry), and once it has exited its output is read
+	// for a second more at most: it is in no PID namespace of its own, so a git it left that still
+	// held the pipe would otherwise hold this wait.
+	helper := exec.Command(self, reentry(t, "TestReviewRunnerHelper")...)
+	helper.WaitDelay = time.Second
 	helper.Env = append(os.Environ(), reviewRunnerEnv+"="+string(encoded))
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
@@ -304,10 +305,12 @@ type Attestation struct {
 	Report     string
 }
 
-// NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
-// the heads at which its inputs were attested, not merely their implementation SHAs.
-// Only steps that attest the input in the current plan and do not read task count. A task's
-// own steps and steps of tasks that need it read its head, so it cannot hold their heads.
+// NeededAttestationHeads returns the heads at which task's inputs were attested. ReadInputs
+// compares them beside the implementation heads. The workflow core holds a task that implements
+// or merges to those heads (containsAttestationHeads); a task that does neither leaves the check
+// to the next task that implements or merges. Only steps that attest the input in the current plan
+// and do not read task count. Task's own steps and the steps of tasks that need it, directly or
+// through another task, read its head, so that head cannot contain theirs.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
@@ -444,6 +447,9 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 // one of the key (outboxInOrder). A key whose rows have gone is queued again at each boot, which
 // Dispatch takes as the fact it holds and appends nothing for.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // deploymentDoc is the runbook that gives each role's token_command and the profiles those
@@ -168,7 +170,7 @@ func TestTheDeploymentDocTokenCommandNamesTheRoleProfile(t *testing.T) {
 			if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
-			run := exec.Command("sh", "-c", command)
+			run := exec.CommandContext(testwait.Context(t), "sh", "-c", command)
 			run.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
 				return strings.HasPrefix(entry, tokenCommandNamespace)
 			}), TokenCommandOwner+"="+ask.owner, TokenCommandReadOnly+"="+ask.readOnly, "LEGION_GITHUB_REPOSITORY="+ask.repositories)

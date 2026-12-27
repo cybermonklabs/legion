@@ -647,6 +647,16 @@ func (h helperRun) start(t *testing.T, role, who, branch string, env ...string) 
 	return command
 }
 
+// exited waits for command, a process start started, to exit, and answers its Wait. Its Stdout and
+// Stderr are the test binary's own, so only its exit ends that Wait: one that has not exited by
+// the end of testwait's span fails t, naming what.
+func exited(t *testing.T, what string, command *exec.Cmd) error {
+	t.Helper()
+	var err error
+	testwait.Returns(t, what+" to exit", func() { err = command.Wait() })
+	return err
+}
+
 // lines is what the row's log holds so far, a line for each line written.
 func (h helperRun) lines(t *testing.T) []string {
 	t.Helper()
@@ -706,10 +716,10 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 		}
 	}
 	h.letGo(t)
-	if err := first.Wait(); err != nil {
+	if err := exited(t, "the process that held the lock", first); err != nil {
 		t.Errorf("the process that held the lock: %v", err)
 	}
-	if err := second.Wait(); err != nil {
+	if err := exited(t, "the process that provisioned", second); err != nil {
 		t.Errorf("the process that provisioned: %v", err)
 	}
 	lines := h.lines(t)
@@ -787,7 +797,7 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 		name    string
 		command *exec.Cmd
 	}{{"first", first}, {"second", second}, {"other", other}} {
-		if err := process.command.Wait(); err != nil {
+		if err := exited(t, "the "+process.name+" provision", process.command); err != nil {
 			t.Errorf("the %s provision: %v", process.name, err)
 		}
 	}
@@ -861,10 +871,10 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 		clone.Unlock()
 	}
 	h.letGo(t)
-	if err := first.Wait(); err != nil {
+	if err := exited(t, "the process that held the working copy's lock", first); err != nil {
 		t.Errorf("the process that held the working copy's lock: %v", err)
 	}
-	if err := second.Wait(); err != nil {
+	if err := exited(t, "the process that provisioned", second); err != nil {
 		t.Errorf("the process that provisioned: %v", err)
 	}
 	lines := h.lines(t)

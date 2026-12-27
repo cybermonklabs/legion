@@ -13,16 +13,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // pullRequestColumns are the columns of a pull request row, with, in place of a task the table
 // does not store, the repository, default branch and tasks of the plan of the row's issue at the
 // issue's generation (pullRequestPlan), and whether the row's issue links it (pullRequestLinked):
-// scanPullRequest derives the row's task from them, its branch and its repository
-// (PullRequest.Task), so a row's task is always the task whose branch it is on now, whatever task
-// held that branch when the row was written, and a row's link is the link the issue holds now. A
-// query that selects them names the table pull_requests with no alias, since pullRequestPlan and
-// pullRequestLinked refer to pull_requests.
+// scanPullRequest derives the row's current task from the plan and the row's repository, number
+// and branch (StoredPlan.TaskOfPullRequest). A row's link is the link the issue holds now.
+// Queries that select these columns name the table pull_requests with no alias because
+// pullRequestPlan and pullRequestLinked refer to pull_requests.
 const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinked + `, repo, number, branch, base, base_moved, head_sha,
 	head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
@@ -32,10 +32,9 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
 // GitHub spells it and as the record keeps it, its default branch, and the tasks of its plan at
-// its generation, each as its id, its branch, its needs, its state and its place, in task id
-// order: the facts StoredPlan.TaskOfBranch and StoredPlan.MergingTask read from. An issue with no
-// plan rows there reads tasks null, which json_agg gives for no row, so a read tells no plan from
-// a plan by its presence and never by its count of tasks (scanPullRequest).
+// its generation, with each task's id, branch, needs, state, bound pull request and place, in
+// task id order: the facts StoredPlan.TaskOfPullRequest and StoredPlan.MergingTask read from.
+// An issue with no plan rows at its generation reads tasks null (scanPullRequest).
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
 	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state, 'work_repo', t.work_repo, 'work_number', t.work_number,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
@@ -49,8 +48,8 @@ const pullRequestLinked = `exists (select 1 from pull_request_links l where lowe
 
 // pullRequestRow is one row of pullRequestColumns as scanPullRequest reads it: the record, and
 // beside it what the reads of an issue's pull requests choose by, which the record does not carry:
-// whether a task of its issue's plan holds its branch in its issue's repository (held,
-// StoredPlan.HoldsBranch), whether it is of its issue's repository (ownRepo), whether its issue
+// whether a task of its issue's plan holds it (held, StoredPlan.TaskOfPullRequest),
+// whether it is of its issue's repository (ownRepo), whether its issue
 // has no plan rows at its generation (noPlan), its task's base (taskBase, the issue's default
 // branch on main), and the issue's merging task (mergeTask, hasMerge).
 type pullRequestRow struct {
@@ -93,12 +92,12 @@ func (row pullRequestRow) ofSet() bool {
 	return row.held || row.Linked
 }
 
-// ownPullRequest is the place among rows of task's own pull request, -1 for none: of the rows on
-// the branch task holds in the issue's repository (held, Task), linked or not, the one pickOwnRow
-// chooses. A pull request that merged as its task's own (PullRequest.MergedAsOwn) keeps its place
-// there against every other row, onto any base; a merge that carries no flag keeps the place the
-// ranking gives it against each pull request that opens or reopens from its branch onto its base
-// after that merge (followsMerge); against any other row the ranking decides, as it does where
+// ownPullRequest is the place among rows of task's own pull request, -1 for none: of the rows the
+// task holds (held, Task), linked or not, the one pickOwnRow chooses. A pull request that merged
+// as its task's own (PullRequest.MergedAsOwn) keeps its place against every other row, onto any
+// base; a merge that carries no flag keeps the place the ranking gives it against each pull
+// request that opens or reopens from its branch onto its base after that merge (followsMerge).
+// Against any other row the ranking decides, as it does where
 // none merged. An issue with no plan rows holds its own branch there
 // (StoredPlan.HoldsBranch), so the pull request of its run is the one on that branch, linked or
 // not, beside any other row of its repository (dispatch://INFRA-5910 D2, which holds in every run);
@@ -422,8 +421,11 @@ func (s *Postgres) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo stri
 	return pr, nil
 }
 
-// BoundPullRequests loads the heads intake cannot route by a Legion branch name.
+// BoundPullRequests loads the bound pull requests that intake cannot route by a Legion branch name.
 func BoundPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select p.repo, p.number, p.branch
 		from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
 		join pull_requests p on p.issue = t.issue and p.number = t.work_number and p.branch = t.branch
@@ -466,6 +468,56 @@ func (s *Postgres) PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepR
 		return nil, fmt.Errorf("read the pull request row of %s: %w", ref.describe(), errNoRun)
 	}
 	return pullRequestOfRun(ctx, tx, ref, fmt.Sprintf("read the pull request row of %s", ref.describe()), "PullRequestRowOfRun")
+}
+
+// runPullRequestRowsSQL is pullRequestOfRunSQL for many runs at once: the row of each pull request
+// by the issue of its run and the repository and number the run stores, the repository compared
+// without case.
+const runPullRequestRowsSQL = "select " + pullRequestColumns + ` from pull_requests
+	where (issue, lower(repo), number) in (select named.issue, lower(named.repo), named.number
+		from unnest($1::text[], $2::text[], $3::int[]) as named (issue, repo, number))`
+
+// RunPullRequestRows reads what PullRequestRowOfRun reads for each of runs, by run, in one statement
+// whatever the number of runs, for a reader inside a fact's shared transaction. A run that names no
+// pull request, or one the record no longer holds, has no entry.
+func RunPullRequestRows(ctx context.Context, tx pgx.Tx, runs []Run) (map[StepRef]*PullRequest, error) {
+	type named struct {
+		issue, repo string
+		number      int
+	}
+	var issues, repos []string
+	var numbers []int
+	for _, run := range runs {
+		if run.PullRequest != nil {
+			issues, repos, numbers = append(issues, run.Ref.Issue()), append(repos, run.PullRequest.Repo), append(numbers, run.PullRequest.Number)
+		}
+	}
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	const describe = "read the pull request rows the runs name"
+	rows, err := tx.Query(ctx, runPullRequestRowsSQL, issues, repos, numbers)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	read, err := collectPullRequests(rows, describe, "RunPullRequestRows")
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[named]*PullRequest, len(read))
+	for at := range read {
+		byName[named{read[at].Issue, strings.ToLower(read[at].Repo), read[at].Number}] = &read[at]
+	}
+	rowsOfRuns := make(map[StepRef]*PullRequest, len(read))
+	for _, run := range runs {
+		if run.PullRequest == nil {
+			continue
+		}
+		if pr := byName[named{run.Ref.Issue(), strings.ToLower(run.PullRequest.Repo), run.PullRequest.Number}]; pr != nil {
+			rowsOfRuns[run.Ref] = pr
+		}
+	}
+	return rowsOfRuns, nil
 }
 
 func (s *Postgres) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
@@ -618,6 +670,9 @@ func PullRequestRecorded(ctx context.Context, tx pgx.Tx, repo string, number int
 // OpenPullRequests is every open pull request of the Dispatch project's issues, by issue key, with
 // none of what each remembers of its settled heads (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	describe := fmt.Sprintf("list the open pull requests of %s", project)
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+` from pull_requests where state = $1 and issue in (select key from issues where project = $2)
 		order by issue, branch, number`, PullRequestOpen, project)
@@ -632,6 +687,9 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 // written while its issue worked on another repository (ended_while_left), as the row spells it,
 // in order.
 func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct repo from pull_requests where (state = $1 or ended_while_left)
 		and issue in (select key from issues where project = $2) order by repo`, PullRequestOpen, project)
 	if err != nil {
@@ -650,6 +708,9 @@ func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, p
 // 20261204192929). It reads none of what each pull request remembers of its settled heads
 // (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if base == "" {
 		return nil, nil
 	}
@@ -673,6 +734,9 @@ const stackedMergesOnBaseSQL = "select " + pullRequestColumns + ` from pull_requ
 // without case, by issue key. It is one indexed lookup (pull_requests_stacked_on_base). It reads
 // none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
 func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if base == "" {
 		return nil, nil
 	}
@@ -685,6 +749,9 @@ func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, bas
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after, pr.stacked_check_base from pull_requests pr
 		join issues i on i.key = pr.issue
 		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
@@ -1049,13 +1116,11 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 	return &RunPullRequest{Repo: *repo, Number: *number}, true, nil
 }
 
-// scanPullRequest reads one row of pullRequestColumns, its task derived from the plan of its
-// issue, its branch and its repository (StoredPlan.TaskOfBranch), and beside the record whether a
-// task of the plan holds its branch in its issue's repository, whether it is of that repository,
-// its issue's default branch and merging task (pullRequestRow, classify). An issue with no plan
-// rows at its generation reads tasks null (pullRequestPlan), which decodes to no plan at all: its
-// rows read the task "" and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil
-// plan).
+// scanPullRequest reads one row of pullRequestColumns. It derives the task from the issue's plan
+// and the pull request's identity and branch, alongside the row's ownership, the issue's default
+// branch and its merging task (pullRequestRow, classify). An issue with no plan rows at its
+// generation reads tasks null (pullRequestPlan), which decodes to no plan: its rows read the task
+// "" and follow the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan).
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest

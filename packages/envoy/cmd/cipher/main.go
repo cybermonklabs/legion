@@ -162,7 +162,7 @@ var commands = []command{
 	{"grant list", "agent-secrets grant list [--json]",
 		"List your live grants under this machine's login: each grant, on any session, whose\nrecorded approver is you or a group that lists you, and each grant of a session that acts\nfor you now. No other grant is listed, so a grant that records \"anyone\" or no approver is\nlisted only while a session that acts for you holds it. Each row gives the grant's id,\nsecrets, how it was granted, who approved it, who decided it (the model judge for a grant\nit approved), its session and operator, and when it expires. Dispatch's Live grants page\nlists the same. grant revoke takes a grant's id, whether or not this list shows it."},
 	{"grant revoke", "agent-secrets grant revoke <grant_id>",
-		"End a grant. From your own shell, end it as its operator or approver, under this\nmachine's login, as Dispatch's Live grants page does; ending an automatic grant also\nmakes its session ask before it gets those secrets again. Inside a session, end a grant\ngiven to the broker identity this session signs as, as `revoke` does; any other grant is\nrefused NOT_YOURS, or answered as an unknown grant (NOT_FOUND) when it is a private\nproject's grant this session does not name."},
+		"End a grant. From your own shell, end it as its operator or approver under this machine's\nlogin. Ending an automatic grant this way also makes its session ask for those secrets\nagain. Inside a session, end a grant as `revoke` does. A grant outside the calling\nsession returns NOT_YOURS. A grant of a private project the caller cannot see returns\nNOT_FOUND."},
 	{"container set", "agent-secrets container set <kind>.<you> [--tier agent|human] [--json]",
 		"Store one of your own credentials in your container, from your own shell outside every\nagent session, under this machine's login: the broker writes it with its own store\ncredential, with you as its owner, and serves it to your sessions and pods by its kind.\n<you> is the part of your email before its @; the broker's settings list the kinds it\ndeclares. Give the value on standard input, or type it at the prompt. --tier picks one of\nthe tiers the kind offers; with none, the kind's first."},
 	{"login", "agent-secrets login [--approve]",
@@ -180,17 +180,17 @@ var commands = []command{
 	{"status", "agent-secrets status <request_id> [--json]",
 		"Print a request's state, the broker and store it is at, who approves it and where while it\nwaits, the session that made it, its reason and names, its grant once granted, who decided it,\nand the broker's own detail when it was denied."},
 	{"cancel", "agent-secrets cancel <request_id>",
-		"Cancel a pending request owned by this person, Legion claim or machine."},
+		"Cancel one of this session's pending requests. If neither the enrollment nor the caller\nnames a session, cancel a pending request of the same owner."},
 	{"revoke", "agent-secrets revoke <grant_id>",
-		"End one of this session's grants."},
+		"End one of this session's grants. If neither the enrollment nor the caller names a\nsession, end a grant of the same enrollment."},
 	{"self", "agent-secrets self [--json]",
-		"Print this session's enrollment, operator, lease, live grants, and the broker and store\nevery secret of this session comes from."},
+		"Print this enrollment, its operator, lease and source, and its pending requests and\nlive grants with the session and reason for each."},
 	{"whoami", "agent-secrets whoami [--json]",
 		"Print this session's enrollment as the broker's JSON, as self --json does."},
 	{"sign", "agent-secrets sign --method M --url U [--enrollment E]",
 		"Print the proof this session would sign for one broker call, without making the call."},
 	{"", "agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]",
-		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nWhile a request for one of the names already waits for a decision, the run asks nothing and\nwaits on it within --wait: its decision is this run's where this sign-in's note of it names\nthe same names and --target, whatever --ttl it asked, and otherwise the run asks once it is\ndecided.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
+		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nA live grant of this session for the same names, --target and --ttl runs <command> before\nany pending request. The command waits up to --wait for an overlapping request of this\nsession. It joins the request if the names, target and lifetime match. Otherwise, the\ncommand asks for its own grant after the decision.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
 }
 
 // usageEnvironment is usage's environment table: the variables every form reads, before each
@@ -1134,7 +1134,7 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	}
 	switch result.State {
 	case "pending":
-		keepPending(signer, result.RequestID, askedNote(sourceOf(c, signer), names, nil), stderr)
+		keepPending(signer, result.RequestID, stderr)
 		return exitPending
 	case "denied":
 		projectHint(stderr, result.Detail)
@@ -1319,12 +1319,22 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 	words := c.baseURL.Words
 	fmt.Fprintf(stdout, "enrollment_id: %s\nkind: %s\noperator: %s\nprojects: %s\nlease_expires_at: %s\nsource: %s\n",
 		idWords(c.baseURL, result.EnrollmentID), words(result.Kind), words(operator), words(orDash(oauthwire.JoinProjects(result.Projects))), result.LeaseExpiresAt.Format(time.RFC3339), c.source(ctx))
+	if result.PendingRequests == nil {
+		fmt.Fprintln(stdout, "pending requests: the broker sent no pending list")
+	}
+	for _, req := range result.PendingRequests {
+		fmt.Fprintf(stdout, "pending request: %s (session %s)\n  reason: %s\n",
+			idWords(c.baseURL, req.RequestID), words(orDashPtr(req.SessionID)), words(orDash(req.Reason)))
+	}
 	for _, g := range result.Grants {
-		if g.ExpiresAt == nil {
-			fmt.Fprintf(stdout, "grant: %s (request %s, until this session ends)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID))
-			continue
+		lifetime := "until this session ends"
+		if g.ExpiresAt != nil {
+			lifetime = "expires " + g.ExpiresAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(stdout, "grant: %s (request %s, expires %s)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID), g.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(stdout, "grant: %s (request %s, %s)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID), lifetime)
+		if result.PendingRequests != nil {
+			fmt.Fprintf(stdout, "  session: %s\n  reason: %s\n", words(orDashPtr(g.SessionID)), words(orDash(g.Reason)))
+		}
 	}
 	return 0
 }

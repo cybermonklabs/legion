@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The repository and branch state of the World's captures (testdata/captured/README.md, "The
@@ -306,7 +307,7 @@ func TestTheRealGhReachesTheWorldThroughTheShim(t *testing.T) {
 	run := func(token string, args ...string) (string, string, error) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		command := exec.Command(gh, args...)
+		command := exec.CommandContext(testwait.Context(t), gh, args...)
 		command.Env = []string{
 			"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin", "GH_CONFIG_DIR=" + ghConfigDir(t, token),
 			"GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1",

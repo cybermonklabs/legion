@@ -15,12 +15,22 @@ const (
 var deadLetterForms = []string{DeadLetterFormSession, DeadLetterFormRole, DeadLetterFormInherited}
 
 type DeadLetter struct {
-	Form            string                  `json:"form"`
-	Identity        DeadLetterCopyIdentity  `json:"identity"`
-	Recipient       DeadLetterRecipient     `json:"recipient"`
+	Form      string                 `json:"form"`
+	Identity  DeadLetterCopyIdentity `json:"identity"`
+	Recipient DeadLetterRecipient    `json:"recipient"`
+	*DeadLetterHolder
 	MailboxStreamID string                  `json:"mailbox_stream_id"`
 	Reason          DeadLetterReason        `json:"reason"`
 	SenderRouting   DeadLetterSenderRouting `json:"sender_routing"`
+}
+
+// DeadLetterHolder is the role lease's holder and epoch pair whose refusal a role-form record
+// records, under the names a role frame's request gives them (RoleFrameRequest). A role-form record
+// carries it and no other form does, so DeadLetter embeds it by pointer: nil, it writes no field.
+type DeadLetterHolder struct {
+	Holder           string `json:"holder"`
+	HolderGeneration uint64 `json:"holder_generation"`
+	HolderEpoch      uint64 `json:"holder_epoch"`
 }
 
 type DeadLetterCopyIdentity struct {

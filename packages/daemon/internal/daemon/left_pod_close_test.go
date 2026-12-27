@@ -175,7 +175,7 @@ func resumeAsOperator(t *testing.T, rig *idleRig) {
 	if err := rig.machine.Handle(ctx, supervise.RequestResume{Claim: rig.token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("the operator's resume of %s: %v", rig.token, err)
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	generation := rig.machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: rig.token, Generation: generation},
@@ -187,7 +187,7 @@ func resumeAsOperator(t *testing.T, rig *idleRig) {
 			t.Fatalf("handle %T for %s: %v", ev, rig.token, err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	if got := rig.machine.Claim(); got.State != supervise.StateReady && got.State != supervise.StateIdle {
 		t.Fatalf("the planner after the operator's resume = %s, want it ready in a pod of its own", got.State)
 	}
@@ -675,7 +675,7 @@ func turnedBeforeQuiet(t *testing.T, rig *idleRig) time.Time {
 			t.Fatalf("handle %T for %s: %v", ev, rig.token, err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	clock.mu.Lock()
 	clock.at = time.Time{}
 	clock.mu.Unlock()
@@ -879,7 +879,7 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 				t.Fatalf("handle %T for %s: %v", ev, rig.token, err)
 			}
 		}
-		rig.machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 		if got := rig.machine.Claim(); !got.LastTurnStart.After(turnAt) {
 			t.Fatalf("the planner's last turn started at %v, want after the check's turn start %v", got.LastTurnStart, turnAt)
 		}
@@ -914,7 +914,7 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 			By: supervise.SuspendedByOperator}); err != nil {
 			t.Fatalf("the operator's suspension of %s: %v", rig.token, err)
 		}
-		rig.machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator {
 			t.Fatalf("the planner after the operator's suspension = %s by %s, want it suspended by the operator", got.State, got.SuspendedBy)
 		}

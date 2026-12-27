@@ -74,7 +74,7 @@ func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
 
 	// And it ends with the grant, as every placeholder of it does, and goes with the grant's rows
 	// once the sweep no longer keeps them.
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}
 	endedLongAgo(t, m, grantID)

@@ -146,6 +146,7 @@ So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `A
 `LEGION_E2E_PROOF_HUMAN_SECRET` (optional, no default) gives the run its proof human where the caller's `gh` is not it, as in a Legion issue pod (the proof human, below).
 
 The rig is scratch Postgres, NATS, Envoy listener and native Dispatch from [`lib/rig.sh`](./lib/rig.md#librigsh), the workflow's vocabulary from [`lib/workflow.sh`](./lib/workflow.md#libworkflowsh), the transcript checks from [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh) over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so the architect's gate registration starts planning with no approval.
+The deployment's functions below, its Postgres and NATS, the proof human's `gh`, the two GitHub routes, the listener, Dispatch and the pane watcher, are [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)'s, which [`multi-task-release.sh`](./multi-task-release.md#multi-task-releasesh) shares.
 Postgres and NATS are docker containers where `docker` is on `PATH`.
 Where it is not, as in a Legion issue pod, Postgres is a private cluster of the host's `legion-testpg` (with `psql`, which creates its `dispatch` database and reads the daemon's database there, where with `docker` the run reads it with `docker exec … psql`), its data directory in the run's work directory (`LEGION_TESTPG_DIR`) and its log the evidence's `logs/postgres.log`, on a loopback port the kernel picked for user `legion_e2ecc` with no password;
 and NATS is the nats-server at the version `go list -m` reads from `packages/envoy/go.mod`, built in that module from its go.mod and go.sum into the run's work directory (`lib/nats-server.sh`'s `build_nats_server`) and then started.
@@ -170,7 +171,7 @@ The proxy route, where no key command is given, is a Legion issue pod's, whose s
 both roles act as the implement App `legion-implementer`, and `legion.yaml`'s `github_apps` names that App alone with `one_app_for_both_roles: true`, the daemon's setting that gives the review role that App.
 Every GitHub call the run makes with a role's credential goes through the secrets broker's airlock proxy, so no process of the run holds a GitHub token or an App key, only placeholders that the proxy alone replaces.
 Each role's `token_command` ([`write_github_apps --proxy`](./lib/github-apps.md#libgithub-appssh)) runs a nested `agent-secrets GITHUB_WRITE` run, or `GITHUB_READ` for a read-only request, narrowed with `--target sjawhar/legion-smoke`, and prints a release for `sjawhar` whose token is that run's placeholder, or no installation for any other account.
-The driver's proof of the App runs inside an `agent-secrets GITHUB_WRITE --target sjawhar/legion-smoke` run of its own, and the daemon starts inside one such run of six hours (`start_daemon`), whose proxy address, `NO_PROXY` and trust variables the daemon and every process it starts inherit, its panes' `gh` among them.
+The driver's proof of the App runs inside an `agent-secrets GITHUB_WRITE --target sjawhar/legion-smoke` run of its own, and the daemon starts inside one such run of just under six hours (`start_daemon`, whose grant was made the hour the run starts, with at least 4 h 59 min left), whose proxy address, `NO_PROXY` and trust variables the daemon and every process it starts inherit, its panes' `gh` among them.
 Right before `legion start`, inside that run, the run's certificate bundle is copied to `airlock-bundle.pem` in the work directory, and `legion.yaml`'s `runtime.tmux.pane_env` names that copy as `GIT_SSL_CAINFO`, in the one block that also holds `ANTHROPIC_BASE_URL` where a model base URL is named, so each pane's `git` trusts the proxy:
 the daemon hands a pane no `GIT_SSL_CAINFO` of its own environment.
 The listener and Dispatch run outside any proxy run.
@@ -185,11 +186,13 @@ every `gh` call of the driver and its libraries, under `timeout` too, then acts 
 The run's notes name the profile and the real `gh`.
 The daemon, the listener and Dispatch are given the `PATH` from before, so none of them, and no pane, finds that `gh`: each keeps its own credentials.
 A value that is not letters, digits and underscores, at most 64 and not beginning with a digit, is refused without being printed.
-Run inside a Legion role's process (`LEGION_ROLE` set), as in an issue pod, the script first drops that role's own environment, which every process the run starts would otherwise inherit:
-its Oh My Pi session and profile (`PI_*`, `OMP_*`, `OMPCODE`), among them the deployment's live session store, which holds every agent's conversation, and the role's own agent directory;
+In every run the script first drops its caller's Oh My Pi session and profile (`PI_*`, `OMP_*`, `OMPCODE`) and its NATS variables (`NATS_*`), which every process the run starts would otherwise inherit:
+a pane that inherited an operator's `PI_SESSION_FILE` and config overlays would take them for its own, and one that inherited `NATS_AUTH=broker` asked the secrets broker for a NATS credential the devbox's identity cannot prove, and exited at its claim's boot.
+Run inside a Legion role's process (`LEGION_ROLE` set), as in an issue pod, it drops the rest of the role's own environment too:
+among the Oh My Pi variables the deployment's live session store, which holds every agent's conversation, and the role's own agent directory;
 its GitHub routing (`GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, and `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`), whose credential helper hands out the role's own App tokens;
 its production Envoy and Dispatch (`ENVOY_*`, `DISPATCH_*`);
 and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs and `LEGION_OMP_PATH`.
+In an operator's own session those stay: its `gh` is the proof human, and on the proxy route the daemon's token command trades in the operator's broker session, which a run that dropped `DISPATCH_*` and `ENVOY_*` lost, so the airlock refused every workspace fetch.
 Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
-With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.

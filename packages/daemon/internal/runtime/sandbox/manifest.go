@@ -106,6 +106,7 @@ var runtimeOwned = func() map[string]bool {
 		// Owned in every pod so a spec or operator pod env cannot point tests at another server.
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
+		runtime.SystemPromptArmsVariable: true,
 	}
 	// Keep the published Git environment names reserved even when a launch no longer emits them.
 	// The shared configuration and the optional recorded-object reader own their inputs.
@@ -305,10 +306,11 @@ type launch struct {
 	// whatever the spec carries), and any Dispatch token the launch carries, which prepare and
 	// relaunch's dispatchCredential decide.
 	secrets map[string]string
-	// prompt is the launch's composed system prompt (runtime.ComposePrompt), which reaches the agent
+	// prompt is the launch's composed system prompt (runtime.ComposeLaunchPrompt), which reaches the agent
 	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
 	// (systemPromptPath says where the launcher writes it and who can read it).
-	prompt string
+	prompt     string
+	promptArms string
 	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
 	// pod but the controller's), which workspace-init is told.
 	cacheURL string
@@ -674,7 +676,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
 	l.roles = named.roles(r.issueRoles)
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return launch{}, refuse("%w", err)
 	}
@@ -689,7 +691,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	// A launch carries no shared bearer: its role trades its pod's exchange identity at the secrets
 	// broker, and relaunch supplies the transition token to a launch that keeps a pod without one.
-	l.secrets, l.prompt = secrets, prompt
+	l.secrets, l.prompt, l.promptArms = secrets, prompt, promptArms
 	// Fail before touching the pod if the prompt overruns a launcher start frame; relaunch rechecks
 	// the final command.
 	if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {

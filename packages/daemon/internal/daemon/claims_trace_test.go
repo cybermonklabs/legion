@@ -215,13 +215,15 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 // appear between a shared sender's own transaction closure (claimWhere, claimColumn,
 // readClaimsOnly) and its catalog caller, so they are skipped too. The pool's and the
 // transaction's sends are platform/pg's ((*Pool).QueryText, QueryRowText, ExecText, and
-// (*storeTx).Query, QueryRow, Exec), behind store's Pool wrappers. None of these names is a
-// catalog function, so skipping them cannot hide a catalog read.
+// (*storeTx).Query, QueryRow, Exec), behind store's Pool wrappers, and a migration's are its
+// transaction's ((*MigrationTx).Exec, Query, QueryRow), behind the migrator's own closure. None
+// of these names is a catalog function, so skipping them cannot hide a catalog read.
 var claimsPlumbingFrames = []string{
 	"/daemon.(*claimsTrace).TraceQueryStart",
 	"/store.(*Pool).Query", "/store.(*Pool).QueryRow", "/store.(*Pool).Exec",
 	"/pg.(*Pool).QueryText", "/pg.(*Pool).QueryRowText", "/pg.(*Pool).ExecText",
 	"/pg.(*storeTx).Query", "/pg.(*storeTx).QueryRow", "/pg.(*storeTx).Exec",
+	"/pg.(*MigrationTx).Exec", "/pg.(*MigrationTx).Query", "/pg.(*MigrationTx).QueryRow",
 	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/pg.TransactRaw", "/pg.runWrite",
 	"/store.queryClaims", "/store.readClaims", "/store.liveRead",
 	"/store.(*Store).readClaimsOnly", "/store.(*Store).claimColumn", "/store.(*Store).claimWhere",

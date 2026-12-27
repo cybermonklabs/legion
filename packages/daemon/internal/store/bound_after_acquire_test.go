@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A claim write queued behind the pool's other writers is bounded by its own time, not by the
@@ -53,7 +54,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 				return err
 			})
 		}()
-		return ended, <-holding
+		return ended, testwait.Receive(t, "the holder to take the pool's one connection", holding)
 	}
 	stored := func(t *testing.T) supervise.ClaimState {
 		t.Helper()
@@ -77,7 +78,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 		if began(err) {
 			t.Fatalf("a write cut in the pool's queue = %v answers WriteBegun, want no mark: the database was never handed it", err)
 		}
-		if err := <-ended; err != nil {
+		if err := testwait.Receive(t, "the holding transaction to end", ended); err != nil {
 			t.Fatalf("the transaction that held the connection: %v", err)
 		}
 	})
@@ -97,7 +98,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 		if got := stored(t); got != supervise.StateQueued {
 			t.Fatalf("the claim reads %s, want the queued write's %s", got, supervise.StateQueued)
 		}
-		if err := <-ended; err != nil {
+		if err := testwait.Receive(t, "the holding transaction to end", ended); err != nil {
 			t.Fatalf("the transaction that held the connection: %v", err)
 		}
 	})
@@ -134,7 +135,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 		if began(err) {
 			t.Fatalf("a write the acquire bound ended = %v answers WriteBegun, want no mark: it never had a connection", err)
 		}
-		if err := <-ended; err != nil {
+		if err := testwait.Receive(t, "the holding transaction to end", ended); err != nil {
 			t.Fatalf("the transaction that held the connection: %v", err)
 		}
 	})

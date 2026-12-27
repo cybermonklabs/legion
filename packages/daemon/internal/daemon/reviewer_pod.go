@@ -100,8 +100,8 @@ func (p *reviewRolePods) waits(c supervise.Claim, reviews bool, source string) e
 	if p.pods != nil && c.Issue != "" {
 		if pod, reason, lacks := p.pods.PodLacksReviewCommits(c.Issue, c.Role); lacks {
 			p.hold(c.Issue, pod, reviewHoldKey{token: c.Token, source: source}, reason)
-			return routineWaiting{err: wait.Errorf("the review role %s of %s waits for its pod %s to be replaced: %s",
-				c.Role, c.Issue, pod, reason.Text)}
+			return wait.Routine(wait.Errorf("the review role %s of %s waits for its pod %s to be replaced: %s",
+				c.Role, c.Issue, pod, reason.Text))
 		}
 	}
 	p.release(c.Issue, c.Token, source)

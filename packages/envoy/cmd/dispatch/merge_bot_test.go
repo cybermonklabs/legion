@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
@@ -104,7 +105,7 @@ func newMergeableBootTransport(t *testing.T) *mergeableBootTransport {
 }
 
 func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Path == "/graphql" {
+	if githubtest.Path(req.URL.Path) == "/graphql" {
 		r.graphQL.Add(1)
 	}
 	return r.base.RoundTrip(req)

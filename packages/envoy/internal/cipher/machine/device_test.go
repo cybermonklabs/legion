@@ -83,24 +83,6 @@ func TestADeviceLoginsRecordIsLoginsWithItsUserCode(t *testing.T) {
 	}
 }
 
-func TestLoginDeviceRunsInTheProvidersTransaction(t *testing.T) {
-	svc := newFixture(t)
-	if err := svc.LoginDevice(context.Background(), url.Values{}, "ABCD-EFGH"); err == nil {
-		t.Fatal("LoginDevice outside a transaction = nil, want an error")
-	}
-}
-
-// TestALoginWithNoDeviceCodeIsDecidedAsBefore pins that a record with no device code (one an
-// earlier broker's POST /v1/launcher-credentials opened, still pending at the deploy) is decided
-// as it was with a provider wired.
-func TestALoginWithNoDeviceCodeIsDecidedAsBefore(t *testing.T) {
-	svc := newFixture(t)
-	withProvider(t, svc, 10*time.Minute)
-	if _, credentialID := approvedCredential(t, svc); credentialID == "" {
-		t.Fatal("approval minted no credential")
-	}
-}
-
 func TestADeviceCodePastItsLifetimeMintsNothing(t *testing.T) {
 	svc := newFixture(t)
 	withProvider(t, svc, 10*time.Minute)

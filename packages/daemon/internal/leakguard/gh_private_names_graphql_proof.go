@@ -34,24 +34,15 @@ func (c *gqlCursor) next() {
 			c.rest = s[len("\ufeff"):]
 			continue
 		case b == '#':
-			at := strings.IndexAny(s, "\r\n")
-			if at < 0 {
-				c.rest = ""
-			} else {
-				c.rest = s[at:]
-			}
-			continue
-		case strings.HasPrefix(s, `"""`):
-			value, end, ok := graphQLBlockString(s[3:])
-			// GitHub can close a block string early at a fourth quote after an escaped triple.
-			if !ok || strings.Contains(s[3:3+end], `\""""`) {
+			width, ok := graphQLCommentWidth(s)
+			if !ok {
 				break
 			}
-			c.kind, c.text, c.rest = gqlString, value, s[3+end:]
-			return
+			c.rest = s[width:]
+			continue
 		case b == '"':
-			if value, end, ok := graphQLString(s[1:]); ok {
-				c.kind, c.text, c.rest = gqlString, value, s[1+end:]
+			if value, end, ok := graphQLString(s); ok {
+				c.kind, c.text, c.rest = gqlString, value, s[end:]
 				return
 			}
 		case privateGraphQLNameStart(b):

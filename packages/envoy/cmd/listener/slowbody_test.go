@@ -43,6 +43,8 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+func (p *slowBodyPublisher) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
 type noCI struct{}
 
 func (noCI) Record(context.Context, contracts.CIObservation) error      { return nil }

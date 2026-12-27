@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -219,7 +220,7 @@ type proofPullTimeout struct {
 }
 
 func (p proofPullTimeout) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != namedPullPath {
+	if githubtest.Path(request.URL.Path) != namedPullPath {
 		return p.base.RoundTrip(request)
 	}
 	ctx, cancel := p.clock.WithTimeout(request.Context(), githubapp.RequestTimeout)

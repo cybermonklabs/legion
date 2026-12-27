@@ -230,20 +230,24 @@ func (h *survivalHistory) githubPages() [][]map[string]any {
 // as GitHub does, single pull requests' bodies, and the pull requests that hold a commit: those a
 // test gives answer, and none for any other commit, as GitHub answers for a direct push. It fails
 // the test on a request without the token's header, and on a read of a page past stopPage. It
-// answers 502 to a read of the pull requests of the commit refused names.
+// answers 502 to a read of the pull requests of the commit refused names. passPages, where it
+// holds the number of a read of the list (1 for the first read of its page 1), are that read's
+// pages in place of pages.
 type fakeGitHub struct {
-	t        *testing.T
-	token    string
-	pages    [][]map[string]any
-	stopPage int
-	bodies   map[string]string
-	server   *httptest.Server
+	t         *testing.T
+	token     string
+	pages     [][]map[string]any
+	passPages map[int][][]map[string]any
+	stopPage  int
+	bodies    map[string]string
+	server    *httptest.Server
 
 	mu          sync.Mutex
 	commits     map[string][]map[string]any
 	refused     string
 	requests    int
 	listReads   int
+	listPasses  int
 	bodyReads   []string
 	commitReads []string
 }
@@ -298,17 +302,24 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.mu.Lock()
 		g.listReads++
+		if page == 1 {
+			g.listPasses++
+		}
+		pages := g.pages
+		if passPages, ok := g.passPages[g.listPasses]; ok {
+			pages = passPages
+		}
 		g.mu.Unlock()
-		if page > g.stopPage || page < 1 || page > len(g.pages) {
+		if page > g.stopPage || page < 1 || page > len(pages) {
 			g.t.Errorf("GitHub list: read page %d, past page %d, the last one the read needs", page, g.stopPage)
 			http.NotFound(w, r)
 			return
 		}
-		if page < len(g.pages) {
+		if page < len(pages) {
 			next := fmt.Sprintf("%s%s?direction=desc&page=%d&per_page=100&sort=updated&state=closed", g.server.URL, list, page+1)
 			w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next", <%s>; rel="last"`, next, next))
 		}
-		_ = json.NewEncoder(w).Encode(g.pages[page-1])
+		_ = json.NewEncoder(w).Encode(pages[page-1])
 	case path.Dir(r.URL.Path) == list:
 		number := path.Base(r.URL.Path)
 		body, ok := g.bodies[number]
@@ -776,10 +787,14 @@ func (f *fakeCodeStore) commitPulls(_ context.Context, repository string) ([]com
 	return slices.Collect(maps.Values(newest)), nil
 }
 
-func (f *fakeCodeStore) insert(_ context.Context, table string, body []byte) error {
+// insert takes an insert as the store does: one whose context has ended is never sent.
+func (f *fakeCodeStore) insert(ctx context.Context, table string, body []byte) error {
 	f.t.Helper()
 	if slices.Contains(runTables, table) && !f.settled {
 		f.t.Fatalf("insert into events.%s before the run settled the store", table)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("insert into events.%s: %w", table, err)
 	}
 	f.sent = append(f.sent, table)
 	if table == f.refuse {

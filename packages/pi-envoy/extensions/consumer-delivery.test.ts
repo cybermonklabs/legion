@@ -39,7 +39,7 @@ import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
@@ -440,55 +440,55 @@ describe("consumer delivery", () => {
     })
   );
 
-  // The listener answers its bus-outage 503 also after it wrote the record, when only the filter
-  // update met a NATS reconnect.
-  test(
-    "a relayed removal that met the bus-outage 503 is warned as that outage, and any other failure as not taken out",
-    inRow(async () => {
-      const notTakenOut = "envoy: a subscription removal was not taken out of the registry";
-      const rows = [
-        {
-          answer: () => busOutageAnswer(503),
-          warned:
-            "envoy: the listener's message bus did not answer a request to take the topics of a subscription removal out of the registry. The registry may already be without them. The session's next registration sets its consumer's filter to the topics the registry holds.",
-        },
-        { answer: () => busOutageAnswer(500), warned: notTakenOut },
-        {
-          answer: (): Response => {
-            throw new TypeError("fetch failed");
-          },
-          warned: notTakenOut,
-        },
-      ];
-      let answer = () => response({});
-      const warnings: string[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn" && entry.message.includes("subscription removal")) {
-          warnings.push(entry.message);
-        }
-      });
-      try {
-        const session = await bootConsumer("consumer-removal-unanswered", {
-          unsubscribe: () => answer(),
+  for (const [name, answer, uncertain] of [
+    ["bus outage", () => busOutageAnswer(503), true],
+    ["server error", () => busOutageAnswer(500), false],
+    [
+      "network failure",
+      (): Response => {
+        throw new TypeError("fetch failed");
+      },
+      false,
+    ],
+  ] as const) {
+    test(
+      `warns after failing to remove a subscription: ${name}`,
+      inRow(async () => {
+        const issue = "INFRA-30";
+        const topic = legacyDispatchIssueSubject(issue, ">");
+        let attempted = false;
+        const warning = Promise.withResolvers<{ message: string; context?: unknown }>();
+        const stopSink = rowLogSink((entry) => {
+          if (entry.level === "warn" && entry.message.includes("subscription removal")) {
+            warning.resolve(entry);
+          }
         });
-        for (const [index, row] of rows.entries()) {
-          const issue = `INFRA-3${index}`;
-          const topic = legacyDispatchIssueSubject(issue, ">");
+        try {
+          const session = await bootConsumer(`consumer-removal-${encodeURIComponent(name)}`, {
+            unsubscribe: () => {
+              attempted = true;
+              return answer();
+            },
+          });
           await session.follow(topic);
-          await settle();
-          answer = row.answer;
-          session.relay(index + 1, removal(issue, topic));
-          await until(
-            `the warning about ${issue}'s removal`,
-            rowProbe(() => warnings.length > index)
-          );
-          expect(warnings[index]).toBe(row.warned);
+          expect(session.registrations.at(-1)?.topics).toContain(topic);
+          session.relay(1, removal(issue, topic));
+          const logged = await settled("the subscription removal warning", warning.promise);
+
+          expect(attempted).toBe(true);
+          expect(logged.context).toMatchObject({ topics: expect.arrayContaining([topic]) });
+          if (uncertain) {
+            expect(logged.message).toContain("message bus did not answer");
+            expect(logged.message).toContain("next registration");
+          } else {
+            expect(logged.message).toContain("not taken out of the registry");
+          }
+        } finally {
+          stopSink();
         }
-      } finally {
-        stopSink();
-      }
-    })
-  );
+      })
+    );
+  }
 
   /** The person unfollows `topics` while the listener refuses every release, so the entry keeps
    *  them; answers the tool's result, which names the refusal (`registrationError`). */

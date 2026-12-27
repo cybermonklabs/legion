@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -174,7 +175,7 @@ func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 				if err := r.runner.RunOnce(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 				if got := machine.Claim(); got.LastStartRow != newerID || len(r.rt.CallsOf("Resume")) != 1 {
 					t.Fatalf("the newer wake was not accepted and launched: %+v", got)
 				}
@@ -188,7 +189,7 @@ func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 			if err := r.runner.RunOnce(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 			var obsoleteQueued bool
 			if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where id = $1)`, obsoleteID).Scan(&obsoleteQueued); err != nil || obsoleteQueued {
 				t.Fatalf("the obsolete wake remains queued=%t, %v; want it finished", obsoleteQueued, err)
@@ -207,7 +208,7 @@ func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 				if err := r.runner.RunOnce(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 				if got := machine.Claim(); got.LastStartRow != newerID || len(r.rt.CallsOf("Resume")) != 1 {
 					t.Fatalf("the replacement wake did not run after the obsolete row finished: %+v", got)
 				}

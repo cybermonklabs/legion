@@ -21,9 +21,10 @@ a role's process starts only when no other role of that pod is loading its sessi
   a load whose agent has registered ends 30 seconds after the registration, however late it came, since a load that registers late is the one whose peak is late.
 
 - **The order:**
-  the first start to reach a pod that holds nothing starts at once, whatever its role and whatever raised it;
-  the starts that wait behind a load go with the earliest whose start a request raised (a task, a message, an operator's start) first, then the others in the order their starts were asked for;
-  where no request raised any of them, as after a roles container restart or a pod an update round replaced, the role working the issue's current phase goes first (none does in the architect's own phases, admitted and accepting), then the others in the order architect, planner, implementer, tester, reviewer, merger, then each other agent, such as one of a role the issue's plan defines, in the order its start was asked for.
+  The first start to reach an empty gate starts at once, regardless of its role or what raised it.
+  Among starts waiting behind a load, the earliest start raised by a request goes first. A task, a message or an operator's start can raise that request. The other starts then follow in the order they were requested.
+  If no request has led the queue and no start raised by a request is waiting, the role working the issue's current phase goes first among waiting starts. This includes a roles container restart, a pod replacement in an update round, and the boot of claims that a project release stopped.
+  No role takes first place for the phase in `admitted` or `accepting`. The remaining built-in roles start in the order architect, planner, implementer, tester, reviewer, merger. All other agents, including those in roles the issue's plan defines, start in the order their starts were requested.
 
 The rule holds under `runtime: kubernetes` for every role of an issue pod, whatever starts it: a fresh session, a resume, an operator's start, a start the wake pacing exempts, and with or without a wake pace.
 The controller's own pod is not an issue pod and never waits.

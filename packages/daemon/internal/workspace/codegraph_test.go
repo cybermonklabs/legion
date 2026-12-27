@@ -1116,7 +1116,7 @@ func captureStderr(t *testing.T) func() string {
 			restored = true
 			os.Stderr = saved
 			_ = w.Close()
-			<-drained
+			testwait.Receive(t, "the captured stderr to drain", drained)
 		}
 		return buf.String()
 	}

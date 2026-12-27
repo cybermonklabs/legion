@@ -3632,7 +3632,7 @@ func TestNoSweepStartsWhileOneRunsAndTheNextReadingIsAnIntervalAfterItEnds(t *te
 	if !f.ticks.offer(t, 0, waitBound(t)) {
 		f.t.Fatal("the trimmer took no tick on the clock it started with")
 	}
-	<-reached
+	testwait.Receive(t, "the sweep's second read", reached)
 
 	// A tick while the sweep runs is taken by nobody: the loop is inside the sweep.
 	if f.ticks.offer(t, 0, 300*time.Millisecond) {

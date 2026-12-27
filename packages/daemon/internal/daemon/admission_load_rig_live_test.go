@@ -1298,7 +1298,7 @@ github_apps:
 	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
-		cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
+		cleanup := exec.CommandContext(testwait.Context(t), tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
 		cleanup.Env = r.env
 		_ = cleanup.Run()
 	})
@@ -1418,7 +1418,7 @@ func (r *loadRig) stop() {
 	r.proc = nil
 	r.mu.Unlock()
 	if cmd != nil {
-		stopLegion(cmd, exited)
+		stopLegion(r.t, cmd, exited)
 	}
 }
 
@@ -1922,7 +1922,13 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 			}
 		})
 	}
-	wg.Wait()
+	// The wait begins as the window opens, and a send in flight at its end still runs out its own
+	// bound, so it spans the window and a default span after it.
+	var spans []testwait.Span
+	if window > 0 {
+		spans = append(spans, testwait.Span(window+testwait.DefaultSpan))
+	}
+	testwait.Returns(r.t, "the load's publishers to stop", wg.Wait, spans...)
 	if failed != "" {
 		r.t.Fatalf("the load stopped: its %s failed first (its error is above)", failed)
 	}
@@ -2197,7 +2203,7 @@ func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) 
 		}
 	}()
 	return func() ([]loadStatementSample, error) {
-		<-done
+		testwait.Receive(r.t, "the statement sampler to stop", done)
 		return samples, failed
 	}
 }

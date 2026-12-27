@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/projects/{key}/spec-sources",
 	Auth:        authAny,
+	Sight:       sightPath,
 	Description: "A project's spec sources, the repositories whose approved spec of The Spec it holds, by repository; [] when it names none, 404 for a project that does not exist.",
 	Handler:     (*server).listProjectSpecSources,
 	// No Successor: a merge on main adds this route after /api/v2's freeze, and it awaits its

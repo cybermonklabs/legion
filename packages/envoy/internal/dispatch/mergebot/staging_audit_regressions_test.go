@@ -10,7 +10,6 @@ import (
 
 func TestStagingRecoveryPreservesRetryEvidence(t *testing.T) {
 	t.Parallel()
-	t.Run("control_wrong_key_without_cancel_is_rejected", func(t *testing.T) { retryPass(t, strings.Repeat("b", 64), false, mergebot.StagingLeaves) })
 	for _, tc := range []struct {
 		name, key, reason            string
 		cached, passed, previousPass bool

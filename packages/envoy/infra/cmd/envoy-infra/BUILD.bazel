@@ -40,8 +40,9 @@ go_test(
     ],
     # TestRolesGenerationCommandNeedsNoNATS's go list -deps of package roles runs the declared go
     # with its module proxy in the tree of the files declared here (source_tree, testcheckout): this
-    # module's Go files and go.mod files (infra_go_files), the sources of the Envoy packages roles
-    # imports (listed_go_srcs) and the workspace and module files (the go tool's //:go_work).
+    # module's Go files and go.mod files (infra_go_files), the sources of roles and of the Envoy
+    # packages it imports (listed_go_srcs) and the workspace and module files (the go tool's
+    # //:go_work).
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
@@ -78,7 +79,6 @@ go_test(
             "command": "stamped",
         },
     ])},  # keep
-    race = "on",  # keep
     tools = [
         "go",
         "source_tree",

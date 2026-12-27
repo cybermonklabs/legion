@@ -670,7 +670,7 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.RequestURI() {
 				case row.first:
-					w.Header().Set("Link", "<http://"+r.Host+row.target+`>; rel="next"`)
+					w.Header().Set("Link", "<"+githubtest.URL(r, row.target)+`>; rel="next"`)
 					fmt.Fprint(w, "[]")
 				case row.target:
 					w.WriteHeader(http.StatusInternalServerError)

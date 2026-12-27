@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -476,9 +477,8 @@ func TestWorkingCopyStartsOnceTheRefusalsBookmarkSavesTheWork(t *testing.T) {
 	if !found || !closed || !strings.Contains(remedy, "'<name>'") {
 		t.Fatalf("the refusal %q names no `jj bookmark create '<name>' …` to save the work", stderr)
 	}
-	save := exec.Command("sh", "-c", "jj bookmark create "+strings.Replace(remedy, "'<name>'", name, 1))
-	save.Dir, save.Env = ws, v.process().environ
-	if out, err := save.CombinedOutput(); err != nil {
+	save := fixturegit.Runner{TB: t, Env: v.process().environ}
+	if out, err := save.Try(ws, "sh", "-c", "jj bookmark create "+strings.Replace(remedy, "'<name>'", name, 1)); err != nil {
 		t.Fatalf("the refusal's command `jj bookmark create %s` with the name %s = %v (%s), want the work saved", remedy, name, err, out)
 	}
 

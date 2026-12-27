@@ -649,13 +649,7 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 			var installErr error
 			t.Cleanup(func() {
 				cancel()
-				cleanupCtx, cleanupCancel := testwait.TeardownContext(t)
-				defer cleanupCancel()
-				select {
-				case <-done:
-				case <-cleanupCtx.Done():
-					t.Errorf("join the install during cleanup: %v", cleanupCtx.Err())
-				}
+				testwait.Receive(t, "the install to return during cleanup", done)
 			})
 			go func() {
 				_, installErr = InstallServed(ctx, ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})

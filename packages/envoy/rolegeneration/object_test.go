@@ -11,7 +11,7 @@ import (
 )
 
 // ParseURI reads gs://<bucket>/<name>, the name holding any further slashes, and refuses every
-// other form.
+// other form with ErrInvalidURI.
 func TestParseURIReadsABucketAndAName(t *testing.T) {
 	t.Parallel()
 	for uri, want := range map[string][2]string{
@@ -25,8 +25,8 @@ func TestParseURIReadsABucketAndAName(t *testing.T) {
 		}
 	}
 	for _, uri := range []string{"", "gs://", "gs://b", "gs://b/", "gs:///n", "gs:/b/n", "b/n", "s3://b/n", "https://storage.googleapis.com/b/n", "GS://b/n"} {
-		if bucket, name, err := rolegeneration.ParseURI(uri); err == nil {
-			t.Errorf("ParseURI(%q) = %q, %q; want a refusal", uri, bucket, name)
+		if bucket, name, err := rolegeneration.ParseURI(uri); !errors.Is(err, rolegeneration.ErrInvalidURI) {
+			t.Errorf("ParseURI(%q) = %q, %q, %v; want ErrInvalidURI", uri, bucket, name, err)
 		}
 	}
 }

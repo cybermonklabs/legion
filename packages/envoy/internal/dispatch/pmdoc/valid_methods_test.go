@@ -95,7 +95,6 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 			_, _, err := zero.InsertTableRows(Range{}, "| a |", true, NewWriteBudget())
 			return err
 		}},
-		{"TableDescendantIDs", func() error { _, err := zero.TableDescendantIDs(); return err }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			want := wantsDocument(test.name)

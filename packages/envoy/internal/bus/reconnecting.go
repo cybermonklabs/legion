@@ -600,11 +600,12 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // confirmPublished), a window request's read before its send, which its own deadline bounds
 // (window.observeToSend), a request's read of the connection it watches for a loss and its
 // registration of that connection's status listener (watchConnectionWithin: requestConfirmed,
-// RequestCore, RequestOnConnection), the read that names a request's error (namedOn), the read
-// of the connection's advertised max payload (advertisedMaxPayload) by a publish before its send
-// (checkEnvelopePayload) and by the early check of an envelope past the cached limit
-// (TooLargeToPublish), and the marker gate's reads by a consumer call before its send
-// (markerUnreadWithin) and by a registration that opens the gate (OpenMarker).
+// RequestCore, RequestOnConnection), the read that names a request's error (namedOn), and the
+// marker gate's reads by a consumer call before its send (markerUnreadWithin) and by a registration
+// that opens the gate (OpenMarker). The read of the installed connection's max payload
+// (readPayloadLimit) takes the same rule, but no caller's ctx bounds it: payloadLimit makes it under
+// context.Background(), which readPayloadLimit bounds by ConnLockWait, so every size check
+// (checkSend, TooLargeToPublish) answers within that wait whatever is left of its caller's ctx.
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after

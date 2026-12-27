@@ -162,16 +162,6 @@ func tlcSourceOf(t *testing.T, c checker.Command) string {
 	return ""
 }
 
-// checkText renders what a command checks: a TLC run names it in its wrapper module, every other
-// checker on its command line.
-func checkText(t *testing.T, c checker.Command) string {
-	t.Helper()
-	if isTLC(c) {
-		return tlcCheckOf(t, c)
-	}
-	return strings.Join(c.Args, " ")
-}
-
 // describe renders a search command as "<checker> <module> <what it checks>": a simulation by its
 // flags, a TLC run by the operator its wrapper module defines, a transpile by its module alone.
 func describe(t *testing.T, c checker.Command) string {
