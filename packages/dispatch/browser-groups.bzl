@@ -873,6 +873,7 @@ BROWSER_SPLIT_SPECS = {
             2210,
             2222,
             2223,
+            2228,
         ],
     },
     "e2e/inbox-phone.e2e.ts": {

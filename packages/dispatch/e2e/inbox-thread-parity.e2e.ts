@@ -308,6 +308,7 @@ for (const state of DECISION_STATES) {
         { key: `${key}/early-menu`, evidence: { items: stages?.earlyMenu() ?? menu } }
       );
     } finally {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       await writeParity(info, records);
     }
   });
