@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
@@ -643,5 +645,70 @@ func TestACallersOperationOutlivesARestart(t *testing.T) {
 	}
 	if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{types.UID(recorded)}) {
 		t.Fatalf("the launch after the restart asked to evict %v, want exactly the pod the round recorded, %s", evicted, recorded)
+	}
+}
+
+// TestARoundWhoseSandboxReadIsRefusedAnswersTheRefusal holds that a refusal the API server will give
+// again is the caller's to see: the round answers the refusal itself, not the wait for its pod's
+// round, so it is not retried for ever with no signal. It runs no apply and writes nothing.
+func TestARoundWhoseSandboxReadIsRefusedAnswersTheRefusal(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.connectEveryRole(sandboxName)
+	var refusing atomic.Bool
+	g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(k8stesting.GetAction).GetName() != sandboxName || !refusing.Load() {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "agents.x-k8s.io", Resource: "sandboxes"}, sandboxName,
+			errors.New(`the daemon's service account may not get sandboxes`))
+	})
+	g.clearActions()
+	refusing.Store(true)
+	applied := false
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, _ bool) error {
+		applied = true
+		return write()
+	})
+	refusing.Store(false)
+	var awaiting *runtime.AwaitingPodRound
+	if mark != 0 || !apierrors.IsForbidden(err) || errors.As(err, &awaiting) || applied {
+		t.Fatalf("the round whose Sandbox read the API server refused = %s, %v, applied %t; want no mark and the refusal itself, not a wait, before any apply", mark, err, applied)
+	}
+	if wrote := sandboxWrites(g, sandboxName); len(wrote) > 0 {
+		t.Fatalf("the round whose Sandbox read was refused wrote %v, want nothing", wrote)
+	}
+}
+
+// TestARoundRefusesASandboxOfAnotherProject holds that a round marks only its own project's Sandbox,
+// as the launch makes only its own project's (relaunch.go:1081): a Sandbox under the round's name
+// whose project label names another project is refused, with nothing asked or written.
+func TestARoundRefusesASandboxOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	sandboxName := loc.Sandbox.Name
+	g.connectEveryRole(sandboxName)
+	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, sandboxName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := stored.(*unstructured.Unstructured).DeepCopy()
+	labels := other.GetLabels()
+	labels[labelProject] = "another-project"
+	other.SetLabels(labels)
+	if err := g.dyn.Tracker().Update(sandboxGVR, other, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	g.clearActions()
+	asked := 0
+	mark, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, countingDue(&asked))
+	if mark != 0 || err == nil || !strings.Contains(err.Error(), "is not project") || asked != 0 {
+		t.Fatalf("the round over a Sandbox of another project = %s, %v, due asked %d times; want no mark, the refusal, and no due asked", mark, err, asked)
+	}
+	if wrote := sandboxWrites(g, sandboxName); len(wrote) > 0 {
+		t.Fatalf("the round over a Sandbox of another project wrote %v, want nothing", wrote)
 	}
 }
