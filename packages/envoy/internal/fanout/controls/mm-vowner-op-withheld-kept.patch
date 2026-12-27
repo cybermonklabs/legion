@@ -5,7 +5,7 @@ TestMarksVOwner10:
 
 --- a/packages/envoy/internal/fanout/scan/marks_removals.go
 +++ b/packages/envoy/internal/fanout/scan/marks_removals.go
-@@ -210,7 +210,7 @@
+@@ -215,7 +215,7 @@ func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
  	}
  	next := e.walkAt
  	e.mu.Lock()
@@ -14,7 +14,7 @@ TestMarksVOwner10:
  	e.mu.Unlock()
  	for akey, a := range scheduled {
  		due := a.AnsweredAt.Add(l.endKeyKeep())
-@@ -225,22 +225,7 @@
+@@ -233,25 +233,7 @@ func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
  		e.mu.Unlock()
  		l.scheduledDelete(ctx, s, akey, a)
  	}
@@ -23,6 +23,9 @@ TestMarksVOwner10:
 -		if now.Before(due) {
 -			next = earlier(next, due)
 -			continue
+-		}
+-		if l.stateLost(ctx) {
+-			return time.Time{}
 -		}
 -		err := s.DeleteEndKeyAt(ctx, store.EndKeyDelete{Key: d.Key, Seq: d.Seq, StreamID: d.StreamID, StoredAt: d.StoredAt})
 -		if err != nil && !errors.Is(err, store.ErrEndKeyMoved) {

@@ -1,6 +1,7 @@
 Control mm-restore-neveron-skips-wake-key of marks-v-copy (beyond the Verification's): a never-on test that skips wake-key, so a stack whose only key is a real wake-key settles with no gate.
-It must fail TestNoGateOnANeverOnStack:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$' ./internal/fanout/scan/
+It must fail TestNoGateOnANeverOnStack, its row
+"a real wake-key makes the stack not never-on":
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestNoGateOnANeverOnStack$/^a_real_wake-key_makes_the_stack_not_never-on$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

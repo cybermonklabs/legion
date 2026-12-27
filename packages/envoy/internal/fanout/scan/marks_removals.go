@@ -143,11 +143,11 @@ func (l *marksLoop) walkAnswered(ctx context.Context) bool {
 	now := p.clock.Now()
 	prefix := "$KV." + topology.FanoutStateBucket + "."
 	for subject := range listing.Subjects {
-		akey := strings.TrimPrefix(subject, prefix)
-		read, err := s.ReadFanoutKey(ctx, akey)
-		if err != nil && l.stateLost(ctx) {
+		if l.stateLost(ctx) {
 			return false
 		}
+		akey := strings.TrimPrefix(subject, prefix)
+		read, err := s.ReadFanoutKey(ctx, akey)
 		if err != nil || !read.Found {
 			continue
 		}
@@ -163,8 +163,6 @@ func (l *marksLoop) walkAnswered(ctx context.Context) bool {
 		}
 		at, err := s.ReadEndKeyAt(ctx, endKeyOf(akey), a.EndSeq, a.EndsStreamID)
 		switch {
-		case err != nil && l.stateLost(ctx):
-			return false
 		case err != nil:
 			continue
 		case !at.Present:
@@ -198,7 +196,8 @@ func (l *marksLoop) purgeAnswered(ctx context.Context, akey string, revision uin
 	}
 }
 
-// removalsDue runs each removal that is due and answers when the next is due.
+// removalsDue runs each removal that is due and answers when the next is due, zero where the
+// partition's state is lost meanwhile.
 func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
 	p := l.p
 	e := &l.ends
@@ -224,6 +223,9 @@ func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
 			next = earlier(next, due)
 			continue
 		}
+		if l.stateLost(ctx) {
+			return time.Time{}
+		}
 		e.mu.Lock()
 		if e.scheduled[akey] == a {
 			delete(e.scheduled, akey)
@@ -236,6 +238,9 @@ func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
 		if now.Before(due) {
 			next = earlier(next, due)
 			continue
+		}
+		if l.stateLost(ctx) {
+			return time.Time{}
 		}
 		err := s.DeleteEndKeyAt(ctx, store.EndKeyDelete{Key: d.Key, Seq: d.Seq, StreamID: d.StreamID, StoredAt: d.StoredAt})
 		if err != nil && !errors.Is(err, store.ErrEndKeyMoved) {
@@ -309,10 +314,10 @@ func (l *marksLoop) sweepRecords(ctx context.Context, s MarkStore, now time.Time
 		return
 	}
 	for _, sid := range ended {
-		read, err := l.readMark(ctx, s, sid)
-		if err != nil && l.stateLost(ctx) {
+		if l.stateLost(ctx) {
 			return
 		}
+		read, err := l.readMark(ctx, s, sid)
 		if err != nil || !read.record.Found {
 			continue
 		}
@@ -321,9 +326,6 @@ func (l *marksLoop) sweepRecords(ctx context.Context, s MarkStore, now time.Time
 			continue
 		}
 		storedAt, err := s.RecordStoredAt(ctx, read.record.Revision)
-		if err != nil && l.stateLost(ctx) {
-			return
-		}
 		if err != nil {
 			continue
 		}
@@ -390,10 +392,10 @@ func (l *marksLoop) sweepTombstones(ctx context.Context, s MarkStore, now time.T
 		if native.FanoutPartition(sid, p.cfg.Partitions) != p.partition {
 			continue
 		}
-		read, err := s.ReadFanoutKey(ctx, native.MarkCopyKeyPrefix+sid)
-		if err != nil && l.stateLost(ctx) {
+		if l.stateLost(ctx) {
 			return
 		}
+		read, err := s.ReadFanoutKey(ctx, native.MarkCopyKeyPrefix+sid)
 		if err != nil || !read.Found {
 			continue
 		}

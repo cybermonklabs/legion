@@ -1,6 +1,6 @@
 // The paged listings of a stream's subjects under a filter, from the stream's leader: ListSubjects,
 // which accepts a listing only at one sequence of the stream, and ListOwnKeys, which takes no such
-// fence for a stream every writer commits to all the time and reads one writer's own keys of it.
+// fence, for a stream every writer commits to all the time.
 
 package bus
 

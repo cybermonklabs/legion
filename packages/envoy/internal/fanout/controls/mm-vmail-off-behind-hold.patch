@@ -1,6 +1,7 @@
 Control mm-vmail-off-behind-hold of marks-v-mail (10): a fan-out that holds refused: off behind the gate.
-It must fail TestRefusedOffComesAheadOfEveryHold:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestRefusedOffComesAheadOfEveryHold$' ./internal/fanout/scan/
+It must fail TestRefusedOffComesAheadOfEveryHold, its row
+"the setting off under the gate":
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestRefusedOffComesAheadOfEveryHold$/^the_setting_off_under_the_gate$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_loop.go
 +++ b/packages/envoy/internal/fanout/scan/marks_loop.go

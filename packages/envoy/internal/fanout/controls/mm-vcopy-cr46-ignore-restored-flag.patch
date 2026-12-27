@@ -1,6 +1,7 @@
 Control mm-vcopy-cr46-ignore-restored-flag of marks-v-copy (CR46): first_wake_owed honoured only on a key partition 0 created itself, so a restored key's flag stores no wake.
-It must fail TestTheRestoreWakeFollowsOnlyANewIdentity:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRestoreWakeFollowsOnlyANewIdentity$' ./internal/fanout/scan/
+It must fail TestTheRestoreWakeFollowsOnlyANewIdentity, its row
+"a new envoy_fanout alone, restored with the flag set":
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestTheRestoreWakeFollowsOnlyANewIdentity$/^a_new_envoy_fanout_alone,_restored_with_the_flag_set$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

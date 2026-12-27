@@ -6,11 +6,16 @@ It must fail TestASweepLeavesOffWhenTheStateHoldsTheEnds:
 
 --- a/packages/envoy/internal/fanout/scan/marks_endstate.go
 +++ b/packages/envoy/internal/fanout/scan/marks_endstate.go
-@@ -84,7 +84,7 @@ func (l *marksLoop) endsStateDue(ctx context.Context) endsRow {
- // longer lets an end apply: the sweep then leaves off, since the ends step reads that state, and so
- // counts its hold in the lag, only between two passes, and each read of a store that does not answer
- // waits for its bound.
--func (l *marksLoop) stateLost(ctx context.Context) bool { return l.endsStateDue(ctx) != endsApply }
+@@ -84,12 +84,7 @@ func (l *marksLoop) endsStateDue(ctx context.Context) endsRow {
+ // an end apply, read again once its last reading is gateCheckEvery old. The ends step reads that state,
+ // and so counts its hold in the lag, only between two passes, and a loop over many keys of a store that
+ // does not answer waits for each read's bound.
+-func (l *marksLoop) stateLost(ctx context.Context) bool {
+-	if last := l.frontier.state.Load(); last != nil && time.Since(last.at) < gateCheckEvery {
+-		return last.row != endsApply
+-	}
+-	return l.endsState(ctx) != endsApply
+-}
 +func (l *marksLoop) stateLost(context.Context) bool { return false }
  
  // lastEndsRow is the row of the partition's last reading of its state, from any goroutine.

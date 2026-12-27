@@ -1,6 +1,7 @@
 Control mm-vcopy-cr59-gate-on-planted of marks-v-copy (CR59): a planted key alone holds the partitions' gate.
-It must fail TestAPlantedKeyIsNeverTakenAsAMark:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$' ./internal/fanout/scan/
+It must fail TestAPlantedKeyIsNeverTakenAsAMark, its row
+"a planted wake-key and copy under none hold no gate until the held purge":
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAPlantedKeyIsNeverTakenAsAMark$/^a_planted_wake-key_and_copy_under_none_hold_no_gate_until_the_held_purge$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

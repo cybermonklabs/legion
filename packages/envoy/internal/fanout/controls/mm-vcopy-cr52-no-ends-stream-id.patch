@@ -20,4 +20,4 @@ It must fail TestAnEndsOnlyNewIdentityGatesNothing, then TestMarksVCopy15CR52:
 +		a.EndsStreamID, _ = current, named
  		at, err := s.ReadEndKeyAt(ctx, endKeyOf(akey), a.EndSeq, a.EndsStreamID)
  		switch {
- 		case err != nil && l.stateLost(ctx):
+ 		case err != nil:

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -994,7 +995,57 @@ func TestASweepLeavesOffWhenTheStateHoldsTheEnds(t *testing.T) {
 		stats := p.MarkStats()
 		return stats.EndsLagSeconds, stats.EndsLagExported && stats.EndsLagSeconds > 0
 	})
-	if n := reads.Load(); n == 0 || n >= ended/2 {
-		t.Errorf("the lag on ends counted the lost store after %d of the sweep's %d record reads failed, want some and well short of them all", n, ended)
+	if n := reads.Load(); n >= ended/2 {
+		t.Errorf("the lag on ends counted the lost store after %d of the sweep's %d record reads failed, want well short of them all", n, ended)
+	}
+}
+
+// unreadAnswered is a marks store on which each read of each of keys fails after wait.
+type unreadAnswered struct {
+	scan.MarkStore
+	keys []string
+	wait time.Duration
+}
+
+func (s unreadAnswered) ReadFanoutKey(ctx context.Context, key string) (store.FanoutKey, error) {
+	if !slices.Contains(s.keys, key) {
+		return s.MarkStore.ReadFanoutKey(ctx, key)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(s.wait):
+	}
+	return store.FanoutKey{}, fmt.Errorf("the test never reads %s", key)
+}
+
+// Two answered keys that never read keep the start's walk from no end: whichever comes first takes
+// longer than the walk keeps its reading of the state, so before the other the walk reads the state
+// again, finds that ends apply and goes on, and another session's end is answered.
+func TestAnAnsweredKeyThatNeverReadsStopsNoOtherEnd(t *testing.T) {
+	t.Parallel()
+	w := startMarksWorld(t, fanouttest.Options{})
+	marked := w.sessionIn(t, "ses_walk_marked", 0)
+	w.owned(t, marked, ctxN(1), 1)
+	rec := standingRecord(w.notifications, 1, 1)
+	w.putMarkRecord(t, marked, rec)
+	w.putCopy(t, marked, native.MarkCopy{Record: &rec})
+	answered, err := native.EncodeEndAnswered(native.EndAnswered{AnsweredAt: time.Now().UTC(), EndSeq: 1, EndsStreamID: w.streamIdentity(t, "KV_"+native.EndsBucket)})
+	if err != nil {
+		t.Fatalf("encode an answered key: %v", err)
+	}
+	var stuck []string
+	for _, prefix := range []string{"ses_walk_stuck_a", "ses_walk_stuck_b"} {
+		akey := native.AnsweredKeyPrefix + nativeaccounts.RigOwner + "." + w.sessionIn(t, prefix, 0)
+		w.put(t, native.FanoutBucket, akey, answered)
+		stuck = append(stuck, akey)
+	}
+	w.putOwnerEnd(t, marked, native.MarkEndCaseA, 1, 1)
+	cfg := w.marksConfig("fanout-a", marksOn())
+	cfg.MarksHooks.MarkStore = func(_ uint32, s scan.MarkStore) scan.MarkStore {
+		return unreadAnswered{MarkStore: s, keys: stuck, wait: 6 * time.Second}
+	}
+	w.startPartition(t, 0, cfg, 0)
+	if answer := w.awaitEndAnswer(t, marked, ownerEndKey(t, marked)); !endedBy(answer, native.MarkEndCaseA, 1) {
+		t.Errorf("beside two answered keys that never read the end (a) of %s is answered %+v, want ended", marked, answer)
 	}
 }
