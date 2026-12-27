@@ -503,10 +503,9 @@ func jsonTypeName(value any) string {
 func alwaysWrittenFields(value any) []string {
 	var names []string
 	for key, field := range openAPIObjectFields(reflect.TypeOf(value)) {
-		if openAPIOmitsEmpty(field.Tag.Get("json")) {
-			continue
+		if !openAPIOmitsEmpty(field.Tag.Get("json")) {
+			names = append(names, key.Field)
 		}
-		names = append(names, key.Field)
 	}
 	return names
 }

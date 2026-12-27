@@ -1192,8 +1192,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
+      const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
       if (where === "spec") {
-        const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
         const cold = new Set(getPaths(traffic));
         const before = traffic.requests.length;
         await scope.getByRole("tab", { exact: true, name: "Comments" }).click();
