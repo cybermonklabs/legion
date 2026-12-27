@@ -3,6 +3,7 @@ package keys
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -78,20 +79,39 @@ func preamble(src []byte) ([]byte, error) {
 	return bytes.Join(lines, []byte("\n")), nil
 }
 
+// preambleRecord is the text of one cgo file's comment with the bytes it was made from, so that a
+// record that is empty, cut short or made from another file is seen and made again. A shorter
+// text holds fewer #include lines, which takes headers out of the key, so a record believed as it
+// stands is believed in the one direction that loses them.
+type preambleRecord struct {
+	Format int    `json:"format"`
+	Source string `json:"source"`
+	Text   []byte `json:"text"`
+}
+
+const preambleFormat = 2
+
 // storedPreamble is preamble, made once for one file's bytes and kept under them. Nothing the C
 // compiler says is kept: the compiler is asked on every run, so a header that changes, appears or
 // shadows another reaches the key through a dependency list made now. What is kept is this, which
-// cannot go stale, since its key holds the only thing it is made from.
+// cannot go stale, since its key holds the only thing it is made from, and which is made again
+// unless the record names that same thing.
 func (r *run) storedPreamble(ctx context.Context, src []byte) ([]byte, error) {
-	key := store.Key("preamble/v1", r.e.Analyser, hashBytes(src))
+	sum := hashBytes(src)
+	key := store.Key(fmt.Sprint("preamble/v", preambleFormat), r.e.Analyser, sum)
 	if b, ok := r.get(ctx, key); ok {
-		return b, nil
+		var rec preambleRecord
+		if json.Unmarshal(b, &rec) == nil && rec.Format == preambleFormat && rec.Source == sum {
+			return rec.Text, nil
+		}
 	}
 	text, err := preamble(src)
 	if err != nil {
 		return nil, err
 	}
-	r.put(ctx, key, text)
+	if b, err := json.Marshal(preambleRecord{Format: preambleFormat, Source: sum, Text: text}); err == nil {
+		r.put(ctx, key, b)
+	}
 	return text, nil
 }
 

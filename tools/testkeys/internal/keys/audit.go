@@ -74,11 +74,19 @@ var (
 	splice   = regexp.MustCompile(`\\[ \t\v\f]*\n`)
 )
 
+// audit is what a reading of one module's C and assembly found. Format and Module make the record
+// say what it is and whose it is: an empty or cut record names no reason and no file, which is
+// what lets every test of the binary keep its key, so a record believed as it stands is believed
+// in the direction that gives keys it should withhold.
 type audit struct {
-	Why   string   `json:"why,omitempty"`
-	Names []string `json:"names,omitempty"`
-	Links []link   `json:"links,omitempty"`
+	Format int      `json:"format"`
+	Module string   `json:"module"`
+	Why    string   `json:"why,omitempty"`
+	Names  []string `json:"names,omitempty"`
+	Links  []link   `json:"links,omitempty"`
 }
+
+const auditFormat = 1
 
 func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 	const built = "compiles C or assembly without a dependency list from its build's preprocessor, and "
@@ -106,11 +114,13 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 	}
 	key := store.Key(parts...)
 	var a audit
-	if b, ok := r.get(ctx, key); !ok || json.Unmarshal(b, &a) != nil {
-		var err error
-		if a, err = auditC(st.pkg.Root, start, base); err != nil {
+	if b, ok := r.get(ctx, key); !ok || json.Unmarshal(b, &a) != nil || a.Format != auditFormat || a.Module != st.pkg.Module {
+		found, err := auditC(st.pkg.Root, start, base)
+		if err != nil {
 			return "", err
 		}
+		a = found
+		a.Format, a.Module = auditFormat, st.pkg.Module
 		if b, err := json.Marshal(a); err == nil {
 			r.put(ctx, key, b)
 		}

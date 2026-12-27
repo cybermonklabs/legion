@@ -1078,13 +1078,21 @@ exec gcc "$@"
 	if got := asked(); got != 1 {
 		t.Fatalf("the first run asked the compiler %d times, want 1", got)
 	}
-	// Under the file's bytes the store now holds a preamble naming a header no directory of this
-	// build holds. A run that takes the preamble from the store asks the compiler about that and
-	// has no key; a run that parses the file again never sees it.
-	key := store.Key("preamble/v1", "test", hashBytes([]byte(source)))
-	if err := e.Store.Put(context.Background(), key, []byte("#include \"ghost.h\"\n")); err != nil {
-		t.Fatal(err)
+	// Under the file's bytes the store now holds a record whose text names a header no directory
+	// of this build holds. A run that takes the preamble from the store asks the compiler about
+	// that and has no key; a run that parses the file again never sees it.
+	key := store.Key(fmt.Sprint("preamble/v", preambleFormat), "test", hashBytes([]byte(source)))
+	put := func(rec preambleRecord) {
+		t.Helper()
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Store.Put(context.Background(), key, b); err != nil {
+			t.Fatal(err)
+		}
 	}
+	put(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte(source)), Text: []byte("#include \"ghost.h\"\n")})
 	for name, got := range byName(c.run(e)) {
 		if !strings.Contains(got, "includes ghost.h, which the compiler does not find") {
 			t.Errorf("%s has %q, want no key: the run parsed the file again rather than reading the preamble of the store", name, got)
@@ -1093,6 +1101,87 @@ exec gcc "$@"
 	if got := asked(); got != 2 {
 		t.Errorf("after two runs the compiler had been asked %d times, want 2: it is asked on every run", got)
 	}
+}
+
+// A record is believed only where it says what it is and what it was made from. One that is
+// empty, cut short or made from another file's bytes holds fewer #include lines than the file
+// has, which would take headers out of the key: the run makes the preamble again instead, and
+// the key moves with the header as it does with no store at all.
+func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	encoded := func(rec preambleRecord) []byte {
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, damaged := range map[string]func(source string) []byte{
+		"an empty record": func(string) []byte { return nil },
+		"a record cut short": func(source string) []byte {
+			b := encoded(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte(source)), Text: []byte("\n")})
+			return b[:len(b)/2]
+		},
+		"a record made from another file": func(string) []byte {
+			return encoded(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte("other")), Text: []byte("\n")})
+		},
+		"a record of another format": func(source string) []byte {
+			return encoded(preambleRecord{Format: preambleFormat - 1, Source: hashBytes([]byte(source)), Text: []byte("\n")})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Each case has a header of its own: the cases run beside each other, and one that
+			// wrote another's header would decide what the other sees.
+			header := filepath.Join(t.TempDir(), "value.h")
+			define := func(value string) {
+				t.Helper()
+				if err := os.WriteFile(header, []byte("#define VALUE "+value+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source := "package third\n\n/*\n#include \"" + header + "\"\nstatic int value(void) { return VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.value()) }\n"
+			define("1")
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", map[string]string{"third.go": source})
+			c := newUser(t, proxy, nil)
+			c.set("CGO_ENABLED", "1")
+			e := engine()
+			e.NeedGraph = false
+			key := store.Key(fmt.Sprint("preamble/v", preambleFormat), "test", hashBytes([]byte(source)))
+			if err := e.Store.Put(context.Background(), key, damaged(source)); err != nil {
+				t.Fatal(err)
+			}
+			// The record is damaged before the first run, so a run that believes it never learns
+			// of the header, and no edit to the header moves its keys.
+			first := byName(c.run(e))
+			if len(first["TestN"]) != 64 {
+				t.Fatalf("TestN has no key: %s", first["TestN"])
+			}
+			if err := e.Store.Put(context.Background(), key, damaged(source)); err != nil {
+				t.Fatal(err)
+			}
+			define("2")
+			kept := byName(c.run(e))
+			if kept["TestN"] == first["TestN"] {
+				t.Errorf("the header outside the module changed and TestN keeps the key %s", first["TestN"])
+			}
+			nothing := *e
+			nothing.Fresh = true
+			if got := byName(c.run(&nothing)); !maps.Equal(kept, got) {
+				t.Errorf("the kept run gives TestN %s and a run that reads no store gives %s", kept["TestN"], got["TestN"])
+			}
+		})
+	}
+}
+
+func mustJSON(t *testing.T, rec preambleRecord) []byte {
+	t.Helper()
+	b, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // Which header of its module a C file reads can turn on a file that is only looked for. That file

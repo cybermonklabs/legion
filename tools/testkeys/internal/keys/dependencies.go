@@ -21,11 +21,19 @@ type link struct {
 	Symbol  string `json:"symbol"`
 }
 
+// links is what the files of the dependencies name. Format and Of make the record say what it is
+// and which question it answers: an empty or cut record holds no link, and no link is what lets a
+// test keep its key, so a record believed as it stands is believed in the direction that gives
+// keys it should withhold.
 type links struct {
+	Format       int      `json:"format"`
+	Of           string   `json:"of"`
 	Links        []link   `json:"links"`
 	TypeListers  []string `json:"type_listers"`
 	ReadsOutside []string `json:"reads_outside"`
 }
+
+const linksFormat = 1
 
 var (
 	linkname = regexp.MustCompile(`//go:linkname(?:std)?[ \t]+\S+[ \t]+(\S+)`)
@@ -142,10 +150,10 @@ func (r *run) links(ctx context.Context) (links, error) {
 	}
 	key := store.Key(parts...)
 	var l links
-	if b, ok := r.get(ctx, key); ok && json.Unmarshal(b, &l) == nil {
+	if b, ok := r.get(ctx, key); ok && json.Unmarshal(b, &l) == nil && l.Format == linksFormat && l.Of == key {
 		return l, nil
 	}
-	l = links{}
+	l = links{Format: linksFormat, Of: key}
 	for _, st := range deps {
 		if err := l.read(st.pkg, slices.Concat(st.pkg.GoFiles, st.pkg.Others, st.reads, st.outside)); err != nil {
 			return links{}, err
