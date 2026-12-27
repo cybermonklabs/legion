@@ -304,8 +304,10 @@ func (f *fullCheckoutRun) plan(version int) planmodel.Plan {
 	if version == 1 {
 		return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b}}
 	}
-	b.Needs, b.Steps = nil, []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
-	c := planmodel.Task{ID: "c", Text: "full-checkout round-read proof: the review of the work of " + f.issue, Needs: []string{"a", "b"}, Steps: reviewer}
+	followUp := planmodel.Step{Role: string(claim.RoleImplementer), Key: "followup"}
+	b.Needs, b.Steps = nil, []planmodel.Step{followUp}
+	c := planmodel.Task{ID: "c", Text: "full-checkout round-read proof: the join of the work of " + f.issue, Needs: []string{"a", "b"},
+		Steps: append([]planmodel.Step{followUp}, reviewer...)}
 	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b, c}}
 }
 

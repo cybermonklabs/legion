@@ -29,8 +29,9 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 
 6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, in which task b needs nothing and has the implementer's role under a key of its own, named `implementer-2`.
    Its start waits for the pod, so the daemon opens a round over the pod whose reasons are two alone: the slot `implementer-2` that the pod was built without, and the start that waits for it.
-   Task a carries a tester step after its implementer in both versions, and task c, which needs a and b, reviews b's work, because `main` refuses a version in which no step attests an implementation task's work (a tester or a reviewer after its implementer).
-   That does not change the slot the round opens over: the tester and the reviewer keep their roles' own names, which the pod was built with.
+   On the two older arms the slot alone opens the round, so the driver also takes a round whose one reason is that slot.
+   Task a carries a tester step after its implementer in both versions, and version 2 adds task c, which needs a and b and joins their work with an implementer under b's key and a reviewer: `main` refuses a task that reviews with no implementer before it to prepare its branch.
+   That does not change the slot the round opens over: c's implementer is `implementer-2` too, and the tester and the reviewer keep their roles' own names, which the pod was built with.
 
 7. `the-round-reads-the-full-checkout`: the run waits up to the round's bound and 35 minutes for the round's outcome for the pod.
    Until the outcome is logged, every read of the stand-in finds the implementer's turn held, but where the replacement is already deleting the pod.

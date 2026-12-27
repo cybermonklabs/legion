@@ -128,7 +128,7 @@ A `legion` of this release against a daemon of an earlier one, which serves no s
 What a new contract number never refreshes is the pod's own `legion` binary:
 the launcher, the shim and `workspace-init` keep running the generation they were started with, and an issue pod keeps its image until it is next made, however long that is, so a release that changes the launcher's or the shim's own wire to the daemon is never something the contract relaunch fixes in place.
 
-No release makes the daemon replace a running issue pod, so a release that changes that wire keeps serving the older pods, or its release notes say which issues need a new pod: such an issue goes to `backlog` before the release and to `todo` after it, since a pod records the contract of the daemon that makes it.
+No release makes the daemon replace a running issue pod, so a release that changes that wire keeps serving the older pods, or its release notes say which issues need a new pod: such an issue goes to `backlog` before the release and to `todo` after it, once its old pod is gone, since a pod records the contract of the daemon that makes it.
 The floor marks those pods.
 It is the oldest daemon contract whose pods this daemon can still run roles in, `DaemonAPIFloor`, which `version.go` holds beside `DaemonAPIVersion`.
 The first floor, `DaemonAPIFirstFloor` beside them, is the contract of the release that brought the floor.

@@ -7,7 +7,7 @@ body: |-
 
   A changed ServiceAccount or credential audience no longer reaches a running pod, so keep the old account's access until no pod runs on it.
   Before you take this release, list the running issue pods below its contract floor.
-  For each, let its round finish first, or have its roles push and move its issue to `backlog`, and to `todo` once this release runs.
+  For each, have its roles push and move its issue to `backlog`, and to `todo` once this release runs and the old pod is gone.
 time: 2026-12-27T16:00:00Z
 custom:
   Issue: INFRA-8862

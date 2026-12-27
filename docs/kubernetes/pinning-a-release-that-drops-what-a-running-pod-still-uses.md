@@ -23,7 +23,7 @@ The boot action is the log line alone: refusing to adopt a drifted pod would sto
 An issue pod on another image is not replaced for it: the image opens no update round, whatever the pod's age and however many daemon restarts pass, and the pod's roles keep working on that image until the pod is next made, which builds it on the configured image ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 A release that a pod made by an older daemon can no longer run a role under raises the floor ([Contract discipline](contract-discipline.md#contract-discipline)), and no round opens for that either.
 So before a project takes such a release, have the roles of each issue whose pod is below the new floor push their work, and move the issue to `backlog`.
-Move it to `todo` once the project runs the release: a pod records the contract of the daemon that makes it, so a pod that the earlier daemon makes is below the new floor again.
+Move it to `todo` once the project runs the release and the issue's old pod is gone: a pod records the contract of the daemon that makes it, so a pod that the earlier daemon makes is below the new floor again, and the stop that follows the move to `backlog` runs on its own.
 
 An update round replaces a running issue pod only while a role waits for a new one, after a correction of the issue's repository, or when the project's controller asks ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The orphan sweep publishes one message to each role the round asks, on that role's own topic, which asks the role to push its work, let its subagents and background jobs finish or stop them, push what they made and answer `ready_for_update`.
@@ -117,7 +117,7 @@ A worker loses no turn, because the relaunch of a worker in a turn waits until t
 Only the controller's relaunch can cut a turn, since the daemon does not wait for the controller's turn.
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image until it is next made, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](contract-discipline.md#contract-discipline))
-— and the daemon keeps each issue pod below the floor, so each of those issues goes to `backlog` before the project takes the release and to `todo` after it (above).
+— and the daemon keeps each issue pod below the floor, so each of those issues goes to `backlog` before the project takes the release and to `todo` after it, once its old pod is gone (above).
 The controller's pod has no round: the relaunch that installs the pair replaces it when it was built on another image, so the new image carries that change to the controller at that relaunch (above).
 
 **Moving from one container per role to one `roles` container (daemon API contract 39).**
@@ -516,7 +516,7 @@ This release reads a busy agent from that code and never from the refusal's word
 Such a prompt charges the claim nothing, and its task is sent again when the turn ends.
 A pod still on an image older than `18.18.6-sami.20261118-035823` moves onto this image only when it is next made, and until then its Oh My Pi sends that refusal with no code.
 The daemon reads it as busy all the same, charging nothing, when its own record holds the claim working or when the agent answers `get_state` that it is streaming.
-While the daemon's record does not hold the claim working, an agent on such an image is still charged in two cases until its pod's update round: it does not answer `get_state` within the RPC bound, or its turn ended between its refusal and the `get_state` ask, as a notice's turn can when the refusal came during its pre-turn work.
+While the daemon's record does not hold the claim working, an agent on such an image is still charged in two cases until its pod is next made: it does not answer `get_state` within the RPC bound, or its turn ended between its refusal and the `get_state` ask, as a notice's turn can when the refusal came during its pre-turn work.
 Its refusal is then charged as unrecognised, and its prompt's result as a prompt that ran no turn.
 
 Store migration 20261112012123_issue_repository_correction adds the four `issues` columns the repository keys are read from: `repo_before`, `repo_corrected_at`, `repo_change_pending` and `repo_change_reason`.

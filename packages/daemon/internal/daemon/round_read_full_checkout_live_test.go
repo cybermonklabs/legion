@@ -524,7 +524,7 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 		s.fail("the pod %s is not live, or its spec names no role it was built with", f.pod.PodUID)
 	}
 	if !fullCheckoutSlotReasonsAlone(f.round.Reasons, f.pod.PodUID, built, agent) {
-		s.fail("the round %s is over %q, where it is over two reasons alone: the slot %s that the pod, built with %s, lacks, and that agent's start, which waits for the pod",
+		s.fail("the round %s is over %q, where it is over the slot %s that the pod, built with %s, lacks, and at most that agent's start, which waits for the pod",
 			round, f.round.Reasons, agent, runtime.JoinRoles(built))
 	}
 	s.note("the plan names %s, and the daemon opened the round %s at %s over %q: %s",
@@ -619,9 +619,9 @@ func fullCheckoutBuiltRoles(spec corev1.PodSpec) []claim.Role {
 }
 
 func fullCheckoutSlotReasonsAlone(reasons, pod string, built []claim.Role, agent claim.Agent) bool {
-	slots, waits := strings.CutSuffix(reasons, ", "+waitingStartReason(agent, claim.RoleImplementer, claim.RoleImplementer, runtime.PodLack{Slot: true}, pod))
+	slots := strings.TrimSuffix(reasons, ", "+waitingStartReason(agent, claim.RoleImplementer, claim.RoleImplementer, runtime.PodLack{Slot: true}, pod))
 	rest, lacks := strings.CutPrefix(slots, "slots "+runtime.JoinRoles(built)+", now ")
-	if !waits || !lacks {
+	if !lacks {
 		return false
 	}
 	now := strings.Split(rest, ", ")
