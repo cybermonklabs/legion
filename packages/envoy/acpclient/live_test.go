@@ -23,11 +23,10 @@ import (
 //
 //	ACPCLIENT_LIVE_AGENT  a command, run by /bin/sh, that serves ACP on its stdin and stdout
 //	ACPCLIENT_LIVE_CWD    the working directory a session opens in
+//	ACPCLIENT_LIVE_CLI    the agent program itself, for the one test that seeds a session
 //
 // The run of 2026-12-27 used claude-agent-acp 0.120.1 with Claude Code 2.1.355 and
 // anthropic/claude-haiku-5-5 through the pod's model gateway; its output is in the pull request.
-//
-//	ACPCLIENT_LIVE_CLI    the agent program itself, for the one test that seeds a session
 const (
 	liveAgentEnv = "ACPCLIENT_LIVE_AGENT"
 	liveCwdEnv   = "ACPCLIENT_LIVE_CWD"
@@ -93,6 +92,18 @@ func (h *liveHandler) kinds() []string {
 		out = append(out, u.Kind)
 	}
 	return out
+}
+
+// sawKind reports whether an update of that kind has reached the handler.
+func (h *liveHandler) sawKind(kind string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, u := range h.updates {
+		if u.Kind == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *liveHandler) sawExtension() []string {
@@ -182,8 +193,12 @@ func TestLivePromptAndUpdates(t *testing.T) {
 	if agent.ProtocolVersion != acp.ProtocolVersionNumber {
 		t.Fatalf("the agent speaks ACP version %d", agent.ProtocolVersion)
 	}
-	t.Logf("agent %+v, steering offered: %t, loadSession: %t, resume offered: %t",
-		agent.AgentInfo, c.steering, agent.AgentCapabilities.LoadSession,
+	name, version := "unnamed", "unknown"
+	if agent.AgentInfo != nil {
+		name, version = agent.AgentInfo.Name, agent.AgentInfo.Version
+	}
+	t.Logf("agent %s %s, steering offered: %t, loadSession: %t, resume offered: %t",
+		name, version, c.steering, agent.AgentCapabilities.LoadSession,
 		agent.AgentCapabilities.SessionCapabilities.Resume != nil)
 
 	s := liveSession(t, c)
@@ -245,18 +260,18 @@ func TestLiveSteerAndCancel(t *testing.T) {
 		turn <- err
 	}()
 
-	// Wait for the turn to be under way, then steer into it.
-	deadline := time.After(60 * time.Second)
-	for len(h.kinds()) == 0 {
+	// Steer once the turn's own tool call is under way: that is the fact a mid-turn steer needs,
+	// and waiting for it needs no clock.
+	deadline := time.After(90 * time.Second)
+	for !h.sawKind("tool_call") {
 		select {
 		case <-h.came:
 		case err := <-turn:
-			t.Fatalf("the turn ended before it could be steered: %v", err)
+			t.Fatalf("the turn ended before its tool call began, so there was nothing to steer into: %v", err)
 		case <-deadline:
-			t.Fatal("the turn sent no update in 60s, so there was nothing to steer into")
+			t.Fatalf("the turn began no tool call in 90s; its updates were %v", h.kinds())
 		}
 	}
-	time.Sleep(3 * time.Second)
 	if err := s.Steer(ctx, []acp.ContentBlock{acp.TextBlock("Also include the word MANGO.")}, nil); err != nil {
 		t.Fatalf("Steer into a running turn = %v", err)
 	}

@@ -1,6 +1,7 @@
 package acpclient
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,4 +126,18 @@ func named(name, err error) error {
 		return name
 	}
 	return fmt.Errorf("%w: %w", name, err)
+}
+
+// asked keeps a caller's own cancellation readable. The SDK answers a request whose ctx ended
+// with a *acp.RequestError of its own making (-32800, or -32603 where the peer went first), so
+// errors.Is(err, context.Canceled) would be false for a call the caller itself stopped. Where
+// ctx has ended, its cause joins the agent's answer, and both read.
+func asked(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return errors.Join(cause, err)
+	}
+	return err
 }

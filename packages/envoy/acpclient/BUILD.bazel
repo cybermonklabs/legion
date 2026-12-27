@@ -22,6 +22,7 @@ go_test(
         "acpclient_test.go",
         "kinds_test.go",
         "live_test.go",
+        "outcomes_test.go",
         "rig_test.go",
         "settle_test.go",
         "surface_test.go",
