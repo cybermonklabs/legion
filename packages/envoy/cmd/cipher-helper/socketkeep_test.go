@@ -147,7 +147,7 @@ func (r *keeperRig) swept(t *testing.T, take func()) {
 	take()
 	testwait.Eventually(t, "the helper to bind its socket again after a sweep", func() bool {
 		at, err := statID(r.sock)
-		return err == nil && at != was
+		return err == nil && at != was && at == r.keeper.readOurs()
 	})
 }
 

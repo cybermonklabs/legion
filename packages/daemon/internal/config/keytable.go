@@ -196,13 +196,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.DispatchURL = v }),
 		},
 		{
-			Name: "dispatch_token_file", Default: "none", RequiredBy: "a configured `dispatch_url` except brokered Kubernetes or brokered tmux with only Codex and Oh My Pi launchers",
-			Description: "The file holding the shared bearer Legion's legacy agents present to Dispatch. The daemon copies it for the panes that need it. Under brokered tmux, the Codex and Oh My Pi backends trade for their own Dispatch credentials. A Codex deployment with only those two backends leaves this file unread and makes no pane copy. The shared bearer remains required for Claude Code and legacy tmux configurations.",
+			Name: "dispatch_token_file", Default: "none", RequiredBy: "when `dispatch_url` is configured, except under brokered Kubernetes and under brokered tmux where `worker_backends` names Codex and no Claude Code",
+			Description: "The file holding the shared bearer Legion's legacy agents present to Dispatch. The daemon copies it for the panes that need it. Under brokered tmux, the Codex and Oh My Pi backends trade for their own Dispatch credentials. A Codex deployment with only those two backends leaves this file unread and makes no pane copy. With `dispatch_url` set, every other tmux deployment requires the file, also one with Oh My Pi alone.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenFile = v }),
 		},
 		{
 			Name: "dispatch_token_broker", Default: "`false`: the daemon's boot refuses a configured `dispatch_url`, since Dispatch takes a step's handoff record only from the issue project's own proven daemon", RequiredBy: "when `dispatch_url` is configured",
-			Description: "Whether the daemon trades its machine identity at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY`) for a token of the session `legion-daemon:<project>`. The setting requires `dispatch_url`. Under Kubernetes each role trades its pod's exchange identity, so `runtime.kubernetes.agent_secrets.exchange_audience` is required and `dispatch_token_file` is refused. Under tmux each Oh My Pi and Codex pane trades its own Dispatch session. Legacy tmux configurations and tmux deployments with Claude Code still require `dispatch_token_file`.",
+			Description: "Whether the daemon trades its machine identity at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY`) for a token of the session `legion-daemon:<project>`. The setting requires `dispatch_url`. Under Kubernetes each role trades its pod's exchange identity, so `runtime.kubernetes.agent_secrets.exchange_audience` is required and `dispatch_token_file` is refused. Under tmux each Oh My Pi and Codex pane trades its own Dispatch session. Under tmux `dispatch_token_file` is required too, unless `worker_backends` names Codex and no Claude Code.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.DispatchTokenBroker = v }),
 		},
 		{

@@ -1,0 +1,16 @@
+# nats-render-control-direct-get-grant-by-equality: the verifier finds a Dispatch allow of the control store's direct get by string equality, so the render passes a Dispatch user whose allow names a key under the store or covers it by a wildcard.
+# package: ./infra/core/
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-direct-get-key
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-direct-get-wildcard
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-jsapi
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -468,7 +468,7 @@
+ // catch-up storage occupant, on the exported subject it reaches.
+ func controlDirectGet(j *judge) {
+ 	reachesGet := func(grant natsgrant.Permissions) bool {
+-		return slices.ContainsFunc(controlGets, func(get string) bool { return publishes(grant, get) })
++		return slices.ContainsFunc(controlGets, func(get string) bool { return slices.Contains(grant.Publish, get) })
+ 	}
+ 	for _, o := range j.occupants() {
+ 		if !o.hasGrant || !j.dispatch(o.Occupant) {

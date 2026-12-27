@@ -1,0 +1,13 @@
+# nats-verify-alias-reserved-token-snapshot: jsapi-alias leaves SNAPSHOT out of the reserved JetStream tokens, so an alias under $JS.SNAPSHOT.API. passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-reserved-token-snapshot
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -869,6 +869,6 @@
+ func jsapiAlias(j *judge) {
+ 	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
+-	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
++	reserved := []string{"ACK", "FC", "EVENT"}
+ 	for _, a := range j.l.Accounts {
+ 		if a.JetStream == nil {
+ 			continue
