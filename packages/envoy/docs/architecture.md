@@ -1450,7 +1450,11 @@ that with `keep: false`, the publish names no `source_session`, no Dispatch post
 (`keep_for`) while `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset, or the keep was refused or
 failed, but for two keeps of a role's kept lane that the deployed stream does not capture, and a
 repeat of a message the lane already holds that the listener could not read back, the `503` recorded
-`stored_copy_unreadable` ("Send and publish answers"). A keep
+`stored_copy_unreadable` ("Send and publish answers"). A send the listener keeps nothing of, for a
+Legion role whose project answers hand-offs, is no `404` either when the role and session bucket
+streams' leaders do not confirm that no live session holds the role (`roleSend.missConfirmed`). It is
+the `503` with `Retry-After: 1` of a holder that could not be read: nothing was handed to the daemon,
+and no wake was reported. A keep
 the bus refused before it sent anything, as a read of its subjects made for the request confirms
 (`bus.ErrSubjectNotDeployed`), is the not-sent `503` recorded `subject_not_deployed` ("Send and
 publish answers"), with no wake reported when the listener found the refusal before the wake

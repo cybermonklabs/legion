@@ -627,6 +627,7 @@ go_test(
         "clickhouse_durable_test.go",
         "conditional_role_claim_test.go",
         "confirmed_keep_unconfirmed_test.go",
+        "confirmed_miss_test.go",
         "confirmed_test.go",
         "consumer_hold_receipt_test.go",
         "consumer_hold_test.go",
