@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -31,7 +30,7 @@ func TestQueuedIssueWideMergerReceivesItsScope(t *testing.T) {
 	token := mustClaimToken(t, issue.Key, claim.RoleMerger)
 	const entry int64 = 13
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
 			return err
 		}
 		// A pre-upgrade merger's queued entry lives in step_starts, not phases.
