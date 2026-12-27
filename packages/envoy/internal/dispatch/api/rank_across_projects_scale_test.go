@@ -295,7 +295,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off in %s: %v", name, err)
 	}
-	database, err := store.Open(ctx, testdb.DatabaseURL(*server, name), asof.WithCutDecorator(storetest.DoneHistoryGate()))
+	database, err := store.Open(ctx, testdb.DatabaseURL(*server, name), asof.WithCutDecorator())
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}

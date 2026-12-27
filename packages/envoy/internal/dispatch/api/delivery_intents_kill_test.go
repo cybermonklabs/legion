@@ -128,7 +128,7 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 	if err := json.Unmarshal([]byte(encoded), &marker); err != nil {
 		t.Fatalf("decode the copy's marker %s: %v", killBeforeDeliveryCommitEnv, err)
 	}
-	database, err := store.Open(context.Background(), marker.Database, asof.WithCutDecorator(storetest.DoneHistoryGate()))
+	database, err := store.Open(context.Background(), marker.Database, asof.WithCutDecorator())
 	if err != nil {
 		t.Fatalf("open the parent's database: %v", err)
 	}

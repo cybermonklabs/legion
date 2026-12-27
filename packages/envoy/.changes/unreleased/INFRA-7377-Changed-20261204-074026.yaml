@@ -7,20 +7,7 @@ body: |-
   (`asof.RefusedAtCutError`). `asof.Bind` reads SQL through `pgmigrate`'s transcription of
   PostgreSQL's lexer, `scan.l`, so it refuses a text that PostgreSQL's lexer refuses, such as a
   literal or a comment that is not closed, rather than send it. That reader asks only the lexer
-  rules that can match at each byte, and reads the same tokens as one that asks every rule. The
-  shadows of issues, their links, external links and components, projects, asks and their
-  followers, comments, messages, their delivery attempts and documents gain a typed history of
-  their entity (`issues_history` and eleven more tables), which a trigger on the event log writes
-  in each event's own transaction. The migration that creates each of those triggers holds back new
-  events for at most 500 ms while it waits for its lock, and is then tried again. An event that
-  leaves the log, by a truncate or a delete, takes its history rows with it. A background
-  fill, which the server starts at boot and waits
-  for none of, with `DISPATCH_MIGRATE_STEP` on as with it off, and which neither
-  `envoy-dispatch migrate` nor `/readyz` waits for, writes the rows of the events before the
-  trigger, one range of event ids at a time across the fleet, recorded in a progress row of its
-  own (`issues_history_fill` and eleven more). Until an entity's fill is done its reads at a past
-  time keep the payload derivation they read before; once it is, the process reads the history,
-  so a read at a past time answers what it answered before at every point of the fill. Each
+  rules that can match at each byte, and reads the same tokens as one that asks every rule. Each
   purpose pool (the document rooms', their appends', the compaction's, the event horizon's, the
   events outbox's, the delivery relay's, the display tree fill's, the two GitHub GraphQL lanes',
   the health probe's, the lease pool and the listener pool) is now declared by the package that
@@ -35,8 +22,7 @@ body: |-
   qualification depends on the current deploy or workflow, without reading current workflow
   state. An absent-job result with an empty or acceptance role keeps its role-only reason,
   including after an edit turns the same check block into a live-deploy check.
-  Migration first-lock discovery refuses Unicode-escaped index names instead of silently
-  omitting the table PostgreSQL locks. Pool metrics preserve lazy opening and read all
+  Pool metrics preserve lazy opening and read all
   document-pool statistics together.
 time: 2026-12-04T07:40:26Z
 custom:

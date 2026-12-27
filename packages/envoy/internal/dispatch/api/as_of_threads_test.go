@@ -87,29 +87,6 @@ func (w *asOfThreadWorld) readNow(t *testing.T, target string) any {
 	return decodeAsOfAnswer(t, target, response)
 }
 
-func (w *asOfThreadWorld) writeApprovalAsBeforeItsDocuments(t *testing.T, ask string) {
-	t.Helper()
-	if _, err := w.served.deps.Store.Pool.Exec(context.Background(), `
-		with history as (
-			update asks_history set approval = approval #- '{documents}'
-			where item_id = $1 and kind like 'ask.%')
-		update events set payload = payload #- '{approval,documents}'
-		where payload->>'id' = $1 and type like 'ask.%'`, ask); err != nil {
-		t.Fatalf("write the request's events as an older build wrote them: %v", err)
-	}
-}
-
-func (w *asOfThreadWorld) keepNoBodiesOf(t *testing.T, comment string) {
-	t.Helper()
-	if _, err := w.served.deps.Store.Pool.Exec(context.Background(), `
-		with copies as (
-			update comments_history set replaced_body = null, replaced_edited_at = null, replaced_id = null
-			where comment_id = $1)
-		delete from post_body_history where comment_id = $1`, comment); err != nil {
-		t.Fatalf("take out the bodies the comment's edits kept: %v", err)
-	}
-}
-
 func decodeAsOfAnswer(t *testing.T, target string, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	doc, err := decodeAsOfBody(response.Body.Bytes())
@@ -447,7 +424,9 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	legacy := world.comment(t, map[string]any{"body": "The comment as first written."})
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+legacy, map[string]any{"body": "The comment as an older build edited it."}, "alice")
 	world.settle(t)
-	world.keepNoBodiesOf(t, legacy)
+	if _, err := database.Pool.Exec(context.Background(), `delete from post_body_history where comment_id = $1`, legacy); err != nil {
+		t.Fatalf("take out the history row of the older build's edit: %v", err)
+	}
 	if _, err := database.Pool.Exec(context.Background(),
 		`update schema_migrations set applied_at = clock_timestamp() where version = 20261110224508`); err != nil {
 		t.Fatalf("begin the history after the older build's edit: %v", err)
@@ -600,7 +579,9 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "Cut short after the cut: cormorant."}, "alice")
 	world.settle(t)
-	world.keepNoBodiesOf(t, comment)
+	if _, err := database.Pool.Exec(context.Background(), `delete from post_body_history where comment_id = $1`, comment); err != nil {
+		t.Fatalf("take out the comment's history rows: %v", err)
+	}
 	if _, err := database.Pool.Exec(context.Background(),
 		`update schema_migrations set applied_at = clock_timestamp() where version = 20261110224508`); err != nil {
 		t.Fatalf("begin the history after the edits: %v", err)
@@ -1220,6 +1201,7 @@ func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOV")
+	database := world.served.deps.Store
 	spec := asOfIssue(t, world.handler, map[string]any{
 		"project": "ASOV", "title": "An approval from before its documents", "spec": "# Spec\n\nApprove this.\n",
 	}).PrimaryArtifactID
@@ -1228,7 +1210,11 @@ func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 	}](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/approval-requests",
 		map[string]any{"summary": "Approve the spec."})).Ask.ID
 	world.settle(t)
-	world.writeApprovalAsBeforeItsDocuments(t, requested)
+	if _, err := database.Pool.Exec(context.Background(), `
+		update events set payload = payload #- '{approval,documents}'
+		where payload->>'id' = $1 and type like 'ask.%'`, requested); err != nil {
+		t.Fatalf("write the request's events as an older build wrote them: %v", err)
+	}
 	cut := takeCut()
 	for _, read := range []struct{ name, target string }{
 		{"the inbox", "/api/v1/inbox"},
@@ -1290,7 +1276,11 @@ func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) 
 		"summary": "The spec's second version",
 	}, "alice")
 	world.settle(t)
-	world.writeApprovalAsBeforeItsDocuments(t, requested)
+	if _, err := database.Pool.Exec(context.Background(), `
+		update events set payload = payload #- '{approval,documents}'
+		where payload->>'id' = $1 and type like 'ask.%'`, requested); err != nil {
+		t.Fatalf("write the request's events as an older build wrote them: %v", err)
+	}
 	var version, requestedVersion int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (payload->'approval'->>'version')::int, (payload->'approval'->>'requested_version')::int

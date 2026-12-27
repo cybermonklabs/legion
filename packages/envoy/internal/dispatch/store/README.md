@@ -399,23 +399,19 @@ A route that answers `as_of` runs its present statements under a context that ca
 The pool runs its nested-acquire guard (`poolguard.ErrNestedAcquire`) before it calls its `Conn`, so a decorator sees no call that the guard refuses.
 The cut decorator is package `asof`'s (`asof.Decorate`, which `asof.WithCutDecorator` gives to `Open` or `NewPool` as a pool option): `asof` imports `store`, and `store` imports no `asof`.
 `cmd/dispatch` opens the pool that it serves from with it, so each handler that reads at a cut, and each callee that it hands the pool to, reads through it; a subcommand's pool is opened with no decorator, and a package whose tests read at a cut opens their stores with it (`storetest.SetDefaultPoolOptions`).
-Under a context that carries a cut the decorator binds each statement before it sends it (`asof.BindWith`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
-It binds the shadow of each entity with a typed history (below) by the set of history fills done that the process's gate holds (`HistoryGate`), which `asof.WithCutDecorator` is given: the entity's payload derivation until the set holds the entity's fill, and its history reader once it does.
-The decorator reads the gate once for each statement of `Query`, `QueryRow` or `Exec` and each batch that it binds outside a transaction, and once for a transaction, at its `Begin` or `BeginTx`, where every statement of the transaction and of its savepoints binds with that set even after the gate grows.
-A repeatable-read transaction whose snapshot was taken before a fill's last range committed misses that range's rows, and the gate takes a fill only after that commit, so the set read at the begin, before any statement takes the snapshot, holds no fill whose rows the snapshot can miss.
-A decorator given no gate binds every payload derivation, and `asof.Bind` binds every history reader (`asof.BindWith` with `AllHistoriesDone`).
+Under a context that carries a cut the decorator binds each statement before it sends it (`asof.Bind`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
 `Bind` puts the shadow of each shadowed table that the statement names in front of the statement, as a `WITH <table> AS NOT MATERIALIZED (…)` member of the same name.
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
-A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`), by each of its definitions.
-It reads `events`, the append-only tables, `schema_migrations`, the typed histories `issues_history`, `issue_links_history`, `issue_external_links_history`, `issue_components_history`, `projects_history`, `asks_history`, `ask_followers_history`, `comments_history`, `messages_history`, `comment_deliveries_history`, `message_deliveries_history` and `artifacts_history` (below), and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries`, `artifacts`, `artifact_retirements` and `artifact_deletions`; the shadow of `graph_tuples` answers no row, and only the payload derivations of `comments` and `messages` read `post_body_history`.
-It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them, or, through a history reader, from its entity's typed history.
+A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` reads a statement's tokens through `internal/pgmigrate`'s transcription of PostgreSQL 18's lexer, `scan.l` (`pgmigrate.Tokens`), with `standard_conforming_strings` on: a literal, a quoted identifier and a dollar-quoted body are each one token and a comment is none, so a word inside any of them names no table.
 It refuses a text that `scan.l` refuses, such as a literal or a comment that is not closed, rather than send it unbound: the refusal says that the text holds more than one statement where `Bind`'s check for a second statement, which runs first, finds one, and otherwise names the byte where what `scan.l` refuses begins (such as a literal's or a comment's start).
 At each byte the lexer's driver asks only the rules whose pattern can begin with that byte, and of those only the ones that can still win by the byte after it (`pgmigrate/scanl_driver.go`, `lexCandidates`), so it reads the same tokens as a driver that asks every rule, for `Bind` and for the migration runner alike (`pgmigrate.TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement`).
-`Bind` writes each shadow from a template that `asof` makes once when it starts, each definition split where it writes its cut, so a call builds no definition's text and chooses between an entity's two templates by one bit of the set.
+`Bind` writes each shadow from a template that `asof` makes once when it starts, each definition split where it writes its cut, so a call builds no definition's text.
 `Bind` refuses a string that holds more than one statement, and a statement that is not a read, so the decorator sends nothing and returns the refusal (`*asof.RefusedError`).
 A statement that begins with `set`, `show`, `savepoint`, `release` or `rollback` reads and sets no table, so `Bind` returns it unchanged unless its form can lead out of the read-only transaction (`pgmigrate.LeavesReadOnly`: a set of the transaction's characteristics, of `transaction_read_only` or of `default_transaction_read_only`, or a `rollback` to no savepoint), and so does a text of only spaces and comments, which holds no statement.
 `Bind` refuses a text that holds a `U&"..."` identifier before either, since its escapes can spell the name of any table.
@@ -441,87 +437,6 @@ A table that a read at a cut reads with no shadow of its own is a base table tha
 The machinery tables are read as they stand now.
 For a `CutReadTables` entry, content must be restricted to the cut.
 Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
-
-**Twelve shadows read a typed history of their entity once its fill is done, and the payload derivation of the release before until then.**
-The shadows of `issues`, `issue_links`, `issue_external_links`, `issue_components`, `projects`, `asks`, `ask_followers`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts` each have two definitions, chosen for each entity by the process's gate (above).
-The history reader reads the table of the same name with `_history` after it (`issues_history` and so on), and no `events` or `post_body_history`.
-The payload derivation is the shadow of the release before the histories, which reads the event payloads in `events`, and `post_body_history` for the posts: until the entity's fill is done its history lacks the rows of the events before the trigger.
-The gate reads every progress row when the process starts and every 30 s until it holds every fill (`RunHistoryGate`), takes a fill that the process itself records done at once, and gives up no fill it holds, since a fill done is never owed again; `asof.TestAProcessReadsHistoryWithinOneReReadOfAFillDone` holds a process to reading another process's fill within one re-read, and a transaction it began before then to the payload derivation.
-A history row stands for one event that the shadow reads: the event's `id` (`event_id`, the table's one unique key), its `seq` (`event_seq`), `created_at` and `type` (`kind`), the owner columns the shadow reads the event by, and the payload's fields that the shadow reads, as typed columns.
-No history table has a foreign key.
-An entity's history migrations end in its place in the list above, `01` for `issues` to `12` for `artifacts`:
-`202612141000<nn>` creates the table and its indexes, and `202612141001<nn>` creates the capture function `<table>_history_capture` and a trigger of that name on `events`.
-Each trigger's migration sets a `lock_timeout` of 500 ms and a `statement_timeout` of 1 s for itself: its `CREATE TRIGGER` holds back every insert of an event while it waits for the writers before it, and the runner tries the migration again after a lock timeout, never after a statement timeout.
-`20261218191510` to `20261218191521`, in the same order, create the progress rows of the fills that write the rows of the events stored before each trigger (below).
-The trigger fires `AFTER INSERT … FOR EACH ROW` and is not deferred, so the function writes the row in the transaction that appends the event, from the event as it is inserted, and the row commits or rolls back with the event.
-So the release before, which writes no history itself, has its events recorded too while the release rolls.
-Each function writes its own history table alone and sets no lock timeout.
-A history also follows an event out of the log: `20261227153205_event_history_removals` creates, for each history, the function `<table>_history_remove`, which writes that table alone, and two statement triggers on `events` that call it, so a truncate empties the history and a delete takes the rows of the deleted events (`asof.TestAHistoryKeepsNoRowOfAnEventThatLeftTheLog`).
-A reset of the log gives the events' ids out again from 1, and a row left behind would refuse the new event of its `event_id`.
-Each trigger but three fires only for the types of its `when` clause, its type list, and each function's first statement returns with no row for an event that the owner predicate does not select.
-The triggers of `issues_history`, `projects_history` and `artifacts_history`, whose shadows read every type, have no type list: their `when` clause is the owner predicate alone, so an event of another owner calls no function, and a type added later to `contracts.DispatchEventTypes` is recorded with no change here; `asof.TestAHistoryRowCommitsWithItsWrite` holds that predicate to the function's.
-The fill selects by the same owner predicate, and by the same type list where the trigger has one, and keeps each row the trigger already wrote (`on conflict (event_id) do nothing`), so each selected event has one row whichever of the two wrote it.
-A payload value that is no value of its column's type is stored as null, a list that is no JSON array as an empty array in each `text[]` column, and `body_truncated` as false, so no payload refuses a write or the fill; `asks_history.options` keeps the payload's value, which the history reader reads through `jsonArray`, as the payload derivation reads the payload's.
-A key that the shadow compared as text with a row's (a post's id, a document's id, a delivery's comment or message id and its attempt) is a uuid or an integer only where it is that type's own text, lower-case hex in hyphenated groups or a decimal with no leading zero and no `-0`, so it matches exactly the rows the text comparison matched; the asks' ids stay text.
-The history readers keep every rule of the payload derivations, so a read at a past time answers the same before, during and after the fill for every payload a Dispatch build writes; for a value that no build writes, one that is no value of its type or a word such as `now` that names a time, a payload derivation's cast fails the read or takes a time near the read, where the history reader answers null, false for a flag (so the payload's body for a post whose `body_truncated` is no boolean), the latest time of the issue's events at the cut for an issue's `updated_at`, or, for an ask's `block_artifact_id`, the ask's present value.
-`asof.TestAVersionBeforeTheHistoryAnswersAtItsCut` and the tests that each run one of its entities compare every column of every row of each entity's history reader with its payload derivation's at each event's time and at each other time the shadow compares the cut with, for writes before, after and around the trigger and after the fill, once the entity's fill (`Store.FillHistory`) records itself done.
-`api.TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill` and the tests that each run one of its entities hold each read at a cut that binds an entity's shadow to the same bytes with the entity's fill owed, part way through it and done, over events stored before the triggers and events written while the fill runs.
-
-- `issues_history` holds an issue's events of every type (`issue_key is not null`), since its `updated_at` and `last_seq` read every event of the issue.
-  A whole-issue event's row holds the issue as the event left it, a claim's row holds the claim, and a row of any other type holds the event's own columns and no typed value.
-  The reader still reads the present `issues` row for the columns that no event records, and the primary document's version at the cut for `search`.
-
-- `issue_links_history`, `issue_external_links_history` and `issue_components_history` hold the whole-issue types (`asof.IssueStateTypes`) of an issue, one row for each event.
-  The link histories hold the event's `blocked_by` targets, and each external link's url and kind, as arrays that the readers expand; `issue_components_history` holds the attachment's mode, reason and `inherited_from`, and no member.
-  The readers still read the present rows of `issue_links` and `issue_components` where the shadows that read the payloads read them, and no row of `issue_external_links`.
-
-- `projects_history` holds a project's own events of every type, since each can advance its `last_seq`.
-  Its owner predicate also takes each `issue.created` whose payload names a project, whichever issue owns it, since `next_number` counts the issues numbered in the project after the cut.
-  The reader still reads the present row for `next_number`'s starting value, the access columns and each setting that no event at the cut or after it decides, and compares the cut with the fixed time Dispatch began to record default assignees and with the `applied_at` of `default_repo`'s migration.
-
-- `asks_history` holds the seven ask state types and the two types that create a comment; `ask_followers_history` holds `ask.opened`, the follows and unfollows and the same two creating types, since a reply's creating event dates a hand-back's reply and a session's follow.
-  Each selects an event by the id its payload names, whichever owner the event has, and a follow by the ask's id.
-  Both readers still read which replies are an ask's thread from the present `comments.ask_id`, and the ask's id from the present `asks` row; the asks reader also reads the present ask's `kind` and `node_kind`.
-
-- `comments_history` and `messages_history` hold the post's state types (`asof.CommentStateTypes`, `asof.MessageStateTypes`), and select an event by the post's id in its payload, whichever owner the event has.
-  A row holds the payload's body and `body_truncated`, the whole body the event left, and, on an edit or a delete, a copy of the `post_body_history` row that the write kept.
-  The trigger reads the whole body from the post's row, which each route writes before its event; the fill reads it from the post's row or from the `post_body_history` row of the next edit or delete.
-  The readers keep the shadows' four cases of a body at a cut and their count of the edits since `post_body_history` began, read from `schema_migrations` as it is now.
-
-- `comment_deliveries_history` holds the receipts of a comment's attempts (`comment.delivery`) and the creating event of every comment (`comment.created`, `comment.answered`), among them the replies that date an attempt; `message_deliveries_history` holds the receipts of a message's attempts (`message.delivery`), of an issue or of a direct message, which nobody owns.
-  The readers still read each attempt's present row, its owner rules and its gates on the row's times.
-
-- `artifacts_history` holds a project document's own events of every type, since each can advance its `last_seq`, and every rename and every retirement of an issue's document.
-  The reader still reads the present documents and their retirement marks: a removed document is absent at every cut, and the role stays null after its first retirement even if a rollback restored it.
-
-`post_body_history` and its writers stay as they are: the comments' and the messages' fills read it, and so do their payload derivations and the API's read of one post's history, which `asof.CutReadTables` holds to the cut.
-The payload derivations, the shadows of no typed history and the cut statements that other packages send beside the shadows read `events`, through the indexes below.
-The browser tests' reset (`packages/dispatch/e2e/reset.ts`) empties each history it finds and keeps each fill's progress row, and their seed dates the history rows of the events it dates (`packages/dispatch/e2e/seed.ts`).
-
-**Each history's fill writes the rows of the events stored before its trigger in the background, and the boot waits for none of it.**
-No migration writes a history row (`TestNoMigrationWritesAHistoryTable`), so the time of a deploy does not grow with the event log.
-An entity's progress-row migration (above) creates its progress table, `<table>_history_fill`, and always inserts its one row: `migration_xid`, the migration's own transaction id; `end_id`, the newest `id` of `events`, 0 for none; `done`, true only where `events` holds no row, so a database migrated on an empty log owes no fill; `cursor`, the last `id` the fill wrote through; `rest_until`, before which no range starts; `passed_at` and `passed_id`, the last event the fill could not write; and `completed_at`.
-Every event with an `id` above `end_id` fired the trigger: an insert into `events` takes `ROW EXCLUSIVE` on it before it draws an `id` (`events/horizon.go`), and the trigger's `create trigger` waited for that lock.
-`store.RunHistoryFills`, which `startStoreLoops` starts beside `RunHistoryGate` with `DISPATCH_MIGRATE_STEP` on as with it off, and which neither the boot, `envoy-dispatch migrate` nor `/readyz` waits for (`cmd/dispatch`'s `TestTheServerServesWhileAHistoryFillRuns`), runs the fills in the order of their migrations (`store.HistoryEntities`) until none is owed; `Store.FillHistory`, which the tests call, runs one fill on its own progress row alone.
-A fill first waits until every transaction at or below its `migration_xid` has ended (`pg_snapshot_xmin(pg_current_snapshot())` past it), as the `priority_members` fill waits.
-Then it walks `events` by `id` up to `end_id`, in ranges of at most 10,000 ids (`historyFillWidth`), each one short transaction on the shared pool with no lease.
-The width bounds how long a range holds back the vacuum horizon of every table.
-On a test server with 60,000 mixed events, a range of 10,000 took about 0.1 s for issues, which writes a row for nearly every event.
-Posts' histories, which read each post's later edits, took at most 0.33 s per range, far inside `historyFillTimeout`.
-A denser stretch that does not fit halves.
-A range of `RunHistoryFills` reads every progress row and works on the first owed fill whose row records no pass; only once every owed fill's row records one does it try a passed fill again, the one passed longest ago first, five minutes after its pass.
-It takes that fill's row `for update skip locked`; a process that finds the row held rests a second and reads the rows again rather than wait, and one that finds the fill done, or recording a pass other than the one its read of the rows found, reads the rows again, so two processes never work on two fills at once.
-A range does not start before the latest `rest_until` of every fill, and each range sets its own fill's to its end plus the time it held its fill's row, a range whose write failed too, in a transaction of its own after its rollback, so the fills rest between ranges about as long as each ran, however many processes fill.
-A range that fails before its write, or after it at its commit say, or whose context ends, records no rest, and another process can take the row between a failed write's rollback and the rest it records.
-The range's write statement runs under a 30 s `statement_timeout` of its own (`historyFillTimeout`), and types each row as the trigger types it; the range's other statements run under the role's default, also 30 s (`RoleStatementTimeout`).
-A range whose write fails halves, on that timeout (SQLSTATE 57014) or any other error, one pgx raises before it sends included, down to one `id`, and a range that runs in under half the timeout doubles the next range's width, up to 10,000.
-The width is each process's own, not the row's: a process that takes the cursor after another's range failed tries it at its own width and halves from there, so a range no process can write costs each process that takes it its own halvings, and the first to halve it down to one `id` passes it.
-A range whose connection is lost runs again whole: pgx closed its connection, as it does on an I/O failure, or Postgres answered a connection exception (class 08), ended the session or refused it (`57P01` to `57P03`).
-A fill that cannot write a range of one `id` logs that `id` at ERROR, records it in `passed_id` with `passed_at`, stays owed, and the next fill runs.
-`RunHistoryFills` tries a passed fill again only once no fill whose row records no pass is owed, and no sooner than 5 minutes after its `passed_at`; the range that writes the event `passed_id` names clears `passed_id` and `passed_at`, so the fill is no longer a passed one.
-The range that reaches `end_id` records the fill done in its own transaction.
-Each fill logs `dispatch: the <entity> history fill began`, `… is waiting for transactions older than the migration`, `… is filling` every 30 s and `… finished`, or `… has nothing to do: every event stored before its trigger has its row`; its filling and finished lines carry its cursor, rows, ranges, time and slowest range.
-A statement outside a range's write that fails, as on a database it cannot reach, ends `FillHistory` with its error, and `RunHistoryFills` logs it at ERROR and tries again 30 s later.
 
 **Each purpose pool is declared by the package that uses it.**
 A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long; the server process registry's pool, which `processes` opens with no `Purpose`, is not one.
@@ -577,8 +492,8 @@ It is marked `-- pgmigrate:non-transactional` and holds one `CREATE INDEX CONCUR
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on.
 Its header names the read that it serves, and the size of the index where it was measured.
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
-`asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its reader's list.
-`asof.TestTheShadowsUseTheirIndexes` checks that each read at a cut it names searches, through each definition of the shadows it reads, the index its row names: one on `events` for a payload derivation or a shadow of no typed history, and one of its entity's typed history for a history reader; a row that names none, such as a delivery's attempts through its payload derivation or a document's role, may search any index keyed by its first key.
+`asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
+`asof.TestTheShadowsUseTheirIndexes` checks that representative reads at a cut use these indexes in their plans.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 `20261120140005_events_repo_project` serves no read: it stays with the table `repo_projects`, and the release that drops that table can also drop the index.

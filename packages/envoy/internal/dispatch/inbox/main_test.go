@@ -10,6 +10,6 @@ import (
 // TestMain opens each test's store under the cut decorator, as the server opens the pool it serves
 // from (asof.WithCutDecorator), so a read of the Inbox at a cut reads through it.
 func TestMain(m *testing.M) {
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
 	storetest.Main(m)
 }

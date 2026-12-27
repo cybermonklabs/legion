@@ -1786,7 +1786,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {

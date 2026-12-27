@@ -72,7 +72,6 @@ type startupState struct {
 
 	database                  *store.Store
 	budget                    store.Budget
-	histories                 *store.HistoryGate
 	githubLanes               *ratelimit.GraphQLLanes
 	health                    *store.HealthProbe
 	listen                    *store.PurposePool

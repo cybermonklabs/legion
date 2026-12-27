@@ -261,8 +261,6 @@ What the two processes share, and what each keeps to itself:
   A step-on process's repair after its gate opens logs a failed reopen and tries again on the boot repairs' backoff, without leaving the process unready.
   With no projects listed, the repair reads and writes nothing, records no receipt, and readiness does not wait for one.
 
-- The typed histories' fills (`store.RunHistoryFills`) are background loops of every process: with `DISPATCH_MIGRATE_STEP` on as with it off, neither `envoy-dispatch migrate` nor the readiness gate runs or waits for one ([Reads at a past time](/legion/dispatch/server/reads-at-a-past-time/)).
-
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
   The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`listenerConnections` in `cmd/dispatch`):

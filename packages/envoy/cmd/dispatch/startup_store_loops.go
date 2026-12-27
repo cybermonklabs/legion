@@ -36,8 +36,6 @@ func (startup *startupState) startStoreLoops() {
 	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
-	go store.RunHistoryGate(ctx, database, startup.histories)
-	go store.RunHistoryFills(ctx, database, startup.histories)
 	registered := &startup.registered
 	go (&schemanodes.Installer{
 		Store: database.Pool,

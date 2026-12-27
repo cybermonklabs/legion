@@ -1413,9 +1413,7 @@ files and configuration that its servers will use:
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
-   to change it). It does not wait for server registration. Neither it nor `/readyz` waits for
-   the typed histories' fills, which each server runs in the background, with the step on as with
-   it off ([Reads at a past time](/legion/dispatch/server/reads-at-a-past-time/)).
+   to change it). It does not wait for server registration.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.

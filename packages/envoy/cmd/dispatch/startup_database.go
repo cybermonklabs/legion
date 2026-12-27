@@ -80,8 +80,8 @@ func connectionsPerProcess() int {
 	return total
 }
 
-func openServerStore(ctx context.Context, boot bootConfig, histories *store.HistoryGate, route *store.Route) (*store.Store, store.Budget, error) {
-	opts := []store.OpenOption{store.WithDecorator(route.Decorate), asof.WithCutDecorator(histories)}
+func openServerStore(ctx context.Context, boot bootConfig, route *store.Route) (*store.Store, store.Budget, error) {
+	opts := []store.OpenOption{store.WithDecorator(route.Decorate), asof.WithCutDecorator()}
 	var budget store.Budget
 	if boot.PoolBudget > 0 {
 		var err error
@@ -121,12 +121,11 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	startup.histories = store.NewHistoryGate()
 	startup.relayRoute = outbox.NewRelayRoute()
 	var database *store.Store
 	var budget store.Budget
 	if boot.MigrateStep {
-		database, budget = openStepDatabase(ctx, boot, startup.histories, startup.relayRoute)
+		database, budget = openStepDatabase(ctx, boot, startup.relayRoute)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -142,7 +141,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, budget, err = openServerStore(ctx, boot, startup.histories, startup.relayRoute)
+		database, budget, err = openServerStore(ctx, boot, startup.relayRoute)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)

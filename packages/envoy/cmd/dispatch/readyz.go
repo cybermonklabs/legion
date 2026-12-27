@@ -225,7 +225,7 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, health *stor
 	}
 }
 
-func openStepDatabase(ctx context.Context, boot bootConfig, histories *store.HistoryGate, route *store.Route) (*store.Store, store.Budget) {
+func openStepDatabase(ctx context.Context, boot bootConfig, route *store.Route) (*store.Store, store.Budget) {
 	type openedStore struct {
 		database *store.Store
 		budget   store.Budget
@@ -233,7 +233,7 @@ func openStepDatabase(ctx context.Context, boot bootConfig, histories *store.His
 	opened := make(chan openedStore)
 	go func() {
 		for ctx.Err() == nil {
-			database, budget, err := openServerStore(ctx, boot, histories, route)
+			database, budget, err := openServerStore(ctx, boot, route)
 			if err == nil {
 				select {
 				case opened <- openedStore{database, budget}:

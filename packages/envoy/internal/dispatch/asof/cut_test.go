@@ -11,11 +11,10 @@ import (
 )
 
 // TestMain opens each test's store under the cut decorator, as the server opens the pool it serves
-// from, so a read at a cut reads through it, and makes the history tests' templates of the release
-// before the history (historyStart) before the tests, so no test's time pays for them.
+// from, so a read at a cut reads through it.
 func TestMain(m *testing.M) {
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
-	os.Exit(storetest.MainEagerBuilt(m, releaseBeforeTheHistory, releaseBeforeThroughTheTriggers))
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
+	os.Exit(storetest.Main(m))
 }
 
 func TestParseCutRoundsDownToTheMicrosecond(t *testing.T) {

@@ -39,7 +39,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 	if err != nil || seeded {
 		return false, err
 	}
-	w := &seedWriter{tx: tx, seed: seed, sessions: map[string]string{}}
+	w := &seedWriter{tx: tx, seed: seed, sessions: map[string]string{}, seqs: map[string]int{}}
 	for _, session := range seed.Sessions {
 		w.sessions[session.ID] = session.Title
 	}
@@ -55,7 +55,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 		{"asks", w.writeEvalAsks},
 		{"comments", w.writeComments},
 		{"messages", w.writeMessages},
-		{"events", w.writeEvents},
+		{"event order", w.orderEvents},
 		{"counters", w.settleCounters},
 	}
 	for _, step := range steps {
@@ -135,15 +135,8 @@ type seedWriter struct {
 	tx        pgx.Tx
 	seed      *Seed
 	sessions  map[string]string
-	events    []seedEvent
+	seqs      map[string]int
 	documents []seededDocument
-}
-
-type seedEvent struct {
-	where          owner
-	kind           string
-	actor, payload string
-	at             time.Time
 }
 
 type seededDocument struct {
@@ -527,7 +520,9 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		w.queueEvent(where, "ask.opened", authorJSON, string(payload), ask.CreatedAt)
+		if err := w.writeEvent(ctx, where, "ask.opened", authorJSON, string(payload), ask.CreatedAt); err != nil {
+			return fmt.Errorf("the opening event of ask %s: %w", ask.ID, err)
+		}
 		if answer == nil {
 			continue
 		}
@@ -539,13 +534,26 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		w.queueEvent(where, "ask.answered", answerer, string(answered), answer.At)
+		if err := w.writeEvent(ctx, where, "ask.answered", answerer, string(answered), answer.At); err != nil {
+			return fmt.Errorf("the answer event of ask %s: %w", ask.ID, err)
+		}
 	}
 	return nil
 }
 
-func (w *seedWriter) queueEvent(where owner, kind, actor, payload string, at time.Time) {
-	w.events = append(w.events, seedEvent{where: where, kind: kind, actor: actor, payload: payload, at: at})
+func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, payload string, at time.Time) error {
+	key := "artifact:"
+	if where.issue != nil {
+		key = "issue:" + *where.issue
+	} else {
+		key += *where.artifact
+	}
+	w.seqs[key]++
+	_, err := w.tx.Exec(ctx, `
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
+		values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, false, $7, $7)
+	`, where.issue, where.artifact, w.seqs[key], kind, actor, payload, at)
+	return err
 }
 
 func (w *seedWriter) writeComments(ctx context.Context) error {
@@ -616,7 +624,9 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 	if err != nil {
 		return err
 	}
-	w.queueEvent(where, "comment.created", author, string(payload), comment.CreatedAt)
+	if err := w.writeEvent(ctx, where, "comment.created", author, string(payload), comment.CreatedAt); err != nil {
+		return fmt.Errorf("its event: %w", err)
+	}
 	return nil
 }
 
@@ -648,7 +658,9 @@ func (w *seedWriter) writeMessages(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		w.queueEvent(owner{issue: &issue}, "message.created", author, string(payload), message.CreatedAt)
+		if err := w.writeEvent(ctx, owner{issue: &issue}, "message.created", author, string(payload), message.CreatedAt); err != nil {
+			return fmt.Errorf("message %s's event: %w", message.ID, err)
+		}
 	}
 	return nil
 }
@@ -663,8 +675,7 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		w.queueEvent(where, kind, actor, string(encoded), at)
-		return nil
+		return w.writeEvent(ctx, where, kind, actor, string(encoded), at)
 	}
 	for _, issue := range w.seed.Issues {
 		where := owner{issue: &issue.Key}
@@ -735,43 +746,20 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 	return nil
 }
 
-func (w *seedWriter) writeEvents(ctx context.Context) error {
-	seqs := eventSeqs(w.events)
-	for i, event := range w.events {
-		if _, err := w.tx.Exec(ctx, `
-			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
-			values ($1, $2, $3, $4, $5::jsonb,
-			        case when $1::text is not null and $4 in ('issue.created', 'issue.updated', 'issue.closed')
-			             then jsonb_set($6::jsonb, '{last_seq}', to_jsonb($3::int)) else $6::jsonb end,
-			        false, $7, $7)
-		`, event.where.issue, event.where.artifact, seqs[i], event.kind, event.actor, event.payload, event.at); err != nil {
-			return fmt.Errorf("the %s event at %s: %w", event.kind, event.at, err)
+func (w *seedWriter) orderEvents(ctx context.Context) error {
+	for _, statement := range []string{
+		`update events set seq = -seq`,
+		`update events e set seq = o.number
+		from (select id, row_number() over (partition by issue_key, artifact_id order by created_at, seq desc) as number from events) o
+		where e.id = o.id`,
+		`update events set payload = jsonb_set(payload, '{last_seq}', to_jsonb(seq))
+		where issue_key is not null and type in ('issue.created', 'issue.updated', 'issue.closed')`,
+	} {
+		if _, err := w.tx.Exec(ctx, statement); err != nil {
+			return err
 		}
 	}
 	return nil
-}
-
-func eventSeqs(events []seedEvent) []int {
-	order := make([]int, len(events))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortFunc(order, func(a, b int) int {
-		return cmp.Or(events[a].at.Truncate(time.Microsecond).Compare(events[b].at.Truncate(time.Microsecond)), cmp.Compare(a, b))
-	})
-	seqs := make([]int, len(events))
-	last := map[string]int{}
-	for _, i := range order {
-		key := "artifact:"
-		if where := events[i].where; where.issue != nil {
-			key = "issue:" + *where.issue
-		} else {
-			key += *where.artifact
-		}
-		last[key]++
-		seqs[i] = last[key]
-	}
-	return seqs
 }
 
 func (w *seedWriter) indexItem(ctx context.Context, kind refs.ItemKind, id, body string, at time.Time) error {

@@ -101,7 +101,7 @@ func measureCorpusSearch(t testing.TB, handler http.Handler, seeded bool) {
 func newRestoredCorpusSearchHandler(t testing.TB, databaseURL string) http.Handler {
 	t.Helper()
 	ctx := context.Background()
-	database, readGate, err := openWithItsHistoryGate(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator())
 	if err != nil {
 		t.Fatalf("open corpus database: %v", err)
 	}
@@ -111,9 +111,6 @@ func newRestoredCorpusSearchHandler(t testing.TB, databaseURL string) http.Handl
 		t.Fatalf("migrate corpus database: %v", err)
 	}
 	buildCorpusSearchIndexes(t, ctx, database)
-	if err := readGate(ctx); err != nil {
-		t.Fatalf("read the corpus database's history fills: %v", err)
-	}
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{

@@ -92,7 +92,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
@@ -375,22 +375,6 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	return buildTestServer(t, options, cleanupsOf(t))
-}
-
-func openWithItsHistoryGate(ctx context.Context, databaseURL string) (database *store.Store, readGate func(context.Context) error, err error) {
-	gate := store.NewHistoryGate()
-	database, err = store.Open(ctx, databaseURL, asof.WithCutDecorator(gate))
-	if err != nil {
-		return nil, nil, err
-	}
-	return database, func(ctx context.Context) error {
-		done, err := database.ReadHistoryDone(ctx)
-		if err != nil {
-			return fmt.Errorf("read which history fills the database records done: %w", err)
-		}
-		gate.MarkDone(done)
-		return nil
-	}, nil
 }
 
 func cleanupsOf(t testing.TB) func(func()) {
