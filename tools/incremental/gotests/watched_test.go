@@ -200,8 +200,8 @@ func TestAVariableThatIsNewlyGivenBuildsAnotherBinary(t *testing.T) {
 	w.withheld = "GOFLAGS"
 	w.settled()
 	w.withheld = ""
-	if said := w.run()["TestName"]; !strings.HasPrefix(said, "failed ") {
-		t.Errorf("GOFLAGS now reaches the go command, the test fails with it, and the engine says %q", said)
+	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
+		t.Errorf("GOFLAGS now reaches the go command, the test fails with it, and the engine says %q", lines)
 	}
 }
 
