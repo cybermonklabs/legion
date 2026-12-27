@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Four telemetry tests of one ClickHouse migration no longer apply every later migration too, so
+  their time does not grow with each new one. The test that takes a store with rows through all the
+  later migrations now also fails when a table loses rows on the way.
+time: 2026-12-27T22:40:00Z
+custom:
+  Issue: INFRA-9932

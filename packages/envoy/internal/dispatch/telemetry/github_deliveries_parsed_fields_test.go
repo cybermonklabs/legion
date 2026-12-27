@@ -195,9 +195,10 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	before := shape()
 	merges("STOP")
 	insert(telemetrytest.Admin, parsedFieldsDeliveries(t, "before"))
-	if applied := store.Migrate(t); len(applied) == 0 || applied[0] != parsedFieldsVersion {
-		t.Fatalf("the run after the fixture applied %v, want %d first", applied, parsedFieldsVersion)
+	if applied := migrateThrough(t, store, parsedFieldsVersion); !slices.Equal(applied, []int{parsedFieldsVersion}) {
+		t.Fatalf("the run after the fixture applied %v, want %d alone", applied, parsedFieldsVersion)
 	}
+	store.StartReader(t)
 	insert(telemetrytest.Connect, parsedFieldsDeliveries(t, "after"))
 	if rows := count(t, store, "SELECT count() FROM events.github_deliveries"); rows != 18 {
 		t.Fatalf("events.github_deliveries holds %d rows, want the 9 deliveries before the migration and the 9 after it", rows)

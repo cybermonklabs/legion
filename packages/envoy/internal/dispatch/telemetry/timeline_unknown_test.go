@@ -1,7 +1,6 @@
 package telemetry_test
 
 import (
-	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -263,9 +262,7 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	}
 
 	// The migration as the runner applies it, every statement of it again, the marks among them.
-	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
-		t.Fatalf("apply the migration %d: %v", unknownVersion, err)
-	}
+	migrateThrough(t, store, unknownVersion)
 	refreshTimeline(t, store)
 	if got := store.Query(t, telemetrytest.Admin, stored); got != wantSegments {
 		t.Errorf("the stored timeline of TL-2 after the migration and one refresh:\n got %s\nwant %s", got, wantSegments)
