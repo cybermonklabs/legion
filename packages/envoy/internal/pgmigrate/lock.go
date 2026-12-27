@@ -347,28 +347,37 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		run = &runBudget{}
 	}
 	pause := LockTimeoutRetryPause
+	statementTimeouts := 0
 	for n := 1; ; n++ {
 		began := c.Now()
 		run.begin(began, budget)
 		err := attempt(ctx)
 		DiagnoseLockTimeout(ctx, err)
-		if err == nil || !timedOut(err) {
+		slow := ownStatementTimeout(err)
+		if err == nil || slow == nil && !timedOut(err) || slow != nil && ctx.Err() != nil {
 			return err
 		}
 		spent := run.spend(c.Now().Sub(began))
-		bound := l.timeoutSetting()
+		ended, bound := " gave up waiting for a lock", slog.String("lock_timeout", l.timeoutSetting())
 		var lockTimeout *LockTimeoutError
-		if errors.As(err, &lockTimeout) {
-			bound = millisecondsSetting(lockTimeout.Timeout)
+		switch {
+		case slow != nil:
+			statementTimeouts++
+			ended, bound = " ran a statement past its own statement_timeout", slog.String("statement_timeout", slow.limit)
+		case errors.As(err, &lockTimeout):
+			bound = slog.String("lock_timeout", millisecondsSetting(lockTimeout.Timeout))
 		}
 		giveUp := func(why string) error {
-			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
+			slog.Warn("pgmigrate: "+what+ended+" on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, bound, "reason", err.Error())
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
+		}
+		if statementTimeouts == statementTimeoutTries {
+			return giveUp("the runner tries it " + strconv.Itoa(statementTimeoutTries) + " times in all")
 		}
 		if !triesAgain(spent, pause, budget) {
 			return giveUp("the next pause would take the run's timed-out attempts and pauses past its retry budget")
 		}
-		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
+		slog.Warn("pgmigrate: "+what+ended+"; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, bound, "pause", pause, "reason", err.Error())
 		paused := c.Now()
 		if c.Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
@@ -378,6 +387,37 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		}
 		pause = nextPause(pause)
 	}
+}
+
+const statementTimeoutTries = 3
+
+type statementTimeoutError struct {
+	limit string
+	err   error
+}
+
+func (e *statementTimeoutError) Error() string {
+	return fmt.Sprintf("%v, past the file's own statement_timeout of %s", e.err, e.limit)
+}
+
+func (e *statementTimeoutError) Unwrap() error { return e.err }
+
+func (m Migration) orOwnStatementTimeout(err error) error {
+	var lockTimeout *LockTimeoutError
+	var pgErr *pgconn.PgError
+	if !m.RepeatAfterStatementTimeout || errors.As(err, &lockTimeout) || !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+		return err
+	}
+	return &statementTimeoutError{limit: m.statementLimit(), err: err}
+}
+
+func ownStatementTimeout(err error) *statementTimeoutError {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if slow, ok := err.(*statementTimeoutError); ok {
+			return slow
+		}
+	}
+	return nil
 }
 
 func triesAgain(spent, pause, budget time.Duration) bool { return spent+pause <= budget }
@@ -552,10 +592,10 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 		}
 	}
 	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
-		return err
+		return migration.orOwnStatementTimeout(err)
 	}
 	if err := l.Pin(ctx, tx); err != nil {
-		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
+		return migration.orOwnStatementTimeout(fmt.Errorf("migration %s: after its statements: %w", migration.Name, err))
 	}
 	return nil
 }
@@ -958,10 +998,6 @@ func (e *LockTimeoutError) Error() string {
 }
 
 func (e *LockTimeoutError) Unwrap() error { return e.Err }
-
-// LockTimeout tells this error from a statement's own timeout to a package that cannot import this
-// one: the runner's cancel of a lock wait and a statement_timeout have one SQLSTATE.
-func (e *LockTimeoutError) LockTimeout() bool { return true }
 
 const watchReadings = 25
 

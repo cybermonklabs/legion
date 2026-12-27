@@ -355,9 +355,23 @@
 // statement; or after a 57014 that may be the cut's, before any row has said the backend
 // was signalled. After any other end it ends that reading at once.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
-// time and ends the retries. A statement timeout without a watch cancellation is not
-// retried. The budget is not a whole-boot deadline: successful attempts spend none,
-// and waits that hold no readers can outlast the attempt's cut.
+// time and ends the retries. The budget is not a whole-boot deadline: successful attempts
+// spend none, and waits that hold no readers can outlast the attempt's cut.
+//
+// A migration whose statement ends with SQLSTATE 57014 without a watch cancellation fails the run,
+// unless the file asks for a repeat: -- pgmigrate:repeat-after-statement-timeout, once, alone on
+// its line, before its first statement ([Migration.RepeatAfterStatementTimeout]). It is for a file
+// that sets itself a short statement_timeout, which a stall of the server can outlast, and whose
+// statements are quick on another try. [Locking.RetryLockTimeouts] then tries the file again after
+// its pause, three times in all and within the run's one retry budget, and the last error names the
+// file and its limit. The transaction has rolled back whole by then, so [Load] refuses the request
+// in a non-transactional file, whose statement leaves behind what it did, in a baseline, and in a
+// file that sets no statement_timeout. A file whose limit is there to stop it asks for nothing.
+// Nothing is repeated once the caller's context has ended, nor after an error that joins others,
+// since a repeat would hide the failure beside the timeout. The runner reads the SQLSTATE and not
+// the message: where one of several statements sent together passes the limit and ends before the
+// server checks, PostgreSQL ends the next one and says "due to user request". An operator's cancel
+// has the same SQLSTATE, so it is repeated too; stopping the runner ends the tries.
 //
 // The broker applies each contiguous transactional batch once: retrying a batch would roll back
 // its earlier migrations too. It diagnoses a batch's lock timeout after BeginFunc rolls it back.

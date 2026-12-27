@@ -23,9 +23,12 @@ type Migration struct {
 	AppliedAs        string
 	NonTransactional bool
 	StatementTimeout time.Duration
-	Baseline         *Baseline
-	Down             string
-	DownName         string
+	// RepeatAfterStatementTimeout has the runner try the migration again after a statement ran past
+	// the statement_timeout that the migration sets for itself.
+	RepeatAfterStatementTimeout bool
+	Baseline                    *Baseline
+	Down                        string
+	DownName                    string
 }
 
 // Load reads every entry of dir in fsys and returns the forward migrations in version order.
@@ -50,6 +53,9 @@ type Migration struct {
 //     alone on its line with one Go duration, its duration is not a positive whole number of
 //     milliseconds Postgres takes as a statement_timeout, or the file declares two
 //     (statementTimeoutDeclaration), or a baseline declares one, which ExecBaseline does not apply;
+//   - a -- pgmigrate:repeat-after-statement-timeout request is not written once, alone on its line,
+//     before the first statement (repeatRequest), or stands in a baseline, in a non-transactional
+//     file or in a file that sets no statement_timeout (repeatRefusal);
 //   - a rollback script has no forward migration of its name, or its forward migration is a
 //     baseline, which no rollback script takes back;
 //   - an entry is a .census.sql file: the pre-deploy migration census was removed;
@@ -167,6 +173,16 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 				name, declaredLine))
 			continue
 		}
+		if line, err := repeatRequest(name, migration.SQL); err != nil {
+			problems = append(problems, err)
+			continue
+		} else if line > 0 {
+			migration.RepeatAfterStatementTimeout = true
+			if err := migration.repeatRefusal(line); err != nil {
+				problems = append(problems, err)
+				continue
+			}
+		}
 		if migration.NonTransactional && parse {
 			statement, err := concurrentIndex(migration.SQL)
 			if err == nil {
@@ -212,6 +228,18 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		return nil, errors.Join(problems...)
 	}
 	return migrations, nil
+}
+
+func (m Migration) repeatRefusal(line int) error {
+	switch {
+	case m.Baseline != nil:
+		return fmt.Errorf("baseline %s line %d asks to repeat after a statement timeout, and ExecBaseline runs a baseline once: remove the request", m.Name, line)
+	case m.NonTransactional:
+		return fmt.Errorf("migration %s line %d asks to repeat after a statement timeout, and is non-transactional: no rollback takes back what its statement did before the timeout, so remove the request", m.Name, line)
+	case m.statementLimit() == "":
+		return fmt.Errorf("migration %s line %d asks to repeat after a statement timeout, and sets no statement_timeout: set the limit with SET LOCAL statement_timeout, or remove the request", m.Name, line)
+	}
+	return nil
 }
 
 func collisionRemedy(migrations []Migration) string {

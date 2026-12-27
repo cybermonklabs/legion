@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -333,9 +332,7 @@ func migrateThroughTheTriggers(ctx context.Context, databaseURL string) error {
 		return fmt.Errorf("open the database: %w", err)
 	}
 	defer database.Pool.Close()
-	return testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error {
-		return database.MigrateThrough(ctx, versions.throughTriggers)
-	})
+	return database.MigrateThrough(ctx, versions.throughTriggers)
 }
 
 func requireHistoryMigrations(t *testing.T, entity *historyEntity) {
@@ -400,9 +397,7 @@ func (r *historyRun) applyTriggers() {
 	if err := r.w.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&r.watermark); err != nil {
 		r.t.Fatalf("read the newest event: %v", err)
 	}
-	if err := testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error {
-		return r.w.database.MigrateThrough(ctx, r.versions.throughTriggers)
-	}); err != nil {
+	if err := r.w.database.MigrateThrough(ctx, r.versions.throughTriggers); err != nil {
 		r.t.Fatalf("migrate through the triggers (%d): %v", r.versions.throughTriggers, err)
 	}
 }
@@ -425,9 +420,7 @@ func (r *historyRun) applyFill() {
 func (r *historyRun) applyProgressRows() {
 	r.t.Helper()
 	ctx := context.Background()
-	if err := testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error {
-		return r.w.database.MigrateThrough(ctx, r.versions.throughRemovals)
-	}); err != nil {
+	if err := r.w.database.MigrateThrough(ctx, r.versions.throughRemovals); err != nil {
 		r.t.Fatalf("migrate through the history fills' progress rows and the removals (%d): %v", r.versions.throughRemovals, err)
 	}
 	if _, err := r.w.database.Pool.Exec(ctx, `update public.`+r.entity.table+`_history_fill set migration_xid = '0'::xid8`); err != nil {

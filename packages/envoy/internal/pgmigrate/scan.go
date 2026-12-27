@@ -97,6 +97,70 @@ func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
 	return declared, declaredLine, nil
 }
 
+const repeatMarker = "pgmigrate:repeat-after-statement-timeout"
+
+func repeatRequest(name, sql string) (line int, err error) {
+	if !containsFold(sql, repeatMarker) {
+		return 0, nil
+	}
+	var problems []error
+	inStatements := false
+	_ = scanSQL(sql, func(token sqlToken) error {
+		switch token.kind {
+		case sqlSpace:
+			return nil
+		case sqlComment:
+		default:
+			inStatements = true
+			return nil
+		}
+		text := strings.TrimSuffix(sql[token.start:token.end], "\r")
+		if !isMarkerComment(text, repeatMarker) {
+			return nil
+		}
+		at := lineOf(sql, token.start)
+		alone := token.start == 0 || sql[token.start-1] == '\n'
+		if text != "-- "+repeatMarker || !alone || inStatements || line != 0 {
+			problems = append(problems, fmt.Errorf(
+				"migration %s line %d: %q is not a request to repeat after a statement timeout: write it once, alone on its line, before the migration's first statement, as -- %s",
+				name, at, text, repeatMarker))
+			return nil
+		}
+		line = at
+		return nil
+	})
+	return line, errors.Join(problems...)
+}
+
+func (m Migration) statementLimit() string {
+	limit := ""
+	if m.StatementTimeout > 0 {
+		limit = m.StatementTimeout.String()
+	}
+	tokens := Tokens(m.SQL)
+	next := func() (Token, string) {
+		token := tokens.Next()
+		name, _ := token.Name(m.SQL)
+		return token, name
+	}
+	for token, name := next(); token.Kind != TokenEnd; token, name = next() {
+		if name == "set" {
+			if token, name = next(); name == "local" || name == "session" {
+				token, name = next()
+			}
+			if name == "statement_timeout" {
+				_, _ = next()
+				token, _ = next()
+				limit = strings.Trim(m.SQL[token.Start:token.End], "'")
+			}
+		}
+		for token.Kind != TokenSemicolon && token.Kind != TokenEnd {
+			token, _ = next()
+		}
+	}
+	return limit
+}
+
 type sqlTokenKind int
 
 const (

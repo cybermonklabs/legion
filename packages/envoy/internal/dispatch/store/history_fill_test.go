@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type historyFillEvent struct {
@@ -131,7 +130,7 @@ func migrateHistoryFills(t *testing.T, database *Store) {
 
 func migrateHistoryFillsWaiting(t *testing.T, database *Store) {
 	t.Helper()
-	if err := testdb.RepeatStatementTimeouts(context.Background(), database.Migrate); err != nil {
+	if err := database.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate through the history fills' progress rows and the removals: %v", err)
 	}
 }

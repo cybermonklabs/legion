@@ -34,13 +34,14 @@
 -- Only a function and a trigger, so the migration holds the lock of events alone: create trigger
 -- takes SHARE ROW EXCLUSIVE on events, which waits for the transactions that have inserted an event
 -- and holds back new inserts for as long as it waits. The migration gives up that wait after 500 ms,
--- and the runner then tries the whole migration again. A statement that runs past 1 s fails the
--- migration, and the runner does not try it again.
+-- and the runner then tries the whole migration again. A statement that runs past 1 s ends the
+-- try as well, and the runner makes three tries of that kind in all, since the file asks for them.
 --
 -- A rollback to the release before leaves the function and the trigger in place: that release
 -- reads no history, and each event it appends that the trigger selects still writes its row, while
 -- a fill the rollback cut short waits at its cursor until a release that runs the fill boots again.
 
+-- pgmigrate:repeat-after-statement-timeout
 set local lock_timeout = '500ms';
 set local statement_timeout = '1s';
 

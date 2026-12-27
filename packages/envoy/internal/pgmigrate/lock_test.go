@@ -1936,7 +1936,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
 			t.Fatal(err)
 		}
-		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"}
+		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "set local statement_timeout = '60s'; alter table t add column c int", RepeatAfterStatementTimeout: true}
 		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(t, ctx, run, runner, migration)
@@ -1947,13 +1947,11 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
 			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
 		}
+		if slow := ownStatementTimeout(err); slow != nil {
+			t.Errorf("the runner took its own cancel for the file's statement timeout: %v", slow)
+		}
 		if timedOut.RetryBudget != budget {
 			t.Errorf("timedOut.RetryBudget = %v, want %v", timedOut.RetryBudget, budget)
-		}
-		calls := 0
-		_ = testdb.RepeatStatementTimeouts(ctx, func(context.Context) error { calls++; return err })
-		if calls != 1 {
-			t.Errorf("a test build called migrate %d times over the runner's own cancel, want 1", calls)
 		}
 		if elapsed < budget {
 			t.Errorf("failed after %s, before the run's budget of %s was spent: the watch cancelled a wait before its attempt's cut",

@@ -1395,13 +1395,9 @@ type templateRung struct {
 func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *templateLadder {
 	return &templateLadder{
 		migrations: migrations,
-		apply:      applyMigrationRepeating,
+		apply:      (*Store).applyMigration,
 		rungs:      map[int]*templateRung{},
 	}
-}
-
-func applyMigrationRepeating(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	return testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error { return store.applyMigration(ctx, migrations, migration) })
 }
 
 var builtFixtureMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
@@ -1422,7 +1418,7 @@ var migratedTemplates = func() *templateLadder {
 	ladder.useBaseline = true
 	ladder.migrateHead = func(t *testing.T, database *Store) {
 		t.Helper()
-		if err := testdb.RepeatStatementTimeouts(context.Background(), database.Migrate); err != nil {
+		if err := database.Migrate(context.Background()); err != nil {
 			t.Fatalf("migrate the head template using the production baseline: %v", err)
 		}
 		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
@@ -1533,10 +1529,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		l.migrateHead(t, database)
 	} else if base == nil && useBaseline {
 		migrations := l.migrations(t)
-		if err := testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error {
-			_, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version))
-			return err
-		}); err != nil {
+		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
 		}
 		versions := make([]int64, 0, len(migrations))

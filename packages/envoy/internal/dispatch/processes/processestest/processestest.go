@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 //go:embed testdata/20261205112557_reference_excerpt_owed.up.sql
@@ -102,7 +101,7 @@ func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) err
 			return fmt.Errorf("register main 8684184e process %s: %w", MainProcessID, err)
 		}
 
-		if err := testdb.RepeatStatementTimeouts(ctx, database.Migrate); err != nil {
+		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate upgraded database to head: %w", err)
 		}
 		return buildSearchIndexes(ctx, database)
@@ -139,7 +138,7 @@ func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) err
 		); err != nil {
 			return fmt.Errorf("register main 8e961beb process %s: %w", MainProcessID, err)
 		}
-		if err := testdb.RepeatStatementTimeouts(ctx, database.Migrate); err != nil {
+		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate upgraded database to head: %w", err)
 		}
 		return buildSearchIndexes(ctx, database)
