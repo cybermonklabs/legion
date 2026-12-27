@@ -398,11 +398,17 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 stack refuses to start when neither variable is set.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
-stack starts from a copy of one template cluster. When the run names its server
+stack starts from a copy of one template cluster.
+`DISPATCH_E2E_PG_TEMPLATE` can name a prebuilt archive containing an unmigrated cluster with the `dispatch_e2e` database and the `vector` extension.
+The split cross-build targets declare `//packages/dispatch:unmigrated_postgres_template`, built by `bash e2e/build-layout-postgres.sh <postgres-executable> --no-migrate <archive>` with the harness's normal initdb flags and no explicit locale.
+Each run extracts that template once and copies it into each stack's private directory, then each server applies its own build's migrations.
+Layout shards keep their separate `DISPATCH_E2E_LAYOUT_PG_TEMPLATE` and migrated template.
+Without a prebuilt archive, when the run names its server
 in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
 server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
+build, or an IAP pair, migrates at each server's boot as before.
+Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a

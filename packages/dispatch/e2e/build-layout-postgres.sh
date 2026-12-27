@@ -3,9 +3,15 @@ set -euo pipefail
 export TZ=UTC
 
 pgbin=${1%/*}
-dispatch=$(realpath "$2")
-web_dist=$(realpath "$3")
-output=$4
+locale=()
+if [ "$2" = --no-migrate ]; then
+  output=$3
+else
+  dispatch=$(realpath "$2")
+  web_dist=$(realpath "$3")
+  output=$4
+  locale=(--locale=C.UTF-8)
+fi
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/layout-pg.XXXXXX")
 data="$scratch/pgdata"
 cleanup() {
@@ -17,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-"$pgbin/initdb" -D "$data" -U postgres --auth=trust --no-sync -E UTF8 --locale=C.UTF-8
+"$pgbin/initdb" -D "$data" -U postgres --auth=trust --no-sync -E UTF8 "${locale[@]}"
 if ! "$pgbin/pg_ctl" -D "$data" -l "$scratch/postgres.log" -w start \
   -o "-h '' -k '$scratch' -c shared_preload_libraries=pg_textsearch -c fsync=off -c synchronous_commit=off -c jit=off"; then
   cat "$scratch/postgres.log" >&2
@@ -26,9 +32,11 @@ fi
 psql=("$pgbin/psql" -X -h "$scratch" -U postgres -v ON_ERROR_STOP=1)
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e'
 "${psql[@]}" -d dispatch_e2e -c 'create extension vector'
-env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
-  DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
-  DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
-  HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
+if [ "$2" != --no-migrate ]; then
+  env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
+    DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
+    DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
+    HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
+fi
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
 tar -C "$data" --exclude=./postmaster.opts -cf "$output" .

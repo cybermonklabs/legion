@@ -14,4 +14,7 @@ export DISPATCH_PREVIOUS_BUILD="$dir"
 export DISPATCH_E2E_PG_BIN="$PGBIN"
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"
 export DISPATCH_E2E_WEB_DIST_B="$dir/web"
+if [[ -n ${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:-} ]]; then
+  export DISPATCH_E2E_PG_TEMPLATE="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE"
+fi
 exec bun e2e/browser-run89-preflight.ts

@@ -1411,6 +1411,7 @@ _SELECTED_QUESTION_FEEDBACK_PARTS = 12
             "e2e/browser-run89-preflight.ts",
             "e2e/cross-build.multiprocess.e2e.ts",
             "e2e/cross-build-run.sh",
+            ":unmigrated_postgres_template",
             _MULTIPROCESS_RELEASE,
         ],
         directory = "packages/dispatch",
@@ -1418,6 +1419,7 @@ _SELECTED_QUESTION_FEEDBACK_PARTS = 12
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
             "BUN_RUNNER_RUNFILE_ONLY_SELECTED_QUESTION_FIXTURE": "$(rlocationpath //packages/envoy:dispatch_e2e_selected_question_fixture)",
+            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :unmigrated_postgres_template)",
             "DISPATCH_E2E_SELECTED_QUESTION_PART": str(part),
             "DISPATCH_E2E_SELECTED_QUESTION_PARTS": str(_SELECTED_QUESTION_FEEDBACK_PARTS),
         },
@@ -1428,7 +1430,7 @@ _SELECTED_QUESTION_FEEDBACK_PARTS = 12
             "release-comparison",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS + ["cc", "tar"],
     )
     for part in range(1, _SELECTED_QUESTION_FEEDBACK_PARTS + 1)
 ]
@@ -1514,6 +1516,22 @@ bun_script_test(
         "node",
         "postgresql_server",
         "tar",
+    ],
+)
+
+genrule(
+    name = "unmigrated_postgres_template",
+    outs = ["unmigrated-postgres.tar"],
+    cmd = " ".join([
+        "bash $(location e2e/build-layout-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "--no-migrate",
+        '"$@"',
+    ]),
+    tools = [
+        "e2e/build-layout-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
     ],
 )
 

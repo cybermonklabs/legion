@@ -67,7 +67,9 @@ delete process.env.DISPATCH_E2E_BINARY_B;
 delete process.env.DISPATCH_E2E_WEB_DIST_B;
 const { startStacks, stopStacks } = await import("./harness-pool");
 try {
-  const [stack] = await startStacks(1);
+  const [stack] = await startStacks(1, {
+    databaseTemplate: process.env.DISPATCH_E2E_PG_TEMPLATE,
+  });
   assert.ok(stack, "the earlier preflight server started");
   const origin = `http://127.0.0.1:${stack.env.DISPATCH_E2E_PORT}`;
   const signIn = await fetch(new URL("/auth/_dev/signin?login=alice", origin), { redirect: "manual" });
