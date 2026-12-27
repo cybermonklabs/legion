@@ -70,6 +70,11 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	if output, err := version.CombinedOutput(); err != nil || !bytes.Equal(bytes.TrimSpace(output), []byte("codex-cli 0.171.0")) {
 		t.Fatalf("this fixture requires Codex 0.171.0: %v: %s", err, output)
 	}
+	sandbox := exec.CommandContext(ctx, binary, "sandbox", "/bin/true")
+	sandbox.Env = env
+	if output, err := sandbox.CombinedOutput(); err != nil {
+		t.Fatalf("this machine cannot start the sandbox of Codex, which needs unprivileged user namespaces: %v: %s", err, output)
+	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +295,15 @@ if (mode === "register" && args.length === 1) {
 	worker.Env = append(append(env, testMainEnv+"=1", "LEGION_BOOT_TOKEN_FILE="+boot), install.Environment(home, prompt, runtime.SpawnSpec{Generation: 1})...)
 	worker.WaitDelay = 2 * time.Second
 	var diagnostics bytes.Buffer
-	worker.Stdin, worker.Stdout, worker.Stderr = bridge, bridge, &diagnostics
+	worker.Stdout, worker.Stderr = bridge, &diagnostics
+	input, err := worker.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = io.Copy(input, bridge)
+		_ = input.Close()
+	}()
 	done := make(chan error, 1)
 	go func() {
 		err := worker.Run()

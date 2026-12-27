@@ -343,6 +343,24 @@ func TestExactSequenceConnectionLossPreservesEarlierPositive(t *testing.T) {
 	}
 }
 
+func TestAnExactSequenceGetAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
+	t.Parallel()
+	rig := newExactAbsenceRig(t)
+	relay := testnats.StartUnansweredRelayOn(t, rig.info.URL(), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	client := bustest.Client(t, relay.URL(), bustest.Answered(t)...)
+	relay.Arm(1)
+	results := client.ReadSequencePresence(testwait.Context(t), rig.binding(false), []bus.SequenceTarget{{Sequence: 3}})
+	if len(results) != 1 || results[0].Presence != bus.SequencePresent || results[0].Err != nil {
+		t.Fatalf("the exact GET whose first request went unanswered answered %+v; want present from the request asked again", results)
+	}
+	if sent := relay.Sent(); sent != 2 {
+		t.Errorf("the batch sent %d exact GETs, want 2: the one that went unanswered and the one asked again", sent)
+	}
+	if got := rig.info.Detailed(); got != 0 {
+		t.Errorf("a readable target asked again requested %d detailed snapshots", got)
+	}
+}
+
 func TestExactSequenceCancellationDuringFinalProofKeepsEarlierPositive(t *testing.T) {
 	t.Parallel()
 	rig := newExactAbsenceRig(t)
