@@ -23,8 +23,9 @@ Prove it by the order of events instead, with the shared wait as the only bound 
 A product bound the test does not mean to race takes a value past any run through a field of the server that only a test sets, as `server.duplicateBound` does; a package variable would change it for the parallel tests beside it (`duplicates_test.go`, `nearCopyVerdictOptions`).
 
 The shared wait ends before the test binary's deadline, by a quarter of the binary's time limit and at most 30 s (`testwait.Margin`).
-So in a small target, with its limit of 60 s, a test that waits must start its wait within about 43 s of the binary's start, or it fails at once, however short the wait is.
-The server that `newTestServer` builds waits this way when it stops, so the same holds for each api test that builds one.
+So in a small target, with its limit of 60 s, a wait must end within about 43 s of the binary's start.
+After that, a wait whose fact does not hold yet fails at once.
+The server that `newTestServer` builds waits this way when it stops, so each api test that builds one can fail in the same way.
 
 A test in `internal/dispatch/api` or `internal/dispatch/docs`, and a helper it calls (`apitest`, `storetest`, `lockstep`, `docstest`, `xidwindowtest`), registers its cleanups with `testcleanup.Add(t, f)`, not `t.Cleanup(f)`.
 testing keeps a finished parallel test, and every closure its cleanups captured, until the package's last parallel test ends, so an API test's server with its route tables, route index and delivery attributor, or a document service, a room of a 400 KB document or a peer that a cleanup shuts down, stays live for the rest of the run;
