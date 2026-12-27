@@ -9,9 +9,9 @@
 # each copied under that path; <seedcache> the program that serves <seed>, a go_module_seed's build
 # cache; <module> the Go module's directory from the root; <output> the declared directory.
 #
-# Go runs with a HOME, a module cache and, over the seed, a build cache of the action's own, and reads every module
-# from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum and go.work.sum pin each), so no step
-# reaches the network.
+# Go runs with a HOME, a module cache and, over the seed, a build cache of the action's own, and
+# reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum and go.work.sum pin
+# each), so no step reaches the network.
 set -euo pipefail
 
 go=$(readlink -f "$1")
