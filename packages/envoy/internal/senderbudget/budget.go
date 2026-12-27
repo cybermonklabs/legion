@@ -18,9 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -33,6 +36,11 @@ const (
 	keyPrefix    = "$KV." + topology.SenderBudgetBucket + "."
 	attemptWait  = 3 * time.Second
 )
+
+// repeatPause is the pause before the second and each later repeat of a charge. While one write of a
+// record replicates, the stream's leader refuses every other at once, so repeats without a pause would
+// ask it as fast as it answers.
+var repeatPause = retry.Backoff{Base: 5 * time.Millisecond, Cap: 250 * time.Millisecond, Jitter: retry.DrawBelowCeiling(rand.Float64)}
 
 // Limit is the budget each sender holds: PerMinute messages a minute, 0 for no limit, and Burst of
 // them at once, which is 0 with no rate and at least 1 with one.
@@ -92,8 +100,9 @@ func New(client *bus.Client, api bus.JetStreamAPI, limit Limit, now func() time.
 }
 
 // Charge is the answer to a charge: Counted where it took a message from the sender's budget, or
-// Limited where the budget is empty, with the time until it holds a message again. A message that is
-// not counted against any budget is neither.
+// Limited where the budget is empty, with the time until it holds a message again. That time is at most
+// one refill time, after which the record has expired whatever clock wrote it. A message that is not
+// counted against any budget is neither.
 type Charge struct {
 	Counted    bool
 	Limited    bool
@@ -104,35 +113,64 @@ type Charge struct {
 // rate, no sender or a source other than AgentSource it reads and writes nothing.
 //
 // Charges on two replicas at once never spend one message twice: the write that loses is decided
-// again on a new read. So is a write whose acknowledgement did not come, which may have landed, so
-// such a charge can take a second message and is still counted once. An empty budget writes nothing.
+// again on a new read. So is an attempt that the stream did not answer within 3 seconds, or within one
+// refill time where that is shorter. Its write may have landed, so such a charge can take a second
+// message and is still counted once. The first repeat follows at once, and each later one after a
+// random pause of at most 250 ms. An empty budget writes nothing.
 //
 // A charge that answers an error is not admitted, though its write may have landed. A record that does
 // not decode, or that the stream's leader lists and does not return, is an error and stays as it is,
-// since a budget read as new would refill its sender. ctx bounds the charge.
+// since a budget read as new would refill its sender. ctx bounds the charge, its pauses included.
 func (b *Budget) Charge(ctx context.Context, sender, source string) (Charge, error) {
 	if b.limit.PerMinute == 0 || sender == "" || source != AgentSource {
 		return Charge{}, nil
 	}
-	for {
-		now := b.now().Truncate(time.Microsecond)
-		r, err := b.read(ctx, sender, now)
-		if err != nil {
-			return Charge{}, fmt.Errorf("senderbudget: read the budget of %s: %w", sender, err)
+	for repeat := 0; ; repeat++ {
+		if repeat > 1 {
+			if err := clock.Real().Sleep(ctx, repeatPause.Wait(repeat-1)); err != nil {
+				return Charge{}, fmt.Errorf("senderbudget: write the budget of %s: %w", sender, err)
+			}
 		}
-		b.refillTo(&r, now)
-		if r.balance < 1 {
-			return Charge{Limited: true, RetryAfter: r.refilledAt.Add(b.every).Sub(now)}, nil
-		}
-		r.balance--
-		stored, err := b.write(ctx, sender, r)
-		if err != nil {
-			return Charge{}, fmt.Errorf("senderbudget: write the budget of %s: %w", sender, err)
-		}
-		if stored {
-			return Charge{Counted: true}, nil
+		answer, again, err := b.attempt(ctx, sender)
+		if !again {
+			return answer, err
 		}
 	}
+}
+
+// attempt decides a charge on one read and at most one write. It answers again where another write came
+// first, where its time ran out and where its write was not acknowledged.
+//
+// Its time is at most one refill time from before the read. A first write is conditional on a key that
+// holds nothing, so one that arrives after another replica's record was spent and has expired is stored
+// too, and counting it would admit one message more than the budget holds.
+func (b *Budget) attempt(ctx context.Context, sender string) (answer Charge, again bool, err error) {
+	timed, cancel := context.WithTimeout(ctx, min(attemptWait, b.refill))
+	defer cancel()
+	ranOut := func() bool { return timed.Err() != nil && ctx.Err() == nil }
+	now := b.now().Truncate(time.Microsecond)
+	r, err := b.read(timed, sender, now)
+	switch {
+	case err != nil && ranOut():
+		return Charge{}, true, nil
+	case err != nil:
+		return Charge{}, false, fmt.Errorf("senderbudget: read the budget of %s: %w", sender, err)
+	}
+	b.refillTo(&r, now)
+	if r.balance < 1 {
+		return Charge{Limited: true, RetryAfter: min(r.refilledAt.Add(b.every).Sub(now), b.refill)}, false, nil
+	}
+	r.balance--
+	err = b.write(timed, sender, r)
+	switch {
+	case ranOut(), errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
+		return Charge{}, true, nil
+	case err == nil:
+		return Charge{Counted: true}, false, nil
+	case ctx.Err() == nil && errors.Is(err, bus.ErrUnacknowledged):
+		return Charge{}, true, nil
+	}
+	return Charge{}, false, fmt.Errorf("senderbudget: write the budget of %s: %w", sender, err)
 }
 
 type record struct {
@@ -175,36 +213,23 @@ func (b *Budget) read(ctx context.Context, sender string, now time.Time) (record
 	return record{balance: stored.Balance, refilledAt: time.UnixMicro(int64(stored.RefilledMicros)), last: message.Sequence, held: true}, nil
 }
 
-func (b *Budget) write(ctx context.Context, sender string, r record) (stored bool, err error) {
+func (b *Budget) write(ctx context.Context, sender string, r record) error {
 	if b.beforeWrite != nil {
 		b.beforeWrite(ctx, r.last)
 	}
 	refilledUp := r.refilledAt.Add(time.Microsecond - time.Nanosecond).UnixMicro()
 	data, err := native.EncodeCatchupBudgetRecord(native.CatchupBudgetRecord{Balance: r.balance, RefilledMicros: uint64(refilledUp)})
 	if err != nil {
-		return false, err
+		return err
 	}
 	message := bus.SubjectWrite{Subject: keyPrefix + sender, Header: map[string][]string{native.HeaderNatsTTL: {b.refill.String()}}, Data: data}
-	expired := false
 	send := func(ctx context.Context, last uint64) (uint64, error) {
-		attempt, cancel := context.WithTimeout(ctx, attemptWait)
-		defer cancel()
-		sequence, err := b.client.PublishIfLastSubjectSequence(attempt, budgetStream, message, last)
-		expired = attempt.Err() != nil
-		return sequence, err
+		return b.client.PublishIfLastSubjectSequence(ctx, budgetStream, message, last)
 	}
 	if r.held {
 		_, err = send(ctx, r.last)
 	} else {
 		_, err = bus.CreateIfAbsent(ctx, b.api, budgetStream, message.Subject, bus.SenderBudgetWriter, send)
 	}
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
-		return false, nil
-	case ctx.Err() == nil && (expired || errors.Is(err, bus.ErrUnacknowledged)):
-		return false, nil
-	}
-	return false, err
+	return err
 }

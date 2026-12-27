@@ -124,6 +124,7 @@ func TestSenderRefillTimeIsAtMostABillionSeconds(t *testing.T) {
 	}{
 		{0, 0, 0, true},
 		{120, 1, time.Second, true},
+		{bus.MaxSenderMessagesPerMinute, 1, time.Second, true},
 		{7, 2, 18 * time.Second, true},
 		{2001, 2001, time.Minute, true},
 		{4, 66_666_666, 999_999_990 * time.Second, true},

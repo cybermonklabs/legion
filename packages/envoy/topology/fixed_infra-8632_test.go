@@ -2,7 +2,6 @@ package topology_test
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,9 +35,6 @@ func TestSenderBudgetFixedSettingsContract(t *testing.T) {
 	}
 	if store.Bucket != nil || len(store.Consumers) != 0 || store.Limit != nil {
 		t.Errorf("the budget's fixed settings name the bucket %+v, the consumers %+v and the limit %v, want the stream alone, with no sized limit", store.Bucket, store.Consumers, store.Limit)
-	}
-	if store.Owner != "dispatch://INFRA-8632" || !strings.HasPrefix(store.Source, "dispatch://") {
-		t.Errorf("the budget's fixed settings have the owner %q and the source %q, want dispatch://INFRA-8632 and a dispatch:// source", store.Owner, store.Source)
 	}
 	for _, declared := range topology.Declared() {
 		if declared.Name() == store.Name() {

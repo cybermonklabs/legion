@@ -176,31 +176,11 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 	if err != nil {
 		return SubjectRead{}, err
 	}
-	var got struct {
-		Error   *jetstream.APIError `json:"error,omitempty"`
-		Message *struct {
-			Sequence uint64 `json:"seq"`
-			Header   []byte `json:"hdrs,omitempty"`
-		} `json:"message,omitempty"`
+	message, err := decodeSubjectMessage(answer.Data)
+	if err != nil {
+		return SubjectRead{}, err
 	}
-	if err := json.Unmarshal(answer.Data, &got); err != nil {
-		return SubjectRead{}, fmt.Errorf("decode the stream's answer: %w", err)
-	}
-	if got.Error != nil {
-		return SubjectRead{}, got.Error
-	}
-	if got.Message == nil {
-		return SubjectRead{}, errors.New("the stream's answer holds no message")
-	}
-	read := SubjectRead{Listed: true, Seq: got.Message.Sequence}
-	if len(got.Message.Header) > 0 {
-		header, err := nats.DecodeHeadersMsg(got.Message.Header)
-		if err != nil {
-			return SubjectRead{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
-		}
-		read.Marker = kvOperation(header) != nats.KeyValuePut
-	}
-	return read, nil
+	return SubjectRead{Listed: true, Seq: message.Sequence, Marker: message.IsMarker()}, nil
 }
 
 func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {

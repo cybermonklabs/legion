@@ -73,7 +73,9 @@ const REQUEST_ID = "32 lowercase hexadecimal characters";
  *  CATCHUP_BUDGET_RECORD_MAX_BYTES bytes. */
 export function decodeCatchupBudgetRecord(body: string | Uint8Array): CatchupBudgetRecord {
   const reader = RecordReader.parse(BUDGET_RECORD, body, CATCHUP_BUDGET_RECORD_MAX_BYTES);
-  reader.keys(["v", "b", "t"]).version(CATCHUP_BUDGET_RECORD_VERSION);
+  // A v that is no whole number is refused in the words of Go's decoder, which version does not use.
+  reader.keys(["v", "b", "t"]).integer("v");
+  reader.version(CATCHUP_BUDGET_RECORD_VERSION);
   return { b: reader.integer("b"), t: reader.integer("t") };
 }
 
@@ -105,6 +107,8 @@ export function encodeCatchupChargeRequest(request: CatchupChargeRequest): strin
 }
 
 function readRefusal(reader: RecordReader): CatchupRefusal {
+  // A code that is no string is refused in the words of Go's decoder, which oneOf does not use.
+  reader.string("code");
   const code = reader.oneOf("code", CATCHUP_REFUSAL_CODES);
   const carries = (key: string, allowed: boolean, required: boolean): boolean => {
     const held = reader.has(key);

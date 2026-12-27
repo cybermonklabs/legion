@@ -77,7 +77,16 @@ func (c *Client) lastBySubject(ctx context.Context, stream, subject string) (Sub
 	if err != nil {
 		return SubjectMessage{}, err
 	}
-	var response struct {
+	message, err := decodeSubjectMessage(reply.Data)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return SubjectMessage{}, fmt.Errorf("%w: %w", ErrNoMessage, err)
+	}
+	return message, err
+}
+
+func decodeSubjectMessage(answer []byte) (SubjectMessage, error) {
+	var got struct {
+		Error   *jetstream.APIError `json:"error"`
 		Message *struct {
 			Subject  string    `json:"subject"`
 			Sequence uint64    `json:"seq"`
@@ -85,27 +94,26 @@ func (c *Client) lastBySubject(ctx context.Context, stream, subject string) (Sub
 			Data     []byte    `json:"data"`
 			Time     time.Time `json:"time"`
 		} `json:"message"`
-		Error *jetstream.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
+	if err := json.Unmarshal(answer, &got); err != nil {
 		return SubjectMessage{}, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	switch {
-	case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
-		return SubjectMessage{}, fmt.Errorf("%w: %w", ErrNoMessage, response.Error)
-	case response.Error != nil:
-		return SubjectMessage{}, response.Error
-	case response.Message == nil:
+	case got.Error != nil:
+		return SubjectMessage{}, got.Error
+	case got.Message == nil:
 		return SubjectMessage{}, errors.New("the stream's answer holds no message")
 	}
-	stored := response.Message
-	var header nats.Header
+	stored := got.Message
+	message := SubjectMessage{Subject: stored.Subject, Data: stored.Data, Sequence: stored.Sequence, Time: stored.Time}
 	if len(stored.Header) > 0 {
-		if header, err = nats.DecodeHeadersMsg(stored.Header); err != nil {
+		header, err := nats.DecodeHeadersMsg(stored.Header)
+		if err != nil {
 			return SubjectMessage{}, fmt.Errorf("decode the headers of message %d: %w", stored.Sequence, err)
 		}
+		message.Header = header
 	}
-	return SubjectMessage{Subject: stored.Subject, Header: header, Data: stored.Data, Sequence: stored.Sequence, Time: stored.Time}, nil
+	return message, nil
 }
 
 // PublishIfLastSubjectSequence stores msg in stream only while last is the last sequence that stream
@@ -129,6 +137,11 @@ func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string
 }
 
 func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWrite, last uint64) (uint64, error) {
+	// The server skips the check of an empty stream name, and stores the write on whichever stream takes
+	// its subject.
+	if err := checkName("stream", stream); err != nil {
+		return 0, err
+	}
 	if _, ok := msg.Header[nats.MsgIdHdr]; ok {
 		return 0, ErrPublishCarriesMsgID
 	}
@@ -137,6 +150,8 @@ func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWr
 	maps.Copy(header, expectLastSubjectSequence(last))
 	header.Set(nats.ExpectedStreamHdr, stream)
 	header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
+	header.Del(nats.ExpectedLastSeqHdr)
+	header.Del(nats.ExpectedLastMsgIdHdr)
 	ack, err := c.publishStoredRaw(ctx, msg.Subject, msg.Data, header)
 	var refusal *nats.APIError
 	switch {

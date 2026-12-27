@@ -126,6 +126,17 @@ func awaitExpiry(t *testing.T, client *bus.Client) {
 	})
 }
 
+// awaitAge waits until the stored record is age old, so nearer to its expiry, and answers its sequence.
+func awaitAge(t *testing.T, client *bus.Client, age time.Duration) uint64 {
+	t.Helper()
+	message := stored(t, client)
+	testwait.Until(t, "the record to be "+age.String()+" old", func() (time.Duration, bool) {
+		old := time.Since(message.Time)
+		return old, old >= age
+	})
+	return message.Sequence
+}
+
 func TestTwoBudgetsThatReadOneRecordAtOnceTakeItsLastMessageOnce(t *testing.T) {
 	t.Parallel()
 	uri, clock := newStore(t), newClock()
@@ -259,6 +270,24 @@ func TestAChargeWhoseWriteIsNotAcknowledgedIsAdmittedAtMostOnce(t *testing.T) {
 		}
 	})
 
+	t.Run("counted once where its connection drops first", func(t *testing.T) {
+		t.Parallel()
+		uri, clock := newStore(t), newClock()
+		proxy := testnats.StartProxy(t, uri)
+		withheld := proxy.WithholdPublishAck(stream, 1)
+		t.Cleanup(withheld.Release)
+		budget := newBudget(t, connect(t, proxy.URL()), senderbudget.Limit{PerMinute: 1, Burst: 3}, clock.now)
+		go func() {
+			<-withheld.Held()
+			proxy.Cut()
+			proxy.Restore()
+		}()
+		counted(t, budget)
+		if message := requireRecord(t, connect(t, uri), "the charge", record(1, clock.now())); message.Sequence != 2 {
+			t.Errorf("the record is at %d, want 2", message.Sequence)
+		}
+	})
+
 	t.Run("an error where its context ends first", func(t *testing.T) {
 		t.Parallel()
 		uri, clock := newStore(t), newClock()
@@ -277,6 +306,98 @@ func TestAChargeWhoseWriteIsNotAcknowledgedIsAdmittedAtMostOnce(t *testing.T) {
 		}
 		requireRecord(t, connect(t, uri), "the charge", record(2, clock.now()))
 	})
+}
+
+// guardGate holds its first request, the guard's read of the stream's index, between the answer and the
+// budget's use of it.
+type guardGate struct {
+	bus.APIRequester
+	once       sync.Once
+	read, goOn chan struct{}
+}
+
+func (g *guardGate) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	answer, err := g.APIRequester.RequestWithContext(ctx, subject, data)
+	g.once.Do(func() {
+		close(g.read)
+		select {
+		case <-g.goOn:
+		case <-ctx.Done():
+		}
+	})
+	return answer, err
+}
+
+func TestACreateThatLandsAfterAnotherRecordWasSpentAndExpiredIsNotCounted(t *testing.T) {
+	t.Parallel()
+	uri := newStore(t)
+	limit := senderbudget.Limit{PerMinute: 60, Burst: 1}
+	proxy := testnats.StartProxy(t, uri)
+	withheld := proxy.Withhold(key, "")
+	t.Cleanup(withheld.Release)
+	delayed, direct := connect(t, proxy.URL()), connect(t, uri)
+	gate := &guardGate{APIRequester: delayed.APIRequester(), read: make(chan struct{}), goOn: make(chan struct{})}
+	late, err := senderbudget.New(delayed, bus.JetStreamAPI{Requests: gate}, limit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := newBudget(t, direct, limit, nil)
+	type outcome struct {
+		answer senderbudget.Charge
+		err    error
+	}
+	answers := make(chan outcome, 1)
+	began := time.Now()
+	go func() {
+		answer, err := late.Charge(testwait.Context(t), sender, senderbudget.AgentSource)
+		answers <- outcome{answer, err}
+	}()
+	testwait.Receive(t, "the late charge to find no record", gate.read)
+	counted(t, prompt)
+	// The late write goes out half a refill time after the charge was decided, so a limit that runs from
+	// the write still holds when the other record expires.
+	awaitAge(t, direct, 500*time.Millisecond)
+	close(gate.goOn)
+	awaitExpiry(t, direct)
+	withheld.Release()
+	first := testwait.Receive(t, "the late charge to answer", answers)
+	if first.err != nil {
+		t.Fatalf("the late charge: %v", first.err)
+	}
+	last := charge(t, prompt)
+	took := time.Since(began)
+	admitted := 1
+	for _, answer := range []senderbudget.Charge{first.answer, last} {
+		if answer.Counted {
+			admitted++
+		}
+	}
+	if most := 1 + int(took/time.Second); admitted > most {
+		t.Errorf("a budget of 1 that gains 1 a second admitted %d charges in %s, want at most %d: the late charge answered %+v and the last one %+v", admitted, took, most, first.answer, last)
+	}
+}
+
+func TestAChargeBesideAReplicatingWritePausesBetweenItsDecisions(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	cluster.CreateStream(t, *topology.SenderBudgetFixedSettings().Stream)
+	cluster.MoveStreamLeader(t, stream, 0)
+	budget := newBudget(t, connect(t, cluster.Servers[0].URL()), senderbudget.Limit{PerMinute: 1, Burst: 3}, newClock().now)
+	counted(t, budget)
+	decisions := 0
+	senderbudget.SetBeforeWrite(budget, func(context.Context, uint64) { decisions++ })
+	release := cluster.HoldReplicatingWrite(t, stream, key)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	defer cancel()
+	answer, err := budget.Charge(ctx, sender, senderbudget.AgentSource)
+	release()
+	if !errors.Is(err, context.DeadlineExceeded) || answer != (senderbudget.Charge{}) {
+		t.Errorf("the charge beside a write that replicates answered %+v, %v; want its context's end alone", answer, err)
+	}
+	// The pauses add up to about 15 decisions in this second.
+	if decisions < 2 || decisions > 64 {
+		t.Errorf("the charge was decided %d times in one second, want it decided again, and at most 64 times", decisions)
+	}
 }
 
 func TestANewBudgetOnTheSameStoreKeepsTheBalance(t *testing.T) {
@@ -410,6 +531,23 @@ func TestARefillKeepsThePartOfAnIntervalItLeavesOverAndNeverPassesTheBurst(t *te
 	}
 }
 
+func TestAPartialRefillAdmitsNoMessageBeforeItsInterval(t *testing.T) {
+	t.Parallel()
+	client, clock := connect(t, newStore(t)), newClock()
+	started := clock.now()
+	// At 7 a minute the first message is back after 8,571,428.571 µs and the second after 17,142,857.142 µs.
+	budget := newBudget(t, client, senderbudget.Limit{PerMinute: 7, Burst: 2}, clock.now)
+	counted(t, budget)
+	counted(t, budget)
+	clock.advance(8_571_429 * time.Microsecond)
+	counted(t, budget)
+	requireRecord(t, client, "the charge of the first message refilled", record(0, started.Add(8_571_429*time.Microsecond)))
+	clock.advance((17_142_857 - 8_571_429) * time.Microsecond)
+	limited(t, budget, 571*time.Nanosecond)
+	clock.advance(time.Microsecond)
+	counted(t, budget)
+}
+
 func TestEveryWriteOfARecordCarriesTheTTLOfOneRefillTime(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -473,9 +611,10 @@ func TestADeletedRecordReadsAsAFullBudget(t *testing.T) {
 func TestAWriteOnARecordThatExpiresUnderItIsDecidedAgain(t *testing.T) {
 	t.Parallel()
 	client, clock := connect(t, newStore(t)), newClock()
-	budget := newBudget(t, client, senderbudget.Limit{PerMinute: 30, Burst: 2}, clock.now)
+	budget := newBudget(t, client, senderbudget.Limit{PerMinute: 60, Burst: 2}, clock.now)
 	counted(t, budget)
-	expiring := stored(t, client).Sequence
+	// The record has to expire under an attempt, which ends one refill time of 2 s after it began.
+	expiring := awaitAge(t, client, time.Second)
 	var conditions []uint64
 	senderbudget.SetBeforeWrite(budget, func(_ context.Context, last uint64) {
 		conditions = append(conditions, last)
@@ -522,6 +661,7 @@ func TestAChargeOnAClockBehindKeepsTheRecordsTime(t *testing.T) {
 	counted(t, first)
 	requireRecord(t, client, "the first budget's charge half an interval later", record(0, started))
 	limited(t, first, 30*time.Second)
+	limited(t, behind, 3*time.Minute)
 }
 
 func TestNewRefusesALimitThatLimitsNothingOrRefillsInMoreThanABillionSeconds(t *testing.T) {

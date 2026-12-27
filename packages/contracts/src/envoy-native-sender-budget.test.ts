@@ -10,12 +10,12 @@ import {
   encodeCatchupChargeRequest,
 } from "./envoy-native-sender-budget";
 import { textBytes } from "./envoy-native-text";
+import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
-interface VectorFile {
-  type: string;
+interface VectorTable {
   valid: { name: string; value: string; encoded?: string }[];
   read_only?: { name: string; reason: string; value: string }[];
-  refused: { name: string; value: string }[];
+  refused: { name: string; value: string; splice?: VectorSplice; reason: string }[];
 }
 
 type Body = string | Uint8Array;
@@ -35,29 +35,28 @@ const CODECS: Record<string, { decode(body: Body): unknown; roundTrip(body: Body
   },
 };
 
-function read<T>(file: string): T {
-  return JSON.parse(readFileSync(path.join(import.meta.dir, file), "utf8")) as T;
-}
+const vectors = JSON.parse(
+  readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/sender-budget.json"), "utf8")
+) as { types: Record<string, VectorTable> };
 
-const VECTORS = [
-  ...Object.keys(CODECS).map((type) =>
-    read<VectorFile>(`../../envoy/listenerwire/testdata/catchup/${type}.json`)
-  ),
-  ...read<VectorFile[]>("../fixtures/envoy-native/sender-budget.json"),
-];
+test("each refused vector states its reason", () => {
+  for (const { refused } of Object.values(vectors.types)) {
+    expect(refused.filter((row) => !row.reason)).toEqual([]);
+  }
+});
 
-for (const vectors of VECTORS) {
-  const codec = CODECS[vectors.type];
-  if (codec === undefined) throw new Error(`no codec of ${vectors.type}`);
-  describe(vectors.type, () => {
-    for (const row of vectors.valid) {
+for (const [type, codec] of Object.entries(CODECS)) {
+  const table = vectors.types[type];
+  if (!table?.valid.length || !table.refused.length) throw new Error(`no vectors of ${type}`);
+  describe(type, () => {
+    for (const row of table.valid) {
       test(`reads ${row.name}`, () => {
         const want = row.encoded ?? row.value;
         expect(codec.roundTrip(row.value)).toBe(want);
         expect(codec.roundTrip(textBytes(row.value))).toBe(want);
       });
     }
-    for (const row of vectors.read_only ?? []) {
+    for (const row of table.read_only ?? []) {
       test(`reads alone ${row.name}`, () => {
         const answer = decodeCatchupChargeAnswer(row.value);
         expect(answer).toEqual({
@@ -67,30 +66,20 @@ for (const vectors of VECTORS) {
         expect(() => encodeCatchupChargeAnswer(answer)).toThrow(/^sender budget/);
       });
     }
-    for (const row of vectors.refused) {
+    for (const row of table.refused) {
       test(`refuses ${row.name}`, () => {
-        expect(() => codec.decode(row.value)).toThrow(/^sender budget/);
-        expect(() => codec.decode(textBytes(row.value))).toThrow(/^sender budget/);
+        const bodies = row.splice
+          ? [vectorBody(row.value, row.splice)]
+          : [row.value, textBytes(row.value)];
+        for (const body of bodies) {
+          const refusal = refusalOf(() => codec.decode(body));
+          expect(refusal).toStartWith("sender budget ");
+          expect(refusal).toContain(row.reason);
+        }
       });
     }
   });
 }
-
-test("each decoder refuses a body that is not UTF-8", () => {
-  for (const [text, decode] of [
-    ['{"v":1,"b":5,"t":7}\u00ff', decodeCatchupBudgetRecord],
-    [
-      '{"request_id":"0123456789abcdef0123456789abcdef","source":"agent","later":"\u00ff"}',
-      decodeCatchupChargeRequest,
-    ],
-    [
-      '{"request_id":"0123456789abcdef0123456789abcdef","result":{"counted":true},"later":"\u00ff"}',
-      decodeCatchupChargeAnswer,
-    ],
-  ] as const) {
-    expect(() => decode(Buffer.from(text, "latin1"))).toThrow("not UTF-8");
-  }
-});
 
 test("each encoder refuses a value its decoder refuses", () => {
   const request_id = "0123456789abcdef0123456789abcdef";

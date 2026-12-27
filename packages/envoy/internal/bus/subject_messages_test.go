@@ -159,6 +159,11 @@ func TestPublishIfLastSubjectSequenceStoresOnlyAtTheLastSequenceOfItsSubject(t *
 	second := write(subject, first)
 	refused("a write behind a later one", subject, first)
 	refused("a write at a sequence on a subject that holds nothing", "write.ses_c", second)
+	for _, name := range []string{"", "SUBJECT.WRITE"} {
+		if stored, err := client.PublishIfLastSubjectSequence(ctx, name, SubjectWrite{Subject: "write.ses_d", Data: []byte("misnamed")}, 0); !errors.Is(err, ErrInvalidSubject) {
+			t.Errorf("the write to the stream name %q = %d, %v; want ErrInvalidSubject", name, stored, err)
+		}
+	}
 	if newest, err := client.LastBySubject(ctx, stream, ">"); err != nil || newest.Sequence != second || string(newest.Data) != "record" {
 		t.Errorf("the stream's newest message is %+v (%v), want the record at %d: a refused write stores nothing", newest, err, second)
 	}
@@ -176,11 +181,13 @@ func TestPublishIfLastSubjectSequenceSendsTheCallersHeadersUnderItsOwnCondition(
 		"Envoy-Record":                          {"budget"},
 		nats.ExpectedLastSubjSeqHdr:             {"99"},
 		jetstream.ExpectedLastSubjSeqSubjHeader: {"headers.*"},
+		nats.ExpectedLastSeqHdr:                 {"99"},
+		nats.ExpectedLastMsgIdHdr:               {"another-id"},
 	}
 	msg := SubjectWrite{Subject: subject, Header: maps.Clone(header), Data: []byte("record")}
 	stored, err := client.PublishIfLastSubjectSequence(ctx, stream, msg, 0)
 	if err != nil {
-		t.Fatalf("the write at 0 of a message whose headers name 99 on headers.*: %v", err)
+		t.Fatalf("the write at 0 of a message whose headers name other conditions: %v", err)
 	}
 	if !maps.EqualFunc(msg.Header, header, slices.Equal) {
 		t.Errorf("the write left the caller's headers %v, want %v as they came", msg.Header, header)

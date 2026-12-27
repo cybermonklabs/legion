@@ -42,13 +42,3 @@ filegroup(
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
-
-# keep
-filegroup(
-    name = "catchup_vectors",
-    srcs = glob(["testdata/catchup/*.json"]),
-    visibility = [
-        "//packages/contracts:__pkg__",
-        "//packages/envoy/listenerwire/native:__pkg__",
-    ],
-)

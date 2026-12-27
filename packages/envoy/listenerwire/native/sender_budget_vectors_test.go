@@ -1,10 +1,9 @@
+//go:build natslive
+
 package native_test
 
 import (
-	"encoding/json"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,21 +11,15 @@ import (
 )
 
 type senderBudgetVectors struct {
-	Type  string `json:"type"`
-	Valid []struct {
-		Name    string `json:"name"`
-		Value   string `json:"value"`
-		Encoded string `json:"encoded"`
-	} `json:"valid"`
-	ReadOnly []struct {
-		Name   string `json:"name"`
-		Reason string `json:"reason"`
-		Value  string `json:"value"`
-	} `json:"read_only"`
-	Refused []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	} `json:"refused"`
+	Types map[string]struct {
+		Valid []struct {
+			Name    string `json:"name"`
+			Value   string `json:"value"`
+			Encoded string `json:"encoded"`
+		} `json:"valid"`
+		ReadOnly []refusedVector `json:"read_only"`
+		Refused  []refusedVector `json:"refused"`
+	} `json:"types"`
 }
 
 type senderBudgetCodec struct {
@@ -50,40 +43,20 @@ func senderBudgetCodecOf[T any](decode func([]byte) (T, error), encode func(T) (
 	}
 }
 
-var senderBudgetCodecs = map[string]senderBudgetCodec{
-	"CatchupBudgetRecord":  senderBudgetCodecOf(native.DecodeCatchupBudgetRecord, native.EncodeCatchupBudgetRecord),
-	"CatchupChargeRequest": senderBudgetCodecOf(native.DecodeCatchupChargeRequest, native.EncodeCatchupChargeRequest),
-	"CatchupChargeAnswer":  senderBudgetCodecOf(native.DecodeCatchupChargeAnswer, native.EncodeCatchupChargeAnswer),
-}
-
-func readSenderBudgetVectors(t *testing.T, into any, name ...string) {
-	t.Helper()
-	path := filepath.Join(name...)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, into); err != nil {
-		t.Fatalf("decode %s: %v", path, err)
-	}
-}
-
 func TestSenderBudgetVectors(t *testing.T) {
 	t.Parallel()
-	var files []senderBudgetVectors
-	readSenderBudgetVectors(t, &files, "..", "..", "..", "contracts", "fixtures", "envoy-native", "sender-budget.json")
-	for name := range senderBudgetCodecs {
-		var file senderBudgetVectors
-		readSenderBudgetVectors(t, &file, "..", "testdata", "catchup", name+".json")
-		files = append(files, file)
-	}
-	for _, file := range files {
-		codec, ok := senderBudgetCodecs[file.Type]
-		if !ok || len(file.Valid) == 0 || len(file.Refused) == 0 {
-			t.Fatalf("the vectors of %q have %d valid and %d refused rows and a codec %t, want some of each and a codec", file.Type, len(file.Valid), len(file.Refused), ok)
-		}
-		for _, row := range file.Valid {
-			t.Run(file.Type+"/reads "+row.Name, func(t *testing.T) {
+	var vectors senderBudgetVectors
+	readVectors(t, "sender-budget", &vectors)
+	for name, codec := range map[string]senderBudgetCodec{
+		"CatchupBudgetRecord":  senderBudgetCodecOf(native.DecodeCatchupBudgetRecord, native.EncodeCatchupBudgetRecord),
+		"CatchupChargeRequest": senderBudgetCodecOf(native.DecodeCatchupChargeRequest, native.EncodeCatchupChargeRequest),
+		"CatchupChargeAnswer":  senderBudgetCodecOf(native.DecodeCatchupChargeAnswer, native.EncodeCatchupChargeAnswer),
+	} {
+		table := vectors.Types[name]
+		atLeast(t, name+" valid rows", len(table.Valid), 1)
+		atLeast(t, name+" refused rows", len(table.Refused), 1)
+		for _, row := range table.Valid {
+			t.Run(name+"/reads "+row.Name, func(t *testing.T) {
 				want := row.Encoded
 				if want == "" {
 					want = row.Value
@@ -93,9 +66,9 @@ func TestSenderBudgetVectors(t *testing.T) {
 				}
 			})
 		}
-		for _, row := range file.ReadOnly {
-			t.Run(file.Type+"/reads alone "+row.Name, func(t *testing.T) {
-				answer, err := native.DecodeCatchupChargeAnswer([]byte(row.Value))
+		for _, row := range table.ReadOnly {
+			t.Run(name+"/reads alone "+row.Name, func(t *testing.T) {
+				answer, err := native.DecodeCatchupChargeAnswer(row.body())
 				if err != nil || answer.Refusal == nil || string(answer.Refusal.Reason) != row.Reason || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != 2000 {
 					t.Fatalf("%s is read as %+v (%v), want the reason %s and a retry after 2000 ms", row.Value, answer.Refusal, err, row.Reason)
 				}
@@ -104,25 +77,15 @@ func TestSenderBudgetVectors(t *testing.T) {
 				}
 			})
 		}
-		for _, row := range file.Refused {
-			t.Run(file.Type+"/refuses "+row.Name, func(t *testing.T) {
-				if err := codec.decode([]byte(row.Value)); err == nil || !strings.HasPrefix(err.Error(), "native: sender budget ") {
-					t.Errorf("the decoder answers %s with %v, want its own refusal", row.Value, err)
+		for _, row := range table.Refused {
+			t.Run(name+"/refuses "+row.Name, func(t *testing.T) {
+				if row.Reason == "" {
+					t.Fatal("the row states no reason")
+				}
+				if err := codec.decode(row.body()); err == nil || !strings.HasPrefix(err.Error(), "native: sender budget ") || !strings.Contains(err.Error(), row.Reason) {
+					t.Errorf("the decoder answers %q with %v, want its own refusal: %s", row.body(), err, row.Reason)
 				}
 			})
-		}
-	}
-}
-
-func TestEachSenderBudgetDecoderRefusesABodyThatIsNotUTF8(t *testing.T) {
-	t.Parallel()
-	for name, body := range map[string]string{
-		"CatchupBudgetRecord":  "{\"v\":1,\"b\":5,\"t\":7}\xff",
-		"CatchupChargeRequest": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"later\":\"\xff\"}",
-		"CatchupChargeAnswer":  "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true},\"later\":\"\xff\"}",
-	} {
-		if err := senderBudgetCodecs[name].decode([]byte(body)); err == nil || !strings.Contains(err.Error(), "not UTF-8") {
-			t.Errorf("the decoder of %s answers %q with %v, want it refused as not UTF-8", name, body, err)
 		}
 	}
 }

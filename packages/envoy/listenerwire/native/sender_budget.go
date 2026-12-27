@@ -98,11 +98,11 @@ func EncodeCatchupChargeRequest(request CatchupChargeRequest) ([]byte, error) {
 	return out, nil
 }
 
-func (r *recordReader) carries(key string, allowed, required bool) bool {
+func (r *recordReader) carries(key string, code CatchupRefusalCode, allowed, required bool) bool {
 	held := r.has(key)
 	switch {
 	case held && !allowed:
-		r.fail("%s beside another code", key)
+		r.fail("%s beside the code %s", key, code)
 	case !held && required:
 		r.fail("missing field %s", key)
 	}
@@ -116,11 +116,11 @@ func (r *recordReader) catchupRefusal() *CatchupRefusal {
 	}
 	unavailable := refusal.Code == CatchupRefusalUnavailable
 	retry := unavailable || refusal.Code == CatchupRefusalTransferPending
-	if r.carries("retry_after_ms", retry, retry) {
+	if r.carries("retry_after_ms", refusal.Code, retry, retry) {
 		after := r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
 		refusal.RetryAfterMs = &after
 	}
-	if r.carries("reason", unavailable, false) {
+	if r.carries("reason", refusal.Code, unavailable, false) {
 		refusal.Reason = CatchupRefusalReason(r.matching("reason", catchupReasonPattern.MatchString, "one lowercase word of at most 64 bytes"))
 	}
 	return refusal

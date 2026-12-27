@@ -9,8 +9,8 @@ body: |-
   reader keeps a refusal whose reason it does not know, so that a reason added later costs no
   released reader the time to wait.
   In `internal/bus`, `LastBySubject` reads a subject's newest message from its stream's leader, and
-  `PublishIfLastSubjectSequence` stores a message, with any headers such as a TTL, only at the last
-  sequence of its subject.
+  `PublishIfLastSubjectSequence` stores a message, with headers such as a TTL, only at the last
+  sequence of its subject, whatever other condition its headers name.
 time: 2026-12-27T19:00:00Z
 custom:
   Issue: INFRA-8632
