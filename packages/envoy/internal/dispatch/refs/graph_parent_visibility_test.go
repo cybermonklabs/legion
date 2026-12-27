@@ -21,7 +21,7 @@ func TestGraphNodeParentsRequireIndependentVisibility(t *testing.T) {
 		Table: "graph_tuples", FromKind: "constraint", FromID: "44444444-4444-4444-8444-444444444441",
 		Kind: "part_of", ToKind: "issue", ToID: "CORE-1",
 	})
-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ARMHIDDEN', 'Hidden parents', 'alice')`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('ARMHIDDEN', 'Hidden parents', 'alice', 'private')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)

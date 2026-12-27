@@ -62,6 +62,7 @@ func seedLiveNote(t *testing.T, database *Store) int64 {
 func TestLiveUndeliveredCopiesRequireEverySourceAndReader(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "VAULT", "visibility": "private"})
 	event := seedLiveNote(t, database)
 	const message = "50505050-5050-4050-8050-505050505050"
 	changeRow(t, database, `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)

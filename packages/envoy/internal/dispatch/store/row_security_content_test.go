@@ -579,7 +579,7 @@ func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "projects", map[string]any{"key": "ALPHA", "visibility": "private"})
 	changeRow(t, database, `insert into going_requests
 		(author, project, words, ends_at, copied_owner_required, copied_parties)
 		values ('{"kind":"user","id":"carol"}', 'ALPHA', 'copied owner words', now() + interval '1 hour', true, '{person:carol}')`)
