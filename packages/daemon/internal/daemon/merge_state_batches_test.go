@@ -1640,12 +1640,25 @@ func TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames(t *testing.T) {
 
 func TestARetargetedPullRequestDoesNotBounceBetweenBases(t *testing.T) {
 	t.Parallel()
+	checkStaleRetargetDoesNotBounce(t, "release")
+}
+
+func TestAlternatingStaleRetargetHintsDoNotBounceBetweenBases(t *testing.T) {
+	t.Parallel()
+	checkStaleRetargetDoesNotBounce(t, "main")
+}
+
+func checkStaleRetargetDoesNotBounce(t *testing.T, evenHint string) {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
 	recordCapture(t, pool, func(pr *record.PullRequest) { pr.HeadUpdatedAt = captureHeadUpdated })
-	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
+	rig := newBatchRig(t, pool, func(query int32, asked []int, _ http.Header) (int, string) {
 		node := batchNode(86, "head-elsewhere", "UNKNOWN", "UNKNOWN")
 		node["baseRefName"] = "release"
+		if query%2 == 0 {
+			node["baseRefName"] = evenHint
+		}
 		node["updatedAt"] = captureHeadUpdated.Add(-time.Minute)
 		return http.StatusOK, batchAnswer(t, asked, node)
 	})
@@ -1666,6 +1679,66 @@ func TestARetargetedPullRequestDoesNotBounceBetweenBases(t *testing.T) {
 	rig.w.mergeStateMu.Unlock()
 	if want := baseReadKey(ghrepo.MustParse("acme/widgets"), "release"); held != want {
 		t.Fatalf("CAPTURE-1 is followed by %q, want %q", held, want)
+	}
+}
+
+func TestAStaleRetargetKeepsTheLeaseUntilTheNewBaseAnswers(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+	recordCapture(t, pool, func(pr *record.PullRequest) { pr.HeadUpdatedAt = captureHeadUpdated })
+	readingRelease := make(chan struct{})
+	release := make(chan struct{})
+	letReleaseAnswer := sync.OnceFunc(func() { close(release) })
+	rig := newBatchRig(t, pool, func(query int32, asked []int, _ http.Header) (int, string) {
+		node := batchNode(86, "head-86", "MERGEABLE", "BLOCKED")
+		node["baseRefName"] = "release"
+		switch query {
+		case 1:
+			node = batchNode(86, "head-elsewhere", "UNKNOWN", "UNKNOWN")
+			node["baseRefName"] = "release"
+			node["updatedAt"] = captureHeadUpdated.Add(-time.Minute)
+		case 2:
+			close(readingRelease)
+			select {
+			case <-release:
+			case <-t.Context().Done():
+			}
+		}
+		return http.StatusOK, batchAnswer(t, asked, node)
+	})
+	t.Cleanup(letReleaseAnswer)
+
+	pushOntoMain(t, pool, rig.w, "main-2")
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the read on release", func() bool {
+		select {
+		case <-readingRelease:
+			return true
+		default:
+			return false
+		}
+	})
+	applyFact(t, pool, "github", "unrelated-base-push", intake.BasePush{Repo: "acme/widgets", Branch: "unrelated", After: "unrelated-2"}, rig.w.handlers...)
+	var rows int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind in ('base_recheck', 'base_merge_read')`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("while release is held, the outbox has %d base read jobs, want the original lease and no work for the unrelated push: %v", rows, err)
+	}
+	if pr := recordedPull(t, pool, "CAPTURE-1"); pr.Base != "main" || pr.HeadSHA != "head-86" || pr.StateReadAt.After(pr.MergeReadFence) {
+		t.Fatalf("the stale answer changed the recorded pull or satisfied the fence: %+v", pr)
+	}
+
+	letReleaseAnswer()
+	testwait.Eventually(t, "the leased read to apply and leave the outbox", func() bool {
+		pr := recordedPull(t, pool, "CAPTURE-1")
+		err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind in ('base_recheck', 'base_merge_read')`).Scan(&rows)
+		return err == nil && rows == 0 && rig.ended() && pr.Base == "release" && pr.HeadSHA == "head-86" && pr.MergeState == record.MergeStateBlocked
+	})
+	if got := rig.queries.Load(); got != 2 {
+		t.Fatalf("GitHub was read %d times, want one read on each base", got)
+	}
+	reads := loggedMessages(t, rig.logs.String(), "github: read the merge state of pull requests on a base by number")
+	if len(reads) != 2 || reads[0]["base"] != "main" || reads[1]["base"] != "release" {
+		t.Fatalf("the leased read logged %v, want main then release", reads)
 	}
 }
 
@@ -1797,6 +1870,7 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 	w := readRuntime(nil, "", quietLogger())
 	repo := ghrepo.MustParse("acme/widgets")
 	from, to := baseReadKey(repo, "main"), baseReadKey(repo, "release")
+	reading := baseReading{pull: ownWork("CAPTURE-1"), pr: record.PullRequest{Issue: "CAPTURE-1"}}
 	owedOnMain := func() baseOwed {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
@@ -1822,13 +1896,13 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 
 	place := owedOnMain()
 	handOver()
-	w.moveBase(from, ownWork("CAPTURE-1"), place, repo, "release")
+	w.moveBase(from, reading, place, repo, "release")
 	if held, head := followed(); held != to || head != "newer" {
 		t.Fatalf("after the newer handover and then the older move, CAPTURE-1 is followed by %q at %q; want release's batch at newer", held, head)
 	}
 
 	place = owedOnMain()
-	w.moveBase(from, ownWork("CAPTURE-1"), place, repo, "release")
+	w.moveBase(from, reading, place, repo, "release")
 	handOver()
 	if held, head := followed(); held != to || head != "newer" {
 		t.Fatalf("after the older move and then the newer handover, CAPTURE-1 is followed by %q at %q; want release's batch at newer", held, head)
@@ -1843,7 +1917,7 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 			defer both.Done()
 			<-start
 			runtime.Gosched()
-			w.moveBase(from, ownWork("CAPTURE-1"), place, repo, "release")
+			w.moveBase(from, reading, place, repo, "release")
 		}()
 		go func() {
 			defer both.Done()
