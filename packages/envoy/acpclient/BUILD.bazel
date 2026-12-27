@@ -20,7 +20,9 @@ go_test(
     size = "small",
     srcs = [
         "acpclient_test.go",
+        "kinds_test.go",
         "rig_test.go",
+        "settle_test.go",
     ],
     embed = [":acpclient"],
     deps = [

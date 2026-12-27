@@ -35,35 +35,30 @@ var errConnEnded = errors.New("acpclient: the agent's connection ended")
 // runs, so a busy refusal is read from Data by reasonOf; it does state one for a resource an
 // agent does not hold.
 const (
-	// codeMethodNotFound answers a method the agent does not serve. The Go SDK sends
-	// {"code":-32601,"message":"Method not found","data":{"method":"x/y"}} (acp-go-sdk errors.go,
-	// NewMethodNotFound); the TypeScript agents send the same code with a message of their own,
-	// as pi-acp 0.0.36 did for session/resume
-	// (/work/omp-pi-acp.B8KBwi/exp/runs/pi-base/log.jsonl:167).
+	// codeMethodNotFound answers a method the agent does not serve. The Go SDK sends it with the
+	// message "Method not found" (acp-go-sdk errors.go, NewMethodNotFound); the TypeScript agents
+	// send the same code with a message of their own, as pi-acp 0.0.36 did for session/resume.
 	codeMethodNotFound = -32601
-	// codeResourceNotFound answers a session the agent does not hold. It is what
-	// claude-agent-acp v0.120.1 (src/v1/acp-agent.ts, RequestError.sessionNotFound), codex-acp
-	// v2.18.0 (src/CodexThreadErrors.ts, RESOURCE_NOT_FOUND_CODE) and Oh My Pi's ACP mode
-	// (/work/omp-pi-acp.B8KBwi/exp/runs/acp-resume/log.jsonl:72) all answer. Their Data differs:
-	// sessionId in the first two, uri in the third, so the code is read and the Data is not.
+	// codeResourceNotFound answers a session the agent does not hold: claude-agent-acp v0.120.1
+	// (src/v1/acp-agent.ts, RequestError.sessionNotFound), codex-acp v2.18.0
+	// (src/CodexThreadErrors.ts, RESOURCE_NOT_FOUND_CODE) and Legion's harness (gateway/errors.go)
+	// answer it. Oh My Pi 18.18.6 answered it to a session/prompt, and -32603 to a session/resume
+	// it could not serve, which stays an ordinary error here. The agents' Data differs, so the
+	// code is read and the Data is not.
 	codeResourceNotFound = -32002
 )
 
 // The reasons agents state in a refusal's Data. ACP version 1 has no field for a refusal's
-// reason, so each agent states it under a key of its own, and this package reads every key that
-// an agent is seen to use (see reasonOf). The values are shared across the agents:
+// reason, so each agent states it under a key of its own (reasonKeys).
 //
-//   - reasonBusy: Oh My Pi's ACP mode answers a session/prompt sent during a turn with
-//     {"code":-32003,...,"data":{"reason":"session_busy","hint":"steer|followUp|wait"}}
-//     (/work/omp-pi-acp.B8KBwi/exp/runs/acp-idle/log.jsonl:90, a recorded run of 2026-12-27);
-//     pi-acp answers JSON-RPC -32602 with {"errorKind":"session_busy"}
-//     (automatalabs-pi-acp 0.9.4, dist/errors.js, adapterError and INVALID_KINDS); Legion's own
-//     worker stream carries it as shimwire.CodeSessionBusy. Claude Code's and Codex's adapters
-//     never refuse a prompt for a running turn: they steer it into that turn, so ErrBusy does not
-//     arise there.
-//   - reasonUnknownSession: pi-acp answers JSON-RPC -32602 with {"errorKind":"unknown_session"}
-//     for a session id it does not hold (dist/errors.js, LABELS and INVALID_KINDS), where the
-//     others answer codeResourceNotFound.
+//   - reasonBusy: Oh My Pi 18.18.6 answered a session/prompt sent during a turn with -32003 and
+//     {"reason":"session_busy","hint":"steer|followUp|wait"}; automatalabs pi-acp 0.9.4 answers
+//     -32602 with {"errorKind":"session_busy"} (dist/errors.js). Codex's adapter never refuses
+//     such a prompt: it holds it and runs it as a turn of its own afterwards. Claude Code's takes
+//     it too, and the first prompt then loses its own reply. So ErrBusy does not arise on either,
+//     and a caller puts a message into a running turn with Steer, never with a second Prompt.
+//   - reasonUnknownSession: automatalabs pi-acp 0.9.4 answers -32602 with
+//     {"errorKind":"unknown_session"} for a session it does not hold (dist/errors.js).
 const (
 	reasonBusy           = "session_busy"
 	reasonUnknownSession = "unknown_session"

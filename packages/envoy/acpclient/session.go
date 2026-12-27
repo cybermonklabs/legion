@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -12,7 +13,10 @@ import (
 
 // ReopenRequest is what Resume and Load need beside the session's ID.
 type ReopenRequest struct {
-	// Cwd is the session's working directory, which must be the one it was opened with.
+	// Cwd is the session's working directory. An agent that holds the session open keeps the
+	// directory it was opened with: Codex answers a resume with another Cwd without an error and
+	// changes nothing, and takes the new one only after Close (codex-acp 2.18.0, measured by
+	// INFRA-8609's Codex lead on 2026-12-27).
 	Cwd string
 	// McpServers are the servers to connect for the session. Nil is sent as an empty list,
 	// because ACP's request has no default for it.
@@ -64,6 +68,9 @@ func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*
 	if err != nil {
 		return nil, reopenError(err)
 	}
+	if err := c.settle(ctx); err != nil {
+		return nil, err
+	}
 	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, nil
 }
 
@@ -86,12 +93,15 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	if err != nil {
 		return nil, reopenError(err)
 	}
+	if err := c.settle(ctx); err != nil {
+		return nil, err
+	}
 	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, nil
 }
 
-// Prompt starts a turn and returns when that turn ends, after the handler had each update that
-// came before the answer. A handler therefore never calls Prompt itself. It fails with ErrBusy
-// where the agent says that a turn runs.
+// Prompt starts a turn and returns when that turn ends, well or with an error, after the handler
+// had each update that came before the answer. A handler therefore never calls Prompt itself. It
+// fails with ErrBusy where the agent says that a turn runs.
 //
 // A cancelled ctx stops the wait and not the turn: the request runs on the connection's own
 // context, so no $/cancel_request follows the caller's ctx to the agent. Cancel stops the turn.
@@ -110,23 +120,29 @@ func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptRe
 
 	select {
 	case a := <-answered:
-		if a.err != nil {
-			if hasReason(a.err, reasonBusy) {
-				return a.resp, named(ErrBusy, a.err)
-			}
-			return a.resp, a.err
+		err := a.err
+		if hasReason(err, reasonBusy) {
+			err = named(ErrBusy, err)
 		}
-		// Every update the agent sent before the answer is in the queue by now, because the SDK
-		// answers a request only after the handlers of the notifications before it have returned.
-		// The wait can cover a few updates that arrived after the answer as well; they are in the
-		// queue too, so it ends on the same handler.
-		if err := s.c.waitDelivered(ctx, s.c.arrivedCount()); err != nil {
-			return a.resp, err
-		}
-		return a.resp, nil
+		// A failed turn sent updates too, so the wait comes before either answer.
+		return a.resp, errors.Join(err, s.c.settle(ctx))
 	case <-ctx.Done():
 		return acp.PromptResponse{}, ctx.Err()
 	}
+}
+
+// Close sends session/close: the agent frees what it holds for the session, and the stored
+// conversation stays, so Resume can open it again, also with another Cwd. It fails with
+// ErrNotOffered where the agent does not offer it.
+func (s *Session) Close(ctx context.Context) error {
+	if s.c.agent.AgentCapabilities.SessionCapabilities.Close == nil {
+		return ErrNotOffered
+	}
+	_, err := s.c.csc.CloseSession(ctx, acp.CloseSessionRequest{SessionId: s.id})
+	if err != nil {
+		return reopenError(err)
+	}
+	return s.c.settle(ctx)
 }
 
 // Steer puts a message into the running turn through _session/steering. It fails with ErrIdle
