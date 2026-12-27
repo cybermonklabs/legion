@@ -11,12 +11,10 @@ load("//bazel/go:defs.bzl", "go_test")
 go_test(
     name = "guest",
     size = "small",
-    srcs = [
-        "observe_linux_test.go",
-        "probe_linux_test.go",
-        "stop_linux_test.go",
-        "survivor_linux_test.go",
-    ],
+    # Every case in this package, by construction. Enumerating them was the defect three times:
+    # a source added to the list by replacing another reads correctly either way, and no local
+    # go build or vet can catch it, because only Bazel compiles this list.
+    srcs = glob(["*_linux_test.go"]),  # keep
     fixture_binary = True,
     tags = [
         "ci-inner",
