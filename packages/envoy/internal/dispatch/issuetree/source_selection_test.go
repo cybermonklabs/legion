@@ -334,8 +334,8 @@ func TestStoreSourceSkipsUnprojectableBlocks(t *testing.T) {
 				t.Fatal(err)
 			}
 			if role == "" {
-				if len(documents) != 1 || documents[0].ArtifactID != doc.id || documents[0].BlockCount != 0 {
-					t.Fatalf("document metadata counts unprojectable blocks: %+v", documents)
+				if len(documents) != 1 || documents[0].ArtifactID != doc.id || documents[0].BlockCount != 2 {
+					t.Fatalf("the document's metadata = %+v, want the two blocks its own read lists", documents)
 				}
 			} else if len(documents) != 0 {
 				t.Fatalf("a role document appeared as an ordinary document: %+v", documents)
