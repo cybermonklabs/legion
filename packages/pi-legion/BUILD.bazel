@@ -471,9 +471,12 @@ bun_test(
     name = "bun_test_visible_world",
     size = "small",
     srcs = _VISIBLE_WORLD_TESTS,
+    # runner.sh puts this directory first on the PATH of the tests.
+    before = "ln -s \"$TEST_SRCDIR/$LEGION_TEST_BWRAP\" \"$TEST_TMPDIR/bin/bwrap\"",
     bun_args = _VISIBLE_WORLD_TESTS,
-    data = _RIG_DATA,
+    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
     deadline = 60,
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
     overlay = API_GENERATED,
     script = None,
     tags = [
@@ -481,10 +484,7 @@ bun_test(
         "requires-userns",
         "x86_64",
     ],
-    tools = [
-        "bwrap",
-        "git",
-    ],
+    tools = ["git"],
 )
 
 bun_test(
