@@ -27,6 +27,13 @@ test("the index holds targets and spec files", () => {
   expect(index.specs.length).toBeGreaterThan(0);
 });
 
+test("the index covers each browser runner even when another target runs its spec", () => {
+  const runners = process.env.BROWSER_RUNNERS?.split(" ").filter(Boolean) ?? [];
+  expect(runners.length).toBeGreaterThan(0);
+  const indexed = new Set(index.targets.map((target) => target.label));
+  expect(runners.filter((label) => !indexed.has(label))).toEqual([]);
+});
+
 test("each spec file runs in a target or names why none runs it", () => {
   const unrun = index.specs.filter((spec) => spec.targets.length === 0 && !spec.reason);
   expect(unrun.map((spec) => spec.spec)).toEqual([]);

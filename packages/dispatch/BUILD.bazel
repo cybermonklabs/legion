@@ -7,7 +7,7 @@ load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
-load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
+load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "browser_runners", "e2e_population")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
@@ -1510,6 +1510,7 @@ bun_test(
     srcs = ["e2e/spec-targets.test.ts"],
     bun_args = ["e2e/spec-targets.test.ts"],
     data = [":e2e_population"],
+    env = {"BROWSER_RUNNERS": " ".join(browser_runners())},
     install = False,
     script = None,
     tools = ["tar"],

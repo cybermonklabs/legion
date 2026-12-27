@@ -1,8 +1,7 @@
 """The index of every target of this package that runs a browser spec, and of every spec file.
 
 `e2e_population()` reads the rules the BUILD file has already made (`native.existing_rules()`), so
-a target's entry is the target: its spec files are the ones its own data and args name. It writes
-`<name>.json`:
+a target's spec files come from its data, its browser import closure and its args. It writes `<name>.json`:
 
     {"targets": [{"label", "tags", "stack", "projects", "specs"}],
      "specs":   [{"spec", "targets", "reason"}]}
@@ -116,17 +115,29 @@ def _projects_of(name, tags, words):
           "tag, or add its runner to _RUNNER_PROJECTS in e2e/population.bzl") %
          (native.package_name(), name))
 
-def _entry(name, attributes):
+def browser_runners():
+    """Tests identified by their browser tag or launch command, independently of the data index."""
+    runners = []
+    for name, rule in native.existing_rules().items():
+        args = rule.get("args") or []
+        if "browser" in (rule.get("tags") or []) or (
+            type(args) in _SEQUENCES and "e2e/tools/dispatch-browser-built-inputs.sh" in args
+        ):
+            runners.append("//%s:%s" % (native.package_name(), name))
+    return sorted(runners)
+
+def _entry(name, attributes, closures):
     data = attributes.get("data")
     if data == None:
         return None
     if type(data) not in _SEQUENCES:
-        if [entry for entry in _BROWSER_DATA if entry in str(data)]:
+        if [entry for entry in _BROWSER_DATA + closures.keys() if entry in str(data)]:
             fail("//%s:%s takes its browser data inside a select(), where the population index cannot read it" %
                  (native.package_name(), name))
         return None
     names = [_name(entry) for entry in data]
-    if not [entry for entry in names if entry in _BROWSER_DATA]:
+    overlays = [entry for entry in names if entry in closures]
+    if not overlays and not [entry for entry in names if entry in _BROWSER_DATA]:
         return None
     args = attributes.get("args") or []
     if type(args) not in _SEQUENCES:
@@ -134,6 +145,9 @@ def _entry(name, attributes):
              (native.package_name(), name))
     words = _words(args)
     specs = {entry: True for entry in names + words if entry.endswith(".e2e.ts")}
+    for overlay in overlays:
+        for spec in closures[overlay]:
+            specs[_name(spec)] = True
     tags = [
         tag
         for tag in (attributes.get("tags") or [])
@@ -158,8 +172,14 @@ def e2e_population(name, specs, on_demand):
       on_demand: for each spec file no target runs, the reason it runs on demand.
     """
     entries = []
-    for target, attributes in native.existing_rules().items():
-        entry = _entry(target, attributes)
+    rules = native.existing_rules()
+    closures = {
+        target: attributes["specs"]
+        for target, attributes in rules.items()
+        if attributes["kind"] == "e2e_import_closure" and attributes["stack"] in ["real", "stub"]
+    }
+    for target, attributes in rules.items():
+        entry = _entry(target, attributes, closures)
         if entry:
             entries.append(entry)
     entries = sorted(entries, key = lambda entry: entry["label"])
