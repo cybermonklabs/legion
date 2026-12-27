@@ -867,8 +867,6 @@ func TestACreatedConsumerLostWithItsStreamLeavesNoStartForTheNewStream(t *testin
 	}
 }
 
-// Only a restart that creates a consumer reads the stream's identity again: a restart that keeps its
-// consumer and a registration's create each read the stream once.
 func TestOnlyARestartsCreateReadsTheStreamAgain(t *testing.T) {
 	t.Parallel()
 	const session = "ses_stream_reads"
@@ -879,27 +877,34 @@ func TestOnlyARestartsCreateReadsTheStreamAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	during := func(call func()) int {
+	stateReads := func() (states int) {
 		t.Helper()
-		before, _, err := reads.Pending()
-		if err != nil {
-			t.Fatal(err)
-		}
-		call()
 		if err := r.consumers.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
 			t.Fatal(err)
 		}
 		if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
 			t.Fatal(err)
 		}
-		after, _, err := reads.Pending()
+		sent, _, err := reads.Pending()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return after - before
+		for range sent {
+			read, err := reads.NextMsgWithContext(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(read.Data), `"subjects_filter"`) {
+				states++
+			}
+		}
+		return states
+	}
+	stateReads()
+	during := func(call func()) int {
+		t.Helper()
+		call()
+		return stateReads()
 	}
 	restart := func(created bool) func() {
 		return func() {

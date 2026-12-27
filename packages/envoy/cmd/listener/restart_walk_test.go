@@ -50,8 +50,8 @@ type walkPassing struct {
 	looked bool
 }
 
-func newWalk(mode walkMode) *walk {
-	w := &walk{walkWorld: newWalkWorld(mode), o: &walkOracle{mode: mode}, tick: walkTick}
+func newWalk(mode walkMode) (w *walk, wrong []string) {
+	w = &walk{walkWorld: newWalkWorld(mode), o: &walkOracle{mode: mode}, tick: walkTick}
 	w.p = newWalkProduct(w.walkWorld)
 	w.starts(nil)
 	for _, do := range []func(*walk) []string{
@@ -61,11 +61,9 @@ func newWalk(mode walkMode) *walk {
 		func(w *walk) []string { return w.passLooks(w.live) },
 		func(w *walk) []string { return w.passStarts(w.live) },
 	} {
-		if wrong := w.plays(walkEvent{do: do}); len(wrong) > 0 {
-			panic(fmt.Sprint("the walk's first pass went wrong: ", wrong))
-		}
+		wrong = append(wrong, w.plays(walkEvent{do: do})...)
 	}
-	return w
+	return w, wrong
 }
 
 func (w *walk) starts(previous *walkRun) {

@@ -242,7 +242,10 @@ func TestTheRestartCountInEachNamedOrder(t *testing.T) {
 			t.Run(row.name+", names "+string(mode), func(t *testing.T) {
 				t.Parallel()
 				for _, closing := range closings {
-					w := newWalk(mode)
+					w, wrong := newWalk(mode)
+					if len(wrong) > 0 {
+						t.Fatalf("the relay's first pass: %s", strings.Join(wrong, "; "))
+					}
 					if wrong := w.playsRow(row); len(wrong) > 0 {
 						t.Fatal(strings.Join(wrong, "; "))
 					}

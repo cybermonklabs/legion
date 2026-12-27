@@ -50,21 +50,29 @@ func lookTrace(look consumerLook) string {
 	return fmt.Sprintf("%s: %s; ends on %s", by, strings.Join(steps, ", "), end)
 }
 
-var walkTraces = map[consumernames.Mode]func() map[string]struct{}{
-	consumernames.ModeFixed: sync.OnceValue(func() map[string]struct{} { return tracesOf(walkFixed) }),
-	consumernames.ModeFresh: sync.OnceValue(func() map[string]struct{} { return tracesOf(walkFresh) }),
+type walkPlayed struct {
+	traces map[string]struct{}
+	wrong  []string
 }
 
-func tracesOf(mode walkMode) map[string]struct{} {
+var walkTraces = map[consumernames.Mode]func() walkPlayed{
+	consumernames.ModeFixed: sync.OnceValue(func() walkPlayed { return tracesOf(walkFixed) }),
+	consumernames.ModeFresh: sync.OnceValue(func() walkPlayed { return tracesOf(walkFresh) }),
+}
+
+func tracesOf(mode walkMode) walkPlayed {
+	if _, wrong := newWalk(mode); len(wrong) > 0 {
+		return walkPlayed{wrong: wrong}
+	}
 	traces := searchWalk(mode, 2).traces
 	for _, row := range walkRows {
 		if slices.Contains(row.modes, mode) {
-			w := newWalk(mode)
+			w, _ := newWalk(mode)
 			w.p.relays.looks.onLook = func(look consumerLook) { traces[lookTrace(look)] = struct{}{} }
 			w.playsRow(row)
 		}
 	}
-	return traces
+	return walkPlayed{traces: traces}
 }
 
 func (r *landedCreateRig) playsWhatTheWalkPlays(t *testing.T, mode consumernames.Mode) {
@@ -83,8 +91,12 @@ func (r *landedCreateRig) playsWhatTheWalkPlays(t *testing.T, mode consumernames
 		if len(seen) == 0 {
 			t.Error("the row made no call that reaches the restart count, so it shows nothing of the walk")
 		}
+		played := walkTraces[mode]()
+		if len(played.wrong) > 0 {
+			t.Fatalf("with %s names the walk goes wrong at the relay's first pass: %s", mode, strings.Join(played.wrong, "; "))
+		}
 		for trace := range seen {
-			if _, plays := walkTraces[mode]()[trace]; !plays {
+			if _, plays := played.traces[trace]; !plays {
 				t.Errorf("with %s names the walk never plays this call: %s", mode, trace)
 			}
 		}

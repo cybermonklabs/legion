@@ -232,7 +232,7 @@ func (o *walkOrder) events() (events []walkEvent) {
 }
 
 func replayWalk(mode walkMode, order *walkOrder) *walk {
-	w := newWalk(mode)
+	w, _ := newWalk(mode)
 	for _, event := range order.events() {
 		w.plays(event)
 	}
@@ -345,7 +345,12 @@ func (s *walkSearch) all(orders []*walkOrder, choices bool) []*walkOrder {
 }
 
 func searchWalk(mode walkMode, choices int) *walkSearch {
-	s := &walkSearch{mode: mode, states: map[walkStateKey]*walkOrder{newWalk(mode).key(): {}}, faults: map[string]*walkFault{}, traces: map[string]struct{}{}}
+	first, wrong := newWalk(mode)
+	s := &walkSearch{mode: mode, states: map[walkStateKey]*walkOrder{first.key(): {}}, faults: map[string]*walkFault{}, traces: map[string]struct{}{}}
+	if len(wrong) > 0 {
+		s.fails(&walkOrder{}, "the relay's first pass", wrong)
+		return s
+	}
 	for level, spent := []*walkOrder{{}}, 0; ; spent++ {
 		for next := level; len(next) > 0; level = append(level, next...) {
 			next = s.all(next, false)
@@ -374,8 +379,19 @@ func (o *walkOrder) names() string {
 	return strings.Join(names, "; ")
 }
 
+func (s *walkSearch) reports(t *testing.T) {
+	t.Helper()
+	for _, class := range slices.SortedFunc(maps.Keys(s.faults), func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(s.faults[a].order), len(s.faults[b].order)), cmp.Compare(a, b))
+	}) {
+		fault := s.faults[class]
+		t.Errorf("%d orders: %s\n\t%s", fault.seen, fault.wrong, strings.Join(fault.order, "\n\t"))
+	}
+}
+
 func walksAlike(t *testing.T, mode walkMode) {
 	s := searchWalk(mode, walkAlikeChoices)
+	s.reports(t)
 	t.Logf("%d states, met again by %d orders", len(s.states), len(s.again))
 	if len(s.again) < walkAlikeOrders {
 		t.Fatalf("%d orders met a state again, want at least %d", len(s.again), walkAlikeOrders)
@@ -412,12 +428,7 @@ func walkRestarts(t *testing.T, mode walkMode) {
 		t.Errorf("the walk reached %d states, want at least %d", len(s.states), floor)
 	}
 	t.Logf("%d states, %d events played, at most %d choices and %d events in an order", len(s.states), s.played, choices, s.longest)
-	for _, class := range slices.SortedFunc(maps.Keys(s.faults), func(a, b string) int {
-		return cmp.Or(cmp.Compare(len(s.faults[a].order), len(s.faults[b].order)), cmp.Compare(a, b))
-	}) {
-		fault := s.faults[class]
-		t.Errorf("%d orders: %s\n\t%s", fault.seen, fault.wrong, strings.Join(fault.order, "\n\t"))
-	}
+	s.reports(t)
 }
 
 func TestTheRestartCountInEveryShortOrderWithFixedNames(t *testing.T) { walkRestarts(t, walkFixed) }

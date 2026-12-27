@@ -31,6 +31,7 @@ type walkProduct struct {
 	sent     map[*walkCreate]*bus.SentCreate
 	release  func()
 	still    *relayLooks
+	kept     bool
 }
 
 func newWalkProduct(w *walkWorld) *walkProduct {
@@ -65,7 +66,10 @@ func newWalkProduct(w *walkWorld) *walkProduct {
 func (p *walkProduct) disturbs() []string {
 	looks := &p.relays.looks
 	seen := looks.seen[walkStill]
-	if seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.latest[walkStill] != p.still || looks.hasCalled(walkStill) {
+	switch {
+	case p.kept:
+		return []string{"the listener did not forget every session"}
+	case seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.latest[walkStill] != p.still || looks.hasCalled(walkStill):
 		return []string{"another session's looks changed"}
 	}
 	return nil
@@ -241,9 +245,7 @@ func (p *walkProduct) forgets() { p.relays.looks.forget(walkSessionID) }
 func (p *walkProduct) forgetsAll() {
 	still := p.relays.looks.seen[walkStill]
 	p.relays.looks.forgetAll()
-	if p.relays.looks.seen[walkStill] != nil {
-		panic("the listener did not forget every session")
-	}
+	p.kept = p.relays.looks.seen[walkStill] != nil
 	p.relays.looks.seen[walkStill] = still
 }
 
