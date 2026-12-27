@@ -133,7 +133,11 @@ export function IssueTree({
   const [zoom, setZoom] = useState<string | undefined>(branchAtMount.current);
   const [cycle, setCycle] = useState(0);
   const [foldedInEverything, setFoldedInEverything] = useState<ReadonlySet<string>>(NO_FOLDS);
-  const [wanted, setWanted] = useState<{ id: string; mayFocus?: () => boolean }>();
+  const [wanted, setWanted] = useState<{
+    following?: AbortSignal;
+    id: string;
+    mayFocus?: () => boolean;
+  }>();
   const [zoomMade, setZoomMade] = useState<{ readonly lined: boolean }>();
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
   const zoomed = useMediaQuery(ZOOMED_TREE_QUERY) && rootRow;
@@ -353,17 +357,17 @@ export function IssueTree({
     );
   }, []);
   const unfoldTo = useCallback(
-    (id: string, mayFocus?: () => boolean): readonly string[] => {
+    (id: string, mayFocus?: () => boolean, following?: AbortSignal): readonly string[] => {
       const above = (pathTo(root, id) ?? []).slice(0, -1).map((node) => node.id);
       unfoldPath(above);
-      setWanted({ id, mayFocus });
+      setWanted({ following, id, mayFocus });
       return above;
     },
     [root, unfoldPath]
   );
   const goToNode = useCallback(
-    (id: string, mayFocus?: () => boolean) => {
-      const above = unfoldTo(id, mayFocus);
+    (id: string, mayFocus?: () => boolean, following?: AbortSignal) => {
+      const above = unfoldTo(id, mayFocus, following);
       setZoom((held) =>
         zoomed
           ? held === id
@@ -390,7 +394,8 @@ export function IssueTree({
     if (wanted === undefined) return;
     setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
-    body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id))?.focus();
+    const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
+    if (row !== null && row !== undefined) focusForFollowing(wanted.following, row);
   }, [wanted]);
 
   const zoomHold = useRef<AbortController | undefined>(undefined);
@@ -574,6 +579,7 @@ export function IssueTree({
     const stop = watchFocusLeaving((into) => {
       if (opening.current !== held || held.done) return true;
       if (isPageMainFocus(into, location)) {
+        held.from = main;
         setMainHandoff(location);
         return true;
       }
@@ -604,6 +610,7 @@ export function IssueTree({
       if (
         event.relatedTarget !== null ||
         !(from instanceof Element) ||
+        document.activeElement === from ||
         (held.row?.contains(from) !== true && from !== held.from)
       ) {
         return;
@@ -727,13 +734,21 @@ export function IssueTree({
       if (questionRow === null || questionRow === undefined) {
         if (!openedOn) {
           holdOnFocus.current = question;
-          goToNode(question, () => opening.current === held && !held.done);
+          goToNode(
+            question,
+            () => opening.current === held && !held.done,
+            addressActs?.current?.signal
+          );
           return;
         }
         if (held.row?.isConnected !== false) return;
         held.row = undefined;
         holdOnFocus.current = question;
-        unfoldTo(question, () => opening.current === held && !held.done);
+        unfoldTo(
+          question,
+          () => opening.current === held && !held.done,
+          addressActs?.current?.signal
+        );
         return;
       }
       if (questionRow.contains(active)) return;
