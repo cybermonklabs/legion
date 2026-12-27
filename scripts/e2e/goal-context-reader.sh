@@ -11,7 +11,7 @@ if (( $# != 0 )); then
   case $control in
     newest-spec) expected='approved spec v3 stays in force while v4 is draft' ;;
     newest-plan) expected='open tasks come from selected plan v7, not draft v8' ;;
-    open-step-worker) expected='suspended reviewer on an open step is not working' ;;
+    open-step-worker) expected='stopped reviewer on an open step is not working' ;;
     default-unlinks) expected="default root preserves the child's requirement links" ;;
     *) echo "FAIL arguments: unknown goal context reader control: $control" >&2; exit 2 ;;
   esac

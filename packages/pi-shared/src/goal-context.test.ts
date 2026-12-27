@@ -62,10 +62,13 @@ function fixture({ defaultTask = false, taskCount = 300, requirementCount = 60 }
     id: `selected-${String(i).padStart(3, "0")}`,
     state: "running",
     lastMovedAt: i === 0 ? moves(60 * 48) : moves(300 - i),
+    // selected-000's worker is between turns, selected-001's is in a turn, and any later task has none.
     ...(i === 0
-      ? { claim: "reviewer-a", workerState: "suspended" as const, role: "reviewer" }
+      ? { claim: "reviewer-a", workerState: "running", workerInTurn: false, role: "reviewer" }
       : {}),
-    ...(i === 1 ? { claim: "reviewer-b", workerState: "working" as const, role: "reviewer" } : {}),
+    ...(i === 1
+      ? { claim: "reviewer-b", workerState: "running", workerInTurn: true, role: "reviewer" }
+      : {}),
   }));
   const state = {
     issues: {
@@ -194,12 +197,27 @@ test("the approved spec and selected plans are read at their immutable versions,
 });
 
 test("open plan tasks show their state, worker activity and last movement", async () => {
-  const text = await textOf(fixture({ taskCount: 2 }).input);
+  const text = await textOf(fixture({ taskCount: 3 }).input);
   expect(section(text, "Open plan tasks and their state").split("\n")).toEqual([
     "- ACME-2/child: pending; worker not working; never moved",
     "- ACME-1/selected-000: running; worker not working; moved 2 days ago",
     "- ACME-1/selected-001: running; worker working; moved 4 hours ago",
+    "- ACME-1/selected-002: running; worker not working; moved 4 hours ago",
   ]);
+  // The spec's R4 asks only whether a worker is working on the task now, which is the daemon's
+  // workerInTurn. A worker between turns and no worker at all both answer no, so they print the same
+  // words on purpose: do not give them different lines.
+  const workerOf = (id: string) =>
+    section(text, "Open plan tasks and their state")
+      .split("\n")
+      .find((line) => line.startsWith(`- ACME-1/${id}:`))
+      ?.split("; ")[1];
+  const [betweenTurns, inTurn, noWorker] = ["selected-000", "selected-001", "selected-002"].map(
+    workerOf
+  );
+  expect(inTurn).toBe("worker working");
+  expect(betweenTurns).toBe("worker not working");
+  expect(noWorker).toBe(betweenTurns);
   expect(text.split("\n")[0]).toBe("Legion runtime: goal context");
   expect(text).not.toContain("other-tree");
   expect(text).not.toContain("ACME-1/ended");

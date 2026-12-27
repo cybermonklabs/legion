@@ -18,7 +18,7 @@ It does not start PostgreSQL.
 
 The Go driver registers two root architect sessions and gives Legion the selected plans through its plan registration route.
 It seeds the recorded task history rather than running hundreds of agent turns.
-The two reviewers have separate claims: the oldest task's reviewer is suspended while its step is still open, and the next task's reviewer is working.
+The two reviewers have separate claims: the oldest task's reviewer is stopped, its claim queued, while its step is still open, and the next task's reviewer is working.
 The fixture gives separate tasks a last step start, a later run end, and a later pull request merge to check which time each line uses.
 
 The Bun driver uses the registered architect's credential to read daemon state.
@@ -43,7 +43,7 @@ A prerequisite failure, an unexpected pass, or any other failure exits 2.
 | --- | --- |
 | `--control newest-spec` | `approved spec v3 stays in force while v4 is draft` |
 | `--control newest-plan` | `open tasks come from selected plan v7, not draft v8` |
-| `--control open-step-worker` | `suspended reviewer on an open step is not working` |
+| `--control open-step-worker` | `stopped reviewer on an open step is not working` |
 | `--control default-unlinks` | `default root preserves the child's requirement links` |
 
 Each control changes one input to the production reader after the real routes have returned the fixture.

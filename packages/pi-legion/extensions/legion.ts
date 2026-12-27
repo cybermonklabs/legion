@@ -741,7 +741,7 @@ export default function legionExtension(pi: PiApi): void {
       read: () =>
         withBound(async (signal) => {
           const { claimToken, secret, tree: root } = claim;
-          const state = await roleDaemon(signal).state({ claimToken, secret });
+          const state = await roleDaemon(signal).goalState({ claimToken, secret });
           if (state.issues[root]?.goal === undefined) return { kind: "closed" };
           const dispatch = await sessionDispatchClient({
             deadlineMs: GOAL_CONTEXT_DEADLINE_MS,

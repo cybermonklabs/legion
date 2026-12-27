@@ -150,6 +150,10 @@ function recordingDaemon(options: {
       calls.push(["state", reader]);
       return options.state ?? { issues: {} };
     },
+    goalState: async (reader: object) => {
+      calls.push(["goalState", reader]);
+      return options.state ?? { issues: {} };
+    },
     record: async (issue: string, reading?: { readonly claim?: string }) => {
       const claim = reading?.claim;
       calls.push(["record", claim === undefined ? { issue } : { issue, claim }]);
@@ -2976,7 +2980,7 @@ test("read_goal_context returns the three cuts using the root architect's state 
   });
   expect(calls).toEqual(
     Array.from({ length: 5 }, () => [
-      "state",
+      "goalState",
       { claimToken: roleToken("omp", root, "architect"), secret: CLAIM_SECRET },
     ])
   );

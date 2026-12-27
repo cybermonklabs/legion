@@ -1222,6 +1222,24 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
 export type LegionState = z.output<typeof LegionStateResponse>;
 export type LegionIssue = LegionState["issues"][string];
 
+/**
+ * The part of the state answer a root architect's goal context reads: each issue's tree, goal,
+ * selected plan and tasks. It picks those fields from the state's own issue schema, so a change to
+ * the contract changes this schema too, and a field the goal read uses that the contract renames
+ * fails to compile. The goal read parses with this one small schema, not LegionStateResponse.
+ *
+ * It is eager, not a lazySchema: the architect's first turn reads it, and that start path uses no
+ * lazy schema (the Legion entry's lazy-schema test). The issue schema it picks from is already
+ * built at import, so this adds one small object schema there.
+ */
+export const LegionGoalStateResponse = z.object({
+  issues: z.record(
+    z.string(),
+    legionIssue.pick({ tree: true, goal: true, plan: true, tasks: true })
+  ),
+});
+export type LegionGoalState = z.output<typeof LegionGoalStateResponse>;
+
 const legionObservedClaim = /* @__PURE__ */ lazySchema("legionObservedClaim", () =>
   z.object({
     state: z.enum(LEGION_CLAIM_STATES),

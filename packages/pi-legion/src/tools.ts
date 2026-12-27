@@ -1153,7 +1153,7 @@ export function createLegionTool(deps: {
           const { claimToken, secret, tree: root } = active;
           const lines = await withBound(async (deadline) => {
             const reading = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
-            const state = await daemon(reading).state({ claimToken, secret });
+            const state = await daemon(reading).goalState({ claimToken, secret });
             if (state.issues[root]?.goal === undefined) throw new Error(`${root} has no open goal`);
             const board = await dispatch({
               deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
