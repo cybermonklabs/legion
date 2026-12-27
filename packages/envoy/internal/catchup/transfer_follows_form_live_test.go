@@ -258,6 +258,7 @@ func TestTextsReadReturnsOnlyTheContextsCoveredTextsInRequestOrder(t *testing.T)
 	c.unfollowed(betaTopic)
 	admitted(t, "the replacement registration of beta", c.registerWith(c.registerRequest(betaTopic)))
 	admitted(t, "the replacement registration of gamma", c.registerWith(c.registerRequest(gammaTopic)))
+	landedHead(t, r, c)
 	recent := textsOf(t, c, topicDigests(t, []string{betaTopic})...)
 	if recent.Result == nil || !slices.Equal(recent.Result.Texts, []string{betaTopic}) {
 		t.Errorf("the recently touched registration's text answered %+v, want beta", recent)

@@ -32,7 +32,7 @@ func TestTextsLookupKeepsRecentRecordsAcrossTheBucketClockSkew(t *testing.T) {
 	})
 	alpha := topicDigests(t, []string{alphaTopic})
 	if answer := textsOf(t, c, alpha...); answer.Result == nil || !slices.Equal(answer.Result.Texts, []string{alphaTopic}) {
-		t.Errorf("the recent registration record under the older bucket timestamp answered %+v, want alpha's text", answer)
+		t.Errorf("the recent registration record under the older bucket timestamp answered %+v, refusal %+v, want alpha's text", answer, answer.Refusal)
 	}
 	gamma := topicDigests(t, []string{gammaTopic})
 	if answer := textsOf(t, c, gamma...); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalBadRequest {
