@@ -133,8 +133,8 @@ type Registry struct {
 	legacySubjects        LegacySubjectCounter
 	timers                clock.Clock
 	reaperCounters        ReaperCounters
-	unreadableSubjects    *metrics.Counter
-	subjectGuardRequests  roleGuardRequests
+	subjectGuard          bus.JetStreamAPI
+	interestRequests      bus.Requester
 }
 
 type OpenOption func(*openOpts)
@@ -154,7 +154,6 @@ type openOpts struct {
 	staleBound     time.Duration
 	scanIdle       time.Duration
 	unreadable     *metrics.Counter
-	guardRequests  roleGuardRequests
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -284,10 +283,9 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		restoredRoleRevisions: restoredRoleRevisions,
 		legacySubjects:        opts.legacySubjects,
 		reaperCounters:        opts.reaperCounters,
-		unreadableSubjects:    opts.unreadable,
-		subjectGuardRequests:  opts.guardRequests,
 	}
-	bus.JetStreamAPI{Unreadable: r.unreadableSubjects}.RegisterUnreadableSeries(UnreadableSeries()...)
+	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}, Unreadable: opts.unreadable}
+	r.subjectGuard.RegisterUnreadableSeries(UnreadableSeries()...)
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)

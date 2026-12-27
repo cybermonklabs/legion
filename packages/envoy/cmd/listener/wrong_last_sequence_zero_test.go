@@ -3,8 +3,8 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -26,29 +26,48 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		t.Parallel()
 		const role = "refused-at-zero-role"
 		subject := bus.KeptRoleCursorSubject(role)
-		url, expected := serverRefusingAtZero(t, subject)
+		url, expected := testnats.StartRefusingAtZero(t, subject)
 		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{Replicas: 1})
+		index := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+		client := bustest.HeldClient(t, index.URL())
 		lane := &roleKeepLaneCursor{
-			cfg:     listenerDeliveryHandlerConfig{client: bustest.HeldClient(t, url), logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})},
+			cfg:     listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})},
 			role:    role,
 			subject: subject,
 		}
-		end, err := roleKeepWriteFailed(lane.write(testwait.Context(t), bus.KeptRoleCursor{Claiming: 1}))
-		if end != roleKeepDrainFailed || !errors.Is(err, bus.ErrUnreadableSubject) {
-			t.Fatalf("the walk's first claim refused at sequence 0 ended the drain %d with %v; want the drain failed (%d) on bus.ErrUnreadableSubject, not the lane left to another listener", end, err, roleKeepDrainFailed)
+		requireDrainFailed := func(write string, refused error) {
+			t.Helper()
+			end, err := roleKeepWriteFailed(refused)
+			if end != roleKeepDrainFailed || !errors.Is(err, bus.ErrUnreadableSubject) {
+				t.Fatalf("%s refused at sequence 0 ended the drain %d with %v; want the drain failed (%d) on bus.ErrUnreadableSubject, not the lane left to another listener", write, end, err, roleKeepDrainFailed)
+			}
+			if lane.seq != 0 {
+				t.Fatalf("the walk names cursor sequence %d after %s was refused, want 0", lane.seq, write)
+			}
+			if header := testwait.Receive(t, write+" the server refused", expected); header != "0" {
+				t.Fatalf("%s expected the subject's last sequence %q, want 0", write, header)
+			}
 		}
-		if lane.seq != 0 {
-			t.Fatalf("the walk names cursor sequence %d after its refused claim, want 0", lane.seq)
+		requireDrainFailed("the walk's first claim", lane.write(testwait.Context(t), bus.KeptRoleCursor{Claiming: 1}))
+
+		storeOlderCursor(t, client.JS(), subject, bus.KeptRoleCursor{Kept: 1, EndID: "an-earlier-walks-end"})
+		server := testnats.Connect(t, url)
+		if _, err := server.Subscribe("cursor.not.listed", func(msg *natsgo.Msg) {
+			_ = msg.Respond([]byte(`{"config":{"num_replicas":1},"state":{"messages":0},"cluster":{"leader":"n1"}}`))
+		}); err != nil {
+			t.Fatalf("answer the guard's first read of %s: %v", subject, err)
 		}
-		if header := testwait.Receive(t, "the cursor write the server refused", expected); header != "0" {
-			t.Fatalf("the cursor write expected the subject's last sequence %q, want 0", header)
+		if err := server.Flush(); err != nil {
+			t.Fatalf("answer the guard's first read of %s: %v", subject, err)
 		}
+		index.Misdirect(0, 1, "cursor.not.listed")
+		requireDrainFailed("the walk's end over an older cursor", lane.end(testwait.Context(t), 2))
 	})
 	t.Run("A12", func(t *testing.T) {
 		t.Parallel()
 		const jti, htu = "jti-refused-at-zero", "https://envoy.example/v1/sessions"
 		sum := sha256.Sum256([]byte(jti + "\x00" + htu))
-		url, expected := serverRefusingAtZero(t, "$KV."+bus.DPoPProofBucket+"."+hex.EncodeToString(sum[:]))
+		url, expected := testnats.StartRefusingAtZero(t, "$KV."+bus.DPoPProofBucket+"."+hex.EncodeToString(sum[:]))
 		client := bustest.HeldClient(t, url)
 		kv, err := ensureSpentProofBucket(testwait.Context(t), client.Connection(), client.JS(), 1)
 		if err != nil {
@@ -64,23 +83,23 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 	})
 }
 
-func serverRefusingAtZero(t *testing.T, subject string) (string, <-chan string) {
+func storeOlderCursor(t *testing.T, js natsgo.JetStreamContext, subject string, cursor bus.KeptRoleCursor) {
 	t.Helper()
-	const refused = "refused.write"
-	_, url := testnats.StartConfig(t, fmt.Sprintf("mappings: {%q: %q}\n", subject, refused), []string{"-js"}, true)
-	conn := testnats.Connect(t, url)
-	expected := make(chan string, 1)
-	if _, err := conn.Subscribe(refused, func(msg *natsgo.Msg) {
-		select {
-		case expected <- msg.Header.Get(natsgo.ExpectedLastSubjSeqHdr):
-		default:
-		}
-		_ = msg.Respond([]byte(`{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`))
-	}); err != nil {
-		t.Fatalf("answer the writes to %s: %v", subject, err)
+	seed := bus.KeptRoleCursorSubject("seeds-the-older-cursor")
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("answer the writes to %s: %v", subject, err)
+	info.Config.SubjectTransform = &natsgo.SubjectTransformConfig{Source: seed, Destination: subject}
+	testnats.UpdateStream(t, js, info.Config)
+	body, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return url, expected
+	if _, err := js.Publish(seed, body); err != nil {
+		t.Fatalf("store the older cursor: %v", err)
+	}
+	if held, err := js.GetLastMsg(bus.Stream, subject); err != nil || string(held.Data) != string(body) {
+		t.Fatalf("%s holds %v (read error %v), want the older cursor %s", subject, held, err, body)
+	}
 }
