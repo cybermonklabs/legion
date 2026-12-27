@@ -434,14 +434,17 @@ wfp_lane_held() {
   [ "$(psql_run -d "$1" -c "begin" -c "select pg_try_advisory_xact_lock($(wfp_lane_key "$2"))" -c "rollback")" = f ]
 }
 
+wfp_lane_free() { ! wfp_lane_held "$1" "$2"; }
+
 wfp_lane_barrier() {
   local db=$1 issue=$2 name pid
   name=v36_barrier_${wfp_name//-/_}_${issue//-/_}
   start_process "$name" "$pg_bin/psql" -X -q -At -h "$pg_sock" -p "$pg_port" -U fixture -d "$db" \
-    -c "set application_name = 'v36-barrier'" -c "select pg_advisory_lock($(wfp_lane_key "$issue"))" -c "select pg_sleep(86400)"
+    -c "set application_name = 'v36-barrier'" -c "set client_connection_check_interval = '1s'" \
+    -c "select pg_advisory_lock($(wfp_lane_key "$issue"))" -c "select pg_sleep(86400)"
   pid=$(daemon_pid "$name")
   printf '%s %s %s -\n' "$pid" "${started_at[$pid]:-gone}" "$name" >>"$work/procs"
-  printf '%s %s\n' "$pid" "${started_at[$pid]:-gone}" >>"$wfp_dir/barriers"
+  printf '%s %s %s %s\n' "$pid" "${started_at[$pid]:-gone}" "$db" "$issue" >>"$wfp_dir/barriers"
   poll 60 wfp_lane_held "$db" "$issue" || fail "the barrier connection did not take the outbox lifecycle key of $issue"
   driven "barrier: a driver connection holds pg_advisory_lock(hashtext('legion.outbox.lifecycle:$issue')), the key the predecessor takes before it leases a lifecycle row of $issue; it writes no row"
 }
@@ -454,13 +457,15 @@ wfp_hold_process() {
 }
 
 wfp_release_barriers() {
-  local pid start
+  local pid start db issue
   [ -n "$wfp_dir" ] && [ -f "$wfp_dir/barriers" ] && [ -f "$wfp_dir/stopped" ] || return 0
-  while read -r pid start; do
+  while read -r pid start db issue; do
     [ -n "$pid" ] || continue
     started_at["$pid"]=$start
     stop_pid "$pid"
-    driven "the barrier connection (pid $pid) ended after the dump, which released its key; it wrote nothing"
+    poll 30 wfp_lane_free "$db" "$issue" ||
+      fail "the outbox lifecycle key of $issue was still held 30 s after its barrier connection (pid $pid) ended"
+    driven "the barrier connection (pid $pid) ended after the dump and the key of $issue read free; it wrote nothing"
   done <"$wfp_dir/barriers"
   : >"$wfp_dir/barriers"
   while read -r pid start; do
@@ -598,9 +603,12 @@ wfp_controller_grant() {
 }
 
 wfp_agent_resume() {
-  local name=$1 issue=$2 out code
+  local name=$1 issue=$2 out code why
   out=${d_dir[$name]}/agents-resume-$issue.json
-  wfp_controller_grant "$name"
+  if ! why=$( (rig_failure_file='' && wfp_controller_grant "$name") 2>&1); then
+    jq -cn --arg why "$why" '{actor: "controller", route: "POST /legion/v1/agents/resume", code: null, failed: $why}'
+    return 0
+  fi
   code=$(jq -c --arg issue "$issue" '{grantId: .grantId, issue: $issue, role: "implementer"}' "${d_dir[$name]}/controller-grant.json" |
     post "$name" /legion/v1/agents/resume "$out" none) || code=000
   driven "POST /legion/v1/agents/resume {grantId: <controller grant>, issue: $issue, role: implementer} -> $code $(head -c 300 "$out")"
@@ -643,7 +651,7 @@ wfp_saved_work_control() {
     other=$(wfp_agent_resume "$name" "$issue")
     sleep 5
     other=$(jq -c --argjson claim "$(wfp_claim "$db" "$token")" --argjson reg "$(standins_for "$name" "$token")" \
-      '. + {claimAfter: $claim, workersRegistered: ($reg | length), refused: (.code != "200" and .code != "202" and $claim.state == "suspended" and ($reg | length) == 0)}' <<<"$other")
+      '. + {claimAfter: $claim, workersRegistered: ($reg | length), refused: (.code != null and .code != "200" and .code != "202" and $claim.state == "suspended" and ($reg | length) == 0)}' <<<"$other")
     answer=$(wfp_operator_resume "$name" "$token")
     poll "$launch_seconds" wfp_resumed_once "$name" "$token" "$session" || true
     sleep 5
@@ -722,33 +730,37 @@ wfp_ordinary_start_start_read() {
 }
 
 wfp_ordinary_start_exit_wake() {
-  local db=$1 issue impl pid
+  local db=$1 issue arch file generation out code
   issue=$(wfp_issue exit-wake)
-  impl=$(token_of "$wfp_project" "$issue" implementer)
+  arch=$(token_of "$wfp_project" "$issue" architect)
   wfp_set exit-wake issue "\"$issue\""
-  wfp_set exit-wake tokens "[\"$impl\"]"
-  workflow_open_step "$issue" "$wfp_daemon"
+  wfp_set exit-wake tokens "[\"$arch\"]"
+  workflow_plan "$issue" "$wfp_daemon"
   wfp_before exit-wake "$db"
-  pid=$(standins_for "$wfp_daemon" "$impl" | jq -r '[.[] | .pid] | last // empty')
-  if [ -z "$pid" ] || ! alive "$pid"; then fail "no live stand-in of $impl to end"; fi
-  kill -KILL "$pid"
-  driven "SIGKILL to $impl's stand-in (pid $pid): its session ends by itself, with no stop request"
-  poll "$launch_seconds" claim_is "$wfp_daemon" "$impl" suspended exit ||
-    fail "$impl did not read suspended by exit after its process ended: $(claim_row "$db" "$impl")"
+  file=$(find "${d_state[$wfp_daemon]}" -name 'standin-*.json' -type f -exec jq -r --arg t "$arch" 'select(.claimToken == $t) | input_filename' {} + 2>/dev/null | tail -n 1)
+  [ -n "$file" ] || fail "no stand-in of $arch wrote its registration, so it cannot report its exit"
+  generation=$(wfp_claim "$db" "$arch" | jq .generation)
+  out=${d_dir[$wfp_daemon]}/exit-$issue.json
+  code=$(jq -c --argjson g "$generation" '{claimToken, sessionId, secret, generation: $g, reason: "the fixture architect ends its session"}' "$file" |
+    (umask 077 && post "$wfp_daemon" /legion/v1/claims/exit "$out" none)) || code=000
+  driven "POST /legion/v1/claims/exit {claimToken: $arch, sessionId: <its session>, secret: <its registration secret>, generation: $generation, reason: <fixture text>} -> $code"
+  [ "$code" = 204 ] || fail "$arch's exit report answered $code: $(head -c 300 "$out")"
+  poll "$launch_seconds" claim_is "$wfp_daemon" "$arch" suspended exit ||
+    fail "$arch did not read suspended by exit after its exit report: $(claim_row "$db" "$arch")"
   wfp_lane_barrier "$db" "$issue"
-  wfp_publish "$impl" "A wake for the implementer of $issue, whose session ended by itself." "v36-exit-wake-$issue"
+  wfp_publish "$arch" "A wake for the architect of $issue, whose session ended by itself." "v36-exit-wake-$issue"
   poll "$launch_seconds" wfp_exit_wake_queued "$db" "$issue" ||
-    fail "the wake queued no exitWake start for $impl within $launch_seconds s: $(wfp_starts "$db" "$issue" implementer | jq -c '[.[] | del(.payload)]')"
-  wfp_control exit-wake "$(jq -cn --argjson row "$(wfp_starts "$db" "$issue" implementer | jq '[.[] | select(.payload.exitWake == true)][0].id')" '{startRow: $row}')"
+    fail "the wake queued no exitWake start for $arch within $launch_seconds s: $(wfp_starts "$db" "$issue" architect | jq -c '[.[] | del(.payload)]')"
+  wfp_control exit-wake "$(jq -cn --argjson row "$(wfp_starts "$db" "$issue" architect | jq '[.[] | select(.payload.exitWake == true)][0].id')" '{startRow: $row}')"
 }
 
-wfp_exit_wake_queued() { wfp_starts "$1" "$2" implementer | jq -e 'any(.[]; .payload.exitWake == true and .leased == false)' >/dev/null; }
+wfp_exit_wake_queued() { wfp_starts "$1" "$2" architect | jq -e 'any(.[]; .payload.exitWake == true and .leased == false)' >/dev/null; }
 
 wfp_ordinary_start_exit_wake_read() {
   local db=$1 issue token
   issue=$(wfp_get exit-wake issue | jq -r .)
   token=$(wfp_get exit-wake tokens | jq -r '.[0]')
-  jq -cn --argjson starts "$(wfp_starts "$db" "$issue" implementer)" --argjson claim "$(wfp_claim "$db" "$token")" '
+  jq -cn --argjson starts "$(wfp_starts "$db" "$issue" architect)" --argjson claim "$(wfp_claim "$db" "$token")" '
     {starts: [$starts[] | del(.payload) + {exitWake: (.payload.exitWake // false), wakeKind: (.payload.wakeKind // null)}], claim: $claim,
      formed: (any($starts[]; .payload.exitWake == true and .leased == false) and $claim != null and $claim.state == "suspended" and $claim.suspended_by == "exit")}'
 }
