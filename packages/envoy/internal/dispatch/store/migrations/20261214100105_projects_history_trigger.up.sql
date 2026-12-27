@@ -81,6 +81,7 @@ create trigger projects_history_capture after insert on public.events for each r
     'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded',
     'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
     'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
-    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated')
+    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated',
+    'workflow.report.accepted')
     and (new.project_key is not null or (new.type = 'issue.created' and new.payload->>'project' is not null)))
   execute function public.projects_history_capture();

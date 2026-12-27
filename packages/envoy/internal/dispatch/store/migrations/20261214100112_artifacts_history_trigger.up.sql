@@ -89,6 +89,7 @@ create trigger artifacts_history_capture after insert on public.events for each 
     'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded',
     'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
     'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
-    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated')
+    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated',
+    'workflow.report.accepted')
     and (new.artifact_id is not null or new.type = 'artifact.renamed' or (new.issue_key is not null and new.type = 'document.retired')))
   execute function public.artifacts_history_capture();

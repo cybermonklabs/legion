@@ -26,7 +26,8 @@ const historyEveryType = `
     'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded',
     'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
     'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
-    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated'`
+    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated',
+    'workflow.report.accepted'`
 
 var historyFillWrites = map[string]string{
 	"issues": `
