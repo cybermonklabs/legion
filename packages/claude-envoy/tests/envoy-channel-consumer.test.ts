@@ -16,7 +16,7 @@ import {
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { errors } from "@nats-io/nats-core"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
@@ -397,6 +397,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
           warn: () => undefined,
         }),
     }),
+    claudeTurnStopParts,
   )
   try {
     const { turnStop } = session
