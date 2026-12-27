@@ -814,7 +814,7 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	compact, closing := newSession(t, l), newSession(t, l)
-	mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), AppendOpts{})
+	compactSeq, _ := mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), AppendOpts{})
 	stopSeq, _ := mustAppend(t, l, closing, mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "x1", Reason: "done"}), AppendOpts{})
 	woken, err := l.Wake(ctx)
 	if err != nil {
@@ -830,12 +830,14 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 		}
 	}
 	epoch := acquire(t, l, compact, "driver")
-	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodSoft}))
+	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver,
+		event.Checkpoint{Method: event.MethodSoft, RequestSeq: compactSeq}))
 	answered := unfinished(t, l, compact)
-	mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c2"}), AppendOpts{})
+	secondSeq, _ := mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c2"}), AppendOpts{})
 	asked := unfinished(t, l, compact)
 	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCompactionFailed, event.AuthorDriver,
-		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
+		event.CompactionFailed{RequestSeq: secondSeq, Order: []event.Method{event.MethodSoft},
+			Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
 	failed := unfinished(t, l, compact)
 	closeEpoch := acquire(t, l, closing, "driver")
 	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,

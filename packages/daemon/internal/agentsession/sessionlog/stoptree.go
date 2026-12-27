@@ -96,7 +96,12 @@ func (h *lockedHead) holdForAncestors(ctx context.Context, tx pg.Tx) error {
 // locked after its parent. A child whose pending request its parent already made is reused, so a
 // second stop of the same parent asks it no twice.
 func stopTree(ctx context.Context, tx pg.Tx, h *lockedHead, requestSeq int64, b event.StopRequested) error {
-	if err := revokeLaunchTickets(ctx, tx, h.sid); err != nil {
+	// The revocation checks the request against the row, so the request it names must be on the
+	// row before it runs; the append saves the head again when it ends.
+	if err := h.save(ctx, tx); err != nil {
+		return err
+	}
+	if err := revokeLaunchTickets(ctx, tx, h.sid, requestSeq); err != nil {
 		return err
 	}
 	asked, err := askChildren(ctx, tx, h.sid, requestSeq, b, append([]uuid.UUID{h.sid}, h.heldBy...))

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -81,6 +82,10 @@ func (l *PG) FinalState(ctx context.Context, uid string) (json.RawMessage, error
 func (l *PG) RetireDirectory(ctx context.Context, taker event.Actor, host, dir string) (int64, error) {
 	if err := operatorOrPerson(taker); err != nil {
 		return 0, err
+	}
+	// An overlap is compared as text, so a relative or unclean path could hide a real claim.
+	if !path.IsAbs(dir) || path.Clean(dir) != dir {
+		return 0, fmt.Errorf("%w: %q is not an absolute clean directory", ErrWriter, dir)
 	}
 	var id int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {

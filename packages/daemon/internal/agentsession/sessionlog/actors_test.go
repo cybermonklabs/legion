@@ -273,98 +273,56 @@ func TestCapacityCountsDescendantsWithWork(t *testing.T) {
 	}
 }
 
-// TestWakeTakesASlotLikeACreation: waking an idle descendant takes a slot of its root's budget,
-// under the same lock and count as creating one, and a child's end passes its slot to its parent
-// only when the tree has room without it.
-func TestWakeTakesASlotLikeACreation(t *testing.T) {
+// A wake never spends the tree's budget: the limit applies when a subagent is created, not when
+// an idle one is woken (spec v120 R5). Two creators racing for the last slot admit one; two idle
+// children of a tree at its limit both wake.
+func TestAWakeNeverSpendsTheTreesBudget(t *testing.T) {
 	l := migratedActorLog(t)
-	l.maxActiveDescendants = 2
+	l.maxActiveDescendants = 1
 	owner := event.Person("owner@example.com")
 	ctx := testwait.Context(t)
 	root := createAs(t, l, owner, SessionSpec{})
-	busy := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "busy"})
-	idle := []uuid.UUID{createAs(t, l, owner, SessionSpec{Parent: &root, Key: "idle-0"}),
-		createAs(t, l, owner, SessionSpec{Parent: &root, Key: "idle-1"})}
-	busyEpoch := acquire(t, l, busy, "driver")
-	mustWrite(t, l, busy, busyEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
-	grandchild := createAs(t, l, owner, SessionSpec{Parent: &busy, Key: "leaf"})
-	leaves := []uuid.UUID{createAs(t, l, owner, SessionSpec{Parent: &idle[0], Key: "leaf"}),
-		createAs(t, l, owner, SessionSpec{Parent: &idle[1], Key: "leaf"})}
-	full := func(sid uuid.UUID, actor event.Actor, in event.Event, what string) {
-		t.Helper()
-		_, _, err := l.AppendInput(ctx, sid, actor, in, AppendOpts{})
-		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "active descendant limit 2: 2 descendants have work") {
-			t.Fatalf("%s: %v; want the limit's refusal", what, err)
-		}
+	// Two idle children, which hold no slot while they have no work.
+	idle := []uuid.UUID{
+		createAs(t, l, owner, SessionSpec{Parent: &root, Key: "idle-0"}),
+		createAs(t, l, owner, SessionSpec{Parent: &root, Key: "idle-1"}),
 	}
-	childResult := func(child uuid.UUID) event.Event {
-		return mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
-			DeliveryID: event.ChildResultDeliveryID(child, "call-1"), Source: event.SourceChildResult, Wake: true,
-			Items: []event.Item{event.Text(event.RoleUser, "the child answered")},
-		})
-	}
-	end := func(sid uuid.UUID) {
-		t.Helper()
-		mustEnd(t, l, sid)
-	}
-	waking := func(sid uuid.UUID) bool { return len(actorHead(t, l, sid).PendingInputs) > 0 }
-
-	start, results := make(chan struct{}), make(chan error, len(idle))
-	for i, sid := range idle {
+	// Two creators race for the one slot a tree at cap 1 has. A task child carries work from its
+	// first input, so the second creator meets the limit.
+	rootEpoch := parentLease(t, l, root)
+	start, results := make(chan struct{}), make(chan error, 2)
+	var racers sync.WaitGroup
+	for i := range 2 {
+		racers.Add(1)
 		go func() {
+			defer racers.Done()
 			<-start
-			_, _, err := l.AppendInput(ctx, sid, owner, input(t, fmt.Sprintf("wake-%d", i), true, "go"), AppendOpts{})
+			_, err := l.CreateTaskChild(ctx, SessionSpec{Parent: &root, Key: fmt.Sprint("new-", i)}, rootEpoch, "work")
 			results <- err
 		}()
 	}
 	close(start)
-	var admitted, refused int
-	for range idle {
+	racers.Wait()
+	admitted, refused := 0, 0
+	for range 2 {
 		switch err := <-results; {
 		case err == nil:
 			admitted++
-		case errors.Is(err, ErrForbidden) && strings.Contains(err.Error(), "active descendant limit 2: 2 descendants have work"):
+		case errors.Is(err, ErrForbidden) && strings.Contains(err.Error(), "active descendant limit 1"):
 			refused++
 		default:
-			t.Fatalf("waking an idle child: %v", err)
+			t.Fatalf("creating a child at the limit: %v", err)
 		}
 	}
 	if admitted != 1 || refused != 1 {
-		t.Fatalf("two idle children woken for the last slot: %d admitted, %d refused; want one each", admitted, refused)
-	}
-	loser, loserLeaf := idle[1], leaves[1]
-	if waking(idle[1]) {
-		loser, loserLeaf = idle[0], leaves[0]
-	}
-	if waking(loser) {
-		t.Fatal("both idle children hold a waking input after one was refused")
-	}
-	full(loser, owner, childResult(loserLeaf), "an owner's input labelled as a child's result, in a full tree")
-	full(loser, event.SessionActor(loserLeaf), childResult(loserLeaf), "a live child's result input, in a full tree")
-	if _, _, err := l.AppendInput(ctx, loser, owner, input(t, "quiet", false, "later"), AppendOpts{}); err != nil {
-		t.Fatalf("a quiet input to an idle child in a full tree: %v; it takes no slot", err)
+		t.Fatalf("two creators raced for the last slot: %d admitted, %d refused; want one each", admitted, refused)
 	}
 
-	mustWrite(t, l, busy, busyEpoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone}))
-	if _, _, err := l.AppendInput(ctx, grandchild, owner, input(t, "task", true, "go"), AppendOpts{}); err != nil {
-		t.Fatalf("waking a grandchild once the busy child's turn ended: %v; want the freed slot", err)
-	}
-	full(loser, owner, input(t, "again", true, "go"), "waking a child while a grandchild holds the freed slot")
-	end(grandchild)
-	if _, _, err := l.AppendInput(ctx, busy, event.SessionActor(grandchild), childResult(grandchild), AppendOpts{}); err != nil {
-		t.Fatalf("a child's result delivered to its idle parent: %v", err)
-	}
-	if !waking(busy) {
-		t.Fatal("a stopped child's result did not wake its parent although the tree has room without the child")
-	}
-	full(loser, owner, input(t, "again", true, "go"), "waking a child after a grandchild passed its slot to its parent")
-
-	end(loserLeaf)
-	if _, _, err := l.AppendInput(ctx, loser, event.SessionActor(loserLeaf), childResult(loserLeaf), AppendOpts{}); err != nil {
-		t.Fatalf("a child's result delivered to its idle parent in a full tree: %v; it is kept, without waking the parent", err)
-	}
-	if waking(loser) {
-		t.Fatal("a child's result woke its parent in a tree that is full without the child")
+	// Both idle children wake, although the tree is at its limit: a wake spends no slot.
+	for i, child := range idle {
+		if _, _, err := l.AppendInput(ctx, child, owner, input(t, fmt.Sprint("wake-", i), true, "go"), AppendOpts{}); err != nil {
+			t.Fatalf("waking idle child %d of a tree at its limit: %v; want it woken", i, err)
+		}
 	}
 }
 

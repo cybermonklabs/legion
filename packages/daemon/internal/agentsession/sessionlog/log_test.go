@@ -763,12 +763,18 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	}
 	var kinds []event.Kind
 	for _, ev := range snap.Tail {
+		// The fixture's own bootstrap — the reaper reservation and the settlement that discharges
+		// it — stands before the turn this test writes.
+		if ev.Kind == event.KindLaunchReserved || ev.Kind == event.KindEvidenceSettled {
+			continue
+		}
 		kinds = append(kinds, ev.Kind)
 	}
 	want := []event.Kind{event.KindTurnStarted, event.KindModelReply, event.KindToolPlanned, event.KindToolPlanned,
 		event.KindCancelApplied, event.KindToolStarted}
-	if !slices.Equal(kinds, want) || snap.Head.HeadSeq != 6 || snap.Head.Epoch != third {
-		t.Fatalf("the log holds %v at seq %d epoch %d; want %v at seq 6 epoch %d", kinds, snap.Head.HeadSeq, snap.Head.Epoch, want, third)
+	if !slices.Equal(kinds, want) || snap.Head.HeadSeq != int64(len(snap.Tail)) || snap.Head.Epoch != third {
+		t.Fatalf("the log holds %v at seq %d epoch %d; want %v after the setup at epoch %d",
+			kinds, snap.Head.HeadSeq, snap.Head.Epoch, want, third)
 	}
 }
 
@@ -934,7 +940,7 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 	}
 	other := child
 	other.Key = "task-call-2"
-	second, err := l.Create(ctx, testOwner, other)
+	second, err := createUnder(t, l, testOwner, other)
 	if err != nil || second == ids[0] {
 		t.Fatalf("a create under another key: %s, %v; want a new child", second, err)
 	}
