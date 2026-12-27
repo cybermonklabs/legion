@@ -250,7 +250,6 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 	windowOwedOwners(t, deps)
 	processAllPending(t, database, filteredEmbedder{})
 	drainSearchItems(t, ctx, database)
-	recordEmbeddingProjectKeyFill(t, database, true)
 	buildWalkTwinGraphs(t, database, filteredFar, filteredNear, filteredHidden)
 	if err := checkFilteredFirstSearch(ctx, database, distances, []string{filteredFar, filteredNear}, []int{filteredDepth, filteredDepth + 1}); err != nil {
 		return err

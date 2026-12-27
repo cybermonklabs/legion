@@ -419,7 +419,6 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			crowd(items.reserved, reservedNearest+reservedPast, 0.9)
 		}
 	}
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 	w.fill(t, cut)
 	for _, reader := range []string{"alice", "bob"} {
@@ -450,7 +449,6 @@ func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
 	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], w.issue, angledVector(0.7, 3))
 	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], near, angledVector(0.9, 4))
 	processAllPending(t, w.database, w.embedder)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 	w.fill(t, cut)
 
@@ -699,7 +697,6 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	if err := w.database.Pool.QueryRow(ctx, `select project_key from public.meaning_vectors where kind = 'ask_part' and owner_id = $1 limit 1`, ask).Scan(&partition); err != nil || partition != home {
 		t.Fatalf("the ask's copy lies in the partition of %q (%v), want %s's, its issue's", partition, err, home)
 	}
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 	w.fill(t, cut)
 	after := cut.Time().Add(time.Minute)

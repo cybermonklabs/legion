@@ -66,7 +66,6 @@ type serverSearchState struct {
 	readWorkers                 *duty.Work
 	relatedRecordRetrying       atomic.Int32
 	meaningVectorsFill          fillRecordRead
-	embeddingProjectKeysFill    fillRecordRead
 }
 
 type meaningSetting struct{ name, value, restore string }

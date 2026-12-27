@@ -209,7 +209,6 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	windowOwedOwners(t, deps)
 	processAllPending(t, database, walkTwinEmbedder{})
 	drainSearchItems(t, ctx, database)
-	recordEmbeddingProjectKeyFill(t, database, true)
 	buildWalkTwinGraphs(t, database, "HOME", "SIDE", "PRIV")
 	buildWalkTwinSharedGraph(t, database)
 }

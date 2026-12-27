@@ -26,17 +26,11 @@ var (
 		plain:     relatedMeaningBoundQuery("", relatedMeaningSeen),
 		excluding: relatedMeaningBoundQuery(relatedExcludedOwners(16), relatedMeaningExcludingSeen),
 	}
-	relatedMeaningScopedBeforeFillStatement = relatedStatement{
+	relatedMeaningScopedStatement = relatedStatement{
 		plain: relatedOpener(12, relatedMeaningSeen) +
 			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject),
 		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
 			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject),
-	}
-	relatedMeaningJoinedBeforeFillStatement = relatedStatement{
-		plain: relatedOpener(12, relatedMeaningSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined),
-		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProjectJoined),
 	}
 )
 

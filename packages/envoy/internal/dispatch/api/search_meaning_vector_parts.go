@@ -34,7 +34,6 @@ type meaningVectorArmKind struct {
 	exactWhenShort         bool
 	atCut                  func(cut, credential string) string
 	cutReads               string
-	projectAtCut           string
 	rowsJoins, rowsCounted string
 	graph                  store.MeaningGraphKind
 	relations              []string
@@ -212,7 +211,6 @@ type meaningItemArm struct {
 	window    searchWindow
 	seen      int
 	cut       string
-	labelled  bool
 	projected string
 	columns   []meaningColumn
 }
@@ -297,20 +295,11 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
            where v.project_key = ` + project + scope
 		exactSource, where := source, "true"
 		if a.cut != "" {
-			labelled := func(labels string) string {
-				return `select v.project_key, v.kind, v.id, v.model, v.covers, (v.embedding <=> $9::vector) + 0 as distance
+			copies, exactSource = `select v.project_key, v.kind, v.id, v.model, v.covers, (v.embedding <=> $9::vector) + 0 as distance
             from embeddings v
-           where ` + labels + scope + ` and v.embedding is not null
-             and v.embedded_at <= ` + a.cut + ` and ` + meaningVectorTestNeutral("v.embedded_hash = v.content_hash")
-			}
-			copies, exactSource = labelled("v.project_key = "+project), `
+           where v.project_key = `+project+scope+` and v.embedding is not null
+             and v.embedded_at <= `+a.cut+` and `+meaningVectorTestNeutral("v.embedded_hash = v.content_hash"), `
     cross join lateral (select v.id, v.covers) e`
-			if !a.labelled {
-				copies += "\n           union all\n" + labelled("v.project_key is null")
-				if k.projectAtCut != "" {
-					where = "(v.project_key is not null or " + k.projectAtCut + " = " + project + ")"
-				}
-			}
 		}
 		flag := "true"
 		if kind == meaningShortItem {

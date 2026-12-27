@@ -555,9 +555,8 @@
 //   - 120 s, edgesStatementTimeout: the references' edge read (refs/graph.go, readEdgeRows).
 //   - 110 s, commitStatementTimeout: the embedding queue's commit (embedqueue/queue.go,
 //     commitEmbeddings).
-//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go):
-//     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
-//     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
+//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go),
+//     priorityReadQuery.
 //
 // Statements that no Query Insights row names keep a bound of their own as well:
 //
@@ -677,15 +676,14 @@
 //     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
 //     subscription write's lock on its person's row (lockPerson).
-//   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
-//     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     lock that the priority_members and issue_resolved boot fills' batches take
-//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); the
-//     stale meaning vector sweep's progress row and the owner locks of the copies a batch deletes
-//     (lockStaleSweepProgress, lockStaleSweepOwners); a meaning graph build's session-level lock
-//     on its own connection (readyMeaningGraphBuildSession); and a GitHub GraphQL lane's slot, a
-//     session-level lock on the lane's own connection (Pool.TakeGraphQLSlot).
+//   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
+//     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
+//     snippet cache's publication (lockSnippetCachePublication); a pending GitHub link's row, which
+//     a completion holds to its commit (lockPendingLink); the stale meaning vector sweep's progress
+//     row and the owner locks of the copies a batch deletes (lockStaleSweepProgress,
+//     lockStaleSweepOwners); a meaning graph build's session-level lock on its own connection
+//     (readyMeaningGraphBuildSession); and a GitHub GraphQL lane's slot, a session-level lock on
+//     the lane's own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

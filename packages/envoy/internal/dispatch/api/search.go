@@ -1616,7 +1616,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
-		read, err := s.prepareSearchOfThePresent(ctx, reads)
+		read, err := s.searchRead(ctx, reads)
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
@@ -2011,7 +2011,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	deadline := boundClock.Now().Add(bound)
 	fills := searchReads{pool: s.deps.Store.Pool, deadline: deadline, clock: boundClock}.within(fillRecordReadBound)
 	armsRun := s.meaningVectorArmsRunOn(ctx, fills)
-	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx, fills)
 	queueArms := meaningQueueArms(parameters, armsRun)
 	var marks []context.Context
 	if len(queueArms) > 0 {
@@ -2033,15 +2032,15 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	var queue *meaningQueue
 	var cutUnread []int
 	if parameters.versions != nil {
-		statement, shape = meaningStatementAtACut(parameters, labelsFilled)
+		statement, shape = meaningStatementAtACut(parameters)
 		if len(queueArms) > 0 {
 			scope := meaningEveryProject
-			if parameters.project != "" && labelsFilled {
+			if parameters.project != "" {
 				scope = meaningOneProject
 			}
 			statement, cutUnread = searchAsOfMeaningBoundQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters.meaningVectorReachAtACut(labelsFilled)), deadline, identity,
-				searchAsOfMeaningItems(searchAsOfLiteral(*parameters.versions), scope, labelsFilled, parameters.kinds))
+			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity,
+				searchAsOfMeaningItems(searchAsOfLiteral(*parameters.versions), scope, parameters.kinds))
 		}
 	} else {
 		filtered := parameters.filtered()
@@ -2052,15 +2051,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity, nil)
 		}
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := false
-		if !filtered && parameters.namesProjects() {
-			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-			}
-		}
-		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
+		statement, shape = meaningStatementFor(statements, parameters.project, filtered)
 		if several {
-			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
+			statement, shape = meaningStatementForSeveral(statements, filtered)
 		}
 		if parameters.until != nil {
 			statement, shape = statements.meaningJoinedUntil, searchShapeMeaningJoined
@@ -2159,95 +2152,31 @@ func meaningPageBindings(arguments []any, queue *meaningQueue) []any {
 	return append(append(arguments, true), queue.answers(meaningVectorArmKinds)...)
 }
 
-func meaningStatementFor(statements *searchMeaningForms, project string, filled, filtered bool) (statement, shape string) {
+func meaningStatementFor(statements *searchMeaningForms, project string, filtered bool) (statement, shape string) {
 	switch {
 	case filtered:
 		return statements.meaningJoined, searchShapeMeaningJoined
 	case project == "":
 		return statements.meaningEvery, searchShapeMeaningEvery
-	case filled:
-		return statements.meaningScoped, searchShapeMeaningScoped
 	default:
-		return statements.meaningJoined, searchShapeMeaningJoined
+		return statements.meaningScoped, searchShapeMeaningScoped
 	}
 }
 
-func meaningStatementForSeveral(statements *searchMeaningForms, filled, filtered bool) (statement, shape string) {
-	if filled && !filtered {
-		return statements.meaningSeveral, searchShapeMeaningScoped
+func meaningStatementForSeveral(statements *searchMeaningForms, filtered bool) (statement, shape string) {
+	if filtered {
+		return statements.meaningSeveralJoined, searchShapeMeaningJoined
 	}
-	return statements.meaningSeveralJoined, searchShapeMeaningJoined
+	return statements.meaningSeveral, searchShapeMeaningScoped
 }
 
-func meaningStatementAtACut(parameters searchParameters, filled bool) (statement, shape string) {
+func meaningStatementAtACut(parameters searchParameters) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
-	if parameters.project != "" && filled {
+	if parameters.project != "" {
 		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
 	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
 }
-
-func (p searchParameters) meaningVectorReachAtACut(filled bool) searchParameters {
-	if !filled {
-		p.project = ""
-	}
-	return p
-}
-
-func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context, reads searchReads) bool {
-	return s.embeddingProjectKeysFill.done(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
-		return s.readEmbeddingProjectKeysFilled(ctx, embeddingProjectKeysFilledLockWait+"; "+store.StatementTimeoutSetting(reads.left()))
-	}, "dispatch search: read whether the embeddings project_key fill is finished; a search at a cut reads every project and the rows labelled with no project until a read answers")
-}
-
-func (s *server) readEmbeddingProjectKeysFilled(ctx context.Context, settings string) (bool, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, settings); err != nil {
-		return false, err
-	}
-	var done bool
-	err = tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
-	return done, err
-}
-
-func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
-		return false, err
-	}
-	var done bool
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledLockWait)
-	if err == nil {
-		err = tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
-	}
-	if endErr := endEmbeddingProjectKeysFilledRead(ctx, tx); endErr != nil {
-		return false, errors.Join(endErr, err)
-	}
-	if err != nil {
-		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false, nil
-	}
-	return done, nil
-}
-
-func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease)
-	return err
-}
-
-const (
-	embeddingProjectKeysFilledSavepoint = `savepoint embedding_project_keys_filled`
-	embeddingProjectKeysFilledUndo      = `rollback to savepoint embedding_project_keys_filled`
-	embeddingProjectKeysFilledRelease   = `release savepoint embedding_project_keys_filled`
-)
-
-const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
-
-const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}

@@ -22,16 +22,12 @@ const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	boot, decisionStep := startup.boot, startup.decisionStep
-	if boot.CursorFillBatchSize != 0 {
-		database.CursorFillBatchSize = boot.CursorFillBatchSize
-	}
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
-	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
 	registered := &startup.registered
 	go (&schemanodes.Installer{
@@ -44,7 +40,6 @@ func (startup *startupState) startStoreLoops() {
 			documentService.CloseDocumentSockets()
 		},
 	}).Run(poolguard.WithTransactionTracking(ctx))
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
@@ -54,18 +49,13 @@ func (startup *startupState) startStoreLoops() {
 	}
 	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
 	go func() {
-		slog.Info("dispatch: the search word counts' walk waits for the search items fill and the BM25 counts fill")
-		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
-		api.RunSearchWordCountsFill(ctx, database, searchItemsFillLeases)
+		slog.Info("dispatch: the search word counts' walk waits for the BM25 counts fill")
+		api.RunBM25CountsFill(ctx, database, leases.bm25CountsFill, startup.answersLatency, startup.serving)
+		api.RunSearchWordCountsFill(ctx, database, leases.bm25CountsFill)
 	}()
 	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	startup.startSearchIndexBuild()
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
-	go api.RunPriorityMembersFill(ctx, database)
-	go api.RunIssueResolvedFill(ctx, database)
-	go api.RunPriorityMembersFieldsFill(ctx, database)
-	go api.RunPriorityMembersOrderFill(ctx, database)
 	go mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default())
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)

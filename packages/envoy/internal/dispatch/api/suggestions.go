@@ -861,11 +861,7 @@ func (s *server) relatedMeaningSearch(
 		response, err := s.relatedSearch(ctx, tx, relatedMeaningBoundStatement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
 		return response, viewer, err
 	}
-	filled, err := s.embeddingProjectKeysFilled(ctx, tx)
-	if err != nil {
-		return displaymodel.SearchResponse{}, model.Viewer{}, err
-	}
-	response, err := s.relatedSearch(ctx, tx, relatedMeaningStatementFor(filled), project, viewer, picked, matches, excluded, trees, nil, meaning...)
+	response, err := s.relatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, nil, meaning...)
 	return response, viewer, err
 }
 
@@ -883,13 +879,6 @@ func (s *server) runRelatedMeaningQueue(
 		return nil, err
 	}
 	return queue, nil
-}
-
-func relatedMeaningStatementFor(filled bool) relatedStatement {
-	if filled {
-		return relatedMeaningScopedBeforeFillStatement
-	}
-	return relatedMeaningJoinedBeforeFillStatement
 }
 
 func (s *server) relatedSearch(

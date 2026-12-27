@@ -60,7 +60,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
      and ` + searchReadable("i.project_key") + `
      and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
      and (select ` + unfiltered + ` from q)
-     and (not (select complete from meaning_issue_walk_full) or not ` + searchLabelFillDone + `)
+     and not (select complete from meaning_issue_walk_full)
    order by (e.embedding <=> $9::vector) + 0
    limit $7
 ),
@@ -109,8 +109,6 @@ func searchUnfiltered(window searchWindow) string {
 	}
 	return test
 }
-
-const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
 	return searchMeaningCandidates("meaning_issue", `

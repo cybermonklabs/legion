@@ -36,7 +36,6 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 	awaitBackgroundWrites(t, served)
 	windowOwedOwners(t, served.deps)
 	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, true)
 	buildWalkTwinGraphs(t, database, project)
 
 	response := wantStatus(t, "the related-item check of HOME", dispatchRequest(t, handler, http.MethodPost,

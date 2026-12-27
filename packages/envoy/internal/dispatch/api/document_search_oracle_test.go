@@ -369,11 +369,8 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 		excluding                 bool
 	}{
 		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(meaningOneProject, false), mainAt4975RelatedMeaningScopedQuery, f.project, false},
-		{"relatedMeaningJoinedQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), mainAt4975RelatedMeaningJoinedQuery, f.project, false},
 		{"relatedMeaningScopedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProject, true),
 			mainAt4975RelatedMeaningScopedExcludingQuery, f.project, true},
-		{"relatedMeaningJoinedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
-			mainAt4975RelatedMeaningJoinedExcludingQuery, f.project, true},
 	} {
 		arguments, mainArguments := related(check.project, check.excluding)
 		statements = append(statements, meaningDocumentArmStatement{

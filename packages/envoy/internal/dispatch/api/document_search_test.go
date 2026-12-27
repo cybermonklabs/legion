@@ -194,7 +194,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 		},
 		{
 			name:            "the related-item check's meaning stage",
-			statement:       relatedMeaningScopedBeforeFillStatement.plain,
+			statement:       relatedMeaningScopedStatement.plain,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, documentSearchSeen()))),

@@ -25,13 +25,12 @@ const (
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
 // (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the
-// priority_members lock, the snippet cache's publication lock, a pending GitHub link's row lock,
+// snippet cache's publication lock, a pending GitHub link's row lock,
 // the stale meaning vector sweep's progress row and owner locks, and a meaning graph build's
 // session lock wait for their holder past the role's default statement_timeout and give their
 // transaction back the bound in force before (lockOwnersAt, ExecLockWait): the owner's writer - a
 // block-index pass over a large document among them - holds its lock through its whole
-// transaction, as a search items batch, a BM25 counts fill batch, a priority_members recompute or
-// fill batch, a snippet publication, a link completion and a stale sweep batch hold theirs. The
+// transaction, as a search items batch, a BM25 counts fill batch, a snippet publication, a link completion and a stale sweep batch hold theirs. The
 // role's default is lockWaitRoleDefault on the test's database; each row holds the lock in one
 // transaction, runs the wait in another and lets the lock go lockWaitPastTheDefault after the
 // waiter's backend queued behind it. The wait answers nil, and its transaction reads the role's
@@ -117,7 +116,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
-		{name: "the priority_members lock (lockPriorityMembers)", hold: lockPriorityMembers, wait: lockPriorityMembers},
 		{name: "the snippet cache's publication (lockSnippetCachePublication)", hold: lockSnippetCachePublication, wait: lockSnippetCachePublication},
 		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
 		{name: "the stale meaning vector sweep's progress row (lockStaleSweepProgress)", hold: lockStaleSweepProgress, wait: lockStaleSweepProgress},

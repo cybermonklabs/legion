@@ -24,12 +24,10 @@ import (
 // search's deadline (searchReads), so PostgreSQL ends one held past it: the search answers 503
 // SEARCH_TIMEOUT within its deadline, naming the search's own bound (its statement bound and its
 // fallback's), and once it has answered the server's pool holds no connection for it, while the
-// lock it waited on is still held. Two reads stand for the rest: the search items fill's record,
-// read before the search's statement (searchItemsReady), and its hits' authors, read after it
-// (attachItemAuthors). Each waits on a lock that a connection outside the pool holds on the one
-// table it reads: search_items_fill, taken before the search, and comments, taken in
-// beforeSearchAskStates once the search's statement has answered, since that statement reads
-// comments too. A read sent on the pool with no bound of its own waits for the lock past the
+// lock it waited on is still held. The read of its hits' authors stands for the rest
+// (attachItemAuthors): it waits on a lock that a connection outside the pool holds on comments,
+// taken in beforeSearchAskStates once the search's statement has answered, since that statement
+// reads comments too. A read sent on the pool with no bound of its own waits for the lock past the
 // deadline, and the search answers only once the test lets the lock go.
 func TestAHeldSearchReadEndsAtTheSearchsDeadline(t *testing.T) {
 	t.Parallel()
@@ -48,64 +46,50 @@ func TestAHeldSearchReadEndsAtTheSearchsDeadline(t *testing.T) {
 	testcleanup.Add(t, func() { served.searchFallbackBudget = budget })
 	span := bound + fallback
 
-	for _, row := range []struct {
-		name, table string
-		inHook      bool
-	}{
-		{"the search items fill's record, read before the search's statement", "search_items_fill", false},
-		{"the hits' authors, read after the search's statement", "comments", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var held atomic.Pointer[tableHold]
-			take := func(ctx context.Context) error {
-				hold, err := holdTableOutsideThePool(ctx, database, row.table)
-				if err == nil {
-					held.Store(hold)
-				}
-				return err
-			}
-			release := func() {
-				if hold := held.Load(); hold != nil {
-					hold.release()
-				}
-			}
-			testcleanup.Add(t, release)
-			served.searchItemsFilled.Store(false)
-			if row.inHook {
-				served.beforeSearchAskStates = take
-				testcleanup.Add(t, func() { served.beforeSearchAskStates = nil })
-			} else if err := take(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			served.detached.Wait()
-			before := database.Pool.Stat().AcquiredConns()
-
-			answers := make(chan *httptest.ResponseRecorder, 1)
-			started := time.Now()
-			go func() {
-				recorder := httptest.NewRecorder()
-				handler.ServeHTTP(recorder, aliceSearch(context.Background(), "/api/v1/search/results", query))
-				answers <- recorder
-			}()
-			answer, answered := testwait.Within(answers, span+testwait.LateSlack)
-			if !answered {
-				release()
-				late := testwait.Receive(t, "the search to answer once the lock was let go", answers)
-				t.Fatalf("the search whose read of %s waited on a lock had not answered %s after it began, past its %s deadline and %s of slack; "+
-					"it answered %d only once the lock was let go", row.table, time.Since(started).Round(time.Millisecond), span, testwait.LateSlack, late.Code)
-			}
-			if held.Load() == nil {
-				t.Fatalf("the search answered %d %s before it read %s, so no read of it waited", answer.Code, answer.Body.String(), row.table)
-			}
-			served.detached.Wait()
-			if after := database.Pool.Stat().AcquiredConns(); after != before {
-				t.Errorf("the pool holds %d connections once the search answered, with the lock on %s still held, want the %d it held before the search: "+
-					"a statement of the search still holds one", after, row.table, before)
-			}
-			release()
-			requireSearchTimedOut(t, answer, span, comment)
-		})
+	const table = "comments"
+	var held atomic.Pointer[tableHold]
+	take := func(ctx context.Context) error {
+		hold, err := holdTableOutsideThePool(ctx, database, table)
+		if err == nil {
+			held.Store(hold)
+		}
+		return err
 	}
+	release := func() {
+		if hold := held.Load(); hold != nil {
+			hold.release()
+		}
+	}
+	testcleanup.Add(t, release)
+	served.beforeSearchAskStates = take
+	testcleanup.Add(t, func() { served.beforeSearchAskStates = nil })
+	served.detached.Wait()
+	before := database.Pool.Stat().AcquiredConns()
+
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	started := time.Now()
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, aliceSearch(context.Background(), "/api/v1/search/results", query))
+		answers <- recorder
+	}()
+	answer, answered := testwait.Within(answers, span+testwait.LateSlack)
+	if !answered {
+		release()
+		late := testwait.Receive(t, "the search to answer once the lock was let go", answers)
+		t.Fatalf("the search whose read of %s waited on a lock had not answered %s after it began, past its %s deadline and %s of slack; "+
+			"it answered %d only once the lock was let go", table, time.Since(started).Round(time.Millisecond), span, testwait.LateSlack, late.Code)
+	}
+	if held.Load() == nil {
+		t.Fatalf("the search answered %d %s before it read %s, so no read of it waited", answer.Code, answer.Body.String(), table)
+	}
+	served.detached.Wait()
+	if after := database.Pool.Stat().AcquiredConns(); after != before {
+		t.Errorf("the pool holds %d connections once the search answered, with the lock on %s still held, want the %d it held before the search: "+
+			"a statement of the search still holds one", after, table, before)
+	}
+	release()
+	requireSearchTimedOut(t, answer, span, comment)
 }
 
 // A search whose meaning stage ran out its bound and whose keyword fallback then answered reads

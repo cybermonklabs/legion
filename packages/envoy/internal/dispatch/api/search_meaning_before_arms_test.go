@@ -183,7 +183,6 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				        union all select 'message', id::text, issue_key, created_at, body from messages
 				        union all select 'comment', id::text, issue_key, created_at, body from comments) p
 				  join issues i on i.key = p.issue_key`)
-			recordEmbeddingProjectKeyFill(t, database, true)
 			makeProjectPrivate(t, database, deps, beforeArmsHidden)
 			seedMember(t, database, deps, walkTwinReader, "full", "")
 			seedMember(t, database, deps, beforeArmsSmallAlone, "restricted", beforeArmsSmall)

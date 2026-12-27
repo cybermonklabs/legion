@@ -51,7 +51,6 @@ func buildVectorArmWorld(t *testing.T, project string, options testServerOptions
 	windowOwedOwners(t, w.served.deps)
 	embedWindowsAs(t, w.database, w.embedder, "document_block", w.document, angledVector(0.95, 4))
 	processAllPending(t, w.database, w.embedder)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	return w
 }
 
@@ -321,7 +320,6 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 		map[string]any{"body": "The hull needs fresh tar."}, "alice")).ID
 	w.embedPost(t, "comment", coldComment, angledVector(0.95, 7))
 	processAllPending(t, w.database, w.embedder)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	graphs(t, w.database)
 	w.prewarm(t, "VCOL", "VWRM")
 	seedExec(t, w.database, "forget that VCOL's partition was read",

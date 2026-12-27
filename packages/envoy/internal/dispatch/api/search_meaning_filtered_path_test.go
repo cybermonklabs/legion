@@ -132,21 +132,6 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			requireFilteredPass(t, got, kind, meaningFilteredRowBound)
 		})
 	})
-	t.Run("before the search_items fill is done", func(t *testing.T) {
-		t.Parallel()
-		w := newFilteredWorld(t)
-		seedExec(t, w.database, "the search_items fill not done", `update search_items_fill set done = false, completed_at = null`)
-		eachFiltered(t, filteredFilters, []string{""}, func(t *testing.T, kind string, filter filteredFilter, project string) {
-			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: w.count(kind, filteredFar, filter)})
-			var refusal *apiError
-			if !errors.As(got.err, &refusal) || refusal.code != apicode.SearchItemsNotFilled || len(got.answer.Results) != 0 {
-				t.Errorf("%s answered %v, %v, want %s", got.what, got.named, got.err, apicode.SearchItemsNotFilled)
-			}
-			if len(got.passes) != 0 {
-				t.Errorf("%s ran the passes %+v before the fill was done", got.what, got.passes)
-			}
-		})
-	})
 	t.Run("a missing pass index proves no count until the boot's build", func(t *testing.T) {
 		t.Parallel()
 		w := newFilteredWorld(t)

@@ -97,10 +97,10 @@ const (
 	vectorPartsModel = "test"
 )
 
-func vectorPartsItem(t *testing.T, arm *meaningVectorArmKind, kind meaningItemKind, cut string, labelled bool, model string, own ...any) explaintest.Statement {
+func vectorPartsItem(t *testing.T, arm *meaningVectorArmKind, kind meaningItemKind, cut string, model string, own ...any) explaintest.Statement {
 	t.Helper()
 	statement := meaningItemArm{arm: arm, opener: searchQOpener(12, true), window: searchSince, seen: searchMeaningSeenParam,
-		cut: cut, labelled: labelled, projected: arm.name}.statement(kind)
+		cut: cut, projected: arm.name}.statement(kind)
 	arguments := append(searchMeaningQueryArguments(t.Context(), searchParameters{viewer: everyProjectViewer}, queryVector(), model), own...)
 	for _, unread := range statement.unread {
 		if unread <= len(arguments) {
@@ -413,7 +413,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	walk := func(project string) (bool, []string) {
 		t.Helper()
 		return vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"),
-			vectorPartsItem(t, arm, meaningWalkItem, "", false, vectorPartsModel, vectorPartsWalk(project, 10)...))
+			vectorPartsItem(t, arm, meaningWalkItem, "", vectorPartsModel, vectorPartsWalk(project, 10)...))
 	}
 	if gate, got := walk("VLKA"); !gate || !slices.Equal(got, []string{"near", "far"}) {
 		t.Fatalf("the walk of VLKA answered its gate %t and %v, want it open and near then far, and no stale source", gate, got)
@@ -421,7 +421,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	if gate, got := walk("MISSING"); gate || len(got) != 0 {
 		t.Errorf("the walk of a project with no graph answered its gate %t and %v, want it closed and no rows", gate, got)
 	}
-	exact := vectorPartsItem(t, arm, meaningExactItem, "", false, vectorPartsModel, "VLKA")
+	exact := vectorPartsItem(t, arm, meaningExactItem, "", vectorPartsModel, "VLKA")
 	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), exact); !slices.Equal(got, []string{"near", "far"}) {
 		t.Errorf("the exact read returned %v, want near then far and no stale source", got)
 	}
@@ -429,7 +429,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	limit := searchWindowLimit
 	searchWindowLimit = "limit 1"
 	testcleanup.Add(t, func() { searchWindowLimit = limit })
-	candidates := vectorPartsItem(t, arm, meaningCandidatesItem, "", false, vectorPartsModel,
+	candidates := vectorPartsItem(t, arm, meaningCandidatesItem, "", vectorPartsModel,
 		[]string{"VLKB", "VLKB"}, []string{"wide", "narrow"}, []string{"wide", "narrow"}, []string{"VLKB"},
 		[]string{}, []string{}, []string{}, []float64{})
 	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), candidates); !slices.Equal(got, []string{"narrow"}) {
@@ -640,6 +640,9 @@ func vectorPartsTimedWindows(t *testing.T, db *store.Store, windows []struct {
 			t.Fatal(err)
 		}
 	}
+	if _, err := db.Pool.Exec(ctx, `update public.embeddings set project_key = 'VLKA' where kind = 'issue' and model = 'test'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
 		select 'VLKA', kind, id, id, model, embedding::halfvec(1536) from public.embeddings where kind = 'issue' and model = 'test'`); err != nil {
 		t.Fatal(err)
@@ -659,20 +662,20 @@ func TestAWalkAtACutTestsTheCutInsideItsWalk(t *testing.T) {
 		cosine   float64
 		embedded string
 	}{{"after", 0.99, "2026-06-01T00:00:00Z"}, {"before", 0.6, "2025-06-01T00:00:00Z"}})
-	walk := vectorPartsItem(t, vectorPartsProbeArm("probe"), meaningWalkItem, vectorPartsCut, false, vectorPartsModel, vectorPartsWalk("VLKA", 1)...)
+	walk := vectorPartsItem(t, vectorPartsProbeArm("probe"), meaningWalkItem, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 1)...)
 	gate, ids := vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"), walk)
 	if !gate || !slices.Equal(ids, []string{"before"}) {
 		t.Fatalf("the walk at the cut answered its gate %t and %v, want it open and before, the one window embedded at or before the cut", gate, ids)
 	}
 }
 
-func vectorPartsShortWalk(t *testing.T, db *store.Store, labelled bool) (walked, kept []string) {
+func vectorPartsShortWalk(t *testing.T, db *store.Store) (walked, kept []string) {
 	t.Helper()
 	arm := vectorPartsProbeArm("probe")
 	tx := vectorPartsTx(t, db, "set local hnsw.ef_search = 1", "set local hnsw.iterative_scan = off",
 		"set local enable_seqscan = off", "set local enable_sort = off")
-	_, walked = vectorPartsRun(t, tx, vectorPartsItem(t, arm, meaningWalkItem, vectorPartsCut, labelled, vectorPartsModel, vectorPartsWalk("VLKA", 2)...))
-	short, read := vectorPartsRun(t, tx, vectorPartsItem(t, arm, meaningShortItem, vectorPartsCut, labelled, vectorPartsModel, "VLKA", len(walked)))
+	_, walked = vectorPartsRun(t, tx, vectorPartsItem(t, arm, meaningWalkItem, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 2)...))
+	short, read := vectorPartsRun(t, tx, vectorPartsItem(t, arm, meaningShortItem, vectorPartsCut, vectorPartsModel, "VLKA", len(walked)))
 	if !short {
 		return walked, walked
 	}
@@ -692,101 +695,13 @@ func TestAWalkThatComesBackShortIsReadExactly(t *testing.T) {
 		cosine   float64
 		embedded string
 	}{{"after", 0.99, "2026-06-01T00:00:00Z"}, {"early", 0.7, "2025-06-01T00:00:00Z"}, {"earlier", 0.6, "2025-01-01T00:00:00Z"}})
-	walked, kept := vectorPartsShortWalk(t, db, false)
+	walked, kept := vectorPartsShortWalk(t, db)
 	if len(walked) >= 2 {
 		t.Fatalf("control: the walk of one candidate handed up %v, want fewer than its limit of 2", walked)
 	}
 	if !slices.Equal(kept, []string{"early", "earlier"}) {
 		t.Fatalf("the slice whose walk came back short keeps %v, want early then earlier, read exactly", kept)
 	}
-}
-
-// TestAWalkThatComesBackShortNeedsTheUnlabelledRows is the control of
-// TestAWalkThatComesBackShortIsReadExactly's exact read of rows labelled with no project: the same
-// fixture, whose rows carry no project_key and whose project_key fill is not done, read by the
-// items written once that fill is done (meaningItemArm.labelled), which drop the read of those rows.
-// The short walk's two windows before the cut are then no row of the slice, so that test's check
-// fails.
-func TestAWalkThatComesBackShortNeedsTheUnlabelledRows(t *testing.T) {
-	t.Parallel()
-	db := vectorPartsDatabase(t)
-	vectorPartsTimedWindows(t, db, []struct {
-		id       string
-		cosine   float64
-		embedded string
-	}{{"after", 0.99, "2026-06-01T00:00:00Z"}, {"early", 0.7, "2025-06-01T00:00:00Z"}, {"earlier", 0.6, "2025-01-01T00:00:00Z"}})
-	_, kept := vectorPartsShortWalk(t, db, true)
-	explaintest.RequireControlFails(t, "the slice whose walk came back short", "written once the project_key fill is done",
-		"an exact read that takes the rows labelled with no project from one that does not", nil, func(tb testing.TB) {
-			if !slices.Equal(kept, []string{"early", "earlier"}) {
-				tb.Errorf("the slice whose walk came back short keeps %v, want early then earlier, read exactly", kept)
-			}
-		})
-}
-
-// TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce holds the items at a cut before the
-// project_key fill is done (meaningItemArm.labelled false), whose exact read also takes the rows
-// labelled with no project, to reading each such row once: the row of VLKB, which the exact item
-// reads, is the exact item's, and the row of VLKA, whose walk hands up its copy, stays the walk's.
-// The item each row stands for, and that
-// item's project at the cut, are a table of the test's, which the arm reads
-// (meaningVectorArmKind.projectAtCut). The control drops that test of the item's project: the
-// walk's row is then read twice.
-func TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce(t *testing.T) {
-	t.Parallel()
-	db := vectorPartsDatabase(t)
-	ctx := t.Context()
-	if _, err := db.Pool.Exec(ctx, `create table vector_parts_items (id text primary key, project text);
-		insert into vector_parts_items values ('walked', 'VLKA'), ('exact', 'VLKB')`); err != nil {
-		t.Fatal(err)
-	}
-	for axis, window := range []struct {
-		id     string
-		cosine float64
-	}{{"walked", 0.9}, {"exact", 0.8}} {
-		if _, err := db.Pool.Exec(ctx, `insert into public.embeddings
-			(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-			values ('issue', $1, $1, 'same', 'same', 'test', $2::vector, '2025-01-01T00:00:00Z')`,
-			window.id, embed.Literal(angledVector(window.cosine, 2+axis))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
-		select 'VLKA', kind, id, id, model, embedding::halfvec(1536) from public.embeddings where kind = 'issue' and id = 'walked'`); err != nil {
-		t.Fatal(err)
-	}
-	var unlabelled int
-	if err := db.Pool.QueryRow(ctx, `select count(*) from public.embeddings where kind = 'issue' and project_key is null`).Scan(&unlabelled); err != nil || unlabelled != 2 {
-		t.Fatalf("the fixture holds %d rows labelled with no project (%v), want 2", unlabelled, err)
-	}
-	project := "(select i.project from vector_parts_items i where i.id = e.id)"
-	read := func(projectAtCut string) []string {
-		t.Helper()
-		arm := vectorPartsProbeArm("probe")
-		arm.projectAtCut = projectAtCut
-		var ids []string
-		for _, item := range []explaintest.Statement{
-			vectorPartsItem(t, arm, meaningWalkItem, vectorPartsCut, false, vectorPartsModel, vectorPartsWalk("VLKA", 10)...),
-			vectorPartsItem(t, arm, meaningExactItem, vectorPartsCut, false, vectorPartsModel, "VLKB"),
-		} {
-			_, rows := vectorPartsRun(t, vectorPartsTx(t, db), item)
-			ids = append(ids, rows...)
-		}
-		slices.Sort(ids)
-		return ids
-	}
-	want := []string{"exact", "walked"}
-	check := func(tb testing.TB, ids []string) {
-		if !slices.Equal(ids, want) {
-			tb.Errorf("the slices' items read %v, want each row labelled with no project once: %v", ids, want)
-		}
-	}
-	check(t, read(project))
-	dropped := read("")
-	explaintest.RequireControlFails(t, "the items before the project_key fill", "with no test of its item's project on a row labelled with none",
-		"an exact read that leaves the walk's row to it from one that reads it again", nil, func(tb testing.TB) {
-			check(tb, dropped)
-		})
 }
 
 // TestAFullWalkTakesNoCountAndNoExactRead holds the full branch of the walk-or-exact choice
@@ -844,8 +759,8 @@ func TestAnUnregisteredArmReadsWhereItsStatementPlacesIt(t *testing.T) {
 		name      string
 		statement explaintest.Statement
 	}{
-		{"walked", vectorPartsItem(t, arm, meaningWalkItem, "", false, vectorPartsModel, vectorPartsWalk("VLKA", 10)...)},
-		{"read exactly", vectorPartsItem(t, arm, meaningExactItem, "", false, vectorPartsModel, "VLKA")},
+		{"walked", vectorPartsItem(t, arm, meaningWalkItem, "", vectorPartsModel, vectorPartsWalk("VLKA", 10)...)},
+		{"read exactly", vectorPartsItem(t, arm, meaningExactItem, "", vectorPartsModel, "VLKA")},
 	} {
 		if _, ids := vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"), item.statement); !slices.Equal(ids, []string{"near", "far"}) {
 			t.Errorf("%s: the unregistered arm read %v, want near then far", item.name, ids)
