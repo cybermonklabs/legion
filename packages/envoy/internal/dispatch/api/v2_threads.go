@@ -513,11 +513,11 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	etag := s.issueCommentsV2ETag(scopeCacheReader(validation, who), key, artifact, basis, query.pageQuery, trees)
-	if answerNotModified(w, r, etag) {
+	if basis.keeps() && answerNotModified(w, r, etag) {
 		return
 	}
 	kept := listAnswerKeyFor(r.WithContext(validation), commentListV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
+	if basis.keeps() && s.listAnswers.answer(w, kept) {
 		return
 	}
 	ctx, tx, current, err := s.beginCommentListSnapshot(r.Context(), owner)

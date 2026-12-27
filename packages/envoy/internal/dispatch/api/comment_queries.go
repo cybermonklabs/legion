@@ -75,11 +75,11 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 			return
 		}
 		etag := s.commentListETag(scopeCacheReader(validation, who), owner, artifactFilter, basis, trees, page)
-		if answerNotModified(w, r, etag) {
+		if basis.keeps() && answerNotModified(w, r, etag) {
 			return
 		}
 		key = listAnswerKeyFor(r.WithContext(validation), commentListRoute, name, etag)
-		if s.listAnswers.answer(w, key) {
+		if basis.keeps() && s.listAnswers.answer(w, key) {
 			return
 		}
 		ctx, tx, current, err := s.beginCommentListSnapshot(r.Context(), owner)
