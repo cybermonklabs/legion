@@ -21,7 +21,7 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-`latest` is a separate image index with its own digest and no attestation. To start from it, read
+To start from `latest`, read
 the commit it names and pin that commit's image instead:
 
 ```bash
@@ -274,14 +274,14 @@ the **Signed Header JWT Audience** of the load balancer's backend service,
 Who may use Dispatch is the same rule as Google sign-in's: set `DISPATCH_SIGNIN_DOMAIN` to the
 organization's primary Workspace domain, and a person is admitted when the assertion's `hd` is that
 domain and it names a Google account, named by the assertion's `email`, lowercased. The other
-`DISPATCH_SIGNIN_*` settings are refused: Dispatch runs no sign-in of its own, so `/auth/start`
+`DISPATCH_SIGNIN_*` settings except `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` are refused: Dispatch runs no sign-in of its own, so `/auth/start`
 answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
-well; Dispatch's own check stands behind IAP's, so a request that bypasses IAP, or carries an
+well; Dispatch's own check stands behind IAP's, so a person's request that bypasses IAP, or carries an
 assertion for another backend service, is refused.
 
 IAP signs a fresh assertion for every request, so Dispatch keeps no session for it: a person IAP or
 the domain stops admitting is refused from their next request, and Dispatch's logout signs nobody
-out of IAP. A request with no valid assertion, or whose person the domain does not admit, is
+out of IAP. A person's request with no valid assertion, or one for a person the domain does not admit, is
 answered `401 NO_IDENTITY`; one that finds IAP's key set unreadable is answered
 `503 SIGNIN_UNAVAILABLE`, and the next one after the keys can be read goes through. A write from a
 page of another origin is refused, as it is for a session cookie, since a browser sends IAP's own
@@ -425,8 +425,8 @@ Sign in, then open **Settings**:
   repository. [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.
   Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
   Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
-  Saving keeps the recorded merges and deploy runs, and resets the freshness line until the next five-minute pass.
-  The pass lists the separate pull-request checks workflow and fills gaps in its last 28 days.
+  Saving keeps the recorded merges and deploy runs.
+  The five-minute pass lists the separate pull-request checks workflow and fills gaps in its last 28 days.
   Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
@@ -447,7 +447,7 @@ An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluste
 The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
-The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
+[Configuration](/legion/dispatch/reference/configuration/) holds the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
 
@@ -508,8 +508,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill` and
-  `pass version-counts-fill` (these two while this build's receipt is missing),
+  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill`,
+  `pass version-counts-fill` and `pass task-run-starts-fill` (these three while this build's receipt is missing),
   `pass issue-sessions-fill` (while its progress row remains or its table is missing, with or
   without a dashboard build), `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
@@ -634,8 +634,6 @@ A failed write of the record logs at ERROR and leaves the preceding attempt in `
 server log as well.
 
 The delivery intakes also read GitHub, for each webhook event, and have no entry of their own.
-They report through `delivery_reconcile`: the reconcile reads the same pull requests and runs with
-the same App every 5 minutes, so a GitHub failure of those reads shows there within one pass.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -651,7 +649,7 @@ source. A pass that the server's shutdown cut short records nothing either. The 
 by a route or a command record nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
-that the GitHub client counts on every request a pass sends:
+that the GitHub client counts on every request a pass sends, except the [CI repair](/legion/dispatch/server/ci-repair/)'s:
 
 - GitHub gave no answer: a network error, the client's own 20-second timeout, or a body the client
   could not read or that was past its size limit.
@@ -738,7 +736,8 @@ publish also logs at ERROR, naming the subject: `dispatch outbox: publish event`
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
-session read that did not answer. An event's hold is a wait and not a failure - nothing was sent,
+session read that did not answer, and `unclaimed-controller` for a controller-feed event while no live
+session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
 the holder keeps its claim, and the event is retried until the session answers - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its
 back-off at INFO (`dispatch outbox: event waits for its role's holder`), and one that met any
@@ -989,7 +988,7 @@ The set is each live installation the rate reading last listed or a client minte
 token of within 7 days (none until its first list; a list
 GitHub refuses keeps the installations listed before it), the App (its numeric id, `DISPATCH_APP_ID`;
 a server without it publishes no App message), the merge-group cancel's App
-where the cancel runs, and the server's none scope, which holds the calls under no installation and
+where `DISPATCH_MERGE_GROUP_CANCELS` is set, and the server's none scope, which holds the calls under no installation and
 no App. An installation that leaves the set gets one last message with `leaving` true. The
 messages make no call to GitHub: the windows and calls are the server's own count, from GitHub's
 answers.
@@ -1072,7 +1071,7 @@ socket carries a message while the page is quiet: Dispatch writes a heartbeat to
 15 seconds, and on `/ws/doc` the page's document provider renews its presence every 15 to 18
 seconds, which ygo sends back to it. A page connected read-only gets an empty presence reply
 instead: a closed issue's document, and also a page on an open issue whose document schema the running servers do not admit, such as a tab left open across an upgrade. A proxy whose idle timeout
-is longer than about 20 seconds therefore never closes either one.
+is longer than about 20 seconds therefore closes neither while these messages come on time.
 
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDR ranges, each written as its network, such as `10.129.0.0/23`.
 It is empty by default, so Dispatch trusts no proxy, and a range of length 0, such as `0.0.0.0/0`, refuses the start.
@@ -1164,9 +1163,8 @@ A PostgreSQL instance permits as many Dispatch processes at this ceiling as `Con
 
 What a reader sees while two servers are serving:
 
-- Nothing they write is lost, whichever server takes it. Every edit of a document is appended
-  under that document's lock, edits made at the same time merge rather than overwrite, and the
-  stored history holds all of them.
+- Every document edit that either server accepts is appended
+  under that document's lock, and edits made at the same time merge rather than overwrite.
 - Notifications are published by one server at a time, so a second server does not reorder an
   issue's notifications. When the publishing server stops, is killed or loses its connection to
   NATS, the other takes over within ten seconds; the health check's `outbox_publisher` says which
@@ -1204,14 +1202,7 @@ What a reader sees while two servers are serving:
   that time a read through the API still returns the stored text. Nothing anyone writes is lost,
   because each edit is checked against the stored document and its issue under the document's lock,
   except an edit to a document whose issue closed more than 2 seconds before (above).
-- During the rollout that brings this version, a server of the earlier version behaves as before.
-  It still closes a session that falls behind, and its browsers reconnect. It sends no cursors to
-  the other servers and shows none of theirs. It does not act when an issue is closed or reopened
-  through a server of this version, so its open sessions of that issue keep the access they had.
-  A document that the close or reopen writes is the exception. A close writes the issue's open
-  asks into their documents as resolved, and a reopen writes them open again. The earlier server's
-  session of such a document falls behind, so it closes, and its browsers reconnect with the
-  access the issue now allows.
+
 
 - A page of either version keeps loading.
   With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
@@ -1424,7 +1415,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `issue_last_event` fill, the `artifact_version_counts` fill, the `issue_sessions` fill, the
+   `issue_last_event` fill, the `artifact_version_counts` fill, the `task_run_starts` fill, the `issue_sessions` fill, the
    decisions step's first phase, the
    parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
@@ -1525,7 +1516,7 @@ as a database that ran another branch's edit does, the start fails before it app
 migration, and the log names the version, what the database records and what the release's file
 is. Dispatch judges every recorded migration again before each one it applies, so a start that
 finds such a row only then, because another server recorded it meanwhile, stops before that
-migration and keeps the ones it applied. A database that ran another branch's or an earlier
+migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, such as a test or preview database, is reset: drop it,
 create it empty, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
@@ -1556,13 +1547,12 @@ gives the commands.
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
 Dispatch applies each migration but an optional index's build, in `envoy-dispatch migrate` or at a start with the step off,
-under a lock timeout, with retries.
+under a lock timeout.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
 migration that declares one for a build is refused; a migration that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none. A migration that exceeds its timeout fails
 that run.
-Dispatch repairs rows it already holds in release passes or leased background jobs rather than
-in a migration.
+Dispatch repairs rows it already holds in release passes or leased background jobs.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` ([limits](/legion/dispatch/reference/limits/)).
 The boot that applies it serves on the connections it already holds with no bound until pgx closes them.

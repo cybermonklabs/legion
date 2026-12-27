@@ -37,7 +37,9 @@ import { outage } from "./http-status";
  *  `model.ScopeApprove`, `model.ScopeP0`, `model.ScopeSettings` and `model.ScopeIssueCreate` and
  *  the agent token check.
  *  `person` acts as the credential's own person on every route a person reaches through the
- *  dashboard. `approve` settles what a person settles: a document review, a decision's Keep, the
+ *  dashboard, but a person's pod's token makes none of the person's own decisions. `approve`
+ *  settles what a person settles, such as a change of a project's
+ *  access, a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
  *  sign-in revoke, and minting, changing or revoking a personal token. `p0` lets a credential make
  *  work P0 (`POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`). It sets an issue's own
@@ -55,7 +57,8 @@ import { outage } from "./http-status";
  *  architecture and spec sources), and no deployment setting. Readers accept it on a Dispatch
  *  sign-in's token before the sign-in can grant it.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
- *  permits it, and every existing access, P0 and parent rule still applies.
+ *  permits it, and every existing access, P0 and parent rule still applies. On a
+ *  broker token that names one project, `issue-create` permits it in that project alone.
  *  A browser sign-in holds them all. A personal token holds `p0`, `settings` or `issue-create`
  *  only where its maker explicitly gives it (`DISPATCH_EXPLICIT_ONLY_SCOPES`), and may hold any
  *  of them alone: no mint gives them by default. A credential holding `approve` holds `person`
@@ -103,7 +106,7 @@ export const DISPATCH_SIGN_IN_SCOPES = [
 ] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
-/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `settings`,
+/** The scope words a personal token's mint accepts: `person`, `approve`, `p0`, `settings`,
  *  `issue-create` and `read`. A token that holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`):
  *  a personal token holds it alone or beside `person`, never beside `approve`, `p0`, `settings` or
  *  `issue-create`. Default mints omit `p0`, `settings` and `issue-create`, leaving `person` and
@@ -125,12 +128,14 @@ export const DISPATCH_TOKEN_SCOPES = [
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
  * session past the listener's live window but inside its gone horizon has missed heartbeats, not
- * ended, and under box load that is ordinary. Dispatch refuses another agent's claim or release
+ * ended, and under box load that is ordinary. Dispatch refuses another agent's claim, and its
+ * release without the `person` scope,
  * while the holder was last seen no longer ago than this, so a stalled session keeps the issue
- * it is working and two sessions never write the same branch; a person still forces the claim
+ * it is working; a person still forces the claim
  * (`force`), which is the escape this grace leaves open.
  *
- * Twenty minutes is four times the listener's live window (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
+ * Twenty minutes is four times the listener's default live window
+ * (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
  * well inside its gone horizon (`ENVOY_SESSION_GONE_HORIZON`, 1h), so a session that is merely
  * slow keeps its work while a box that really lost one frees it long before the horizon.
  * `scripts/gen-go.ts` emits it as `contracts.IssueClaimUnresponsiveGrace`, so the refusal the
@@ -162,7 +167,8 @@ export const MAX_ISSUE_BLOCKERS = 20;
 export const MAX_ISSUE_ADVANCES = 20;
 
 /**
- * The most labels one issue holds, and so the most one `labels` or `labels_add` input names,
+ * The most labels one issue holds beside its own imported `repo:` label, and so
+ * the most one `labels` or `labels_add` input names,
  * before duplicates, which differ in case alone, are removed. `labels_add` is held to it twice:
  * the input alone, and the issue's labels with the input added. Generated into Go as
  * `contracts.MaxIssueLabels`, which `POST /api/v1/issues`, `PATCH /api/v1/issues/{key}` and the
@@ -172,7 +178,8 @@ export const MAX_ISSUE_ADVANCES = 20;
 export const MAX_ISSUE_LABELS = 20;
 
 /**
- * The longest label, in UTF-16 units, counted after the trim the issue routes apply; a blank or
+ * The longest label other than an issue's own imported `repo:` label, in UTF-16 units,
+ * counted after the trim the issue routes apply; a blank or
  * longer one is `400 LABELS_INPUT`. Generated into Go as `contracts.IssueLabelMax`, which those
  * routes enforce, and which the label the dashboard gives an issue it files from a person's typed
  * words (`DISPATCH_NEW_ISSUE_LABEL`) is held to at boot; the issue tools' labels take it as each
@@ -191,7 +198,7 @@ export const MAX_ISSUE_COMPONENTS = 50;
 /**
  * The most bytes of markdown one document may hold, counted in UTF-8 as the server counts a body:
  * what one upload of a markdown document may send, and what a write may grow a stored document's
- * rendering to. An upload past it is `413 CAP_EXCEEDED` with MARKDOWN_DOCUMENT_TOO_LARGE, up to the
+ * rendering to. An upload past it is 413 (`CAP_EXCEEDED` on `/api/v1`) with MARKDOWN_DOCUMENT_TOO_LARGE, up to the
  * server's 25 MiB file cap; past that cap the server answers `artifact blob exceeds 25 MB` instead.
  * Generated into Go as `contracts.MarkdownDocumentMaxBytes`, which is the server's
  * `pmdoc.MaxDocumentBytes`. `dispatch artifact` and its dry run refuse a text past it, given
@@ -201,7 +208,7 @@ export const MAX_ISSUE_COMPONENTS = 50;
 export const MARKDOWN_DOCUMENT_MAX_BYTES = 1 << 20;
 
 /**
- * What the `413 CAP_EXCEEDED` of an upload whose markdown is past MARKDOWN_DOCUMENT_MAX_BYTES says.
+ * What the 413 of an upload whose markdown is past MARKDOWN_DOCUMENT_MAX_BYTES says.
  * Generated into Go as `contracts.MarkdownDocumentTooLarge`, which the upload route answers, and
  * `dispatch artifact` prints it after `CAP_EXCEEDED: ` for a text past that bound, however it is
  * given, so its own refusal and the server's are one text for an upload within the server's 25 MiB
@@ -290,8 +297,8 @@ export const PRIORITY_ID_MAX = 200;
 export const PROJECT_NAME_MAX = 80;
 
 /**
- * The most bytes of a request's JSON body Dispatch reads, on every route but the three whose body
- * has a limit of its own (a handoff write and the two markdown round trips). The server reads a
+ * The most bytes of a request's JSON body Dispatch reads, on every route but those whose body
+ * has a limit of its own, such as an artifact upload. The server reads a
  * body through a `MaxBytesReader` of this many bytes before it decodes it, and answers one past it
  * `413 REQUEST_TOO_LARGE`, whatever it holds; `GET /api/v1/limits` answers it as `request_bytes`.
  * Generated into Go as `contracts.JSONRequestMaxBytes`, which is the server's
@@ -353,7 +360,8 @@ export const INBOX_DISMISSED_PAGE = 200;
 
 /** The two kinds of thread row the Inbox holds, as `GET /api/v1/me/replies`'s `?kind=` and the
  *  Mark all read body both name them: a Reply row, a thread the reader wrote in where
- *  somebody else has written since, and an Agent row, a direct message they sent a session
+ *  somebody else has written since, or a thread that mentions them, and an Agent row, a
+ *  direct message they sent a session
  *  that it answered. A `/` or `!` command taken as a turn is not an Agent row. */
 export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 
@@ -400,9 +408,9 @@ export const SHELL_INPUT_CAPABILITY = "shell-input";
  * session may take either as its own turn. They differ in one thing: a sent message is with a
  * session that is running now, and a queued one waits in the consumer of a session the listener
  * knows and that is not running, which gets it when it runs again, within the
- * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it. `failed` is everything else, and only a
- * failed attempt may be retried: a queued attempt is already stored, so a repeat would store a
- * second copy.
+ * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role nobody holds, stays with
+ * the listener for the role's next holder, for a shorter time. `failed` is everything else. A queued
+ * attempt is already stored, so a message's repeat in another mode would store a second copy.
  */
 export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] as const;
 
@@ -452,7 +460,8 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
+ * route but those of `session-moves` and `delivery-rank` (`PUT` and `DELETE` take it on `/api/v2`
+ * alone): a repeat with the same key and the same
  * request, once the first has finished, is answered with the first's stored status and body and
  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
@@ -501,7 +510,7 @@ export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";
 
 /** The code of the `409` for a key whose write landed before its answer was lost: Dispatch will
  *  not run it again and has no answer to replay. The write is done; a client treats it as landed
- *  and reads again what it wrote (the event feed carries the change too). */
+ *  and reads again what it wrote, except a minted token's secret, which is shown once. */
 export const IDEMPOTENCY_KEY_COMMITTED = "KEY_COMMITTED";
 
 /** The code a replay's body carries when Dispatch gives no copy of the first answer: one larger
@@ -553,7 +562,8 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
- * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
+ * verdict, so this rule does not retry it. Any other answer outside those outage statuses, but
+ * for a `401` and a refusal made before the key is read, is
  * Dispatch's verdict, and the same key would be answered with it again, except
  * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
  * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
@@ -661,7 +671,7 @@ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_
 /**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
- * the recipient — which is what makes re-sending in another mode a genuine second delivery, and
+ * the recipient — which is what makes re-sending a targeted message in another mode a genuine second delivery, and
  * what the dashboard keys that wording on (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
  * `contracts.ReceiptTimeoutCause`, so the string the server writes and the string the dashboard
  * recognises are one literal.
@@ -710,7 +720,7 @@ export const STORE_UNCONFIRMED_CAUSE =
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
 
-/** The causes whose send may already have reached the recipient, so that re-sending it in another
+/** The causes whose send may already have reached the recipient, so that re-sending a targeted message in another
  * mode delivers it a second time: the one list the dashboard keys that warning on. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
@@ -795,7 +805,7 @@ export function everyBuildReadsSearch(request: object): boolean {
 
 /** The code of the `401` Dispatch itself answers a caller it cannot resolve to a person - no
  *  session cookie, one it cannot read, one whose generation it has revoked, or a membership the
- *  sign-in issuer no longer confirms (`identity.WriteError`). A `401` without it came from
+ *  sign-in issuer no longer confirms (`identity.WriteError`). A `401` without it may have come from
  *  something in front of Dispatch, an authenticating proxy among them, and says nothing about
  *  the session: a sign-out answered that way did not go through. */
 export const AUTH_NO_IDENTITY = "NO_IDENTITY";
@@ -805,7 +815,8 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * class and its caller-introspection routes. Every token that holds `read` is read-only: one
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
- * Dispatch admits such a token on the GET routes it classes as reads and on caller-introspection
+ * Dispatch admits such a token on the GET routes it classes as reads, except
+ * `GET /api/v2/agents/{session_id}/stream/history`, and on caller-introspection
  * routes. It refuses the token on every other route, on `GET /ws/live` and on
  * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
  * refused request claims no key and writes only the record of the token's use: a broker token's
@@ -845,7 +856,7 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
  * `as_of`: the past time the token reads at) to `GET /ws/live`, to `GET /ws/doc/{room}` or to a
- * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the
+ * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the `reference-reads` routes and the
  * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
  * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
  * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. Of the
@@ -864,7 +875,9 @@ export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
  * would normalize and write back. It is in the private 4000-4999 range beside Hocuspocus's own 4401
  * and 4403, and the dashboard reads it as the document's repair state, never as a dropped
  * connection to retry: it drops its copy of the document and reads the document again before it
- * connects again. The websocket also closes with this code, with the reason "the document was
+ * connects again. A process that switches block schema closes every document socket it holds with this
+ * code and `DOCUMENT_SCHEMA_CLOSE_REASON` too. The websocket also closes with this code, with the
+ * reason "the document was
  * rebuilt after this page loaded it", a read-write browser whose update hands back the history a
  * rebuild of the document replaced, which needs that same fresh copy; a change to how the
  * dashboard reads this code keeps that. Generated into Go as `contracts.DocumentSchemaCloseCode`.
@@ -904,7 +917,7 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 
 /**
  * The code of the `409` Dispatch answers an id written as a prefix two items or more carry: a
- * page address, a `dispatch://` reference or a dashboard address in text, or a route that takes
+ * page address, a `dispatch://` reference or a dashboard address, or a route that takes
  * an id in its path (INFRA-869). `candidates` then lists the items it names, at most ten, in id
  * order, for the caller to write more of the id or to choose one. Generated into Go as
  * `contracts.IDAmbiguous`.
@@ -946,8 +959,7 @@ export function serviceSubjectLabel(subject: string): string {
 /** How the message of a Dispatch process's `404 NOT_FOUND` starts when the process has no route for
  *  the request ("no route for GET /api/v1/…"). While a release rolls out, two builds of Dispatch
  *  answer, and the older one answers this way for a route only the newer one serves. No handler
- *  ran, so a client may send the request again whatever its method. A `404 NOT_FOUND` for a
- *  resource the server does not know says "not found" instead. */
+ *  ran, so a client may send the request again whatever its method. */
 export const NO_ROUTE_MESSAGE_PREFIX = "no route for ";
 
 /** The waits before each new attempt of a request a Dispatch process answered with no route. Each
@@ -960,7 +972,7 @@ export const NO_ROUTE_ROLLING_RELEASE_MESSAGE =
   "The Dispatch process that answered does not offer this action yet, because a new release of " +
   "Dispatch is in progress. Try again in one minute.";
 
-/** Waits `ms` milliseconds, or until `signal` aborts. A client takes one so that a test does not
+/** Waits `ms` milliseconds, or rejects when `signal` aborts. A client takes one so that a test does not
  *  wait. */
 export type Sleep = (ms: number, signal?: AbortSignal | null) => Promise<void>;
 

@@ -39,7 +39,7 @@ const (
 	// (cistore.Writer.ReadRequests). A listing makes a watch of the read keys of its own, and the
 	// server serves a new watch by walking the CI stream from its oldest read message, which an
 	// answered request leaves as a delete marker for the bucket's seven days; the verify requests
-	// are listed from one watch kept for the process's life (cistore.VerifyWatch) for that reason.
+	// are listed from one watch kept between listings (cistore.VerifyWatch) for that reason.
 	// A read request is written only after ten minutes with no event and holds no settlement, so a
 	// listing a minute costs one walk a minute in each process, and a head waits at most a minute
 	// more for its read.

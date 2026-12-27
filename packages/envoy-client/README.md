@@ -500,12 +500,9 @@ document (Retired documents, below); each is the real CLI reading from or writin
 the server's record and the client's sentence together. They share `test/dispatch-cli-live.ts`
 (also imported by relative path), which holds the real CLI's `docEdit`,
 `docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as
-the session a row names, with its exit status and both streams), `holdRoles` (an issue's role
-holders, published as the Legion daemon publishes them), the person's and the machine's writes,
+the session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders, published through `PUT /api/v1/issues/{key}/role-holders`), the person's and the machine's writes,
 and the issue and document a row writes about; each file keeps the constants and the sentences
-that are its own. The CLI `dispatch-cli-live.ts` runs is this checkout's entry `bin/dispatch.ts`, or the built
-`dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a
-negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and, without `LEGION_ENVOY_STACK_BIN`, `go` on `PATH`; with the variable set it fails rather than
+that are its own. The CLI `dispatch-cli-live.ts` runs is this checkout's entry `bin/dispatch.ts`, or the executable whose absolute path `DISPATCH_CLI_ENTRY` names, such as a wrapper that runs another tree's build for a negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and, without `LEGION_ENVOY_STACK_BIN`, `go` on `PATH`; with the variable set it fails rather than
 skips. So, to run them here:
 
 ```sh
@@ -1139,8 +1136,8 @@ the key its caller gives (`docEdit` and a project's upload take one, and an empt
 nothing: [`docs/write-answers.md`](docs/write-answers.md)), and sends it on every attempt: the
 write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each retry after an old
 build's answer of no route.
-So Dispatch runs the write once however many attempts reach it and
-answers a repeat from that run without running it again
+So Dispatch makes the write at most once however many attempts reach it and
+answers a repeat of a run that made it without running it again
 ([Keyed writes](../../docs/site/src/content/docs/dispatch/server/keyed-writes.md#keyed-writes) says with what).
 A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` and `deliveryRankAcross` POSTs carry none, the `DELETE` of
 `deleteComment` and `deleteMessage` included, and each is sent
@@ -2264,14 +2261,14 @@ These are the existing object-operand flags, not the string-body flags of `dispa
 After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
 
 `dispatch api --path <route> [--method POST|PUT|PATCH|DELETE] [--body-file <file>|-]` sends one
-request of a route under `/api/v1` that no other command sends (`apiCommand`,
+request of a route under `/api/v1`, or of `POST /api/v2/session-moves`, that no other command sends (`apiCommand`,
 `src/dispatch-commands/api.ts`), with the session's own credential as every Dispatch call presents
 it (a set bearer, the token files' broker token, else a token traded at the secrets broker, with a
-new DPoP proof for the request), and prints the answer's body: Dispatch's JSON, indented as every
+new DPoP proof for the request), and prints the answer's body (a session move's is left out): Dispatch's JSON, indented as every
 command prints it, for `jq`; any other 2xx body as it came. When Dispatch answers a GET as of a
 past time, under a token that carries one or with `as_of` in the path, the command writes to
 standard error the `Left out at <time>:` line that every read at a past time prints, naming each
-field the answer left out, so standard output stays the body alone. It is the contract's spec
+field the answer left out. It is the contract's spec
 `dispatch_api`. With no `--method` it sends a GET (`DispatchClient.readRoute`); `--method` sends
 `POST`, `PUT`, `PATCH` or `DELETE` in its place (`DispatchClient.sendRoute`), and `GET` is no
 value of it. A write that a named command makes goes through that command (`dispatch --help` lists
@@ -2282,12 +2279,12 @@ the file's text, `--body-file -` standard input, and `--body` its value, as the 
 (`Content-Type: application/json`), and only beside `--method`: a GET sends no body, and a write
 given none sends no body and no `Content-Type`. Standard input is read only with
 `--body-file -`. `<route>` is `/api/v1`, which lists every route, or a route under it, with its
-query after `?`. The spec refuses, before anything is sent, a path that does not begin `/api/v1`
+query after `?`. The spec refuses, before anything is sent, a path other than `/api/v2/session-moves` that does not begin `/api/v1`
 (a URL among them), one that holds a space, a backslash, a `#` or a character outside printable
 ASCII, one that holds `"`, `<`, `>`, `^`, `` ` ``, `{` or `}` before its query, which a URL parser
 would send percent-encoded, and one with a `.` or `..` segment, plain or percent-encoded, since a
 URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
-credential goes to no other server and no other route. It sends the request again after
+credential goes to no other server and no other route. Except for a session move, it sends the request again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
 `Retry-After` passes (1 s where it names none), at most three sends and no wait past the
@@ -2321,7 +2318,7 @@ its hint
 `dispatch search` prints: do not run or reword the search now, and continue without it. An answer that is
 neither a 2xx nor Dispatch's JSON, such as a proxy's page or a redirect, is named by its status. A
 usage error, such as a path outside `/api/v1` or a body with no method, exits 2. Under Claude
-Code, a JSON answer longer than the output limit is written to a file the output names; a body
+Code and Codex, a JSON answer longer than the output limit is written to a file the output names; a body
 printed as it came is written whole.
 
 Under a host it acts as that host's session, as every command does, and refuses a missing
@@ -2385,7 +2382,6 @@ of their `- picture:` lines, one line says how many are not written to a file, a
 credential is resolved goes to the ledger of the session the environment names. A refusal made
 after it goes to none, the same in a call and in its dry run: the call's own check of its
 arguments, its dry run's question to Dispatch, and Dispatch's refusals.
-Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
@@ -2407,7 +2403,7 @@ not reach Dispatch, its trade for a token at the secrets broker failed, or Dispa
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
 cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
-cannot store (exit 1), and a corrupted `state.json`.
+cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
 Under Claude Code and Codex the whole output stays under 25,000 characters: the result text is cut to fit,
 the full text written to a file the output names, and the picture lines and follow notice kept.
 One exception is a call whose whole output is one JSON object (a call with `--json`,

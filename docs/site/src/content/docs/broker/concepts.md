@@ -189,7 +189,7 @@ machine's Google identity, a person's sign-in and a machine login. A job entry's
 for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
-holds `read`, and `person` beside it when it acts for a person, never `approve` and never
+holds `read`, and `person` beside it when its project scope is `read-person` and it acts for a person, never `approve` and never
 `legion-status`, so a Legion daemon's read token writes none of the daemon's records either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
 trade.

@@ -7,7 +7,7 @@ sidebar:
 
 The merge bot records groups of ready pull-request heads, tests their exact combined tree and, in
 land mode, merges a passed group into the default branch itself, with no merge queue.
-Its GitHub reads run outside the merge-window evaluator's passes. Each repository has one mode:
+Each repository has one mode:
 
 - **Off** performs no merge-bot work.
 - **Print** records changed proposals, queue outcomes and failed-run causes. It creates no branch,
@@ -48,7 +48,7 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging
   worker's 64 members. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
-  The bot takes ready units in delivery-rank order, and N is the only cap. A unit is one pull
+  The bot takes ready units in delivery-rank order. A unit is one pull
   request, or a GitHub stack's layers from the lowest unmerged one up to the highest layer that is
   ready with every layer below it ready, bottom first; each layer counts one place, and no group
   boundary splits a unit. A plain pull request goes in while the group then holds at most N, a unit
@@ -123,12 +123,12 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
 merely the window's readiness from being in the queue. Its current head needs strict success for
 each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` covers
-affected builds and small tests at the pull-request head; it does not test the combined group.
+affected builds and small tests at the pull-request head; its pull-request run does not test the combined group.
 While stage, drain or land mode is active, the window uses the same
-head-check list and requires strict success, so neutral and skipped runs do not count. Off and
-print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
+head-check list and requires strict success, so neutral and skipped runs do not count. Off
+mode leaves the window's policy unchanged. Both exclude the window's check, by either name,
 `merge-window` or `Legion merge order`, and the bot's own `merge-bot` check: a run of App 5341240,
-which posts it only right before it merges, and a `merge-bot` that no rule pins to an App, which
+which posts success only right before it merges, and a `merge-bot` that no rule pins to an App, which
 that run satisfies. A `merge-bot` that the rules take from another App is a check the bot does
 not post, and it counts as any other required check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
@@ -146,7 +146,7 @@ as `not_ready` before it builds or pushes again. In stage and land mode the bot 
 `from_fork` departure for each head of such a pull request, naming the group that left it out,
 and tells its issue, where it has one.
 
-The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
+Where the rules require no approval check (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`), the window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
 `required_approving_review_count` requires, and one at least, by distinct reviewers, and, under
 `require_code_owner_review`, a standing approval by an owner of each owned file the pull
@@ -164,7 +164,7 @@ answer before the checks.
 
 In every mode but off, the window judges each open pull request that is not a draft and lands on
 the default branch, approved or not, and its reconcile reads each of them, so a push, a draft
-change or a close whose event was lost reaches the verdict at the next pass. A pull request holds
+change or a close whose event was lost reaches the verdict at the next pass that reads the whole repository. An unqueued pull request holds
 others by its rank only while the bot would take it at its current head: every fact of this
 section holds there, and the bot did not exclude that head. A member of a group the bot tests or
 merges holds a conflicting pull request at any rank, since it merges first. A fact of the bot's
@@ -191,7 +191,7 @@ clean merge, a conflict's resolution or a merge that adds an edit. A merge whose
 other parent already holds brings in no base commit, and counts only where it records that other
 parent's tree, so it hides no edit. The proof uses the pull
 request's own base branch, including a lower layer's branch in a stack. An own change does not
-inherit acceptance. The window's approval rule, which counts an approval at every later head,
+inherit acceptance. The window's approval rule
 remains a separate readiness condition.
 
 A pull request with no Dispatch issue has no issue acceptance requirement.
@@ -372,7 +372,7 @@ public API routes.
 
 Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests that are not drafts and on the bot's pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
-`.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`, and its `main-cache` job also saves the Bazel repository cache.
+`.github/workflows/main-cache.yaml` runs the same steps, against a comparison base of its own, on pushes to `main`, and its `main-cache` job also saves the Bazel repository cache.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
@@ -406,7 +406,7 @@ The departure's test names the cause. It is one of these:
   (the window judges neither);
 - a new head, with the old and new heads;
 - a unit hold or cooldown;
-- a fresh read that failed (the error goes to the log, not to the issue);
+- a fresh read that failed (a GitHub error goes to the log, not to the issue);
 - the layer below, which left;
 - an excluded head (`left_staging`);
 - for a pull request absent from the window's read, that the read behind the group did not
@@ -795,8 +795,7 @@ prunes that repository's reads older than **30 days** when recording a new read.
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
-`GET /api/v2/merge-bot/staging` returns each push's `base_runs`; an empty list means the
-recorded verdict used no base run.
+`GET /api/v2/merge-bot/staging` returns each push's `base_runs`.
 Roll back the reader before running the down migration that removes `base_runs`.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A finished drain adds a `drained` row with no staging and no layers. A unit's row holds its
@@ -861,7 +860,7 @@ The merge window journals each event that can change a pull request's verdict in
 serves (`merge_window_events`), at the event's own time. For a GitHub event that is GitHub's time:
 a pull request event's `updated_at`, a default-branch push's `pushed_at`, the `submitted_at` of an
 approval and of a review that asks for changes (kind `changes_requested`), a check run's
-`completed_at`, and a queue entry's or exit's time in the pull request's timeline. A dismissal, a
+`completed_at`, and a queue entry's or exit's time in the pull request's timeline (one whose time it cannot read gets no row). A dismissal, a
 default-branch push whose listener forwarded no `pushed_at`, and a check run for which the CI record gives no completion time take the time Dispatch recorded them. A change of rank, issue link, result,
 design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
 its acceptance steps is a change of result. Each pass that judges the repository fills the rows
@@ -878,7 +877,7 @@ it with, for the issues the caller may see, oldest first. These routes write not
 In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
 `remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
-did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
+did not hold; `failed` for a write GitHub refused or one that failed before it was sent; or `unknown` for one with no
 answer that tells whether it landed). The next pass sends again each label a failed write, or one
 of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
 other write past 30 days is deleted.
@@ -995,8 +994,8 @@ It leaves the candidate out in these cases:
 ## Operator checks
 
 `merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
-inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
-3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
+inputs, evidence and refusal rules. A check's exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
+3 UNKNOWN for unreadable or empty evidence. A check's `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
@@ -1035,9 +1034,9 @@ retains the collected evidence, including an unsuccessful check.
   head before its squash merge, then on every layer's head before one squash `merge-async` call on
   the top layer, each post after a read of `main`. It reads the three tokens from `GH_AUTHOR_TOKEN`,
   `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
-  cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
+  cases on their own stacks: no merge method (or a merge that leaves no merge commit), a lower layer without `merge-bot`, and a top head
   moved after its test, which the pinned `sha` must refuse. `main`'s rules must hold exactly one
-  approving review with a code owner's review, as ruleset 12331919 does; other rules refuse the run
+  approving review with a code owner's review; other rules refuse the run
   before its first write, and so does a CODEOWNERS GitHub applies that gives any of its files a code
   owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
   before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
@@ -1051,8 +1050,8 @@ retains the collected evidence, including an unsuccessful check.
   that brought it, as main's activity log records it, not by its committer date or its pull
   request's `merged_at`) is the squash commit of a layer of a journal row the bot
   counts as its merge, merged by `legion-implementer[bot]` at the tested head on the commit main
-  held at the row's write, with the bot's `merge-bot` success standing there; that no `merge-bot`
-  run GitHub lets through stands at the day's end on a head the bot was not merging; and checks the
+  held at the row's write (a higher layer: on the squash commit of the layer below), with the bot's `merge-bot` success standing there; that no `merge-bot`
+  run GitHub lets through stands at the day's end on an open pull request's head, or one in the day's journal, that the bot was not merging; and checks the
   bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
   day, which GitHub's `main` must hold.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
@@ -1062,7 +1061,7 @@ retains the collected evidence, including an unsuccessful check.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the
   repository and UTC day. Without that capture, or if the credited pull request list changes
   between pages, the check reports UNKNOWN. A captured event missing from the checker's timing
-  inputs fails the check.
+  inputs fails the check, unless something else makes it UNKNOWN.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

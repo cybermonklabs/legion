@@ -16,19 +16,19 @@ Their search records do not distinguish that timed-out retry from a retry that f
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
 In the joined meaning statement, a project-label test on an ask window can make the planner reread windows for each candidate.
 Test access there on the joined row, not on the owner's scan, so that the statement reads little more than it does without the tests.
-Unjoined ask and message arms check a row's project label, where it has one, before fetching the owner so a restricted reader does not read an unreadable owner again.
+In a search of the present, unjoined ask and message arms check a row's project label, where it has one, before fetching the owner so a restricted reader does not read an unreadable owner again.
 Keep the issue-owner access check after `meaning_issue_nearest`: a vector's project label alone must not authorize an issue.
 In a search of the present, the owner rule for projectless ask candidates stays outside the vector walk because its own reads can prevent use of `embeddings_cosine_ask_part`.
 An unreadable projectless ask can therefore use a candidate place there without being returned.
 The meaning ask arm of a search at a past time reads the present document, which names the same session, because no write moves a document between a project and a session.
-Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project: the `searchlabel` rule holds the Go code to that, and `TestNoMigrationOrScriptMovesASearchItemToAnotherProject` the migrations and scripts.
+Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project: the `searchlabel` rule holds the Go code to that, and no test holds the migrations and scripts to it.
 Use a post's own write time for `updated_since`: its issue's `updated_at` advances on events elsewhere on the issue.
 The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
 Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.
 A row that the reader may not read never counts toward a kind's cut-off (`SearchKindDepth`).
 It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
 That limit is where production's reads stopped gaining; what a higher one cost was the scan of the condition's words.
-In a search that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project costs one comparison.
+In a search that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project costs one comparison, except in the scan of status comments for a reader who cannot see every project.
 
 PostgreSQL holds at most 1,048,575 bytes of lexemes and positions in one vector.
 Text with distinct words can reach that bound before it reaches the document-size limit.
@@ -39,12 +39,12 @@ With `fastupdate = off`, those entries go directly into the index.
 A HOT update needs room on the old page and must not change a column used by a non-summarizing index, including an index expression or predicate.
 Summarizing indexes such as BRIN are exempt from that indexed-column restriction, and a HOT update adds no GIN entry.
 
-A comment or document meaning arm would have to scan its kind's vectors because no vector index that Dispatch keeps holds either kind.
+A comment or document meaning arm would have to scan its kind's vectors because, of the vector indexes that Dispatch keeps, only the `meaning_vectors` graphs hold either kind, and no arm may read those before a rebuilder exists.
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
 
 To make the next boot's fill of `search_items` read every item again, run `update search_items_fill set kind = '', id = '', done = false, completed_at = null`.
 Until that fill ends, a process that has not yet read it done refuses every search of the present.
-A `bm25` index's score is a float4, which for a row still in the index's memtable is computed from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
+A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so a spill can move a row's rank without an edit.
 Do not replace a missing search index with an unrestricted scan: reading a kind's newest rows can exceed the search bound at production scale.
 The search indexes of `search_items` build outside migrations because a production-sized build would hold readiness for many minutes.
@@ -56,7 +56,7 @@ The search-items fill starts a pass and each kind at one item because it has not
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
 Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold more than a small share of the rows (`searchBM25WideShare`).
 On production the wide index lost at a share of 4.4% and won at shares of 9.2% to 22.4%.
-A search with a condition took 4.8 s at the median over the wide index there, against 1.9 s over the kinds' own, so the ranked text read of a search with a condition, or with a status, author or time filter, never takes the wide one.
+A search with a condition took 4.8 s at the median over the wide index there, against 1.9 s over the kinds' own, so the ranked text read of a search with a condition, or with a status, author or time filter, never takes the wide one, though the broadened retry of a search that matched nothing drops its conditions and can.
 Neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
 Keep the rescore (`searchBM25RescoreDepth`) below pg_textsearch 1.7.0: a repack of `search_items` removes the HOT-chain defect that can corrupt multi-word index scores only until the next `bm25` build over rows that have such chains.
 Measure from 1.7.0 on whether it is still needed.
@@ -95,7 +95,7 @@ The block-index tick, not the write, writes the windows of the blocks a write re
 In the server, only the block index adds windows.
 A repair that invented a window could embed text no reader can reach.
 Block windows give a passage late in a long document its own vector rather than relying on one vector for the whole text.
-Before the active identity's repair drops another identity's vectors, or retries its dead rows, of text that is not blank, the configured embedder must answer successfully, through the queue or a canary.
+Before the active identity's repair drops another identity's vectors, or retries its dead rows, of text that is neither blank nor changed, the configured embedder must answer successfully, through the queue or a canary.
 Otherwise a bad deployment name or credential could remove the only available vectors.
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
 The source that the repair records for an issue can falsely match after an in-place spec edit only if its row version wraps back to the recorded `xmin` while the title and content hash stay unchanged.
@@ -137,7 +137,7 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
-Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while the corpus does not change.
+Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while the corpus does not change and no index build, move to BM25 or memtable spill changes the ranking.
 A page that falls back to keywords alone has another ranking, so a hit can repeat or be missed between it and the next.
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
@@ -216,14 +216,14 @@ A database locale that reads tag characters differently can prevent source place
 
 ### The near-copy check
 
-Titles filed from one template, one for each issue they concern, would score as copies of each other, so `duplicateNamesAnotherIssue` leaves a candidate out where both titles name issue keys in capitals and the new one names neither the candidate nor a key of its title.
+Titles filed from one template, one for each issue they concern, would score as copies of each other, so the scored query's `duplicateNamesAnotherIssue` leaves a candidate out where both titles name issue keys in capitals and the new one names neither the candidate nor a key of its title.
 The check compares a text of few terms by equality (`duplicateMinTerms`) because sharing one or two picked terms can otherwise score 1.0.
 The check's read has one bound, `duplicateGateTimeout`, because with two, a read that ends between them would refuse an unforced create while a forced one records that the check did not answer.
 Forced creates and unforced creates share one near-copy read so the recorded override cannot disagree with the refusal an unforced create would meet.
 Keep a nudge out of `title_matches`: released clients describe that member as a near copy the filer forced past.
 A forced create whose check does not answer records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
 A create that goes in because its refusal could not be recorded writes its row under the refusal's id, because that refusal's row can have committed unseen.
-Changes to `pickRelatedTerms` or the scoring statement require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore` with `TestNearCopyRefusalReplay` over frozen history exported by `packages/envoy/scripts/near-copy-replay.sh`.
+Changes to `pickRelatedTerms` or the scoring statement require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore` over frozen history exported by `packages/envoy/scripts/near-copy-replay.sh`, which no test in this repository replays.
 The lexemes of the project's own issue keys are left out of the scored terms so a spec is not refused for citing an issue it ruled out.
 
 ### The related-item check
@@ -235,5 +235,5 @@ The related-item and near-copy checks build the text whose terms they score with
 A term-statistics pass applies the queued changes where it has a snapshot to start from, because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check takes each older item of its own issue or document as counted and subtracts it.
 The `missing` message remains beside `outcome` so older clients can still distinguish a check not made from a search that found nothing.
-The check waits for the cross-project search only within the meaning stage's deadline, so that the wait never costs the check its own-project meaning result.
+The check waits for the cross-project search only within the meaning stage's deadline, so that the wait costs no caller who still waits the own-project meaning result.
 

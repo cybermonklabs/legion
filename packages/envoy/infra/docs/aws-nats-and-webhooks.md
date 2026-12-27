@@ -345,19 +345,19 @@ counted the same way, though the refusal alone does not fail the delivery),
 has not succeeded for a minute after a NATS reconnect, so the listener's caches serve what they
 last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer naming mode, a read of
 the cutover marker that keeps failing after the rebuild, which `/healthz` names as the `cutover
-marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
+marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start or a reconnect that
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
 `<N>-interest-row-held` (a rebuild of a session consumer's filter that found the session's
 interest row missing while the session is not gone, so the consumer keeps the filter it had and
-skips no followed-topic message; the hold ends within two heartbeats, or when the session is
+skips no followed-topic message; the hold ends once the row is stored, or when the session is
 gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
 session has no known-session record while its subject holds unread messages, or its mail check
 times out or returns `bus.ErrUnreadableSubject` while the parent context remains active:
 messages wait until the handover record ends after the stream's retention or the replaced
 session registers again as the successor's principal, and the successor was told once) and
-`<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
+`<N>-bucket-missing` (a missing copied bucket; a required one is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
 `listener KV bucket is missing; the listener serves without it ...` if it is lost while the
@@ -370,7 +370,7 @@ session once the buckets' leaders show its row stored or the session gone, and a
 the session drops it once the interest bucket's leader shows its row stored. Read the session's
 registration errors and the interest bucket's health.
 Holds across many sessions at once mean `envoy_interests` lost rows (a restore, an expiry,
-damage). During a rolling release a listener of the earlier build still deletes a session's row at
+damage), unless the line's `cause` is `undecodable`. During a rolling release a listener of the earlier build still deletes a session's row at
 a deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
 session such a listener deregistered holds its rebuilds on a listener of this build until its next
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
@@ -380,11 +380,9 @@ finds the mail waiting logs the line again, naming `role`, `previous_session_id`
 A pass whose mail check times out or returns `bus.ErrUnreadableSubject` while the parent context remains active logs the line too, with `mail_check` `did not finish`, since mail may wait.
 Each five-minute pass repeats the line on either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
 Find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
-`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
-first failure or refusal in each listener task: a later one of the same delivery, such as each of
+`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's first failed or refused publish, or first refused CI record, in each listener task, and neither counts a CI record that fails without a refusal: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
-`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. A held CI refusal alone does not fail its
+`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts. A held CI refusal alone does not fail its
 delivery, so the refusal is counted once. A later failure of the same delivery, such as a failed
 envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then
 is logged with the `redelivery` prefix and not counted. A later delivery that the same record

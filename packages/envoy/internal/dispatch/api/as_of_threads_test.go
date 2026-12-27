@@ -780,7 +780,7 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 // part of an ask either (reason P, leaveOutAskParts), whether or not the ask changed after the
 // cut (one ask answered after it, one not). So every route that shows a reply to such a block
 // leaves out the block's text and whether it is removed, and names both absent (reason E), for a
-// comment or a message edited after the cut and for a comment that was not. A read with display
+// comment or a message edited after the cut and for a comment left unchanged. A read with display
 // trees leaves out the tree of that text too, and names it absent, so no word written after the
 // cut reaches the answer through the tree; a read with none gives no tree and names none. The
 // block's node and id are the reply's own, and are given.

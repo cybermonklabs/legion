@@ -29,7 +29,7 @@ The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
 Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
-Only a matching answer applied by the CI intake covers it.
+Only a matching answer, or the receipt's own delivery, applied by the CI intake covers it.
 
 ## Logs and metrics
 

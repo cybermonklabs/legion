@@ -10,7 +10,7 @@ The server never runs it: run it as a Kubernetes Job, as [Starting a run](#start
 
 Run it:
 
-- once, at the deploy of the release that brings the CI record's repair step;
+- once, after the deploy of the release that brings the CI record's repair step;
 
 - again in full after an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
 
@@ -26,7 +26,7 @@ It exits 2 and names the time after which it starts.
 
 ## Starting a run
 
-[`ci-backfill-job.jq`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/ci-backfill-job.jq) writes the Job from the Deployment of Dispatch's app, so the run reaches the database, NATS and GitHub as the app does:
+[`ci-backfill-job.jq`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/ci-backfill-job.jq) writes the Job from the Deployment of Dispatch's app, so the run reaches the database and GitHub as the app does:
 
 - the pod runs as the app's service account, with the app's pod security context;
 
@@ -87,7 +87,7 @@ It refuses an installation whose allowance is zero or less, naming the reading a
 It keeps its own calls of each installation within the allowance in any 60 minutes, at most one a second.
 It waits for the reset while GitHub's remaining count is at or under 60 % of the limit.
 It stops an installation whose answer carries no `X-RateLimit-Limit` or `X-RateLimit-Remaining`, with `ci-backfill: <owner>: GitHub's answer carried no X-RateLimit-<name>`.
-Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`, and Dispatch's rate counter counts its calls under the caller kind `ci_backfill`.
+Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`.
 
 ## The last line
 
@@ -97,7 +97,7 @@ Once the CI intake has applied every answer the run published, the command reads
 ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
 ```
 
-`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read: the others read whole when the run listed them, or by the time it reached them (`<s>`), or belong to an installation that refused or stopped the run.
+`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read: the others read whole when the run listed them, or by the time it reached them (`<s>`), or belong to an installation that refused or stopped the run, or, with `--statuses-only`, have no row in the record.
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
@@ -117,7 +117,7 @@ a fact with no such time counts as before.
   `<v>` counts the heads covered.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads:
-  each reads `unread`, with the rule named, until a later full run covers it.
-  Run the backfill again while `<h>` is not 0.
+  each may read `unread`, with the rule named, until a later full run covers it.
+  Run the backfill again while `<h>` is not 0, unless only heads with a cut status list (`<p>`) are left.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
