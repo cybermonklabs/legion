@@ -646,6 +646,68 @@ class BunTimeoutTest(TestCase):
                 bun_commands(rule_graph(records), {}, [])
             self.assertEqual(len(str(caught.exception).splitlines()), 1 + len(records))
 
+    def test_first_adoption_resolves_command_preloads_before_checking_audit(self):
+        directory = "packages/pi-legion"
+        config = f"{directory}/bunfig.toml"
+        files = {
+            **dict.fromkeys(bun_timeouts._TABLE_DECISIVE_FILES, ""),
+            "bazel/casecap/bun_timeouts.py": "",
+            "bazel/bun/defs.bzl": "def _runner_test(): pass\ndef bun_test(): pass\n",
+            f"{directory}/package.json": '{"scripts":{"test:main":"bun test --preload=./extra.ts"}}',
+            f"{directory}/BUILD.bazel": 'bun_test(name="bun_test")\nbun_test(name="bun_test_plugin")\n',
+            "packages/test-fixtures/package.json": '{"exports":{"./deadline":null,"./row-clock":null,"./row-deadline":null}}',
+            f"{directory}/extra.ts": "export {};",
+            f"{directory}/row.test.ts": 'import { test } from "bun:test"; test("row", () => {});',
+        }
+        args = ["$(rlocationpath @bun//:bun)", "members", directory, "--junit", "--", "bun", "run", "test:main"]
+        records = []
+        for name in ("bun_test", "bun_test_plugin"):
+            public = f"//{directory}:{name}"
+            runner = public + "_service"
+            records += [
+                (public, "timed_service_test", [("args", args), ("service", [runner])]),
+                (runner, "service_test_binary", [("args", args), ("env", {"LEGION_CASE_CAP_TARGET": public})]),
+            ]
+        graph = rule_graph(records)
+        problems = []
+        resolved = {}
+        resolve_launches = bun_timeouts.resolved_table_launch_inputs
+
+        def record_resolutions(*args):
+            inputs = resolve_launches(*args)
+            resolved.update(inputs)
+            return inputs
+
+        git_config = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        with TemporaryDirectory() as scratch, chdir(scratch), patch.dict(os.environ, git_config):
+            for path, text in files.items():
+                target = Path(path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            subprocess.run(["git", "add", "--", *files], check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "before adoption"],
+                check=True,
+            )
+            Path(config).write_text("# A launch config edit triggers the comparison.\n")
+            with (
+                patch.object(bun_timeouts, "timeout_compiler", compiler),
+                patch.object(bun_timeouts, "resolved_table_launch_inputs", side_effect=record_resolutions),
+            ):
+                bun_timeouts.check(graph, "HEAD", graph, problems)
+        # The tracked preload must resolve; only then can the audit reject these synthetic inputs.
+        self.assertEqual(len(problems), 1, problems)
+        self.assertRegex(problems[0], r"^UNKNOWN: audited Bun table timeout inputs differ at \d+ path\(s\)")
+        self.assertEqual(
+            {key: value for key, value in resolved.items() if key.endswith(" resolved preloads")},
+            {
+                "//packages/pi-legion:bun_test resolved preloads": '["packages/pi-legion/extra.ts"]',
+                "//packages/pi-legion:bun_test_plugin resolved preloads": '["packages/pi-legion/extra.ts"]',
+            },
+        )
+
     def test_each_problem_is_its_own_inventory_finding(self):
         problems = []
         with patch.object(bun_timeouts, "tree_objects", side_effect=ValueError("first problem\nsecond problem")):

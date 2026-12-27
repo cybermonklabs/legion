@@ -224,7 +224,7 @@ def workspace_exports(files):
     return exports
 
 
-def preload_paths(directory, words, files, tree):
+def preload_paths(directory, words, files, tree: "Tree"):
     config = str(PurePosixPath(directory) / "bunfig.toml")
     declared = tomllib.loads(files.get(config, "")).get("test", {}).get("preload", [])
     if isinstance(declared, str):
@@ -926,9 +926,8 @@ _TABLE_HEAD_FILES = (".bun-version", _TABLE_PACKAGE + "test/prewarm-omp.ts")
 _TABLE_GRAPH_ATTRS = ("args", "env_inherit", "service", "services", "test", "size", "timeout")
 
 
-def resolved_table_launch_inputs(graph, files):
+def resolved_table_launch_inputs(graph, files, tree: Tree):
     resolved = {}
-    exports = workspace_exports(files)
     for name in sorted(_TABLE_LAUNCHES):
         public = f"//{_TABLE_PACKAGE.rstrip('/')}:{name}"
         runner = expanded_bun_runner(graph, public)
@@ -941,7 +940,7 @@ def resolved_table_launch_inputs(graph, files):
             attrs["env"] = runner_env(graph, label)
             resolved[label] = compact_timeout_input(attrs)
         directory, words = runner_command(graph, public, files)
-        preloads = preload_paths(directory, words, files, exports)
+        preloads = preload_paths(directory, words, files, tree)
         if not preloads:
             raise ValueError(f"{public}: no resolved audited Bun preloads")
         resolved[public + " resolved preloads"] = compact_timeout_input(preloads)
@@ -968,7 +967,7 @@ def referenced_bindings(source, expressions):
     return selected
 
 
-def table_timeout_inputs(base, graph, launch_files):
+def table_timeout_inputs(base, graph, launch_files, launch_tree: Tree):
     files = git_files(base, set(_TABLE_DECISIVE_FILES + _TABLE_PROJECTED_FILES))
     missing = set(_TABLE_DECISIVE_FILES + _TABLE_PROJECTED_FILES) - files.keys()
     if missing:
@@ -998,7 +997,7 @@ def table_timeout_inputs(base, graph, launch_files):
         macro = "bazel/bun/defs.bzl"
         functions = {node.name: ast.dump(node) for node in ast.parse(files[macro]).body if isinstance(node, ast.FunctionDef)}
         selected[macro] = compact_timeout_input({name: functions[name] for name in ("_runner_test", "bun_test")})
-        selected.update(resolved_table_launch_inputs(graph, launch_files))
+        selected.update(resolved_table_launch_inputs(graph, launch_files, launch_tree))
         selected.update({f"replay:{path}": launch_files[path] for path in _TABLE_HEAD_FILES})
     except (IndexError, KeyError, SyntaxError, TypeError, ValueError) as error:
         raise ValueError(f"UNKNOWN: cannot resolve audited Bun timeout inputs: {error}") from error
@@ -1009,13 +1008,13 @@ def compact_timeout_input(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def require_table_bootstrap_inputs(base, graph, launch_files):
+def require_table_bootstrap_inputs(base, graph, launch_files, launch_tree: Tree):
     data = (CHECKER / "bun-table-timeout-inputs.json").read_bytes()
     expected = "09e0cf646528390ac653e91673c51195439cd4f4542c167b400e21eb95c1f165"
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("UNKNOWN: Bun table bootstrap input manifest does not match the audited census")
     audited = json.loads(data)
-    actual = table_timeout_inputs(base, graph, launch_files)
+    actual = table_timeout_inputs(base, graph, launch_files, launch_tree)
     changed = sorted(path for path in audited.keys() | actual.keys() if audited.get(path) != actual.get(path))
     if changed:
         raise ValueError(
@@ -1024,12 +1023,12 @@ def require_table_bootstrap_inputs(base, graph, launch_files):
         )
 
 
-def bootstrap_table_bounds(base, sources, graph, launch_files, *, adopted):
+def bootstrap_table_bounds(base, sources, graph, launch_files, launch_tree: Tree, *, adopted):
     # The case list in the trusted base ends the bootstrap. Compare that base
     # directly, without reading or using any recorded historical allowances.
     if adopted:
         return {}
-    require_table_bootstrap_inputs(base, graph, launch_files)
+    require_table_bootstrap_inputs(base, graph, launch_files, launch_tree)
     data = (CHECKER / "bun-table-timeout-bootstrap.json").read_bytes()
     expected = "5d7fa8169353f636c8ab9d31b2820a8402a77bdbe707b0be9e32eae706d8bc70"
     if hashlib.sha256(data).hexdigest() != expected:
@@ -1251,7 +1250,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             for target, path, *parts in caps:
                 by_file[path].append((target, (path, *parts)))
         old_bounds = {} if introduced else bootstrap_bounds(base)
-        old_tables = bootstrap_table_bounds(base, old, graph, head, adopted=str(EXCEPTIONS) in old_files)
+        old_tables = bootstrap_table_bounds(base, old, graph, head, head_tree, adopted=str(EXCEPTIONS) in old_files)
         for path, source in before_ids.items():
             apply_bootstrap_bounds(path, scanned[source]["calls"], old_bounds)
         effective = []
