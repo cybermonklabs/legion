@@ -74,6 +74,17 @@ enum Peer {
     Inet(SocketAddr),
 }
 
+/// A socket of the work's own that has an address.
+struct Socket {
+    /// The span that made it.
+    by: usize,
+    /// Where it was open when it got its address.
+    pid: i32,
+    fd: i32,
+    /// Others can have the same address (`SO_REUSEPORT`).
+    is_shared: bool,
+}
+
 struct State {
     spans: Spans,
     answers: Vec<Answers>,
@@ -85,7 +96,9 @@ struct State {
     /// The work's own addresses, ports and sockets, each with the span that made it.
     bound: BTreeMap<Peer, usize>,
     own_ports: HashMap<u16, usize>,
-    own_sockets: HashMap<u64, usize>,
+    own_sockets: HashMap<u64, Socket>,
+    /// Who took calls at each TCP address when the kernel was asked last, where that was only the work.
+    listening: HashMap<SocketAddr, Vec<u64>>,
     /// Whether the one look came that only the recorder knows of.
     canary: bool,
     /// Whether the work ever made a netlink socket.
@@ -128,6 +141,7 @@ impl World {
             bound: BTreeMap::new(),
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
+            listening: HashMap::new(),
             canary: false,
             has_netlink: false,
             timers: HashSet::new(),
@@ -226,6 +240,17 @@ impl State {
     /// The names in these directories that this span itself made or took away, before the listing or after it.
     fn own_names(&self, dirs: &HashSet<&[u8]>, target: usize) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
         self.owned.names(dirs, &|by| self.spans.is_own(by, target))
+    }
+
+    /// Who takes calls at this address, where that is still the one of the work's own that did so before. While it is open,
+    /// nobody else can get the address.
+    fn still_listening(&self, address: &SocketAddr) -> Option<Vec<u64>> {
+        let who = self.listening.get(address)?;
+        let is_open = |one: &u64| {
+            let own = self.own_sockets.get(one)?;
+            (!own.is_shared && mem::socket_inode(own.pid, own.fd) == Some(*one)).then_some(())
+        };
+        who.iter().all(|one| is_open(one).is_some()).then(|| who.clone())
     }
 
     /// The names that came to a directory or went from it since its listing. `there` is what is at its end now.
@@ -774,7 +799,8 @@ impl World {
                     let state = self.state();
                     let who: Vec<u64> =
                         who.into_iter().filter(|(_, takes_calls)| *takes_calls).map(|(one, _)| one).collect();
-                    let own: Option<Vec<usize>> = who.iter().map(|one| state.own_sockets.get(one).copied()).collect();
+                    let own: Option<Vec<usize>> =
+                        who.iter().map(|one| state.own_sockets.get(one).map(|own| own.by)).collect();
                     match own {
                         // It was the work's own and is closed, or nobody ever had it.
                         Some(own) if own.is_empty() => {
@@ -800,7 +826,7 @@ impl World {
                     },
                     Ok(who) => {
                         let own: Option<Vec<usize>> =
-                            who.iter().map(|one| state.own_sockets.get(one).copied()).collect();
+                            who.iter().map(|one| state.own_sockets.get(one).map(|own| own.by)).collect();
                         // Several can share a port, and the kernel picks one of them for each call.
                         let own = own.ok_or_else(|| "what it answers is not in the record".to_owned());
                         // The kernel may have picked the port, so that bind did not name it.
@@ -1131,6 +1157,7 @@ impl World {
                 }
                 Err(error) => self.unread(call, error),
             },
+            SYS_setsockopt => self.share(call),
             SYS_listen => self.bound(call, None), // a socket that no bind named: the kernel picks its address
             // Nearly every program that makes one asks for the interfaces, and it can do so with a call that never stops.
             // What else it asks is seen when it is sent.
@@ -1248,6 +1275,10 @@ impl World {
     fn listeners(&self, call: &Call, address: SocketAddr) -> Result<Vec<u64>, i32> {
         let who = call.tid.to_string();
         match mem::socket_protocol(call.tid, call.args[0] as i32) {
+            Ok(IPPROTO_TCP) => {
+                let known = self.state().still_listening(&address);
+                known.map_or_else(|| self.ask_who_listens(&who, address), Ok)
+            }
             Ok(protocol) => net::listeners(&who, protocol, address),
             // gVisor does not say it. Then whoever has the port under either protocol can be the one.
             Err(EOPNOTSUPP) => {
@@ -1259,13 +1290,41 @@ impl World {
         }
     }
 
+    /// Asks the kernel, whose table holds the sockets of the whole machine.
+    fn ask_who_listens(&self, who: &str, address: SocketAddr) -> Result<Vec<u64>, i32> {
+        let found = net::listeners(who, IPPROTO_TCP, address)?;
+        let mut state = self.state();
+        let is_only_own = |one: &u64| state.own_sockets.get(one).is_some_and(|own| !own.is_shared);
+        if !found.is_empty() && found.iter().all(is_only_own) {
+            state.listening.insert(address, found.clone());
+        } else {
+            state.listening.remove(&address);
+        }
+        Ok(found)
+    }
+
+    /// The work lets others have the same address as a socket of its own.
+    fn share(&self, call: &Call) {
+        let (pid, fd) = (mem::group(call.tid), call.args[0] as i32);
+        if let Some(inode) = mem::socket_inode(call.tid, fd) {
+            let mut state = self.state();
+            let by = state.spans.target(call.tid);
+            state.own_sockets.entry(inode).or_insert(Socket { by, pid, fd, is_shared: true }).is_shared = true;
+            state.listening.retain(|_, who| !who.contains(&inode));
+        }
+    }
+
     /// A socket of the work's own has an address now. The kernel's number for it is what tells it from a stranger's socket
     /// that has the same address later.
     fn bound(&self, call: &Call, peer: Option<Peer>) {
         let inode = mem::socket_inode(call.tid, call.args[0] as i32);
         let mut state = self.state();
         let target = state.spans.target(call.tid);
-        state.own_sockets.extend(inode.map(|inode| (inode, target)));
+        if let Some(inode) = inode {
+            let (pid, fd) = (mem::group(call.tid), call.args[0] as i32);
+            let own = state.own_sockets.entry(inode).or_insert(Socket { by: target, pid, fd, is_shared: false });
+            own.by = target;
+        }
         match peer {
             Some(Peer::Inet(address)) => drop(state.own_ports.insert(address.port(), target)),
             Some(Peer::Unix(path)) => {

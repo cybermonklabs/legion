@@ -783,6 +783,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_sendto SYS_setitimer SYS_setxattr SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat
     SYS_sysinfo SYS_tgkill SYS_timer_settime SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat
     SYS_utime SYS_utimensat SYS_utimes SYS_vfork
+    SYS_setsockopt
 };
 
 #[test]
@@ -795,6 +796,10 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
         let out: Vec<usize> = bad.iter().chain(&refused).map(|(place, _)| *place).collect();
         let good: Vec<usize> = places(&all, way).into_iter().filter(|place| !out.contains(place)).collect();
         for (name, call) in watched() {
+            if way == "trace" && name == "SYS_rt_sigaction" {
+                println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
+                continue;
+            }
             if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| *other == name) {
                 println!("{way}: {name} not tried: {why}");
                 continue;

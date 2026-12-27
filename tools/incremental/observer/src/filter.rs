@@ -30,7 +30,7 @@ const HARMLESS: &[c_long] = &[
     SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime, SYS_memfd_create,
     // sockets whose peer was seen at connect, or that listen
     SYS_accept, SYS_accept4, SYS_recvfrom, SYS_recvmsg, SYS_recvmmsg, SYS_shutdown, SYS_getsockname,
-    SYS_getpeername, SYS_setsockopt, SYS_getsockopt,
+    SYS_getpeername, SYS_getsockopt,
     // memory
     SYS_mmap, SYS_mprotect, SYS_munmap, SYS_brk, SYS_mremap, SYS_msync, SYS_mincore, SYS_madvise, SYS_mlock,
     SYS_mlock2, SYS_munlock, SYS_mlockall, SYS_munlockall, SYS_membarrier, SYS_pkey_alloc, SYS_pkey_free,
@@ -180,6 +180,10 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     } else {
         block(&mut p, SYS_rt_sigaction, &[go]);
     }
+    // setsockopt stops where it lets others have the same address.
+    let share =
+        [i(LD, 0, 0, 24), i(JEQ, 0, 3, SOL_SOCKET as u32), i(LD, 0, 0, 32), i(JEQ, 0, 1, SO_REUSEPORT as u32), no, go];
+    block(&mut p, SYS_setsockopt, &share);
     // prctl stops where a process says that it takes in the orphans below it.
     block(&mut p, SYS_prctl, &[i(LD, 0, 0, 16), i(JEQ, 1, 0, PR_SET_CHILD_SUBREAPER as u32), go, no]);
     // ptrace stops where it takes hold of a process, which may be a stranger's.

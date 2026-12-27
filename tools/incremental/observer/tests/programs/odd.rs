@@ -484,6 +484,39 @@ fn main() {
             println!("{:?}", std::os::unix::net::UnixStream::connect(path).map(drop));
         },
         "bind" => println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop)),
+        // Calls its own server, lets others have the same port, and calls again once somebody has it.
+        "tcp-joined" => unsafe {
+            let to: std::net::SocketAddrV4 = s(1).parse().unwrap();
+            let l = socket(AF_INET, SOCK_STREAM, 0);
+            let one = 1;
+            setsockopt(l, SOL_SOCKET, SO_REUSEPORT, (&raw const one).cast(), 4);
+            let mut at: sockaddr_in = std::mem::zeroed();
+            at.sin_family = AF_INET as _;
+            at.sin_port = to.port().to_be();
+            at.sin_addr.s_addr = u32::from(*to.ip()).to_be();
+            must(bind(l, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind");
+            must(listen(l, 8) as _, "listen");
+            println!("{:?}", std::net::TcpStream::connect(to).map(drop));
+            std::fs::write("ready", "").unwrap();
+            while !std::path::Path::new("joined").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            println!("{:?}", std::net::TcpStream::connect(to).map(drop));
+        },
+        // Calls its own server many times, closes it, and calls whoever has the port then.
+        "tcp-replaced" => {
+            let server = std::net::TcpListener::bind(s(1)).unwrap();
+            for _ in 0..20 {
+                std::net::TcpStream::connect(s(1)).unwrap();
+                drop(server.accept().unwrap());
+            }
+            drop(server);
+            std::fs::write("ready", "").unwrap();
+            while !std::path::Path::new("joined").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            println!("{:?}", std::net::TcpStream::connect(s(1)).map(drop));
+        }
         "tcp-shared" => unsafe {
             let to: std::net::SocketAddrV4 = s(1).parse().unwrap();
             let l = socket(AF_INET, SOCK_STREAM, 0);

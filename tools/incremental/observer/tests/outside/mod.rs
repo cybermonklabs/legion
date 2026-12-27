@@ -1,6 +1,6 @@
 //! What a program learns from other processes and from the machine, by calls that look as if they brought nothing in.
 
-use super::{Case, both, case, changed, file, gap, has, hold, link, odd, remove, serve, sh};
+use super::{Case, both, case, changed, file, free_port, gap, has, hold, link, odd, once_ready, remove, serve, sh};
 use crate::Want;
 use std::fs;
 use std::os::unix::net::UnixListener;
@@ -25,7 +25,15 @@ pub fn cases() -> Vec<Case> {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = port.local_addr().unwrap().to_string();
     hold(port);
-    let shared = shared_listener();
+    let shared = shared_listener(0);
+    let (joined, replaced) = (free_port(), free_port());
+    let join = |address: &str| {
+        let port = address.rsplit(':').next().unwrap().parse().unwrap();
+        once_ready(move |d| {
+            shared_listener(port);
+            fs::write(d.join("joined"), "").unwrap();
+        })
+    };
     let mut all = vec![
         // Locks.
         sh("a wait for a lock that a timer ends", "flock -w 0.2 l true || echo late", gap("lock: l")).setup(held),
@@ -65,6 +73,18 @@ pub fn cases() -> Vec<Case> {
             .setup(|d| serve(d.join("sock"))),
         odd("a port that somebody else has", &["bind", &taken], gap("network: ")),
         odd("a port that a stranger shares with it", &["tcp-shared", &shared], gap(&format!("network: {shared}"))),
+        odd(
+            "a port that a stranger joins after the first call",
+            &["tcp-joined", &joined],
+            gap(&format!("network: {joined}")),
+        )
+        .during(join(&joined)),
+        odd(
+            "a port that a stranger takes after the own server",
+            &["tcp-replaced", &replaced],
+            gap(&format!("network: {replaced}")),
+        )
+        .during(join(&replaced)),
         // Other processes.
         odd("the group of another process", &["probe", "getpgid", &me], gap("process: it asks for a process")),
         odd("the session of another process", &["probe", "getsid", &me], gap("process: it asks for a process")),
@@ -143,7 +163,7 @@ pub fn cases() -> Vec<Case> {
 }
 
 /// A server that shares its port with whoever else asks for that.
-fn shared_listener() -> String {
+fn shared_listener(port: u16) -> String {
     use std::os::fd::{FromRawFd, OwnedFd};
     unsafe {
         let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
@@ -151,6 +171,7 @@ fn shared_listener() -> String {
         libc::setsockopt(socket, libc::SOL_SOCKET, libc::SO_REUSEPORT, (&raw const one).cast(), 4);
         let mut at: libc::sockaddr_in = std::mem::zeroed();
         at.sin_family = libc::AF_INET as _;
+        at.sin_port = port.to_be();
         at.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
         let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
         assert_eq!(libc::bind(socket, (&raw const at).cast(), size), 0);
