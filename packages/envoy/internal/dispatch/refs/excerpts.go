@@ -249,8 +249,7 @@ func storedExcerptsStatement() string {
 }
 
 func pageStoredExcerptsStatement(viewer func() string) string {
-	return storedExcerptsSelect(`(coalesce(r.excerpt_block_id, '') = '' or (` + storedExcerptBlockVisible() + ` and ` +
-		writtenBlockReadable("a.id", "r.excerpt_block_id", "$3", viewer) + `))`)
+	return storedExcerptsSelect(`(coalesce(r.excerpt_block_id, '') = '' or ` + writtenBlockReadable("a.id", "r.excerpt_block_id", "$3", viewer) + `)`)
 }
 
 func storedExcerptBlockVisible() string {
