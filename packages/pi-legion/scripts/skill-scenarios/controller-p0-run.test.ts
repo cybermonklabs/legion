@@ -259,6 +259,7 @@ exit "$status"
     result.exitCode !== 0 && performance.now() - started >= bound
       ? `${command} was stopped: it still ran after ${bound / 1_000} s\n`
       : "";
+  if (stopped !== "") console.error(stopped.trimEnd());
   const output = `${stopped}${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
   }`;
