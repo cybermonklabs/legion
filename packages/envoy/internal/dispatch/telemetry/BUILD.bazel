@@ -310,6 +310,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_stage_segments_test": [
         "TestStageVisitSegmentsAddUpToTheVisit",
+    ],
+    "telemetry_containers_stage_segments_open_visit_test": [
         "TestStageVisitSegmentsRunAnOpenVisitToTheReadAndCutANewCIRowAgain",
     ],
     "telemetry_containers_13_test": [
@@ -345,12 +347,20 @@ CONTAINER_PARTS = {
     "telemetry_containers_ci_wait_volume_test": [
         "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
     ],
-    "telemetry_containers_versions_blockers_test": [
-        "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
-        "TestTheHoursIssuesWaitedOnABlocker",
-        "TestThePromptsCountDeliveriesNotSends",
-        "TestTheReleaseAResumedSessionLoaded",
+    "telemetry_containers_spec_plan_versions_test": [
         "TestTheSpecAndPlanVersionsOfAnIssue",
+    ],
+    "telemetry_containers_prompt_deliveries_test": [
+        "TestThePromptsCountDeliveriesNotSends",
+    ],
+    "telemetry_containers_resumed_session_release_test": [
+        "TestTheReleaseAResumedSessionLoaded",
+    ],
+    "telemetry_containers_blocker_hours_test": [
+        "TestTheHoursIssuesWaitedOnABlocker",
+    ],
+    "telemetry_containers_versions_public_test": [
+        "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
     ],
     "telemetry_containers_document_versions_test": [
         "TestTheDocumentVersionsOfAnIssueReadInLinearMemory",
@@ -373,6 +383,7 @@ _PART_BUDGETS = {
     "telemetry_containers_acceptance_public_test": ("small", 60),
     "telemetry_containers_announced_deploys_test": ("small", 60),
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
+    "telemetry_containers_blocker_hours_test": ("small", 60),
     "telemetry_containers_blocker_waits_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -413,15 +424,20 @@ _PART_BUDGETS = {
     "telemetry_containers_private_rows_test": ("small", 60),
     "telemetry_containers_project_deploys_public_test": ("small", 60),
     "telemetry_containers_project_deploys_test": ("small", 60),
+    "telemetry_containers_prompt_deliveries_test": ("small", 60),
     "telemetry_containers_reader_limits_test": ("small", 60),
     "telemetry_containers_repository_ci_critical_paths_test": ("small", 60),
     "telemetry_containers_repository_ci_public_test": ("small", 60),
     "telemetry_containers_repository_ci_queue_test": ("small", 60),
+    "telemetry_containers_resumed_session_release_test": ("small", 60),
     "telemetry_containers_review_merge_earliest_test": ("small", 60),
     "telemetry_containers_review_rounds_public_test": ("small", 60),
     "telemetry_containers_review_rounds_test": ("small", 60),
     "telemetry_containers_spec_lock_segments_test": ("small", 60),
+    "telemetry_containers_spec_plan_versions_test": ("small", 60),
     "telemetry_containers_stage_ended_no_exit_test": ("small", 60),
+    "telemetry_containers_stage_segments_open_visit_test": ("small", 60),
+    "telemetry_containers_stage_segments_test": ("small", 60),
     "telemetry_containers_step_run_launch_test": ("small", 60),
     "telemetry_containers_timeline_refresh_batch_test": ("small", 60),
     "telemetry_containers_timeline_refresh_memory_test": ("small", 60),
@@ -430,6 +446,7 @@ _PART_BUDGETS = {
     "telemetry_containers_unknown_interval_test": ("small", 60),
     "telemetry_containers_unknown_migration_test": ("small", 60),
     "telemetry_containers_unknown_stage_visit_test": ("small", 60),
+    "telemetry_containers_versions_public_test": ("small", 60),
     "telemetry_containers_window_views_test": ("small", 60),
 }
 
@@ -467,6 +484,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_acceptance_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_announced_deploys_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_blocker_hours_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -519,17 +537,22 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_private_rows_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_project_deploys_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_project_deploys_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_prompt_deliveries_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_reader_limits_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_reference_columns_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_critical_paths_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_queue_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_resumed_session_release_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_merge_earliest_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_spec_plan_versions_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
@@ -545,7 +568,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_unknown_interval_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_migration_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_unknown_stage_visit_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_versions_blockers_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_versions_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_visibility_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_window_views_test": _MIGRATED_CLICKHOUSE,
@@ -683,7 +706,6 @@ _PART_CASE_CAPS = {
         "timeline_refresh",
         "timeline_volume",
         "two_replicas",
-        "versions_blockers",
     ]
 }
 

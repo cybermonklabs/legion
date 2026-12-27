@@ -69,7 +69,7 @@ Two ClickHouse services keep their server's files in a private directory in `/de
 Without that, the launcher logs why and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
 Both routes use the same replicated fixture and table settings; other ClickHouse parts keep their existing storage.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
-Put a test on `clickhouse_migrated_in_memory` only where its server's directory stays under 12 MB, so that four such servers fit in those 64 MiB together; `telemetry_containers_versions_blockers_test` alone fills 37 MB.
+Put a test on `clickhouse_migrated_in_memory` only where its server's directory stays under 12 MB, so that four such servers fit in those 64 MiB together.
 The health check follows the test directory's restore marker to the memory-backed data directory.
 An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.
 
