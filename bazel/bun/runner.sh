@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+printf 'runner.sh step %s starts, %s ms of set-up for each copied file, sandbox on %s\n' "$EPOCHREALTIME" "${LEGION_COPY_DELAY_MS:?}" "$(df --output=fstype,source "$TEST_TMPDIR" | tail -n 1 | tr -s ' ')" >&2
 
 bun="$TEST_SRCDIR/$1"
 install=$2
@@ -158,6 +159,11 @@ else
   done
 fi
 
+copied=$(find "$ws" -type f 2>/dev/null | wc -l)
+printf 'runner.sh step %s copied, %s files\n' "$EPOCHREALTIME" "$copied" >&2
+# The delay stands for the whole set-up cost of a file on a slow disk: its copy and its `git add`, not its copy alone.
+sleep "$(awk -v files="$copied" -v ms="$LEGION_COPY_DELAY_MS" 'BEGIN { printf "%.3f", files * ms / 1000 }')"
+printf 'runner.sh step %s the delay for the copied files is over\n' "$EPOCHREALTIME" >&2
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
   if [ -e "$ws/.git" ] || [ -L "$ws/.git" ]; then
@@ -176,6 +182,7 @@ if [ -n "$git_index" ]; then
     fi
 fi
 
+printf 'runner.sh step %s git added\n' "$EPOCHREALTIME" >&2
 if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
     LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
@@ -224,9 +231,11 @@ done
 PATH=$absolute
 export PATH
 
+printf 'runner.sh step %s install linked\n' "$EPOCHREALTIME" >&2
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
+printf 'runner.sh step %s before done, Bun starts\n' "$EPOCHREALTIME" >&2
 
 capped_command() {
   local script literal_bun blackhole
