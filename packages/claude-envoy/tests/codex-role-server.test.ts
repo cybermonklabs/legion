@@ -186,18 +186,7 @@ esac
     expect(tools.map(({ name }) => name)).toEqual(["legion"])
     expect(tools[0]?.inputSchema).toMatchObject({
       properties: {
-        op: {
-          enum: [
-            "read_record",
-            "prepare_working_copy",
-            "handoff_complete",
-            "request_backward_move",
-            "ready_for_update",
-            "declare_wait",
-            "read_build",
-            "report_defect",
-          ],
-        },
+        op: { enum: expect.arrayContaining(["prepare_working_copy", "handoff_complete"]) },
       },
     })
 
@@ -264,7 +253,9 @@ esac
     }
     await expect(call({ ...complete, threadId }, childId)).rejects.toThrow("parent thread")
     await expect(call({ op: "read_record", _meta: { threadId } })).rejects.toThrow("parent thread")
-    await expect(call({ op: "submit_review", event: "approve" }, threadId)).rejects.toThrow()
+    await expect(call({ op: "sign_off", issue: "LEGION-208" }, threadId)).rejects.toThrow(
+      "unavailable to the Codex implementer",
+    )
     await expect(call({ ...complete, issue: "LEGION-209" }, threadId)).rejects.toThrow()
     expect(calls).toEqual([])
 

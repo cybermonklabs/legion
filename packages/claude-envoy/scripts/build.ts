@@ -60,11 +60,14 @@ export const CLAUDE_TOOL_NAMES: Readonly<Record<string, string | null>> = {
   todo: null,
 }
 
+const LEGION_TOOL = "mcp__legion__legion"
+
 export function claudeAgent(file: string, source: string, legionSkills?: Set<string>): string {
   const match = /^---\n([\s\S]*?)\n---\n/.exec(source)
   if (match === null) throw new Error(`${file} has no frontmatter`)
   const lines: string[] = []
   let dropping = false
+  let listsTools = false
   for (const line of (match[1] as string).split("\n")) {
     if (line.startsWith("#")) continue
     const key = /^([A-Za-z]+):/.exec(line)?.[1]
@@ -87,6 +90,7 @@ export function claudeAgent(file: string, source: string, legionSkills?: Set<str
       const claude = tools.filter((tool): tool is string => tool !== null)
       if (claude.length === 0) throw new Error(`${file} keeps no tool Claude Code has`)
       lines.push(`tools: ${claude.join(", ")}`)
+      listsTools = true
     } else if (key === "autoloadSkills") {
       const skills = /^\[(.*)\]$/.exec(value)?.[1]
       if (skills === undefined) throw new Error(`${file}'s autoloadSkills is not a flow list`)
@@ -101,15 +105,23 @@ export function claudeAgent(file: string, source: string, legionSkills?: Set<str
       lines.push(line)
     }
   }
+  if (!listsTools) lines.push(`disallowedTools: ${LEGION_TOOL}`)
   return `---\n${lines.join("\n")}\n---\n${source.slice(match[0].length)}`
 }
 
 // biome-ignore-start lint/suspicious/noTemplateCurlyInString: Claude Code substitutes each `${…}`
 const LEGION_HOOKS: readonly {
   readonly event: string
+  readonly matcher?: string
   readonly input: Readonly<Record<string, string>>
   readonly timeout: number
 }[] = [
+  {
+    event: "PreToolUse",
+    matcher: LEGION_TOOL,
+    input: { event: "PreToolUse", agentId: "${agent_id}" },
+    timeout: 10,
+  },
   {
     event: "Stop",
     input: {
@@ -283,12 +295,13 @@ async function writeLegionHooks(root: string): Promise<void> {
     `${JSON.stringify(
       {
         description:
-          "Legion: tell a phase worker whose turn ends with its phase still open, through the legion_phase_hook tool on the pane's own Legion MCP server.",
+          "Legion: tell a phase worker whose turn ends with its phase still open, and keep the legion tool to the role's own agent, through the legion_phase_hook tool on the pane's own Legion MCP server.",
         hooks: Object.fromEntries(
-          LEGION_HOOKS.map(({ event, input, timeout }) => [
+          LEGION_HOOKS.map(({ event, matcher, input, timeout }) => [
             event,
             [
               {
+                ...(matcher === undefined ? {} : { matcher }),
                 hooks: [
                   {
                     type: "mcp_tool",

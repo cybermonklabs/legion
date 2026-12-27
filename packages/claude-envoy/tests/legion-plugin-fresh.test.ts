@@ -184,6 +184,12 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
   )
 })
 
+test("an agent that lists no tools, and so takes the role's, is kept from the role's legion tool", () => {
+  expect(claudeAgent("checker.md", "---\nname: checker\n---\nCheck it.\n")).toBe(
+    "---\nname: checker\ndisallowedTools: mcp__legion__legion\n---\nCheck it.\n",
+  )
+})
+
 // If this test fails because it is brittle, delete it.
 test("an agent naming a tool with no Claude Code mapping, or keeping none, is refused", () => {
   expect(() => claudeAgent("a.md", "---\nname: a\ntools: read, lsp\n---\n")).toThrow(

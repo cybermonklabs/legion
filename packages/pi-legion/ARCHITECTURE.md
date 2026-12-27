@@ -9,7 +9,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 ## Parts
 
 - The entry: the claims, the turn outcomes reported to the daemon, the stall watch and the role's skills.
-  The daemon client, the claim boot, the phase ops and the phase reminder are pi-shared's.
+  The daemon client, the claim boot, the `legion` tool's operations and the phase reminder are pi-shared's.
 
 - `agents/`: the one set of task agents Legion's prompts dispatch, for every install and launch; claude-envoy's build converts them for Claude Code.
 

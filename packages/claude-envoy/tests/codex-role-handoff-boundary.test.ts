@@ -234,10 +234,20 @@ test("managed Codex handoff snapshots without reading private role authority", a
       LEGION_ISSUE: registration.issue,
       LEGION_WORKSPACE: issueWorkspace,
     }
-    const missingRole = await command([process.execPath, ...roleArgs, "register"], issueWorkspace, roleEnv)
+    const register = (env: Record<string, string>) =>
+      command([process.execPath, ...roleArgs, "register"], issueWorkspace, env)
+    const missingRole = await register(roleEnv)
     expect(missingRole.exit).not.toBe(0)
-    expect(missingRole.stderr).toContain("requires LEGION_ROLE=implementer")
+    expect(missingRole.stderr).toContain("LEGION_ROLE is required")
+    const unknownRole = await register({ ...roleEnv, LEGION_ROLE: "Implementer" })
+    expect(unknownRole.exit).not.toBe(0)
+    expect(unknownRole.stderr).toContain('LEGION_ROLE "Implementer" is not a Legion role')
     expect(calls).toEqual([])
+    const otherRole = await register({ ...roleEnv, LEGION_ROLE: "tester" })
+    expect(otherRole.exit).not.toBe(0)
+    expect(otherRole.stderr).toContain("a claim for a different Codex worker launch")
+    expect(calls).toEqual(["/legion/v1/claims/register"])
+    expect(await Bun.file(join(privateDir, "claim.json")).exists()).toBe(false)
 
     const env = { ...roleEnv, LEGION_ROLE: registration.role }
     await checked([process.execPath, ...roleArgs, "register"], issueWorkspace, env)

@@ -1,15 +1,19 @@
 import { messageFor } from "@legion/envoy-client/errors"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import {
-  type ClaimCapability,
-  executePhaseOp,
-  legionToolDescription,
-  PHASE_OP_SENTENCES,
-  PHASE_OPS,
   type PhaseOpRuntime,
-  phaseOpParameters,
   pluginBuildOf,
+  type RoleClaimCapability,
 } from "@legion/pi-shared/legion-phase-ops"
+import { roleToolDescription } from "@legion/pi-shared/legion-role-descriptions"
+import {
+  executeRoleOp,
+  legionToolRole,
+  ROLE_OPERATIONS,
+  type RoleOpRuntime,
+  roleOpSession,
+  roleToolFields,
+} from "@legion/pi-shared/legion-role-ops"
 import { z } from "zod"
 import pkg from "../package.json" with { type: "json" }
 import { markUpdateAnswered } from "./update-answered-marker"
@@ -18,34 +22,31 @@ const BUILD = pluginBuildOf(pkg, import.meta.dir)
 
 export const LEGION_TOOL_NAME = "legion"
 
-export function legionToolDefinition() {
+/** The `legion` tool of a session whose launch names `role`. */
+export function legionToolDefinition(role: string) {
+  const kind = legionToolRole(role)
   return {
     name: LEGION_TOOL_NAME,
-    description: legionToolDescription({
-      envoyPublish: "mcp__legion__envoy_publish",
-      before: PHASE_OP_SENTENCES.readRecord,
-      after:
-        PHASE_OP_SENTENCES.requestBackwardMove +
-        PHASE_OP_SENTENCES.reportDefect +
-        PHASE_OP_SENTENCES.submitReview +
-        PHASE_OP_SENTENCES.readBuild,
-    }),
-    inputSchema: z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) })),
+    description: roleToolDescription(kind, "mcp__legion__envoy_publish"),
+    inputSchema: z.toJSONSchema(
+      z.object({ op: z.enum(ROLE_OPERATIONS[kind]), ...roleToolFields(z, [kind]) }),
+    ),
   }
 }
 
 export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
-  readonly claim: () => ClaimCapability | undefined
+  readonly claim: () => RoleClaimCapability | undefined
   readonly env?: PhaseOpRuntime["env"]
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
   readonly branchHead: PhaseOpRuntime["branchHead"]
+  readonly dispatch: RoleOpRuntime["dispatch"]
   readonly onWaitDeclared?: (id: string) => void | Promise<void>
 }
 
 export async function executeLegionTool(
   runtime: LegionToolRuntime,
-  input: unknown,
+  input: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<unknown> {
   const claim = runtime.claim()
@@ -54,13 +55,14 @@ export async function executeLegionTool(
       "this session has no Legion claim yet: the pane registers with the daemon once its first turn starts",
     )
   }
-  return executePhaseOp(
+  return executeRoleOp(
     {
       daemon: runtime.daemon,
-      claim,
+      session: roleOpSession(runtime.daemon, claim),
       build: BUILD,
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
+      dispatch: runtime.dispatch,
       ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
       ...(runtime.env === undefined ? {} : { env: runtime.env }),
       ...(signal === undefined ? {} : { restart: { signal } }),

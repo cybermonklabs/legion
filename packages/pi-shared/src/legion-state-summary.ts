@@ -243,7 +243,9 @@ export function stateSummary(state: LegionState): string {
 }
 
 function appsNotInstalled(
-  apps: { readonly implement?: boolean; readonly review?: boolean } | undefined,
+  apps:
+    | { readonly implement?: boolean | undefined; readonly review?: boolean | undefined }
+    | undefined,
   repo: string
 ): string | undefined {
   if (apps === undefined) return undefined;

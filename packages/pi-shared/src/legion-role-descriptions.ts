@@ -1,4 +1,6 @@
 import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/dispatch-tools-constants";
+import { legionToolDescription, PHASE_OP_SENTENCES } from "./legion-phase-ops";
+import type { LegionToolRole } from "./legion-role-ops";
 
 export const ARCHITECT_OPERATIONS =
   "### Architect operations\n\n" +
@@ -269,3 +271,25 @@ export const CONTROLLER_OPERATIONS =
   "Give a nonblank reason of at most 2,048 characters. The result lists the IDs it closed. " +
   "Replay refuses a record that an earlier replay closed. Discard refuses any closed record. " +
   "If a replay holds the record, wait for its result before trying again. These operations require a daemon that runs intake.\n\n";
+
+/** What the `legion` tool tells a session of one role: the operations that role has. */
+export function roleToolDescription(role: LegionToolRole, envoyPublish: string): string {
+  if (role === "controller") {
+    return (
+      "Run your project with `legion`. Legion starts workers and advances phases.\n\n" +
+      PHASE_OP_SENTENCES.readBuild +
+      CONTROLLER_OPERATIONS +
+      `Message a live role on its role topic with ${envoyPublish}.`
+    );
+  }
+  return legionToolDescription({
+    envoyPublish,
+    before: PHASE_OP_SENTENCES.readRecord,
+    after:
+      PHASE_OP_SENTENCES.requestBackwardMove +
+      PHASE_OP_SENTENCES.reportDefect +
+      PHASE_OP_SENTENCES.submitReview +
+      PHASE_OP_SENTENCES.readBuild +
+      (role === "architect" ? `${ARCHITECT_OPERATIONS}\n` : ""),
+  });
+}

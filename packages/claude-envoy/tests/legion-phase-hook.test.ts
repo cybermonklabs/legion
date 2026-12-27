@@ -20,6 +20,7 @@ import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
+  SUBAGENT_REFUSAL,
   type PhaseHookEndpoint,
   paneReminderLog,
   phaseStallFile,
@@ -2193,6 +2194,29 @@ test("a call naming no event, or one this endpoint does not know, is refused and
       expect(await endpoint.handle(call)).toEqual({ error: PHASE_HOOK_REFUSAL })
     }
     expect(await record()).toEqual({ state: "active", count: 2, reported: false })
+  } finally {
+    await close()
+  }
+})
+
+test("the legion tool's PreToolUse is denied for a subagent, allowed for the role's own agent, and moves nothing", async () => {
+  const { endpoint, record, daemonPaths, close } = await harness({
+    record: recorded("active", 2),
+    claim: implementer,
+  })
+  try {
+    expect(await endpoint.handle({ event: "PreToolUse", agentId: "a1d33537539ac42d6" })).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: SUBAGENT_REFUSAL,
+      },
+    })
+    for (const own of [{ agentId: "" }, {}]) {
+      expect(await endpoint.handle({ event: "PreToolUse", ...own })).toEqual({})
+    }
+    expect(await record()).toEqual({ state: "active", count: 2, reported: false })
+    expect(daemonPaths).toEqual([])
   } finally {
     await close()
   }

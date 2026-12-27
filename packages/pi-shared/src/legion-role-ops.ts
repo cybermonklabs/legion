@@ -23,7 +23,12 @@ import {
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { z } from "zod";
-import { LegionDaemonApiError, retryWhileDaemonRestarts, type StateReader } from "./daemon-client";
+import {
+  LegionDaemonApiError,
+  type LegionDaemonClient,
+  retryWhileDaemonRestarts,
+  type StateReader,
+} from "./daemon-client";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -33,6 +38,7 @@ import {
   type PhaseOpField,
   type PhaseOpRuntime,
   phaseOpParameters,
+  type RoleClaimCapability,
   readBuild,
   unknownFieldsRefusal,
 } from "./legion-phase-ops";
@@ -40,6 +46,10 @@ import { stateSummary } from "./legion-state-summary";
 
 /** The three sets of operations: every role is one of these to the `legion` tool. */
 export type LegionToolRole = "architect" | "phase-worker" | "controller";
+
+/** The set of operations of the role that a launch names in `LEGION_ROLE`. */
+export const legionToolRole = (role: string): LegionToolRole =>
+  role === "architect" || role === "controller" ? role : "phase-worker";
 
 /** The operations each role has, on every agent program. */
 export const ROLE_OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
@@ -491,6 +501,22 @@ export type RoleOpSession =
       readonly reader: StateReader;
       readonly grant: () => Promise<LegionGrant>;
     };
+
+/** The session that a role's registered claim acts as. */
+export function roleOpSession(
+  daemon: LegionDaemonClient,
+  claim: RoleClaimCapability
+): RoleOpSession {
+  if (claim.issue !== undefined) {
+    return { kind: claim.role === "architect" ? "architect" : "phase-worker", claim };
+  }
+  const { sessionID: sessionId, secret, claimToken } = claim;
+  return {
+    kind: "controller",
+    reader: { claimToken, secret },
+    grant: () => daemon.controllerGrant({ sessionId, secret }),
+  };
+}
 
 export interface RoleOpRuntime extends Omit<PhaseOpRuntime, "claim"> {
   readonly session: RoleOpSession;

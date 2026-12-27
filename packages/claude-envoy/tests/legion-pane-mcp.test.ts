@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { startFakeDispatch } from "@legion/envoy-client/test/fake-dispatch"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -12,6 +13,7 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { z } from "zod"
 import pkg from "../package.json" with { type: "json" }
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
@@ -36,6 +38,10 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
   const file = resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name)
   return JSON.parse(await readFile(file, "utf8"))
 }
+
+const OfferedOperations = z.object({
+  properties: z.object({ op: z.object({ enum: z.array(z.string()) }) }),
+})
 
 test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
   const root = await mkdtemp(join(rootParent, rootPrefix))
@@ -139,6 +145,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       CLAUDE_PLUGIN_DATA: join(root, "plugin-data"),
       LEGION_BOOT_TOKEN_FILE: tokenFile,
       LEGION_DAEMON_URL: daemon.url.origin,
+      LEGION_ROLE: "implementer",
       LEGION_CLAUDE_INBOX: inboxPath,
       LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000",
       ...NO_TRANSPILER_CACHE,
@@ -276,6 +283,177 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     inbox.close()
     daemon.stop(true)
     listener.stop(true)
+    await broker.stop()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a Legion pane's server offers the operations of the role its launch names", async () => {
+  const root = await mkdtemp(join(rootParent, rootPrefix))
+  const offered = async (role: string): Promise<readonly string[]> => {
+    const client = new Client({ name: "test", version: "0" })
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [entry],
+      cwd: root,
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: root,
+        ENVOY_NATS_URL: "nats://127.0.0.1:9",
+        ENVOY_URL: "http://127.0.0.1:9",
+        CLAUDE_CODE_SESSION_ID: SESSION,
+        CLAUDE_CONFIG_DIR: join(root, "claude"),
+        CLAUDE_PLUGIN_DATA: join(root, "plugin-data"),
+        LEGION_BOOT_TOKEN: fixtureSecret("boot"),
+        LEGION_DAEMON_URL: "http://127.0.0.1:9",
+        LEGION_ROLE: role,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stderr: "pipe",
+    })
+    let stderr = ""
+    transport.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += String(chunk)
+    })
+    try {
+      await connectedToServer(client, transport, () => stderr)
+      const { tools } = await client.listTools(undefined, { timeout: untilTheGuard() })
+      const legion = tools.find(({ name }) => name === "legion")
+      return OfferedOperations.parse(legion?.inputSchema).properties.op.enum
+    } finally {
+      await client.close().catch(() => undefined)
+    }
+  }
+  try {
+    const architect = await offered("architect")
+    expect(architect).toContain("sign_off")
+    expect(architect).not.toContain("set_status")
+    const controller = await offered("controller")
+    expect(controller).toContain("set_status")
+    expect(controller).not.toContain("handoff_complete")
+    const tester = await offered("tester")
+    expect(tester).toContain("handoff_complete")
+    expect(tester).not.toContain("sign_off")
+    expect(tester).not.toContain("set_status")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("an architect's pane registers a plan it names by file, which its server finds with the session's Dispatch", async () => {
+  const root = await mkdtemp(join(rootParent, rootPrefix))
+  const configDir = join(root, "claude")
+  const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11"
+  const registrations: unknown[] = []
+  let ready = false
+  const daemon = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: async (request) => {
+      const { body, refusal } = await readStandinBody(request)
+      if (refusal !== undefined) return refusal
+      switch (new URL(request.url).pathname) {
+        case "/legion/v1/claims/register":
+          return Response.json({ ...(await daemonFixture("register.json")), role: "architect" })
+        case "/legion/v1/claims/ready":
+          ready = true
+          return new Response(null, { status: 204 })
+        case "/legion/v1/grants":
+          return Response.json(await daemonFixture("grant.json"))
+        case "/legion/v1/plans/register":
+          registrations.push(body)
+          return Response.json(await daemonFixture("plan-register.json"))
+        default:
+          return new Response(null, { status: 404 })
+      }
+    },
+  })
+  const listener = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: (request) =>
+      new URL(request.url).pathname === "/v1/interests/subscribe"
+        ? Response.json({
+            session_id: SESSION,
+            machine_id: "test",
+            dir: root,
+            topics: [],
+            delivery: consumerDelivery(SESSION),
+          })
+        : new Response(null, { status: 404 }),
+  })
+  const dispatch = startFakeDispatch({
+    routes: {
+      "/api/v1/issues/LEGION-209": {
+        key: "LEGION-209",
+        artifacts: [
+          {
+            id: plan,
+            slug: "plan-md",
+            name: "plan.md",
+            kind: "doc",
+            primary: false,
+            approval: { state: "draft", latest_version: 4 },
+          },
+        ],
+      },
+    },
+  })
+  const broker = new FakeNatsServer()
+  await mkdir(join(configDir, "projects", "-work"), { recursive: true })
+  await writeFile(join(configDir, "projects", "-work", `${SESSION}.jsonl`), "{}\n")
+  const client = new Client({ name: "test", version: "0" })
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [entry],
+    cwd: root,
+    env: {
+      PATH: process.env["PATH"] ?? "",
+      HOME: root,
+      DISPATCH_URL: dispatch.url,
+      DISPATCH_TOKEN: fixtureSecret("dispatch"),
+      ENVOY_NATS_URL: broker.url,
+      ENVOY_URL: listener.url.origin,
+      CLAUDE_CODE_SESSION_ID: SESSION,
+      CLAUDE_CONFIG_DIR: configDir,
+      CLAUDE_PLUGIN_DATA: join(root, "plugin-data"),
+      LEGION_BOOT_TOKEN: fixtureSecret("boot"),
+      LEGION_DAEMON_URL: daemon.url.origin,
+      LEGION_ROLE: "architect",
+      ...NO_TRANSPILER_CACHE,
+    },
+    stderr: "pipe",
+  })
+  let stderr = ""
+  transport.stderr?.on("data", (chunk: Buffer | string) => {
+    stderr += String(chunk)
+  })
+  try {
+    await connectedToServer(client, transport, () => stderr)
+    await waitFor(
+      async () => ready,
+      "the pane to say it is ready",
+      () => stderr,
+    )
+    const registered = await client.callTool(
+      {
+        name: "legion",
+        arguments: { op: "register_plan", issue: "LEGION-209", artifactId: "plan.md", version: 4 },
+      },
+      undefined,
+      { timeout: untilTheGuard() },
+    )
+    expect(registered.content).toEqual([
+      { type: "text", text: JSON.stringify(await daemonFixture("plan-register.json")) },
+    ])
+    expect(registrations).toEqual([
+      { grantId: "grant-for-one-command", issue: "LEGION-209", artifactId: plan, version: 4 },
+    ])
+  } finally {
+    await client.close().catch(() => undefined)
+    daemon.stop(true)
+    listener.stop(true)
+    dispatch.stop()
     await broker.stop()
     await rm(root, { recursive: true, force: true })
   }
