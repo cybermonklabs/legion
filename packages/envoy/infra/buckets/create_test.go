@@ -127,7 +127,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 			t.Parallel()
 			var uri string
 			if row.copies == 3 {
-				uri = testnats.StartCluster(t, 3).Servers[0].URL()
+				uri = testnats.StartClusterOnMemoryFilesystem(t, 3).Servers[0].URL()
 			} else {
 				_, uri = testnats.Start(t)
 			}
@@ -165,7 +165,7 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 	t.Parallel()
 	const bucket = bus.KnownSessionBucket
 	const stream = "KV_" + bucket
-	uri := testnats.StartCluster(t, 3).Servers[0].URL()
+	uri := testnats.StartClusterOnMemoryFilesystem(t, 3).Servers[0].URL()
 	_, js := jetStream(t, uri)
 	reads := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO."+stream)
 	relay := testnats.StartReplyHold(t, reads.URL())
@@ -707,7 +707,7 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render the hub's users: %v", err)
 	}
-	cluster := testnats.StartClusterConfig(t, 3, config)
+	cluster := testnats.StartClusterConfigOnMemoryFilesystem(t, 3, config)
 	uri := cluster.Servers[0].URL()
 	_, js := jetStream(t, uri)
 	env := testEnv("NATS_NKEY_SEED", seed)

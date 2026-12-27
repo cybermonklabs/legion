@@ -1088,7 +1088,7 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 
 func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	uri := cluster.Servers[0].URL()
 	_, js := jetStream(t, uri)
 	for _, step := range []struct {

@@ -15,8 +15,13 @@ func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 
 func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
 	t.Helper()
+	return StartClusterConfigOnMemoryFilesystem(t, n, "")
+}
+
+func StartClusterConfigOnMemoryFilesystem(t testing.TB, n int, config string) *Cluster {
+	t.Helper()
 	requireMemoryFilesystem(t, memoryRoot)
-	cluster := noFileStoreLimit.startCluster(t, memoryRoot, n, "")
+	cluster := noFileStoreLimit.startCluster(t, memoryRoot, n, config)
 	cluster.awaitInitial(t)
 	return cluster
 }

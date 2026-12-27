@@ -410,7 +410,7 @@ func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []st
 func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 	t.Parallel()
 	config, seed := listenerUsers(t)
-	cluster := testnats.StartClusterConfig(t, 3, config)
+	cluster := testnats.StartClusterConfigOnMemoryFilesystem(t, 3, config)
 	uri := cluster.Servers[0].URL()
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, cluster.Servers[0], watcher)
