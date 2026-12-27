@@ -11,7 +11,7 @@ use incremental::plugin::{Event, Plugin};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -89,6 +89,8 @@ pub struct Closures<'a> {
     pub handed: RefCell<Vec<Handed>>,
     /// Each request to run units.
     pub started: RefCell<Vec<Vec<Do>>>,
+    /// What [`Plugin::ended`] says.
+    pub ended: Cell<u64>,
     events: VecDeque<Event>,
 }
 
@@ -107,6 +109,7 @@ impl<'a> Closures<'a> {
             asked: RefCell::default(),
             handed: RefCell::default(),
             started: RefCell::default(),
+            ended: Cell::new(0),
             events: VecDeque::new(),
         }
     }
@@ -127,6 +130,10 @@ impl Plugin for Closures<'_> {
 
     fn takes(&self) -> usize {
         1
+    }
+
+    fn ended(&self) -> u64 {
+        self.ended.get()
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {

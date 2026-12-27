@@ -489,7 +489,8 @@ pub enum Host {
         /// As in [`Reply::Shared`].
         asked: Vec<Asked<Named>>,
     },
-    /// As [`Reply::Ran`], for a unit about which the host asked with `hold` before it ran.
+    /// As [`Reply::Ran`], for a unit about which the host asked with `hold` before it ran, and not again until
+    /// [`Host::Done`] is answered.
     Ran(Ran<Named>),
     /// The host has said all that it ran. The engine keeps the records. The reply is a [`Told::Verdict`] with `run` for each
     /// unit whose result it gave out before something was withdrawn, and then [`Told::Done`]. Such a unit is to be held again.

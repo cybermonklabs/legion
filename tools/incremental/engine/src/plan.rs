@@ -182,6 +182,12 @@ impl Plan {
         needs.filter_map(|need| self.all[*need].bad).map(|bad| self.all[bad].unit.unit.as_str()).next()
     }
 
+    /// The units from which this one only turned out to read.
+    pub fn reads(&self, unit: &str) -> impl Iterator<Item = &str> {
+        let reads = self.by_name.get(unit).into_iter().flat_map(|no| &self.all[*no].reads);
+        reads.map(|other| self.all[*other].unit.unit.as_str())
+    }
+
     /// All units that were added.
     pub fn all(&self) -> impl Iterator<Item = &str> {
         self.all.iter().map(|one| one.unit.unit.as_str())
