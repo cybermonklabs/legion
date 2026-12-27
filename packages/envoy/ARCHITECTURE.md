@@ -50,7 +50,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
-- A Legion launch has one initial report receipt. A correction names its returned predecessor and has its own receipt. Repeating either submission returns that receipt, even after it was returned or an HTTP request key expired.
+- A Legion launch has one initial report receipt.
+  A correction names its returned predecessor and has its own receipt.
+  Repeating either submission returns that receipt, even after it was returned or an HTTP request key expired.
   An issue's transaction orders launch retirement and report acceptance; cancellation after acceptance keeps the receipt without allowing it to advance work.
   A proven worker session may submit its bound report while its daemon is unavailable.
   Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
