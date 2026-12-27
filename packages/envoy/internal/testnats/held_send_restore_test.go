@@ -45,6 +45,7 @@ func (r heldRig) loseAndRestore(t *testing.T, ctx context.Context, snap testnats
 		if ctx.Err() != nil {
 			t.Fatalf("delete the stream: %v", err)
 		}
+		t.Logf("delete the stream again: %v", err)
 	}
 	restoring, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

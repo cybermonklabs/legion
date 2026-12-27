@@ -169,6 +169,7 @@ func (r heldRig) leadBy(t *testing.T, ctx context.Context, member int) {
 	t.Helper()
 	want := r.cluster.Name(member)
 	request := []byte(fmt.Sprintf(`{"placement":{"preferred":%q}}`, want))
+	began, told := time.Now(), time.Now()
 	for {
 		one, cancel := context.WithTimeout(ctx, 2*time.Second)
 		info, err := r.stream.Info(one)
@@ -178,6 +179,18 @@ func (r heldRig) leadBy(t *testing.T, ctx context.Context, member int) {
 		}
 		if ctx.Err() != nil {
 			t.Fatalf("%s did not lead the restored stream: %+v, %v", want, info, err)
+		}
+		if time.Since(told) > 10*time.Second {
+			told = time.Now()
+			if info != nil && info.Cluster != nil {
+				state := fmt.Sprintf("leader %q", info.Cluster.Leader)
+				for _, peer := range info.Cluster.Replicas {
+					state += fmt.Sprintf(", %s current=%t offline=%t lag=%d", peer.Name, peer.Current, peer.Offline, peer.Lag)
+				}
+				t.Logf("%s: want %s to lead: %s, %v", time.Since(began).Round(time.Second), want, state, err)
+			} else {
+				t.Logf("%s: want %s to lead: no answer, %v; meta leader %d", time.Since(began).Round(time.Second), want, err, r.cluster.MetaLeader())
+			}
 		}
 		if err == nil && info.Cluster != nil && info.Cluster.Leader != "" {
 			_, _ = r.conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+heldStream, request, 2*time.Second)
@@ -309,8 +322,10 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 					from, other = (leader+1)%3, (leader+2)%3
 					next = r.through(t, other)
 					next.leadBy(t, ctx, leader)
+					t.Logf("round %d: %s leads the stream again", round, r.cluster.Name(leader))
 				}
 				next.loseAndRestore(t, ctx, snap)
+				t.Logf("round %d: the stream is restored", round)
 				next = r.through(t, other)
 				next.leadBy(t, ctx, leader)
 				if stored, err := next.find(ctx, key, false); err != nil || stored {
