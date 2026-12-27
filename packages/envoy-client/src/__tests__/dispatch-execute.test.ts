@@ -12973,7 +12973,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([
       "GET /api/v1/projects/GREF/artifacts/notes.md",
       "GET /api/v2/projects/GREF/artifacts?issue=none&reference=notes.md&limit=200&offset=0",
-      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=notes.md&limit=200&offset=200",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=notes.md&limit=200&offset=199",
     ]);
   });
 
@@ -12995,7 +12995,7 @@ describe("executeDispatchTool", () => {
       "GET /api/v2/projects/GREF/artifacts?issue=none&reference=runbok&limit=200&offset=0",
       "GET /api/v2/projects/GREF/artifacts?issue=none&reference=runbok&include_deleted=true&limit=200&offset=0",
       "GET /api/v2/projects/GREF/artifacts?issue=none&limit=200&offset=0",
-      "GET /api/v2/projects/GREF/artifacts?issue=none&limit=200&offset=200",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&limit=200&offset=199",
     ]);
   });
 
@@ -13874,7 +13874,7 @@ describe("executeDispatchTool", () => {
     expect(result.details).toEqual({ project: "CORE" });
     expect(requests).toEqual([
       "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0",
-      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200",
+      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=199",
     ]);
   });
 

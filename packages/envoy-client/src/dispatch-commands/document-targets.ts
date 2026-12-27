@@ -1,6 +1,12 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
-import type { AsOfRead, DispatchClient, DocumentArtifact, DocumentRead } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  type DocumentArtifact,
+  type DocumentRead,
+  ProjectDocumentsMovedError,
+} from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
@@ -56,7 +62,7 @@ async function liveOrDeletedByReference(
     try {
       listed = await withDeleted();
     } catch (failed) {
-      throw deleted ? failed : error;
+      throw deleted || failed instanceof ProjectDocumentsMovedError ? failed : error;
     }
     let found: DocumentArtifact;
     try {

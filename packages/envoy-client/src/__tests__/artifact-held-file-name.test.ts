@@ -54,6 +54,7 @@ let held: StoredArtifact[] = [];
 const uploads: Array<{ readonly name: string; readonly precondition: unknown }> = [];
 let stateDir = "";
 let projectOwner = false;
+let olderListPage: ((offset: number) => void) | undefined;
 const requests: string[] = [];
 
 const versionOf = (artifact: StoredArtifact, version: StoredVersion) => ({
@@ -204,11 +205,28 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   requests.push(`${request.method} ${pathname}${url.search}`);
   if (request.method === "GET" && pathname === "/api/v2/projects/DSP/artifacts") {
     const reference = url.searchParams.get("reference");
+    const offset = Number(url.searchParams.get("offset"));
+    if (olderListPage !== undefined) {
+      if (reference !== null) {
+        return Response.json(
+          {
+            code: "QUERY_KEY_UNKNOWN",
+            error: 'this route does not declare the query key "reference"; it declares issue',
+            key: "reference",
+            declared: ["issue"],
+          },
+          { status: 400 }
+        );
+      }
+      olderListPage(offset);
+    }
     const matches = held.filter(
       (artifact) =>
-        artifact.id === reference || artifact.slug === reference || artifact.name === reference
+        reference === null ||
+        artifact.id === reference ||
+        artifact.slug === reference ||
+        artifact.name === reference
     );
-    const offset = Number(url.searchParams.get("offset"));
     const limit = Number(url.searchParams.get("limit"));
     return Response.json({
       items: matches.slice(offset, offset + limit).map((artifact) => {
@@ -303,6 +321,7 @@ const stubDispatch = keyedLayer(answerDispatch, {
 beforeEach(() => {
   statesTokens = true;
   projectOwner = false;
+  olderListPage = undefined;
   requests.length = 0;
   held = [
     {
@@ -455,9 +474,53 @@ describe("dispatch artifact under a name the owner holds", () => {
     );
     expect(requests).toEqual([
       "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=200",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=199",
       "GET /api/v1/artifacts/slug-holder",
     ]);
+  });
+
+  describe("a project upload against a server that does not declare reference=", () => {
+    const firstAfterPageOne = "held-201.md";
+    const upload = () =>
+      run(["artifact", "--project", "DSP", "--name", firstAfterPageOne, "--content", "# Mine\n"]);
+
+    beforeEach(() => {
+      projectOwner = true;
+      held = Array.from({ length: 210 }, (_, index) => ({
+        id: `doc-${index + 1}`,
+        name: `held-${index + 1}.md`,
+        slug: `held-${index + 1}-md`,
+        kind: "doc" as const,
+        versions: [{ number: 1, bytes: textOf("# Held"), mime: "text/markdown", hashed: false }],
+      }));
+    });
+
+    test.each([
+      ["later documents move up past the name's holder", 210, 3],
+      ["the next page is empty", 201, 2],
+    ])("refuses a held name when %s", async (_change, documents, leaving) => {
+      held.length = documents;
+      let left = false;
+      olderListPage = (offset) => {
+        if (offset === 0 || left) return;
+        left = true;
+        held.splice(0, leaving);
+      };
+      const refused = await upload();
+      expect(refused.code, refused.stdout).toBe(2);
+      expect(refused.stdout).toContain(`project DSP already holds ${firstAfterPageOne}`);
+      expect(uploads).toEqual([]);
+    });
+
+    test("sends no upload when the list never stands still", async () => {
+      olderListPage = (offset) => {
+        if (offset > 0) held.shift();
+      };
+      const failed = await upload();
+      expect(failed.code).not.toBe(0);
+      expect(failed.stdout).toContain("documents changed during each of 3 readings");
+      expect(uploads).toEqual([]);
+    });
   });
 
   test.each([false, true])("a new project name uploads with force=%s", async (force) => {

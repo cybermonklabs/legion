@@ -2531,9 +2531,16 @@ So at a cut such a read's `Left out at` line names only the fields Dispatch left
 It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
 It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
 It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
-Live project-list reads use every page of `GET /api/v2/projects/{key}/artifacts?issue=none`.
+Live project-list reads use every page of `GET /api/v2/projects/{key}/artifacts?issue=none` (`listProjectDocuments`, `src/dispatch-http.ts`).
+Each page after the first starts at the last row already read, and only a page of fewer than 200 rows ends the read.
+A later page that does not start with that row shows that the list changed, so the client reads the list again from its first row.
+When three readings each meet a change, the command fails with that reason: it reports no document as absent and uploads nothing.
 Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
-A not-found refusal reads every ordinary page for its count and nearest-name hints, but never scans the full inclusive list.
+An older Dispatch refuses that key with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
+The client then reads the same list without `reference=` and keeps the rows whose id, slug or file name equals the text.
+For the rest of the command it sends no `reference=`, and it reads each of the two lists, with and without deleted documents, at most once.
+A not-found refusal reads every ordinary page for its count and nearest-name hints.
+It scans the full inclusive list only on such an older Dispatch.
 The upload name check filters by the stored name and preserves slug-before-name matching.
 A named read prints `version_count` from a summary.
 Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id when the route has not already supplied it.

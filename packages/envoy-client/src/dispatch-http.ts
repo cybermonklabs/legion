@@ -218,6 +218,7 @@ type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | 
 type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceErrorShape[Member] } & {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
+  readonly queryKey: string | undefined;
 };
 
 export class DispatchServiceError extends Error {
@@ -230,6 +231,7 @@ export class DispatchServiceError extends Error {
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
+  readonly queryKey: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -252,6 +254,7 @@ export class DispatchServiceError extends Error {
     this.changed = details.changed;
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
+    this.queryKey = details.queryKey;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -449,8 +452,8 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape {
-  return typeof value === "object" && value !== null ? (value as DispatchServiceErrorShape) : {};
+function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+  return typeof value === "object" && value !== null ? value : {};
 }
 
 function isJson(response: Response): boolean {
@@ -509,6 +512,21 @@ export class DispatchUnreachableError extends Error {
   ) {
     super(message);
     this.code = /^[A-Z][A-Z0-9_]*$/.test(failure) ? failure : undefined;
+  }
+}
+
+const PROJECT_DOCUMENT_PAGE = 200;
+
+const PROJECT_DOCUMENT_READINGS = 3;
+
+export class ProjectDocumentsMovedError extends Error {
+  override readonly name = "ProjectDocumentsMovedError";
+
+  constructor(project: string) {
+    super(
+      `The list of project ${project}'s documents changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
+        "so this command did not read all of it. Run the command again."
+    );
   }
 }
 
@@ -889,6 +907,7 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     mismatches: shape.mismatches,
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
+    queryKey: typeof shape.key === "string" ? shape.key : undefined,
   };
 }
 
@@ -1331,6 +1350,8 @@ export type IssueNeedsMember = "needs_add" | "needs_remove";
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
+  readonly #wholeProjectDocuments = new Map<string, readonly ArtifactV2[]>();
+  #referenceRefused = false;
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
   #extendable: boolean;
@@ -1504,27 +1525,59 @@ export class DispatchClient {
   async listProjectDocuments(
     project: string,
     { reference, includeDeleted = false }: ProjectDocumentListOptions = {}
-  ): Promise<ArtifactV2[]> {
-    const artifacts: ArtifactV2[] = [];
-    let offset = 0;
-    for (;;) {
-      const page: PageOfArtifactV2 = await this.#read(
-        ["api", "v2", "projects", project, "artifacts"],
-        {
-          issue: "none",
-          ...(reference === undefined ? {} : { reference }),
-          ...(includeDeleted ? { include_deleted: "true" } : {}),
-          limit: 200,
-          offset,
-        },
-        {}
-      );
-      const items = page.items ?? [];
-      artifacts.push(...items);
-      const next = page.offset + items.length;
-      if (items.length === 0 || next >= page.total) return artifacts;
-      offset = next;
+  ): Promise<readonly ArtifactV2[]> {
+    if (reference !== undefined && !this.#referenceRefused) {
+      try {
+        return await this.#projectDocuments(project, includeDeleted, reference);
+      } catch (error) {
+        if (
+          !(error instanceof DispatchServiceError) ||
+          error.status !== 400 ||
+          error.code !== "QUERY_KEY_UNKNOWN" ||
+          error.queryKey !== "reference"
+        ) {
+          throw error;
+        }
+        this.#referenceRefused = true;
+      }
     }
+    const list = `${project}?include_deleted=${includeDeleted}`;
+    const documents =
+      this.#wholeProjectDocuments.get(list) ??
+      (await this.#projectDocuments(project, includeDeleted));
+    if (this.#referenceRefused) this.#wholeProjectDocuments.set(list, documents);
+    return reference === undefined
+      ? documents
+      : documents.filter(({ id, slug, name }) => [id, slug, name].includes(reference));
+  }
+
+  async #projectDocuments(
+    project: string,
+    includeDeleted: boolean,
+    reference?: string
+  ): Promise<readonly ArtifactV2[]> {
+    for (let reading = 1; reading <= PROJECT_DOCUMENT_READINGS; reading++) {
+      const documents: ArtifactV2[] = [];
+      for (;;) {
+        const last = documents.at(-1);
+        const page: PageOfArtifactV2 = await this.#read(
+          ["api", "v2", "projects", project, "artifacts"],
+          {
+            issue: "none",
+            ...(reference === undefined ? {} : { reference }),
+            ...(includeDeleted ? { include_deleted: "true" } : {}),
+            limit: PROJECT_DOCUMENT_PAGE,
+            offset: last === undefined ? 0 : documents.length - 1,
+          },
+          {}
+        );
+        const items = page.items ?? [];
+        if (last !== undefined && items[0]?.id !== last.id) break;
+        documents.push(...(last === undefined ? items : items.slice(1)));
+        if (items.length < PROJECT_DOCUMENT_PAGE) return documents;
+      }
+    }
+    throw new ProjectDocumentsMovedError(project);
   }
 
   async projectArtifact(

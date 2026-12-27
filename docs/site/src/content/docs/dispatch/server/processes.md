@@ -550,6 +550,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
+  One query key is an exception: `reference` on `GET /api/v2/projects/{key}/artifacts`.
+  The `dispatch` command sends it before every process declares it (`listProjectDocuments`, `packages/envoy-client/src/dispatch-http.ts`).
+  An older process refuses the read with `400 QUERY_KEY_UNKNOWN` and names the key in the answer's `key`.
+  The command then reads every page of the same list without `reference`, and matches the id, slug or file name itself.
 
 - **History capability probes across builds.**
   Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (`apicode.QueryKeyUnknown`, [API errors](/legion/dispatch/server/api-errors/)).

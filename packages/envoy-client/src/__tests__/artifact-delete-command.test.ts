@@ -312,7 +312,7 @@ describe("a command that names a deleted document", () => {
       "GET /api/v1/projects/DSP/artifacts/shared.md",
       "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&limit=200&offset=0",
       "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=200",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=199",
     ]);
   });
 
