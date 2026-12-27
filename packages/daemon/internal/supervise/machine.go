@@ -108,7 +108,8 @@ type Claim struct {
 	Enrollment                   *Enrollment
 	PodSessionRegistered         string
 	State                        ClaimState
-	Over                         bool `json:"-"`
+	Over                         bool   `json:"-"`
+	Held                         string `json:"-"`
 	Budgets                      Budgets
 	LaunchFailureTimes           []time.Time
 	Readmissions                 Readmissions
@@ -765,7 +766,8 @@ func (m *Machine) build(c Claim, event string) {
 }
 
 func endRetiresOf(c Claim) string {
-	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil && !c.EndKeptTask {
+	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil &&
+		!c.EndKeptTask && c.Held == "" {
 		return p.ID
 	}
 	return ""
@@ -2333,6 +2335,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				if left, err := m.startLeftWhileParked(ctx, m.launchFromTop(l)); left {
 					return err
 				}
+			}
+			if class := m.claim.Held; class != "" {
+				return m.holdHeldTry(starting, l, class)
 			}
 			if pause, holds := m.pauseHolds(); holds {
 				return m.pauseHeldTry(starting, l, pause)
@@ -4188,6 +4193,8 @@ func claimOf(ev Event) claim.Token {
 	case CompactEnded:
 		return ev.Claim
 	case ResumePause:
+		return ev.Claim
+	case ConsumeHold:
 		return ev.Claim
 	case MessageMarked:
 		return ev.Claim

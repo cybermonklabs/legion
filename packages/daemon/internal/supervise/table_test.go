@@ -55,6 +55,7 @@ func samples() map[string][]Event {
 		"RequestTurnOutcome":    {RequestTurnOutcome{}},
 		"RequestCompact":        {RequestCompact{}},
 		"ResumePause":           {ResumePause{}},
+		"ConsumeHold":           {ConsumeHold{}},
 		"CompactEnded":          {CompactEnded{}},
 		"MessageMarked":         {MessageMarked{}},
 		"OverMoved":             {OverMoved{}},

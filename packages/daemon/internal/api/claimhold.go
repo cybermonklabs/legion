@@ -1,0 +1,149 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+const (
+	claimHeldCode    = "CLAIM_HELD"
+	holdStaleCode    = "HOLD_STALE"
+	claimNotHeldCode = "CLAIM_NOT_HELD"
+)
+
+func issueStandsInWorkflow(issuePhase, status string) bool {
+	return phase.Phase(issuePhase) != phase.Done && !record.OutOfWorkflow(status)
+}
+
+func holdClassOf(by supervise.Asker) store.HoldClass {
+	if by == supervise.AskedByController {
+		return store.HoldByController
+	}
+	return store.HoldByOperator
+}
+
+func claimHeldSentence(hold store.ClaimHold, what string) string {
+	only := " Only an operator consumes an operator's hold."
+	if hold.Class == store.HoldByController {
+		only = ""
+	}
+	return fmt.Sprintf("%s is held by the %s stop that the upgrade repair's conversion %s kept, so %s starts nothing. "+
+		"`legion claims resume --claim %s` consumes that hold.%s",
+		hold.Token, hold.Class, hold.ConversionID, what, hold.Token, only)
+}
+
+func (s *server) standingClaimHold(ctx context.Context, token claim.Token) (store.ClaimHold, bool, error) {
+	if s.pool == nil {
+		return store.ClaimHold{}, false, nil
+	}
+	var holds map[claim.Token]store.ClaimHold
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		holds, err = store.StandingClaimHoldsTx(ctx, tx, []claim.Token{token})
+		return err
+	})
+	if err != nil {
+		return store.ClaimHold{}, false, err
+	}
+	hold, held := holds[token]
+	return hold, held, nil
+}
+
+func (s *server) refusedWhileHeld(w http.ResponseWriter, r *http.Request, what string, token claim.Token) bool {
+	hold, held, err := s.standingClaimHold(r.Context(), token)
+	switch {
+	case err != nil:
+		s.logRequestFailure(r, err, "api: read the standing hold of a claim", "claim", token)
+		s.refuse(w, r, http.StatusInternalServerError, "the daemon could not read whether a hold stands on "+string(token))
+		return true
+	case !held:
+		return false
+	}
+	s.log.Info("api: a request that would start a held claim was refused", "claim", token, "request", what,
+		"class", hold.Class, "conversion", hold.ConversionID)
+	s.writeFailure(w, r, http.StatusConflict, claimHeldCode, claimHeldSentence(hold, what))
+	return true
+}
+
+func (s *server) consumeClaimHold(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+	by supervise.Asker, session string) (int, bool) {
+	if s.pool == nil {
+		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no store, so it consumes no hold of "+string(token))
+		return 0, false
+	}
+	taken, err := store.ConsumeClaimHold(r.Context(), s.pool, store.ConsumeClaimHoldRequest{
+		Token: token, By: holdClassOf(by), Session: session, ConsumptionID: requestFactID("claims/resume"),
+		IssueStands: issueStandsInWorkflow,
+	})
+	var authority *store.HoldAuthorityError
+	var stale *store.HoldStaleError
+	switch {
+	case errors.Is(err, store.ErrClaimNotHeld):
+		s.writeFailure(w, r, http.StatusConflict, claimNotHeldCode, fmt.Sprintf(
+			"no hold of the upgrade repair stands on %s, so this resume consumed nothing and started nothing.", token))
+		return 0, false
+	case errors.As(err, &authority):
+		s.writeFailure(w, r, http.StatusConflict, claimHeldCode,
+			claimHeldSentence(authority.Hold, "a resume by "+callerName(by)))
+		return 0, false
+	case errors.As(err, &stale):
+		s.writeFailure(w, r, http.StatusConflict, holdStaleCode, fmt.Sprintf(
+			"%s, so the hold of %s stands and this resume started nothing.", stale, token))
+		return 0, false
+	case err != nil:
+		s.operationFailure(w, r, by, "resume", token, err)
+		return 0, false
+	}
+	if !taken.Consumed {
+		s.log.Info("api: a resume reached a hold an earlier consumption took; it started nothing",
+			"claim", token, "consumedBy", taken.By, "consumption", taken.ConsumptionID, "at", taken.At)
+		return http.StatusOK, true
+	}
+	ctx, decided := s.decision(r, token)
+	defer decided()
+	if err := m.Handle(ctx, supervise.ConsumeHold{Claim: token}); err != nil {
+		s.operationFailure(w, r, by, "resume", token, err)
+		return 0, false
+	}
+	s.log.Info("api: "+callerName(by)+" consumed the hold of a claim", "claim", token, "class", taken.Hold.Class,
+		"conversion", taken.Hold.ConversionID, "consumption", taken.ConsumptionID)
+	return http.StatusOK, true
+}
+
+func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
+	target, ok := s.agentDoor(w, r, resumeOp)
+	if !ok {
+		return
+	}
+	defer target.release()
+	status, ok := s.consumeClaimHold(w, r, target.machine, target.token, target.by, target.session)
+	if !ok {
+		return
+	}
+	s.answerAgentAction(w, r, target, resumeOp.did, status, "")
+}
+
+func (s *server) resumeClaim(w http.ResponseWriter, r *http.Request) {
+	token := claim.Token(r.PathValue("token"))
+	m, release, ok := s.operatorMachine(w, r, token)
+	if !ok {
+		return
+	}
+	defer release()
+	status, ok := s.consumeClaimHold(w, r, m, token, supervise.AskedByOperator, "")
+	if !ok {
+		return
+	}
+	s.operatorDone(r, token)
+	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(r.Context(), m.View().Claim))
+}

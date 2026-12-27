@@ -33,6 +33,7 @@ type contractEntry struct {
 	removedRoutes    map[string]int
 	acceptedByName   []AcceptedField
 	endedSettings    []string
+	restoredRoutes   []string
 }
 
 type answerRoutes struct {
@@ -209,6 +210,9 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 		fields = append(fields, withIssueRecordRows(entry.enumeratedFields)...)
 		r.typedSettings = append(r.typedSettings, entry.typedSettings...)
 		maps.Copy(r.removedRoutes, entry.removedRoutes)
+		for _, route := range entry.restoredRoutes {
+			delete(r.removedRoutes, route)
+		}
 		r.acceptedByName = append(r.acceptedByName, entry.acceptedByName...)
 	}
 	for _, entry := range ordered {

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -117,4 +119,190 @@ func StandingPersonHoldsTx(ctx context.Context, tx pgx.Tx, issue string, generat
 		return nil, fmt.Errorf("read the standing person holds of %s: %w", issue, err)
 	}
 	return holds, nil
+}
+
+// ErrClaimNotHeld is the answer to a consumption of a claim no hold of the upgrade repair ever
+// stood on.
+var ErrClaimNotHeld = errors.New("no hold of the upgrade repair stands on the claim")
+
+// HoldAuthorityError refuses an actor without authority over the hold's class: an operator
+// consumes either class, the controller only a controller's.
+type HoldAuthorityError struct {
+	Hold ClaimHold
+	By   HoldClass
+}
+
+func (e *HoldAuthorityError) Error() string {
+	return fmt.Sprintf("%s is held by %s, of conversion %s, and %s does not consume a hold of that class",
+		e.Hold.Token, e.Hold.Class, e.Hold.ConversionID, e.By)
+}
+
+// HoldStaleError refuses a consumption whose claim or issue is no longer the one the hold
+// captured, so no launch of it is the launch the hold holds.
+type HoldStaleError struct {
+	Hold ClaimHold
+	Of   string
+	Held string
+	Now  string
+}
+
+func (e *HoldStaleError) Error() string {
+	return fmt.Sprintf("the hold of %s captured %s %s, and the store holds %s now",
+		e.Hold.Token, e.Of, e.Held, e.Now)
+}
+
+// ConsumeClaimHoldRequest is one actor's consumption of the standing hold of a claim. IssueStands
+// answers whether an issue at that phase and status is still one the workflow runs; record owns
+// that rule, so the caller gives it.
+type ConsumeClaimHoldRequest struct {
+	Token         claim.Token
+	By            HoldClass
+	Session       string
+	ConsumptionID string
+	IssueStands   func(issuePhase, status string) bool
+}
+
+// ClaimHoldConsumption is the consumption a hold carries. Consumed is false when an earlier
+// consumption had already taken the hold, and By, Session, ConsumptionID and At are that one's.
+type ClaimHoldConsumption struct {
+	Hold          ClaimHold
+	Consumed      bool
+	By            HoldClass
+	Session       string
+	ConsumptionID string
+	At            time.Time
+}
+
+// ConsumeClaimHold takes the claim's standing hold in one transaction that locks the hold row,
+// then refuses an actor without authority over its class, an issue whose generation moved or that
+// has left the workflow, and an identity the claim no longer has. It writes no start: the launch
+// the hold held is let out by the machine's ConsumeHold event.
+func ConsumeClaimHold(ctx context.Context, pool TxPool, req ConsumeClaimHoldRequest) (ClaimHoldConsumption, error) {
+	var taken ClaimHoldConsumption
+	if req.ConsumptionID == "" {
+		return taken, fmt.Errorf("consume the hold of %s: the request names no consumption id", req.Token)
+	}
+	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		taken, err = consumeClaimHoldTx(ctx, tx, req)
+		return err
+	})
+	return taken, err
+}
+
+func consumeClaimHoldTx(ctx context.Context, tx pgx.Tx, req ConsumeClaimHoldRequest) (ClaimHoldConsumption, error) {
+	var taken ClaimHoldConsumption
+	var id int64
+	var at *time.Time
+	var by, session, consumption string
+	err := tx.QueryRow(ctx, `select id, consumed_at, coalesce(consumed_by, ''), coalesce(consumed_by_session, ''),
+		coalesce(consumption_id, '') from claim_holds where token = $1 order by id desc limit 1 for update`,
+		string(req.Token)).Scan(&id, &at, &by, &session, &consumption)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return taken, fmt.Errorf("consume the hold of %s: %w", req.Token, ErrClaimNotHeld)
+	}
+	if err != nil {
+		return taken, fmt.Errorf("read the hold of %s: %w", req.Token, err)
+	}
+	hold, err := scanClaimHold(tx.QueryRow(ctx, `select `+claimHoldColumns+` from claim_holds where id = $1`, id))
+	if err != nil {
+		return taken, fmt.Errorf("read the hold of %s: %w", req.Token, err)
+	}
+	taken.Hold = hold
+	if at != nil {
+		taken.By, taken.Session, taken.ConsumptionID, taken.At = HoldClass(by), session, consumption, *at
+		return taken, nil
+	}
+	if req.By != HoldByOperator && !(req.By == HoldByController && hold.Class == HoldByController) {
+		return taken, &HoldAuthorityError{Hold: hold, By: req.By}
+	}
+	if err := holdIssueStands(ctx, tx, hold, req.IssueStands); err != nil {
+		return taken, err
+	}
+	if err := holdIdentityStands(ctx, tx, hold); err != nil {
+		return taken, err
+	}
+	var consumedAt time.Time
+	if err := tx.QueryRow(ctx, `update claim_holds set consumed_at = now(), consumed_by = $2, consumed_by_session = $3,
+		consumption_id = $4 where id = $1 and consumed_at is null returning consumed_at`,
+		id, string(req.By), req.Session, req.ConsumptionID).Scan(&consumedAt); err != nil {
+		return taken, fmt.Errorf("consume the hold of %s: %w", req.Token, err)
+	}
+	taken.Consumed, taken.By, taken.Session, taken.ConsumptionID, taken.At =
+		true, req.By, req.Session, req.ConsumptionID, consumedAt
+	return taken, nil
+}
+
+func holdIssueStands(ctx context.Context, tx pgx.Tx, hold ClaimHold, stands func(issuePhase, status string) bool) error {
+	if hold.Issue == "" {
+		return nil
+	}
+	if stands == nil {
+		return fmt.Errorf("consume the hold of %s: the request names no reader of the workflow's standing issues", hold.Token)
+	}
+	var generation int64
+	var issuePhase, status string
+	err := tx.QueryRow(ctx, `select generation, phase, status from issues where key = $1`, hold.Issue).
+		Scan(&generation, &issuePhase, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &HoldStaleError{Hold: hold, Of: "the issue", Held: hold.Issue, Now: "no issue of that key"}
+	}
+	if err != nil {
+		return fmt.Errorf("read the issue of the hold of %s: %w", hold.Token, err)
+	}
+	if hold.IssueGeneration != nil && *hold.IssueGeneration != generation {
+		return &HoldStaleError{Hold: hold, Of: "the generation of " + hold.Issue,
+			Held: strconv.FormatInt(*hold.IssueGeneration, 10), Now: strconv.FormatInt(generation, 10)}
+	}
+	if !stands(issuePhase, status) {
+		return &HoldStaleError{Hold: hold, Of: "the place of " + hold.Issue + " in the workflow",
+			Held: "a workflow issue", Now: issuePhase + "/" + status}
+	}
+	return nil
+}
+
+func holdIdentityStands(ctx context.Context, tx pgx.Tx, hold ClaimHold) error {
+	var tree, incarnation, delivery string
+	var treeEpoch, generation int64
+	err := tx.QueryRow(ctx, `select c.tree, c.tree_epoch, c.generation, coalesce(c.locator->>'incarnation', ''),
+		coalesce(d.delivery_id, '') from claims c left join pending_task_deliveries d on d.claim_token = c.token
+		where c.token = $1`, string(hold.Token)).Scan(&tree, &treeEpoch, &generation, &incarnation, &delivery)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &HoldStaleError{Hold: hold, Of: "the claim", Held: string(hold.Token), Now: "no claim of that token"}
+	}
+	if err != nil {
+		return fmt.Errorf("read the claim of the hold of %s: %w", hold.Token, err)
+	}
+	if claim.IsController(hold.Role, hold.Issue, hold.Tree) {
+		if hold.Tree != tree {
+			return &HoldStaleError{Hold: hold, Of: "the tree", Held: hold.Tree, Now: tree}
+		}
+		return heldIncarnationStands(hold, incarnation)
+	}
+	if hold.TreeEpoch != treeEpoch {
+		return &HoldStaleError{Hold: hold, Of: "the tree epoch",
+			Held: strconv.FormatInt(hold.TreeEpoch, 10), Now: strconv.FormatInt(treeEpoch, 10)}
+	}
+	if hold.ClaimGeneration != generation {
+		return &HoldStaleError{Hold: hold, Of: "the claim generation",
+			Held: strconv.FormatInt(hold.ClaimGeneration, 10), Now: strconv.FormatInt(generation, 10)}
+	}
+	if hold.DeliveryID != "" && hold.DeliveryID != delivery {
+		return &HoldStaleError{Hold: hold, Of: "the delivery", Held: hold.DeliveryID, Now: orNoneHeld(delivery)}
+	}
+	return heldIncarnationStands(hold, incarnation)
+}
+
+func heldIncarnationStands(hold ClaimHold, incarnation string) error {
+	if hold.Incarnation == "" || hold.Incarnation == incarnation {
+		return nil
+	}
+	return &HoldStaleError{Hold: hold, Of: "the incarnation", Held: hold.Incarnation, Now: orNoneHeld(incarnation)}
+}
+
+func orNoneHeld(value string) string {
+	if value == "" {
+		return "none"
+	}
+	return value
 }

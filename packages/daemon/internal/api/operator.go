@@ -168,7 +168,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
-	if s.stopped(w, r, "spawn") || s.releaseRefused(w, r, "spawn") {
+	if s.stopped(w, r, "spawn") || s.releaseRefused(w, r, "spawn") || s.refusedWhileHeld(w, r, "a spawn", token) {
 		return
 	}
 	c := supervise.Claim{
@@ -379,7 +379,7 @@ func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervis
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r, field{"task", req.Task}) {
 		return nil, false
 	}
-	if s.refusedWhilePaused(w, r, "deliver", c) {
+	if s.refusedWhilePaused(w, r, "deliver", c) || s.refusedWhileHeld(w, r, "a delivery", c.Token) {
 		return nil, false
 	}
 	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task, Reason: operatorTaskReason}, true

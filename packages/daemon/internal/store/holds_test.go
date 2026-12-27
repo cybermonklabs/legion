@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const (
@@ -82,5 +85,187 @@ func TestTheStandingPersonHoldsOfAnIssueGenerationAreItsTasksAndItsOwnPhase(t *t
 	}
 	if got := read("TEST-7", 3); len(got) != 0 {
 		t.Fatalf("person holds of TEST-7 at a later generation = %q, want none", got)
+	}
+}
+
+const (
+	operatorHeld   = claim.Token("legion-test-test-7-implementer")
+	controllerHeld = claim.Token("legion-test-test-7-tester")
+	unheldWorker   = claim.Token("legion-test-test-7-reviewer")
+	controllerOwn  = claim.Token("legion-test-controller")
+)
+
+func issueStands(issuePhase, status string) bool {
+	return phase.Phase(issuePhase) != phase.Done && !record.OutOfWorkflow(status)
+}
+
+func seedConsumableHolds(t *testing.T, st *Store) {
+	t.Helper()
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('TEST-7', 'TEST-7', 'TEST', 'a held issue', 'implementing', 2, 'in_progress', 'A', 1)`,
+		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('legion-test-test-7-implementer', 'TEST', 'TEST-7', 'TEST-7', 'implementer', 3, 1, 'ses_held', '', 'queued', 0, 0, 0, 0),
+			('legion-test-test-7-tester', 'TEST', 'TEST-7', 'TEST-7', 'tester', 3, 1, 'ses_held', '', 'queued', 0, 0, 0, 0),
+			('legion-test-test-7-reviewer', 'TEST', 'TEST-7', 'TEST-7', 'reviewer', 3, 1, '', '', 'queued', 0, 0, 0, 0),
+			('legion-test-controller', 'TEST', '', '', 'controller', 3, 1, 'ses_controller', '', 'queued', 0, 0, 0, 0)`,
+		`insert into claim_holds (conversion_id, token, class, project, tree, issue, role, tree_epoch, claim_generation,
+			issue_generation, session, held_at)
+		select c.conversion_id, h.token, h.class, 'TEST', h.tree, h.issue, h.role, 1, 3, h.issue_generation, 'ses_held', now()
+		from upgrade_cutover c, (values
+			('legion-test-test-7-implementer', 'operator', 'implementer', 'TEST-7', 'TEST-7', 2::bigint),
+			('legion-test-test-7-tester', 'controller', 'tester', 'TEST-7', 'TEST-7', 2::bigint),
+			('legion-test-controller', 'controller', 'controller', '', '', null::bigint)
+		) as h (token, class, role, tree, issue, issue_generation)
+		where c.state <> 'reversed'`)
+}
+
+func standingHolds(t *testing.T, st *Store) []string {
+	t.Helper()
+	rows, err := st.Pool().Query(t.Context(), `select token from claim_holds where consumed_at is null order by token`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var tokens []string
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, token)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return tokens
+}
+
+func TestAnOperatorConsumesAClaimHoldOnceAndASecondConsumptionAnswersTheFirst(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	seedConsumableHolds(t, st)
+
+	first, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", IssueStands: issueStands})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Consumed || first.Hold.Class != HoldByOperator || first.By != HoldByOperator || first.ConsumptionID != "resume-1" {
+		t.Fatalf("the operator's consumption = %+v, want the operator's hold consumed under resume-1", first)
+	}
+
+	again, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-2", IssueStands: issueStands})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Consumed || again.ConsumptionID != "resume-1" || !again.At.Equal(first.At) {
+		t.Fatalf("the second consumption = %+v, want the first, resume-1 at %s, and no consumption of its own", again, first.At)
+	}
+	if got := standingHolds(t, st); !slices.Equal(got, []string{string(controllerOwn), string(controllerHeld)}) {
+		t.Fatalf("the standing holds after the consumption = %q, want the two the operator did not take", got)
+	}
+
+	if _, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+		Token: unheldWorker, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-3", IssueStands: issueStands}); !errors.Is(err, ErrClaimNotHeld) {
+		t.Fatalf("the consumption of a claim no hold ever stood on = %v, want ErrClaimNotHeld", err)
+	}
+}
+
+func TestTheControllerConsumesAControllerHoldAndNotAnOperators(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	seedConsumableHolds(t, st)
+
+	var refused *HoldAuthorityError
+	_, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+		Token: operatorHeld, By: HoldByController, Session: "ses_controller", ConsumptionID: "resume-1", IssueStands: issueStands})
+	if !errors.As(err, &refused) || refused.Hold.Class != HoldByOperator {
+		t.Fatalf("the controller's consumption of an operator's hold = %v, want a HoldAuthorityError naming the operator's class", err)
+	}
+	if got := standingHolds(t, st); !slices.Equal(got, []string{string(controllerOwn), string(operatorHeld), string(controllerHeld)}) {
+		t.Fatalf("the standing holds after the refusal = %q, want all three still standing", got)
+	}
+
+	own, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+		Token: controllerHeld, By: HoldByController, Session: "ses_controller", ConsumptionID: "resume-2", IssueStands: issueStands})
+	if err != nil || !own.Consumed || own.By != HoldByController {
+		t.Fatalf("the controller's consumption of a controller hold = %+v, %v, want it consumed", own, err)
+	}
+	byOperator, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-3", IssueStands: issueStands})
+	if err != nil || !byOperator.Consumed {
+		t.Fatalf("the operator's consumption of the hold the controller could not take = %+v, %v, want it consumed", byOperator, err)
+	}
+}
+
+func TestAConsumptionIsStaleWhenTheClaimOrItsIssueMovedSinceTheCapture(t *testing.T) {
+	t.Parallel()
+	const locator = `{"runtime":"fake","claim":"legion-test-test-7-implementer","incarnation":"inc-1"}`
+	for _, tc := range []struct {
+		name  string
+		moved []string
+		by    HoldClass
+		token claim.Token
+		stale bool
+	}{
+		{name: "nothing moved", by: HoldByOperator, token: operatorHeld},
+		{name: "the claim generation moved", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update claims set generation = 4 where token = 'legion-test-test-7-implementer'`}},
+		{name: "the tree epoch moved", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update claims set tree_epoch = 2 where token = 'legion-test-test-7-implementer'`}},
+		{name: "the claim is gone", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`delete from claims where token = 'legion-test-test-7-implementer'`}},
+		{name: "the issue generation moved", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update issues set generation = 3 where key = 'TEST-7'`}},
+		{name: "the issue is in backlog", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update issues set status = 'backlog' where key = 'TEST-7'`}},
+		{name: "the issue is done", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update issues set phase = 'done', status = 'done' where key = 'TEST-7'`}},
+		{name: "the incarnation the hold captured is gone", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update claim_holds set incarnation = 'inc-1' where token = 'legion-test-test-7-implementer'`}},
+		{name: "the incarnation the hold captured still runs", by: HoldByOperator, token: operatorHeld,
+			moved: []string{`update claim_holds set incarnation = 'inc-1' where token = 'legion-test-test-7-implementer'`,
+				`update claims set locator = '` + locator + `'::jsonb where token = 'legion-test-test-7-implementer'`}},
+		{name: "the delivery the hold captured is gone", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update claim_holds set delivery_id = 'd-1' where token = 'legion-test-test-7-implementer'`}},
+		{name: "a controller hold of a worker whose claim generation moved", by: HoldByController, token: controllerHeld, stale: true,
+			moved: []string{`update claims set generation = 4 where token = 'legion-test-test-7-tester'`}},
+		{name: "a controller hold of a worker whose delivery the hold captured is gone", by: HoldByController, token: controllerHeld, stale: true,
+			moved: []string{`update claim_holds set delivery_id = 'd-1' where token = 'legion-test-test-7-tester'`}},
+		{name: "the token the hold captured as the controller holds a tree's role now", by: HoldByController, token: controllerOwn, stale: true,
+			moved: []string{`update claims set role = 'implementer', tree = 'TEST-7', issue = 'TEST-7' where token = 'legion-test-controller'`}},
+		{name: "the controller's own claim is gone", by: HoldByController, token: controllerOwn, stale: true,
+			moved: []string{`delete from claims where token = 'legion-test-controller'`}},
+		{name: "the controller's own claim, whose incarnation the hold captured is gone", by: HoldByController, token: controllerOwn, stale: true,
+			moved: []string{`update claim_holds set incarnation = 'inc-1' where token = 'legion-test-controller'`}},
+		{name: "the controller's own claim, whose generation and tree epoch moved, which its comparison does not read",
+			by: HoldByController, token: controllerOwn,
+			moved: []string{`update claims set generation = 9, tree_epoch = 7 where token = 'legion-test-controller'`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			seedConsumableHolds(t, st)
+			execAll(t, st, tc.moved...)
+
+			got, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+				Token: tc.token, By: tc.by, Session: "ses_actor", ConsumptionID: "resume-1", IssueStands: issueStands})
+			if !tc.stale {
+				if err != nil || !got.Consumed {
+					t.Fatalf("the consumption = %+v, %v, want it consumed", got, err)
+				}
+				return
+			}
+			var stale *HoldStaleError
+			if !errors.As(err, &stale) {
+				t.Fatalf("the consumption = %+v, %v, want a HoldStaleError", got, err)
+			}
+			if !slices.Contains(standingHolds(t, st), string(tc.token)) {
+				t.Fatalf("the standing holds after the stale consumption = %q, want %s still held", standingHolds(t, st), tc.token)
+			}
+		})
 	}
 }

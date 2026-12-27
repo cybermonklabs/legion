@@ -23,6 +23,9 @@ import (
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
 	by supervise.Asker) (status int, notRestarted string, started, ok bool) {
 	c := m.Claim()
+	if s.refusedWhileHeld(w, r, "a retry", token) {
+		return 0, "", false, false
+	}
 	forgot := ""
 	if supervise.RunsNothingState(c.State) {
 		if isPhaseWorker(c.Role) || fresh {

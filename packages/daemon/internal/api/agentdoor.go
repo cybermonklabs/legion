@@ -37,6 +37,7 @@ type claimTarget struct {
 	issue   string
 	role    claim.Role
 	by      supervise.Asker
+	session string
 	request *http.Request
 }
 
@@ -121,7 +122,8 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 			return claimTarget{}, false
 		}
 	}
-	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by, request: request}, true
+	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by,
+		session: grant.Session, request: request}, true
 }
 
 func (s *server) validateLegacyAgentRequest(w http.ResponseWriter, r *http.Request, op agentAction, req ClaimRequest, role claim.Role) bool {
