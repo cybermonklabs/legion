@@ -1,13 +1,17 @@
 // -*- mode: Bluespec; -*-
-/// One held item to one agent. Each try names a fence in the stream. After a try with no answer, a
-/// marker under the try's own message id settles it: the stream says that the copy is stored, or it
-/// stores the marker, which takes the id and moves the fence, so the copy can never be stored. If no
-/// marker is answered while the stream still remembers the id, Dispatch moves the fence and sends a
-/// notice in place of the item. The host is the worst one: it remembers no key. Time: 24-hour units.
+/// One held item to one agent. Each try has a subject of its own, on which only a marker is written, and
+/// its publish expects that subject to be empty. After a try with no answer, a marker there, under the
+/// try's own message id, settles it: the stream says that the copy is stored, or it stores the marker,
+/// and then stores no late copy for as long as it keeps the marker. A publish stays on its way for a day
+/// at most, since its connection is closed long before that, and never across a restore.
+/// If no marker is answered while the stream still remembers the id, Dispatch closes the try's subject
+/// and sends a notice in place of the item. The host is the worst one: it remembers no key. Time: 24-hour units.
 module settle {
   const RULES: {
     marker: bool,     // an unanswered try is settled by a marker, not by a read
-    fence: bool,      // the stream refuses a copy whose fence has moved
+    fence: bool,      // the stream refuses a copy once anything is on its try's subject
+    short: bool,      // a publish is on its way for a day at most
+    stopped: bool,    // no publish and no answer of a process crosses a restore: each Dispatch is stopped first
     inWindow: bool,   // a marker is believed only while the stream remembers the try's id
     newId: bool,      // the next try gets a message id of its own
     moveFirst: bool,  // the fence moves, and the stream is read, before a notice goes out
@@ -17,7 +21,6 @@ module settle {
     readDup: bool,    // "duplicate" for the item's publish counts by the message that holds the id
     rowGuard: bool,   // a write of the row is refused if its try or its state has moved on
     neverTried: bool, // after a restore of Dispatch's database, an item shown as never tried is covered too
-    moveAll: bool,    // after a restore of the stream, the fence of every item moves, not only an open try's
     oneCopy: bool     // the outbox's own copy of the same event waits while a try is open or unknown
   }
   const BUDGET: str -> int
@@ -28,7 +31,8 @@ module settle {
   type Row = { st: str, try: int, at: int }
   /// `id`: the message id. `fence`: the fence that the copy names.
   type Copy = { at: int, id: int, fence: int, try: int }
-  type Stream = { copies: Set[Copy], markers: Set[{ at: int, id: int }], fence: int }
+  /// `closed`: what is on the subject of each try, and since when.
+  type Stream = { copies: Set[Copy], markers: Set[{ at: int, id: int }], closed: Set[{ at: int, try: int }] }
   var now: int
   var row: Row
   var stream: Stream
@@ -46,11 +50,11 @@ module settle {
   def has(k: str): bool = left.get(k) > 0
   pure def live(s: Stream, t: int): Set[Copy] = s.copies.filter(c => t - c.at < WINDOW)
   pure def aged(s: Stream, t: int): Stream =
-    { ...s, copies: s.copies.filter(c => t - c.at < WINDOW), markers: s.markers.filter(m => t - m.at < WINDOW) }
+    { ...s, copies: s.copies.filter(c => t - c.at < WINDOW), markers: s.markers.filter(m => t - m.at < WINDOW), closed: s.closed.filter(m => t - m.at < WINDOW) }
   /// The stream takes a copy if it remembers no message under its id and the fence did not move.
   pure def takes(s: Stream, c: Copy, t: int, fenced: bool): bool = and {
     not(live(s, t).exists(o => o.id == c.id)), not(s.markers.exists(m => m.id == c.id and t - m.at < WINDOW)),
-    fenced implies c.fence == s.fence,
+    fenced implies not(s.closed.exists(m => m.try == c.try and t - m.at < WINDOW)),
   }
   action keepBackups = all { dbCopy' = dbCopy, streamCopy' = streamCopy }
   action keepSlow = slow' = slow
@@ -59,7 +63,7 @@ module settle {
   pure def idOf(n: int, own: bool): int = if (own) n else 1
 
   action init = all {
-    now' = 0, row' = { st: "held", try: 0, at: 0 }, stream' = { copies: Set(), markers: Set(), fence: 1 }, flight' = Set(),
+    now' = 0, row' = { st: "held", try: 0, at: 0 }, stream' = { copies: Set(), markers: Set(), closed: Set() }, flight' = Set(),
     note' = "none", env' = { up: false, nats: true, disp: true, restored: false }, slow' = Set(),
     truth' = { tries: 0, stored: Set(), shown: Set(), opened: false, afterOpen: false },
     dbCopy' = [], streamCopy' = [], left' = BUDGET,
@@ -70,7 +74,7 @@ module settle {
   action send = all {
     row.st == "held", env.up, env.nats, env.disp, has("try"),
     val n = truth.tries + 1
-    val c = { at: now, id: idOf(n, RULES.newId), fence: stream.fence, try: n }
+    val c = { at: now, id: idOf(n, RULES.newId), fence: 0, try: n }
     val dup = live(stream, now).exists(o => o.id == c.id) or stream.markers.exists(m => m.id == c.id and now - m.at < WINDOW)
     nondet way = Set("answered", "lost", "late", "never").oneOf()
     all {
@@ -89,8 +93,8 @@ module settle {
   action land = all {
     nondet c = flight.oneOf()
     nondet told = Set(true, false).oneOf()
-    val lands = env.nats and takes(stream, c, now, RULES.fence)
-    val dup = env.nats and not(lands) and (live(stream, now).exists(o => o.id == c.id) or stream.markers.exists(m => m.id == c.id and now - m.at < WINDOW))
+    val lands = env.nats and (RULES.short implies now - c.at <= 1) and takes(stream, c, now, RULES.fence)
+    val dup = env.nats and (RULES.short implies now - c.at <= 1) and not(lands) and (live(stream, now).exists(o => o.id == c.id) or stream.markers.exists(m => m.id == c.id and now - m.at < WINDOW))
     val held = live(stream, now).exists(o => o.id == c.id)
     all {
       told implies has("slow"),
@@ -132,7 +136,7 @@ module settle {
       left' = if (late) spend(left, "slow") else if (heard) left else spend(left, "lost"),
       slow' = if (late) slow.union(Set({ try: row.try, st: if (found) "stored" else "held" })) else slow,
       stream' = if (found or not(RULES.marker) or stream.markers.exists(m => m.id == id)) stream
-        else { ...stream, markers: stream.markers.union(Set({ at: now, id: id })), fence: stream.fence + 1 },
+        else { ...stream, markers: stream.markers.union(Set({ at: now, id: id })), closed: stream.closed.union(Set({ at: now, try: row.try })) },
       row' = if (not(heard) or late) row else if (found) { ...row, st: "stored" } else { ...row, st: "held" },
     },
     now' = now, flight' = flight, note' = note, env' = env, truth' = truth, keepBackups,
@@ -142,7 +146,7 @@ module settle {
   /// is there is stored. Otherwise nobody knows, and the item never goes out again.
   action giveUp = all {
     row.st == "open", env.nats, env.disp, now >= row.at + WINDOW,
-    stream' = if (RULES.moveFirst) { ...stream, fence: stream.fence + 1 } else stream,
+    stream' = if (RULES.moveFirst) { ...stream, closed: stream.closed.union(Set({ at: now, try: row.try })) } else stream,
     row' = if (RULES.moveFirst and live(stream, now).exists(c => c.try == row.try)) { ...row, st: "stored" } else { ...row, st: "unknown" },
     now' = now, flight' = flight, note' = note, env' = env, left' = left, truth' = truth, keepBackups,
     keepSlow,
@@ -193,19 +197,19 @@ module settle {
     all {
       row' = if (not(RULES.restored) or old.st == "stored" or (not(RULES.neverTried) and old.st == "held" and old.try == 0)) old
         else if (live(stream, now) != Set()) { ...old, st: "stored", try: truth.tries } else { ...old, st: "unknown" },
-      stream' = if (RULES.restored) { ...stream, fence: stream.fence + 1 } else stream,
+      stream' = if (RULES.restored) { ...stream, closed: stream.closed.union(1.to(4).map(n => { at: now, try: n })) } else stream,
     },
-    env' = { ...env, restored: true }, now' = now, flight' = flight, note' = note, truth' = truth, keepBackups,
-    keepSlow,
+    env' = { ...env, restored: true }, now' = now, flight' = if (RULES.stopped) Set() else flight, note' = note, truth' = truth, keepBackups,
+    slow' = if (RULES.stopped) Set() else slow,
   }
   action restoreStream = all {
     has("streamRestore"), streamCopy != [], left' = spend(left, "streamRestore"),
-    stream' = { ...aged(streamCopy[0], now), fence: if (RULES.restored and (RULES.moveAll or row.st == "open")) stream.fence + 1 else streamCopy[0].fence },
+    stream' = aged(streamCopy[0], now),
     row' = if (RULES.restored and row.st == "open")
         { ...row, st: if (live(aged(streamCopy[0], now), now).exists(c => c.try == row.try)) "stored" else "unknown" }
       else row,
-    env' = { ...env, restored: true }, now' = now, flight' = flight, note' = note, truth' = truth, keepBackups,
-    keepSlow,
+    env' = { ...env, restored: true }, now' = now, flight' = if (RULES.stopped) Set() else flight, note' = note, truth' = truth, keepBackups,
+    slow' = if (RULES.stopped) Set() else slow,
   }
 
   /// Dispatch settles an open try as soon as it can, so no day passes while it still could.
