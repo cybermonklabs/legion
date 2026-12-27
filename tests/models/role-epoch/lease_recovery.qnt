@@ -213,12 +213,12 @@ module lease_recovery {
   }
 
   // The lease bucket is made again, empty, while the stream stays; a removed copy leaves no trace of
-  // the decision that let the sweep remove it. A role with a retained copy
-  // gets a vacant lease of the next generation at count 0, on the listener side, legacy
-  // conservative, with zero project states; a role with none gets no lease. Every decision the
+  // the decision that let the sweep remove it. A role whose streams prove an earlier lease, also
+  // with no mail left, gets a vacant lease of the next generation at count 0, on the listener side,
+  // legacy conservative, with zero project states; any other gets no lease. Every decision the
   // bucket held is lost with it, so a publication's copy can be decided again.
   action recreateLeaseBucket: bool = {
-    val retained = PROJECTS.exists(p => presentData(mailbox, p) != Set())
+    val retained = leaseEvidence(mailbox)
     val g = world.object.generation + 1
     val l = recoveredLease(g)
     val n = {

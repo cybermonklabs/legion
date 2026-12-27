@@ -12,6 +12,7 @@ go_test(
         "lease_clock_test.go",
         "lease_compare_test.go",
         "lease_generation_test.go",
+        "lease_old_path_test.go",
         "lease_recovery_test.go",
         "lease_steps_test.go",
         "lease_world_test.go",

@@ -218,8 +218,8 @@ module lease_log {
     rev: 1,
   }
   pure val ABSENT_LEASE: Lease = { ...activeLease("", NO_PAIR), state: "absent", rev: 0 }
-  // The vacant lease that a recovery rebuilds at generation g for a role whose mailbox retains a
-  // copy: count 0, on the listener side, legacy conservative, with zero project states.
+  // The vacant lease that a recovery rebuilds at generation g for a role whose streams prove an
+  // earlier lease: count 0, on the listener side, legacy conservative, with zero project states.
   pure def recoveredLease(g: int): Lease = { ...activeLease("", { generation: g, count: 0 }), side: "listener", conservative: true }
 
   pure def covers(d: Descriptor, s: int): bool = d.through > 0 and d.from < s and s <= d.through
@@ -230,6 +230,13 @@ module lease_log {
   pure def isData(m: Mailbox, s: int): bool = hasEntry(m, s) and m.entries.get(s).kind == "data"
   pure def dataOf(m: Mailbox, p: str): Set[int] = m.entries.keys().filter(s => isData(m, s) and m.entries.get(s).project == p)
   pure def presentData(m: Mailbox, p: str): Set[int] = dataOf(m, p).filter(s => m.entries.get(s).present)
+  // What an earlier lease leaves in the streams once the bucket is lost: a data copy, an expiry's
+  // marker or a dead letter that names the lease's holder. A loss's marker proves none, since a send
+  // of a role with no lease leaves one too.
+  pure def leaseEvidence(m: Mailbox): bool = any {
+    m.entries.keys().exists(s => m.entries.get(s).present and m.entries.get(s).kind != "loss"),
+    m.deadLetters.exists(x => x.by != NOBODY),
+  }
   // The sequence of a publication's copy in the current history, or 0.
   pure def seqOf(m: Mailbox, pub: int): int = maxOf(m.entries.keys().filter(s => isData(m, s) and m.entries.get(s).pub == pub))
   // The entry kinds that lie under the marker id of a decision of kind.

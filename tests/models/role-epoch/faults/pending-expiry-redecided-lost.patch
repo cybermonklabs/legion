@@ -1,22 +1,22 @@
 # pending-expiry-redecided-lost: a recovery that decides a loss for a publication whose expiry is pending violates oneDecisionPerMessage.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -105,7 +105,8 @@
+@@ -118,7 +118,8 @@
      val r = b.records.get(pub)
      val sl = l.projects.get(r.project).slot
-     val named = namedElsewhere(m, b, pub)
--    if ((sl.kind != "" and sl.pub == pub) or Set("accepting", "handled", "cancelled").contains(r.state)) ""
+     val named = namedElsewhere(l, m, b, pub)
+-    if ((sl.kind != "" and sl.pub == pub) or Set("handled", "cancelled").contains(r.state)) ""
 +    if (sl.kind != "" and sl.pub == pub and not(copyKept(m, pub, r.original))) "lost"
-+    else if ((sl.kind != "" and sl.pub == pub) or Set("accepting", "handled", "cancelled").contains(r.state)) ""
-     else if (r.state != "open") r.state
++    else if ((sl.kind != "" and sl.pub == pub) or Set("handled", "cancelled").contains(r.state)) ""
+     else if (not(undecided(r))) r.state
      else if (named != "") named
-     else if (copyKept(m, pub, r.original)) ""
-@@ -284,7 +285,7 @@
+     else if (r.state == "accepting" or copyKept(m, pub, r.original)) ""
+@@ -314,7 +315,7 @@
          ...now,
          mailbox: withEvidence(mailbox, r.project, pub, d),
          bucket: { ...bucket, nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, recovered(lease, mailbox, bucket, ledger, pub)) },
--        ledger: if (r.state == "open") decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
-+        ledger: if (r.state == "open" or kind != r.state) decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
+-        ledger: if (undecided(r)) decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
++        ledger: if (undecided(r) or kind != r.state) decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
          outcome: { ...outcomeOf("reconcileRecord", kind, lease), project: r.project, seq: r.seq, pub: pub },
        }),
      }
