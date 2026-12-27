@@ -1188,7 +1188,8 @@ In the fresh consumer naming mode the durable's consumer info answer is that of 
 No local time stands in for either.
 
 Each successful bind publishes its values into a holder the listener keeps for its binds, before the bind calls `setOwned(true)`, and the relay loop copies the values of the gain it starts into each relay and run it starts.
-A health probe that confirms the binding after a loss publishes new evidence in the same order, using the server timestamp of that info reply and keeping any other-holder read of the pending acquisition.
+A health probe that confirms the binding after a loss publishes new evidence in the same order.
+Its `read_at` is the server timestamp of the confirming consumer-info answer unless the pending acquisition had already read another holder, whose earlier answer and timestamp it keeps.
 A start record reads that copy, never the process's latest bind.
 A start judges its move once, after it read the session's consumer, and copies the inputs and the result into its record, so a later bind, a cleared session list or the old run's cancel changes neither the record nor the count, and holding the record's line delays neither the relay loop nor the count.
 Relay starts run apart from the bind, so a start that a gain made can be written after a later bind of the same process, and a relay's end after records of later relays.
@@ -1199,6 +1200,13 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 The initial bind and the self-health monitor's loss, rebind and confirmed recovery call `sessionRelays.setOwned(bool)`.
 After a loss, a read that confirms a push-bound durable on this listener's subscription subject enables its relays again, whether the rebuild made the binding or a later tick found it already back.
 A read that gives no answer or names a different delivery subject enables nothing.
+
+Two listeners bound to the durable's same delivery subject cannot be distinguished by this read, so recovery can enable both sets of session relays until one stops.
+Both subscriptions can also handle the same durable message.
+If a message of a session awaits acknowledgement, a relay start recreates that session's consumer at its acknowledgement floor and ends the other relay's pull.
+The relays can take that consumer from each other, redelivering waiting messages and changing their arrival order.
+The session's bounded delivery ledger drops repeats by message identity.
+
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.
 With the latch set it calls `stopAll` with the binding-lost cause, which ends each relay of the lost binding once, and only then reads the latest ownership and starts the relays of a gain.

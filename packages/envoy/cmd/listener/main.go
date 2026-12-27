@@ -1701,7 +1701,7 @@ func main() {
 			if relays.owned.Load() {
 				return
 			}
-			subject := client.SubSubject()
+			subject := info.Config.DeliverSubject
 			acquisition := bindings.acquire()
 			acquisition.read(info, at, subject)
 			acquisition.bound(subject)

@@ -261,10 +261,12 @@ func (rig *relayRecoveryRig) requireNoDelivery(t *testing.T, item contracts.Enve
 	publish(t, rig.publisher, item)
 	seq := rig.listener.Control.Seq(t)
 	registerMoveSession(t, rig.listener, rig.sessionID)
-	rig.listener.Control.Await(t, seq, "the relay loop to process a registration while this listener has no confirmed binding", func(event listenertest.Event) bool {
+	pass := rig.listener.Control.Await(t, seq, "the relay loop to process a registration while this listener has no confirmed binding", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventLoopPass
 	})
-	testwait.Span(t, 2*durableProbeConfirm, "the relay runs in another process; neither this test's state nor a session acknowledgement proves that no frame was sent while the binding was unconfirmed")
+	if pass.Owned == nil || *pass.Owned {
+		t.Fatalf("the relay loop processed the registration with ownership %v, want unowned", pass.Owned)
+	}
 	if got := rig.standIn.Frames(); got != before {
 		t.Fatalf("the session received %d frames while this listener had no confirmed binding, want none", got-before)
 	}
