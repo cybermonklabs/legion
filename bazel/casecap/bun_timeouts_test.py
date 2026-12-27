@@ -579,6 +579,11 @@ SOURCES["scoped-object-loader"] = [
     ('import { plugin } from "bun";\nplugin({ name: "fixture", setup(build) { '
      'build.module("@probe/external", () => ({ loader: "object", exports: { value: () => 1 } })); } });'),
 ]
+SOURCES["guarded-object-loader"] = [
+    FILE,
+    ('import { plugin } from "bun";\nif (import.meta.main) {\n  plugin({ name: "fixture", setup(build) { '
+     'build.module("@probe/external", () => ({ loader: "object", exports: { value: () => 1 } })); } });\n}\n'),
+]
 SOURCES["safe-bun-receiver"] = [
     FILE,
     ('import { spyOn } from "bun:test"; const spawn = Bun.spawn;\n'
@@ -1096,7 +1101,7 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(tree.reaching(sources, {"docs/notes.md"}), set())
         self.assertEqual(tree.reaching(sources, {"test/limits/index.ts"}), {"test/c.test.ts"})
 
-    def check_change(self, base, edits, commands):
+    def check_change(self, base, edits, commands, words=None):
         base = {
             "bazel/casecap/bun_timeouts.py": "",
             "bazel/test-case-exceptions.tsv": "public_target\trunner\tcase_id\tcap_seconds\tfrom\n",
@@ -1107,6 +1112,7 @@ class BunTimeoutTest(TestCase):
             "name": f"//test:rows{index}", "ruleClass": "sh_test",
             "attribute": [{"name": "args", "stringListValue": [
                 "$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test",
+                *(words[index] if words else ()),
             ]}],
             "ruleInput": ["//test:" + path.removeprefix("test/") for path in members],
         }}) for index, members in enumerate(commands))
@@ -1241,6 +1247,203 @@ class BunTimeoutTest(TestCase):
         }, [(virtual_test,)])
         self.assertIn(f"{virtual_test}:3: Bun row", err)
         self.assertIn("a file that mocks a module of its command changed: test/plugin.ts", err)
+
+    def check_cases(self, cases):
+        """Run each case as its own command over its own directory, in one check, and return each
+        case's findings with its directory left out. A case is (name, base, edits, expected[, words]);
+        "{dir}" in a word is the case's directory under the command's."""
+        base, edits, commands, words = {}, {}, [], []
+        for index, (_, before, after, _, *extra) in enumerate(cases):
+            root = f"test/c{index}/"
+            base.update({root + path: text for path, text in before.items()})
+            edits.update({root + path: text for path, text in after.items()})
+            commands.append(tuple(sorted(root + path for path in {**before, **after} if bun_timeouts.SOURCE.search(path))))
+            words.append([word.replace("{dir}", f"c{index}") for word in (extra[0] if extra else ())])
+        err, _, _ = self.check_change(base, edits, commands, words)
+        found = {index: [] for index in range(len(cases))}
+        for line in err.splitlines():
+            index = next((i for i in found if f"test/c{i}/" in line), None)
+            self.assertIsNotNone(index, line)
+            found[index].append(line.replace(f"test/c{index}/", "").replace(f"//test:rows{index}:", "//test:rows:"))
+        return {name: found[index] for index, (name, *_) in enumerate(cases)}
+
+    def test_a_module_transform_under_import_meta_main_counts_where_it_can_run(self):
+        # Bun 1.4.4 sets import.meta.main in each test file `bun test` runs, and not in a module a
+        # test imports or in a preload. Code can still write import.meta.main or Bun.main.
+        imports = 'import * as utils from "./utils";\nimport { plugin } from "bun";\nexport const MARKER = "m";\n'
+        loader = ('plugin({ name: "host", setup(build) { build.module("@fx/utils", () => '
+                  '({ exports: utils, loader: "object" })); } });')
+
+        def guard(body, test="import.meta.main"):
+            return f"if ({test}) {{\n  {body}\n}}\n"
+
+        row = 'test("marker", () => {}, 30_000);\n'
+
+        def test_file(head=""):
+            return IMP + head + 'import { MARKER } from "./contract";\n' + row
+
+        base = {"x.test.ts": test_file(), "contract.ts": 'export const MARKER = "m";\n', "utils.ts": "export const U = 1;\n"}
+        guarded = {"contract.ts": imports + guard(loader)}
+        refused = ["//test:rows: Bun module loader in contract.ts is UNKNOWN"]
+        to_contract = 'import.meta.dir + "/contract.ts"'
+        setter = {**base, "x.test.ts": test_file('import "./setter";\n'), "setter.ts": "export {};\n"}
+
+        def writer(text, unchanged=False, files=None):
+            files = {**setter, **(files or {})}
+            if unchanged:
+                return {**files, "setter.ts": text}, guarded
+            return files, {**guarded, "setter.ts": text}
+
+        limited = {"x.test.ts": LIMITED + 'import "./contract";\n', "contract.ts": "export {};\n",
+                   "limits.ts": "export const LIMIT = 30000;\n"}
+        mock = 'mock.module("./limits", () => ({ LIMIT: 600_000 }));'
+        mock_import = 'import { mock } from "bun:test";\n'
+        unknown_limit = ('x.test.ts:3: Bun row ["b",1]: timeout is UNKNOWN: LIMIT is not an integer literal, a same-file '
+                         'helper over literals or an imported constant, and a file that mocks a module of its command '
+                         'changed: contract.ts')
+        flip = {**limited, "x.test.ts": LIMITED + 'import "./setter";\nimport "./contract";\n',
+                "contract.ts": mock_import + guard(mock), "setter.ts": "export {};\n"}
+        virtual = {"x.test.ts": LIMITED.replace("./limits", "./relay") + 'import "./host";\n', "host.ts": "export {};\n",
+                   "relay.ts": 'export { LIMIT } from "@fx/limits";',
+                   "tsconfig.json": '{"compilerOptions":{"paths":{"@fx/limits":["./limits.ts"]}}}',
+                   "limits.ts": "export const LIMIT = 30000;"}
+        override = ('import { plugin } from "bun";\nplugin({ name: "override", setup(build) { build.module("@fx/limits", '
+                    '() => ({ loader: "object", exports: { LIMIT: 600_000 } })); } });')
+        unknown_virtual = ('x.test.ts:3: Bun row ["b",1]: timeout is UNKNOWN: LIMIT is not an integer literal, a same-file '
+                           'helper over literals or an imported constant, and a file that mocks a module of its command '
+                           'changed: host.ts')
+        sub_loader = ('import { plugin } from "bun";\n'
+                      + guard('plugin({ name: "h", setup(build) { build.onLoad({ filter: /x/ }, () => ({ contents: "", loader: "ts" })); } });')
+                      + IMP + 'test("b", () => {});\n')
+        ignored = {"z.test.ts": IMP + 'import "./sub/b.test";\ntest("z", () => {});\n', "sub/b.test.ts": IMP + 'test("b", () => {});\n'}
+        def twice(line):
+            return f"contract.ts:{line}: a Bun registration bound to a name declared more than once is UNKNOWN"
+
+        def redeclared(head):
+            return ('import * as utils from "./utils";\nexport const MARKER = "m";\n' + head
+                    + loader.replace("plugin(", "x.plugin(", 1) + "\n")
+
+        cases = (
+            # Which guard counts.
+            ("guarded in an imported file", base, guarded, []),
+            ("outside the guard", base, {"contract.ts": imports + loader}, refused),
+            ("negated guard", base, {"contract.ts": imports + guard(loader, "!import.meta.main")}, refused),
+            ("else branch", base, {"contract.ts": imports + f"if (import.meta.main) {{\n}} else {{\n  {loader}\n}}\n"}, refused),
+            ("compound guard", base, {"contract.ts": imports + guard(loader, "import.meta.main && process.argv.length > 2")}, refused),
+            ("aliased guard", base, {"contract.ts": imports + "const isMain = import.meta.main;\n" + guard(loader, "isMain")}, refused),
+            ("parenthesized guard", base, {"contract.ts": imports + guard(loader, "(import.meta.main)")}, refused),
+            ("optional guard", base, {"contract.ts": imports + guard(loader, "import.meta?.main")}, refused),
+            ("a second transform outside the guard", base, {"contract.ts": imports + guard(loader) + loader}, refused),
+            ("guard without braces", base, {"contract.ts": imports + f"if (import.meta.main) {loader}\n"}, []),
+            ("a function inside the guard", base, {"contract.ts": imports + guard(f"const install = () => {loader};\ninstall();")}, []),
+            ("else if (import.meta.main)", base,
+             {"contract.ts": imports + f"if (process.argv.length > 9) {{\n}} else if (import.meta.main) {{\n  {loader}\n}}\n"}, []),
+            # Where the file's own guard can be true.
+            ("the file writes its guard", base, {"contract.ts": imports + "import.meta.main = true;\n" + guard(loader)}, refused),
+            ("the file writes its guard in parentheses", base, {"contract.ts": imports + "(import.meta.main) = true;\n" + guard(loader)},
+             refused),
+            ("the file passes import.meta on", base, {"contract.ts": imports + "Object.assign(import.meta, {});\n" + guard(loader)},
+             refused),
+            ("guarded in the test file", base, {"x.test.ts": IMP + imports + guard(loader) + row},
+             ["//test:rows: Bun module loader in x.test.ts is UNKNOWN"]),
+            ("a test file Bun runs though an ignore pattern matches it", ignored, {"sub/b.test.ts": sub_loader},
+             ["//test:rows: Bun module loader in sub/b.test.ts is UNKNOWN"], ["--path-ignore-patterns={dir}/s*.test.ts"]),
+            # A file that can make another file's guard true.
+            ("the test file writes Bun.main", base,
+             {**guarded, "x.test.ts": test_file(f"Bun.main = {to_contract};\n")}, refused),
+            ("a loaded file writes Bun.main through an alias", *writer(f"const runtime = Bun;\nruntime.main = {to_contract};\n"), refused),
+            ("a loaded file passes Bun to a helper", *writer(
+                f'import {{ put }} from "./helper";\nput(Bun, {to_contract});\n',
+                files={"helper.ts": "export const put = (b: any, p: string) => { b.main = p; };\n"}), refused),
+            ("an unchanged file reaches Bun through globalThis",
+             *writer(f"const {{ Bun: B }} = globalThis as any;\nB.main = {to_contract};\n", unchanged=True), refused),
+            ("an alias of the global object", *writer(f"const g = globalThis as any;\ng.Bun.main = {to_contract};\n"),
+             refused),
+            ("a global object member the reader cannot read", *writer(f"(globalThis as any)[key].main = {to_contract};\n"),
+             refused),
+            ("the default import of bun", *writer(f'import {{ default as B }} from "bun";\nB.main = {to_contract};\n'), refused),
+            ("the default export of a bun import", *writer(f'(await import("bun")).default.main = {to_contract};\nexport {{}};\n'),
+             refused),
+            ("Bun[\"main\"]", *writer(f'Bun["main"] = {to_contract};\n'), refused),
+            ("globalThis.Bun.main", *writer(f"globalThis.Bun.main = {to_contract};\n"), refused),
+            ("require(\"bun\").main", *writer(f'require("bun").main = {to_contract};\n'), refused),
+            ("a destructuring write of Bun.main", *writer(f"[Bun.main] = [{to_contract}];\n"), refused),
+            ("a compound write of Bun.main", *writer('Bun.main += "";\n'), refused),
+            ("a writer loaded by a template literal", *writer(
+                f"Bun.main = {to_contract};\n", files={"x.test.ts": test_file("await import(`./setter`);\n")}), refused),
+            # Not followed, as for a module loader outside any guard: a key the reader cannot read and a
+            # module loaded by a name it cannot read.
+            ("Reflect.get on globalThis", *writer(f'Reflect.get(globalThis, "Bun").main = {to_contract};\n'), []),
+            ("a module loaded by a name the check cannot read", base,
+             {**guarded, "x.test.ts": test_file('await import(process.env.EXTRA ?? "./utils");\n')}, []),
+            ("a writer under its own guard in an imported file", *writer(guard(f"Bun.main = {to_contract};") + "export {};\n"), []),
+            ("a file that reads Bun", *writer('export const spawn = Bun.spawn;\nBun.file("x");\n'), []),
+            ("a static write to globalThis", *writer("globalThis.fetch = (() => {}) as any;\nexport {};\n"), []),
+            # What a guarded mock or object loader replaces.
+            ("mock.module guarded", limited, {"contract.ts": mock_import + guard(mock)}, []),
+            ("mock.module outside the guard", limited, {"contract.ts": mock_import + mock}, [unknown_limit]),
+            ("a guarded mock that a changed file opens", flip, {"setter.ts": f"Bun.main = {to_contract};\n"}, [unknown_limit]),
+            ("a guarded unread binding", limited, {"contract.ts": 'import * as bt from "bun:test";\n' + guard("const { [key]: m } = bt;")},
+             ["contract.ts:3: computed Bun registration or mock binding is UNKNOWN"]),
+            ("an unread binding outside the guard", limited,
+             {"contract.ts": 'import * as bt from "bun:test";\nconst { [key]: m } = bt;\n'},
+             ["contract.ts:2: computed Bun registration or mock binding is UNKNOWN", unknown_limit]),
+            ("object loader guarded", virtual, {"host.ts": override.replace("plugin({", "if (import.meta.main) plugin({")}, []),
+            ("object loader outside the guard", virtual, {"host.ts": override}, [unknown_virtual]),
+            # A name declared more than once with a value is an alias of none of its values.
+            ("a name declared twice, the global object then Bun", base,
+             {"contract.ts": redeclared("var x: any = globalThis;\nvar x: any = Bun;\n")}, refused + [twice(3), twice(4)]),
+            ("a name declared twice, Bun.spawn then Bun", base,
+             {"contract.ts": redeclared("var x: any = Bun.spawn;\nvar x: any = Bun;\n")}, refused + [twice(3), twice(4)]),
+            ("a name declared in two branches", base,
+             {"contract.ts": redeclared("if (process.argv.length > 9) {\n  var x: any = self;\n} else {\n  var x: any = Bun;\n}\n")},
+             refused + [twice(4), twice(6)]),
+            ("a name declared twice, the second the global object", base,
+             {"contract.ts": redeclared("var x: any = 1;\nvar x: any = globalThis;\n").replace("x.plugin(", "x.Bun.plugin(")},
+             refused + [twice(4)]),
+            # A define can make the guard true in every file.
+            ("a command that defines import.meta.main", base, guarded, refused, ["--define", "import.meta.main:true"]),
+            ("a command that defines with -d=", base, guarded, refused, ["-d=import.meta.main:true"]),
+            ("a command that defines with -d", base, guarded, refused, ["-d", "import.meta.main:true"]),
+            # Bun's other names for --preload.
+            ("a preload named with -r", {**base, "pre.ts": "export {};\n"},
+             {"x.test.ts": IMP + imports.replace("export const MARKER", "const MARKER") + loader + "\n" + row},
+             ["//test:rows: Bun module loader in x.test.ts is UNKNOWN"], ["-r", "./{dir}/pre.ts"]),
+            ("a preload named with --import=", base, guarded, refused, ["--import=./{dir}/contract.ts"]),
+            ("a command that defines another name", base, guarded, refused, ["--define=DEBUG:false"]),
+        )
+        results = self.check_cases(cases)
+        for name, _, _, expected, *_ in cases:
+            with self.subTest(name):
+                self.assertEqual(sorted(results[name]), sorted(expected))
+
+        # A preload is a file Bun runs, so its guard is not trusted. Its bunfig.toml holds for every
+        # command, so it runs alone.
+        err, _, _ = self.check_change(
+            {"test/" + path: text for path, text in base.items()},
+            {"test/bunfig.toml": '[test]\npreload = ["./contract.ts"]\n', "test/contract.ts": imports + guard(loader)},
+            [tuple(f"test/{path}" for path in base)])
+        self.assertEqual(err.splitlines(), ["//test:rows0: Bun module loader in test/contract.ts is UNKNOWN"])
+
+        # A test file outside every command that reaches registrations through a name declared twice.
+        err, _, _ = self.check_change(
+            {"test/x.test.ts": test_file(), "test/contract.ts": 'export const MARKER = "m";\n'},
+            {"test/free.test.ts": 'var b: any = Bun;\nvar b: any = Bun;\nconst { test: t } = b.jest(import.meta.path);\n'
+                                  't("marker", () => {}, 600_000);\n'},
+            [("test/contract.ts", "test/x.test.ts")])
+        self.assertIn("test/free.test.ts:2: a Bun registration bound to a name declared more than once is UNKNOWN", err.splitlines())
+
+        # A [define] table in the command's bunfig.toml can make the guard true in every file.
+        err, _, _ = self.check_change(
+            {"test/" + path: text for path, text in base.items()},
+            {"test/bunfig.toml": '[define]\n"import.meta.main" = "true"\n', "test/contract.ts": imports + guard(loader)},
+            [tuple(f"test/{path}" for path in base)])
+        self.assertEqual(err.splitlines(), ["//test:rows0: Bun module loader in test/contract.ts is UNKNOWN"])
+
+        scan = self.scans["guarded-object-loader"]
+        self.assertEqual(scan["virtualModules"], ["@probe/external"])
+        self.assertEqual(scan["onImport"]["virtualModules"], [])
+        self.assertEqual(self.scans["scoped-object-loader"]["onImport"]["virtualModules"], ["@probe/external"])
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}
