@@ -423,7 +423,7 @@ _OBSERVATION_DEFS = {
         ("main.storeRequestWaitBuild", "150s"),
         ("main.roleKeepWindowBuild", "10s"),
         ("main.eventMarkIntervalBuild", "2s"),
-    ],
+    ] + _IDENTITY_ARMED_DEFS,
     "held_exits": [
         ("main.stopHTTPGraceBuild", "3s"),
         ("main.censusProcessRecordIntervalBuild", "50ms"),

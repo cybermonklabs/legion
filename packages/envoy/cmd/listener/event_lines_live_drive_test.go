@@ -31,6 +31,7 @@ func (r *linesRun) drive(t *testing.T) {
 	var kept linesKept
 	r.gap(t, func() { kept = r.keptWithNoHolder(t) })
 	r.sessionOutcomes(t)
+	r.handoverReceipt(t)
 	r.keptCopies(t, kept)
 	r.roleRecipients(t)
 	r.limited(t)
@@ -169,11 +170,134 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 		return fmt.Sprintf("pending %d, pending acks %d", info.NumPending, info.NumAckPending),
 			info.NumPending+uint64(info.NumAckPending) == 3
 	})
-	r.readConsumerList(t)
+	pair := r.minutePair(t, id)
 	r.deregister(t, sharedToken(), id, "", http.StatusOK, "deleted", "session", true)
 	r.many(linesMany{session: id, outcome: "expired", reason: "session_gone", messages: 3})
 	awaitLinesConsumerGone(t, r.publisher, id)
 	r.deregister(t, sharedToken(), id, "", http.StatusOK, "deleted", "session", false)
+	r.endPair(t, pair)
+}
+
+// linesMinuteSegment is the minute time minutePair needs left: its two consumers, its selected
+// read and its message must share the read's minute.
+const linesMinuteSegment = 5 * time.Second
+
+type linesPair struct {
+	a, b         string
+	holdA, holdB listenertest.Hold
+}
+
+// minutePair stores one message beside two session consumers whose relays never pull it, so only
+// the minute's consumer-list read can make either its recipient: A, made before the selected read,
+// is; B, made after that read in the same minute, is not, as the measurement reads the list once a
+// minute.
+func (r *linesRun) minutePair(t *testing.T, silent string) linesPair {
+	t.Helper()
+	p := linesPair{a: "ses_lines_minute_a", b: "ses_lines_minute_b"}
+	if left := time.Until(time.Now().UTC().Truncate(time.Minute).Add(time.Minute)); left < linesMinuteSegment {
+		timer := time.NewTimer(left)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-testwait.Context(t).Done():
+			t.Fatal("the test ended before the next minute began")
+		}
+	}
+	p.holdA = r.heldSession(t, p.a)
+	read := r.selectRead(t)
+	p.holdB = r.heldSession(t, p.b)
+	seq := storeFor(t, r.publisher, linesMinuteTeam, linesBody+"minute pair")
+	r.ledger.caused(seq, sessionRecipient(p.a))
+	r.ledger.mu.Lock()
+	r.ledger.unconfirmed = append(r.ledger.unconfirmed, seq)
+	r.ledger.mu.Unlock()
+
+	created := map[string]time.Time{}
+	for _, c := range read.rows {
+		created[c.Name] = c.Created
+	}
+	consumerOf := func(session string) string {
+		name, _ := bus.SessionConsumerName(session)
+		return name
+	}
+	if _, ok := created[consumerOf(silent)]; !ok {
+		t.Fatalf("UNKNOWN: the selected read holds no consumer of %s, whose owed messages it must count", silent)
+	}
+	madeA, ok := created[consumerOf(p.a)]
+	if !ok {
+		t.Fatalf("UNKNOWN: the selected read holds no consumer of %s", p.a)
+	}
+	if _, ok := created[consumerOf(p.b)]; ok {
+		t.Fatalf("UNKNOWN: the selected read already holds %s's consumer", p.b)
+	}
+	stored, err := r.publisher.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read the pair's message back: %v", err)
+	}
+	minute := read.at.Truncate(time.Minute)
+	for what, at := range map[string]time.Time{"A's consumer": madeA, "B's consumer": sessionConsumerInfo(t, r.publisher, p.b).Created,
+		"the message": stored.Time} {
+		if !at.UTC().Truncate(time.Minute).Equal(minute) {
+			t.Fatalf("UNKNOWN: %s at %s is not in the selected read's minute %s", what, at.UTC(), minute)
+		}
+	}
+	return p
+}
+
+func (r *linesRun) heldSession(t *testing.T, session string) listenertest.Hold {
+	t.Helper()
+	hold := r.listener.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: session})
+	r.recordingStandIn(t, session, sessionRecipient(session), func(listenertest.Frame) []string { return nil })
+	mark := r.listener.Control.Seq(t)
+	r.register(t, session, consumerRegistration(session, "epoch-1", linesMinuteTeam))
+	r.listener.Control.AwaitReached(t, mark, hold)
+	return hold
+}
+
+func (r *linesRun) endPair(t *testing.T, p linesPair) {
+	t.Helper()
+	for _, session := range []string{p.a, p.b} {
+		r.deregister(t, sharedToken(), session, "", http.StatusOK, "deleted", "session", true)
+		r.many(linesMany{session: session, outcome: "expired", reason: "session_gone", messages: 1})
+		awaitLinesConsumerGone(t, r.publisher, session)
+	}
+	r.listener.Control.Release(t, p.holdA.ID)
+	r.listener.Control.Release(t, p.holdB.ID)
+}
+
+// handoverReceipt drives a done line with no received line before it: a session's new run, after
+// its epoch changed, takes the receipt of a message at or below its consumer's recreated boundary
+// as a handover and writes no received line, and its earlier run saw no receipt.
+func (r *linesRun) handoverReceipt(t *testing.T) {
+	t.Helper()
+	const id = "ses_lines_handover"
+	recipient := sessionRecipient(id)
+	control := r.listener.Control
+	var answer atomic.Bool
+	stand := r.standIn(t, id, recipient, func(f listenertest.Frame) []string {
+		if answer.Load() {
+			return listenertest.Done(f)
+		}
+		return nil
+	})
+	hold := control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id})
+	seq := r.store(t, contracts.LegacyAgentSubject(id), "handover", recipient)
+	nextOf(t, stand, "handover")
+	newStart := control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
+	mark := control.Seq(t)
+	registerAnswer(t, r.listener.Port, consumerRegistration(id, "epoch-2"))
+	control.AwaitReached(t, mark, hold)
+	control.Release(t, hold.ID)
+	started := control.AwaitReached(t, mark, newStart)
+	if started.Boundary == nil || !started.Boundary.Created || started.Boundary.LastSeq < seq {
+		t.Fatalf("UNKNOWN: %s's new run reported %+v, want a recreated consumer whose boundary is at or above %d", id, started.Boundary, seq)
+	}
+	r.ledger.mu.Lock()
+	r.ledger.handovers = append(r.ledger.handovers, linesReceipt{recipient, seq})
+	r.ledger.mu.Unlock()
+	answer.Store(true)
+	control.Release(t, newStart.ID)
+	awaitConsumerFloor(t, r.publisher, id, seq)
 }
 
 func awaitLinesConsumerGone(t *testing.T, publisher *bus.Client, session string) {

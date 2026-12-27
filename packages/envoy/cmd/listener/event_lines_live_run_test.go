@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -39,6 +40,7 @@ const (
 	linesBody         = "lines-body-"
 	linesTeam         = "notifications.team.lines"
 	linesUnfollowed   = "notifications.team.lines-unfollowed"
+	linesMinuteTeam   = "notifications.team.lines-minute"
 	linesRole         = "lines-reviewer"
 	linesSilentRole   = "lines-silent"
 	linesUnheldRole   = "lines-unheld"
@@ -54,6 +56,7 @@ func eventLinesBinary(t *testing.T) string {
 		"main.storeRequestWaitBuild=150s",
 		"main.roleKeepWindowBuild=" + linesKeepWindow.String(),
 		"main.eventMarkIntervalBuild=" + linesMarkEvery.String(),
+		"main.identityGiveUpBuild=none",
 	}})
 }
 
@@ -61,6 +64,11 @@ type linesRecipient struct{ kind, name string }
 
 func sessionRecipient(id string) linesRecipient { return linesRecipient{"session", id} }
 func roleRecipient(role string) linesRecipient  { return linesRecipient{"role", role} }
+
+type linesReceipt struct {
+	recipient linesRecipient
+	seq       uint64
+}
 
 type linesFrame struct {
 	recipient linesRecipient
@@ -101,6 +109,7 @@ type linesLedger struct {
 	deletedAcked            map[string]int
 	keptExpired, deadLetter uint64
 	handoff                 uint64
+	handovers               []linesReceipt
 	durableAcked            uint64
 	secrets                 []string
 }
@@ -141,9 +150,15 @@ type linesRun struct {
 	durableInfo *durableInfoAnswers
 
 	readsMu   sync.Mutex
-	reads     []linequery.Consumer
+	reads     []linesRead
+	selected  map[time.Time]linesRead
 	stopReads chan struct{}
 	readsDone chan struct{}
+}
+
+type linesRead struct {
+	at   time.Time
+	rows []linequery.Consumer
 }
 
 func newLinesRun(t *testing.T) *linesRun {
@@ -247,7 +262,7 @@ func (r *linesRun) readConsumers(t *testing.T) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
-		r.readConsumerList(t)
+		_, _ = r.readConsumerList(t)
 		select {
 		case <-r.stopReads:
 			return
@@ -256,20 +271,70 @@ func (r *linesRun) readConsumers(t *testing.T) {
 	}
 }
 
-func (r *linesRun) readConsumerList(t *testing.T) {
-	at := time.Now().UTC()
-	var rows []linequery.Consumer
-	for info := range r.publisher.JS().ConsumersInfo(bus.Stream, natsgo.Context(testwait.Context(t))) {
+func (r *linesRun) readConsumerList(t *testing.T) (linesRead, error) {
+	read := linesRead{at: time.Now().UTC()}
+	infos, err := bus.ListConsumers(testwait.Context(t), r.publisher.Conn, bus.Stream)
+	if err != nil {
+		return linesRead{}, err
+	}
+	for _, info := range infos {
 		filters := info.Config.FilterSubjects
 		if info.Config.FilterSubject != "" {
 			filters = []string{info.Config.FilterSubject}
 		}
-		rows = append(rows, linequery.Consumer{ReadTime: at, Name: info.Name, Created: info.Created.UTC(), Filters: filters,
+		read.rows = append(read.rows, linequery.Consumer{ReadTime: read.at, Name: info.Name, Created: info.Created.UTC(), Filters: filters,
 			Metadata: info.Config.Metadata, DeliveredStreamSeq: info.Delivered.Stream, AckFloorStreamSeq: info.AckFloor.Stream})
 	}
 	r.readsMu.Lock()
-	r.reads = append(r.reads, rows...)
+	r.reads = append(r.reads, read)
 	r.readsMu.Unlock()
+	return read, nil
+}
+
+// selectRead makes one complete read its minute's read for the queries, as the measurement reads
+// the consumer list once a minute: a later read in that minute does not take its place.
+func (r *linesRun) selectRead(t *testing.T) linesRead {
+	t.Helper()
+	read, err := r.readConsumerList(t)
+	if err != nil {
+		t.Fatalf("read the consumer list: %v", err)
+	}
+	minute := read.at.Truncate(time.Minute)
+	r.readsMu.Lock()
+	defer r.readsMu.Unlock()
+	if _, ok := r.selected[minute]; ok {
+		t.Fatalf("UNKNOWN: a second read was selected for the minute %s", minute)
+	}
+	if r.selected == nil {
+		r.selected = map[time.Time]linesRead{}
+	}
+	r.selected[minute] = read
+	return read
+}
+
+// minuteReads is the queries' consumer list: for each UTC minute, its selected read, else its
+// latest complete read.
+func (r *linesRun) minuteReads() []linequery.Consumer {
+	r.readsMu.Lock()
+	defer r.readsMu.Unlock()
+	byMinute := maps.Clone(r.selected)
+	if byMinute == nil {
+		byMinute = map[time.Time]linesRead{}
+	}
+	for _, read := range r.reads {
+		minute := read.at.Truncate(time.Minute)
+		if _, chosen := r.selected[minute]; chosen {
+			continue
+		}
+		if latest, ok := byMinute[minute]; !ok || read.at.After(latest.at) {
+			byMinute[minute] = read
+		}
+	}
+	var rows []linequery.Consumer
+	for _, minute := range slices.SortedFunc(maps.Keys(byMinute), time.Time.Compare) {
+		rows = append(rows, byMinute[minute].rows...)
+	}
+	return rows
 }
 
 func (r *linesRun) endReads() {
@@ -350,7 +415,18 @@ func (r *linesRun) must(t *testing.T, credential linesCredential, method, path s
 
 func (r *linesRun) standIn(t *testing.T, session string, recipient linesRecipient, rule listenertest.Rule, topics ...string) *listenertest.StandIn {
 	t.Helper()
-	stand := listenertest.StartStandIn(t, testnats.Connect(t, r.uri), session, func(f listenertest.Frame) []string {
+	stand := r.recordingStandIn(t, session, recipient, rule)
+	seq := r.listener.Control.Seq(t)
+	r.register(t, session, consumerRegistration(session, "epoch-1", topics...))
+	r.listener.Control.Await(t, seq, session+"'s first pull", func(e listenertest.Event) bool {
+		return e.Kind == listenertest.EventPullRequest && e.SessionID == session
+	})
+	return stand
+}
+
+func (r *linesRun) recordingStandIn(t *testing.T, session string, recipient linesRecipient, rule listenertest.Rule) *listenertest.StandIn {
+	t.Helper()
+	return listenertest.StartStandIn(t, testnats.Connect(t, r.uri), session, func(f listenertest.Frame) []string {
 		words := rule(f)
 		seq, _ := strconv.ParseUint(f.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		delivered, _ := strconv.ParseUint(f.Msg.Header.Get(bus.RelayHeaderDelivered), 10, 64)
@@ -361,12 +437,6 @@ func (r *linesRun) standIn(t *testing.T, session string, recipient linesRecipien
 		r.ledger.addFrame(linesFrame{recipient: recipient, seq: seq, subject: f.Msg.Header.Get(bus.RelayHeaderSubject), delivered: delivered, words: words, notice: notice})
 		return words
 	})
-	seq := r.listener.Control.Seq(t)
-	r.register(t, session, consumerRegistration(session, "epoch-1", topics...))
-	r.listener.Control.Await(t, seq, session+"'s first pull", func(e listenertest.Event) bool {
-		return e.Kind == listenertest.EventPullRequest && e.SessionID == session
-	})
-	return stand
 }
 
 func (r *linesRun) register(t *testing.T, session, body string) {
