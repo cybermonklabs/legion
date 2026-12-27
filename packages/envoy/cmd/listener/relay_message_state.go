@@ -299,10 +299,7 @@ type relayHeldMessage struct {
 func (m *sessionRelays) messageHeld(run *relayRun, streamID string, seq uint64) relayHeldMessage {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	if run.relay == nil {
-		return relayHeldMessage{}
-	}
-	return relayHeldMessage{record: run.relay, identity: run.relay.identities[relayIdentityKey{streamID: streamID, seq: seq}]}
+	return relayHeldMessage{record: run.relay, identity: run.relay.message(relayIdentityKey{streamID: streamID, seq: seq})}
 }
 
 func (m *sessionRelays) acknowledged(held relayHeldMessage) {
@@ -417,6 +414,9 @@ func (m *sessionRelays) receiptResultLocked(record *relayRecord, identity *relay
 	}
 	if identity != nil {
 		identity.role = relayRoleSent
+		if record.receipting[identity.key] == identity {
+			delete(record.receipting, identity.key)
+		}
 		m.dropFinishedLocked(record, identity)
 	}
 	return result, answer

@@ -25,6 +25,7 @@ type fakePresence struct {
 	fail    map[uint64]error
 	holds   map[uint64]presenceHold
 	reads   []uint64
+	during  func()
 }
 
 type presenceHold struct {
@@ -33,8 +34,12 @@ type presenceHold struct {
 
 func (f *fakePresence) StreamPresence(context.Context) (bus.StreamPresence, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.state, nil
+	state, during := f.state, f.during
+	f.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	return state, nil
 }
 
 func (f *fakePresence) StoredMessageExists(_ context.Context, seq uint64) (bool, error) {
@@ -464,6 +469,35 @@ func TestANewStreamRetiresTheOldStreamsIdentities(t *testing.T) {
 		t.Fatalf("after the new stream the relay owes %v, want nothing", owed)
 	}
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, owedSeries(recipientUnresponsive): 0})
+}
+
+func TestAStreamReadThatARelayStartOvertakesRetiresNothingOfTheRelaysStream(t *testing.T) {
+	t.Parallel()
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 9})
+	const sessionID, remade = "ses_presence_overtaken", "stream-made-again"
+	rig.owe(sessionID, presenceStream, 11)
+	rig.stream.during = func() {
+		rig.relays.relayStarted(rig.runs[sessionID], bus.SessionConsumerStart{StreamID: remade, CreatedAt: presenceStart})
+		rig.owe(sessionID, remade, 3)
+	}
+	rig.cycle(t)
+	if owed := rig.owedOf(sessionID); !slices.Equal(owed, []uint64{3, 11}) {
+		t.Fatalf("after a read of the old stream that the relay's start overtook the relay owes %v, want 3 of the stream it started on and 11, which that read still held", owed)
+	}
+	rig.stream.mu.Lock()
+	rig.stream.during = nil
+	rig.stream.mu.Unlock()
+	rig.stream.set(bus.StreamPresence{StreamID: remade, FirstSeq: 1})
+	rig.cycle(t)
+	if owed := rig.owedOf(sessionID); !slices.Equal(owed, []uint64{3}) {
+		t.Fatalf("after a read of the stream the relay is on it owes %v, want 3 alone", owed)
+	}
+	rig.stream.set(bus.StreamPresence{StreamID: "stream-made-a-third-time", FirstSeq: 1})
+	rig.cycle(t)
+	if owed := rig.owedOf(sessionID); len(owed) != 0 {
+		t.Fatalf("after a fresh read of a newer stream the relay owes %v, want nothing, though it has not started there", owed)
+	}
+	rig.requireRemoved(t, 0)
 }
 
 // TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration runs the listener's presence observer

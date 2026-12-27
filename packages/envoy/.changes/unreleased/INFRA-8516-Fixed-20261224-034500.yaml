@@ -90,6 +90,8 @@ body: |-
   presence observer reads no single stored message: an owed message that a `DeleteMsg` or a subject
   purge removes from inside the stream counts `expired{reason="stream_removed"}` once the stream's
   first sequence passes it.
+  A read of the stream that began before a relay started on the stream made again in its place
+  no longer drops that relay's messages, so their retries and done sequences stay.
   A first-handling proof write that fails logs its storage error with the session and event.
   The listener's ten mode-dependent answer-order tests select their cuts at the top-level test
   and gain full plain-build Bazel routes alongside their unchanged race routes, without reducing

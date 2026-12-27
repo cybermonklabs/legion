@@ -144,6 +144,9 @@ The three share one module, which pins their dependency versions, and one image;
   A forgotten message's done sequence stays under the ack floor's rule, so a later copy counts no second receipt; the limit bounds neither those sequences nor the record's bytes.
   `docs/architecture.md`, "What the record holds", has the rules.
 
+- A role receipt a relay owes outlives its message's place in that memory: until the receipt is stored, refused or given up, any acknowledgement of the message reaches it, after the relay's end too, and the listener's shutdown waits for each acknowledgement and the receipt it starts.
+  A read of the event stream that began before a relay started on a stream decides nothing about that stream's messages.
+
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.

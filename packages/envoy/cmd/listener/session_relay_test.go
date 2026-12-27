@@ -259,6 +259,25 @@ func (s *sessionStandIn) reply(frame relayedFrame, word string) {
 	}
 }
 
+func (s *sessionStandIn) next(t *testing.T, want contracts.Envelope) relayedFrame {
+	t.Helper()
+	frame := s.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, want)
+	return frame
+}
+
+func (s *sessionStandIn) replyMarked(t *testing.T, frame relayedFrame, reply string, marks map[string]string) {
+	t.Helper()
+	msg := natsgo.NewMsg(frame.msg.Reply)
+	msg.Data = []byte(reply)
+	for name, value := range marks {
+		msg.Header.Set(name, value)
+	}
+	if err := s.conn.PublishMsg(msg); err != nil {
+		t.Fatalf("answer the frame %s: %v", reply, err)
+	}
+}
+
 func (f relayedFrame) proofSubject() string { return f.msg.Header.Get(relayHeaderFirstHandlingReply) }
 
 func (s *sessionStandIn) replyOn(subject, word string) {

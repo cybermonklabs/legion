@@ -37,6 +37,7 @@ type relayRecord struct {
 	gain          *bindEvidence
 	move          relayMoveJudgment
 	identities    map[relayIdentityKey]*relayIdentity
+	receipting    map[relayIdentityKey]*relayIdentity
 	done          map[string]*seqRanges
 	generation    time.Time
 	pending       relayConsumerFloor
@@ -209,6 +210,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		}
 	}
 	record.generation, record.pending = start.CreatedAt, relayConsumerFloor{}
+	m.streamStartedLocked(start.StreamID)
 	for streamID, done := range record.done {
 		if start.StreamID != "" && streamID != start.StreamID {
 			delete(record.done, streamID)
@@ -293,6 +295,9 @@ func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey
 	if done := record.done[key.streamID]; done != nil && done.contains(key.seq) {
 		return nil
 	}
+	if record.receipting[key] != nil {
+		return nil
+	}
 	if record.identities == nil {
 		record.identities = map[relayIdentityKey]*relayIdentity{}
 	}
@@ -304,6 +309,27 @@ func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey
 func (m *sessionRelays) dropIdentityLocked(record *relayRecord, identity *relayIdentity) {
 	m.dropForgottenLocked(identity)
 	delete(record.identities, identity.key)
+	record.keepReceipting(identity)
+}
+
+func (r *relayRecord) keepReceipting(identity *relayIdentity) {
+	if identity.role != relayRoleOwed && identity.role != relayRoleInFlight {
+		return
+	}
+	if r.receipting == nil {
+		r.receipting = map[relayIdentityKey]*relayIdentity{}
+	}
+	r.receipting[identity.key] = identity
+}
+
+func (r *relayRecord) message(key relayIdentityKey) *relayIdentity {
+	if r == nil {
+		return nil
+	}
+	if identity := r.identities[key]; identity != nil {
+		return identity
+	}
+	return r.receipting[key]
 }
 
 func (m *sessionRelays) dropForgottenLocked(identity *relayIdentity) {
@@ -626,6 +652,7 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 		for _, kept := range identity.forgotten {
 			delete(m.forgotten, kept.name)
 		}
+		record.keepReceipting(identity)
 	}
 	delete(m.records, record)
 	record.identities, record.done, record.open = nil, nil, 0

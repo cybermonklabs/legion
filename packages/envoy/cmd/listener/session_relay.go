@@ -276,6 +276,8 @@ type sessionRelays struct {
 	openReceipts    int
 	refusals        map[string]map[relayRefusal]relayRefused
 	lines           inflight
+	streamStarts    map[string]uint64
+	lastStreamStart uint64
 	runStarts       uint64
 
 	gaps                 gapNotices
@@ -2943,6 +2945,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
 	}
+	if reply == bus.RelayReplyDone && !probed && owed == nil {
+		m.lines.Add()
+	}
 	m.framesMu.Unlock()
 	var err error
 	switch {
@@ -2960,6 +2965,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			}()
 		} else {
 			m.ackFrame(frame)
+			m.lines.Done()
 		}
 	case reply == bus.RelayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))

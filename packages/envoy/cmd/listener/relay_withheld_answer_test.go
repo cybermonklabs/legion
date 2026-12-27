@@ -8,7 +8,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -160,42 +159,27 @@ func TestAWithheldMarkCountsOnlyOnTheEdgesReplyFamily(t *testing.T) {
 	}
 }
 
-func (r *markedRig) next(t *testing.T, want contracts.Envelope) relayedFrame {
-	t.Helper()
-	frame := r.session.receive(t, 1)[0]
-	requireFrames(t, []relayedFrame{frame}, want)
-	return frame
-}
-
-func (r *markedRig) answer(t *testing.T, frame relayedFrame, reply string, headers map[string]string) {
-	t.Helper()
-	msg := natsgo.NewMsg(frame.msg.Reply)
-	msg.Data = []byte(reply)
-	for name, value := range headers {
-		msg.Header.Set(name, value)
-	}
-	if err := r.session.conn.PublishMsg(msg); err != nil {
-		t.Fatalf("answer the frame %s: %v", reply, err)
-	}
-}
-
 func (r *markedRig) answerAsTheSession(t *testing.T, mark withheldMark) {
 	t.Helper()
 	var frames []relayedFrame
 	for _, received := range []map[string]string{nil, mark.headers} {
 		for _, between := range []string{"", bus.RelayReplyProgress, bus.RelayReplyNak} {
 			item, seq := storeAs(t, r.relayRig, r.sessionID, "mark-")
-			frame := r.next(t, item)
+			frame := r.session.next(t, item)
 			frames = append(frames, frame)
-			r.answer(t, frame, bus.RelayReplyReceived, received)
+			r.session.replyMarked(t, frame, bus.RelayReplyReceived, received)
 			if between != "" {
-				r.answer(t, frame, between, mark.headers)
+				r.session.replyMarked(t, frame, between, mark.headers)
 			}
 			if between == bus.RelayReplyNak {
-				frame = r.next(t, item)
+				naked := frame
+				frame = r.session.next(t, item)
 				frames = append(frames, frame)
+				if live, kept := r.tokenHeld(naked); live || kept {
+					t.Errorf("the reply token of the copy the session naked is live %t and kept %t, want neither: the nak is the session's own", live, kept)
+				}
 			}
-			r.answer(t, frame, bus.RelayReplyDone, mark.headers)
+			r.session.replyMarked(t, frame, bus.RelayReplyDone, mark.headers)
 			awaitAcked(t, r.consumers, r.sessionID, seq)
 		}
 	}
@@ -214,9 +198,9 @@ func (r *markedRig) answerAsTheSession(t *testing.T, mark withheldMark) {
 func (r *markedRig) answerAsTheEdge(t *testing.T, mark withheldMark) {
 	t.Helper()
 	item, seq := storeAs(t, r.relayRig, r.sessionID, "mark-")
-	frame := r.next(t, item)
-	r.answer(t, frame, bus.RelayReplyReceived, nil)
-	r.answer(t, frame, bus.RelayReplyDone, mark.headers)
+	frame := r.session.next(t, item)
+	r.session.replyMarked(t, frame, bus.RelayReplyReceived, nil)
+	r.session.replyMarked(t, frame, bus.RelayReplyDone, mark.headers)
 	awaitAcked(t, r.consumers, r.sessionID, seq)
 	requireCounts(t, r.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 0, refusedOutcome: 1, refusalSeries(mark.reason): 1, openReceiptsMetric: 1})
 	r.awaitRelay(t, r.sessionID, "keep the message whose client entry is open", func(view relayView) bool {
@@ -225,7 +209,7 @@ func (r *markedRig) answerAsTheEdge(t *testing.T, mark withheldMark) {
 	if live, kept := r.tokenHeld(frame); live || !kept {
 		t.Fatalf("the reply token is live %t and kept %t after the edge's withheld done, want it forgotten and kept for the client's own answer", live, kept)
 	}
-	r.answer(t, frame, bus.RelayReplyDone, nil)
+	r.session.replyMarked(t, frame, bus.RelayReplyDone, nil)
 	r.awaitRelay(t, r.sessionID, "drop the message its client completed late", relayView.empty)
 	requireCounts(t, r.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 1, refusedOutcome: 1, openReceiptsMetric: 0})
 }

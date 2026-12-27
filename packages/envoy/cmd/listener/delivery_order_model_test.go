@@ -554,6 +554,9 @@ func (o *orderOracle) refuseCopy(reason string, acked bool) error {
 		o.counts.acks++
 	}
 	if !o.held() {
+		if acked {
+			o.ack()
+		}
 		return nil
 	}
 	o.made = true

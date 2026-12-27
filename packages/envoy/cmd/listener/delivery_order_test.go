@@ -396,7 +396,7 @@ func (r *orderRelay) step(e orderEvent) {
 	case orderRemoved:
 		m.presenceRemoved(orderStream, orderSeq)
 	case orderSwept:
-		m.presenceSweep(orderStream, orderSeq+1)
+		m.presenceSweep(orderStream, orderSeq+1, m.presenceReadStarts())
 	case orderRelayEnd:
 		m.framesMu.Lock()
 		r.run.returned = true
@@ -734,10 +734,14 @@ func (w *orderWalk) relay(e orderEvent) bool {
 
 func (w *orderWalk) branch(visit func([]orderEvent), move func(*orderWalk) bool) {
 	next := w.clone()
-	if !move(next) || w.scope.onlyEvicted && next.oracle.counts.evicted == 0 && next.extras == w.scope.extras {
+	if !move(next) || w.scope.onlyEvicted && next.cannotEvict() {
 		return
 	}
 	next.explore(visit)
+}
+
+func (w *orderWalk) cannotEvict() bool {
+	return w.oracle.counts.evicted == 0 && w.extras == w.scope.extras
 }
 
 func (w *orderWalk) spare(feature orderFeature) bool {

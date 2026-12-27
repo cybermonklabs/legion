@@ -46,13 +46,6 @@ func (r *unfinishedRig) store(t *testing.T) (contracts.Envelope, uint64) {
 	return storeAs(t, r.relayRig, r.sessionID, "record-")
 }
 
-func (r *unfinishedRig) next(t *testing.T, want contracts.Envelope) relayedFrame {
-	t.Helper()
-	frame := r.session.receive(t, 1)[0]
-	requireFrames(t, []relayedFrame{frame}, want)
-	return frame
-}
-
 func (r *unfinishedRig) storeOwed(t *testing.T, role, key string) (item contracts.Envelope, seq uint64, receipt string) {
 	t.Helper()
 	item, header, receipt := owedFrame(role, receiptDaemon, r.sessionID, key, true)
@@ -67,14 +60,11 @@ type leftOpen struct {
 func (r *unfinishedRig) leaveOpenAtAnEdge(t *testing.T, _, items []contracts.Envelope) leftOpen {
 	t.Helper()
 	withhold := func(frame relayedFrame) {
-		withheld := &natsgo.Msg{Subject: frame.msg.Reply, Header: withheldHeader(withheldProjectNotHeld), Data: []byte(bus.RelayReplyDone)}
-		if err := r.session.conn.PublishMsg(withheld); err != nil {
-			t.Fatalf("answer the frame as an edge that withholds it: %v", err)
-		}
+		r.session.replyMarked(t, frame, bus.RelayReplyDone, map[string]string{relayHeaderAnswer: relayAnswerWithheld, relayHeaderAnswerReason: withheldProjectNotHeld})
 	}
 	frames := make([]relayedFrame, len(items))
 	for i, item := range items {
-		frames[i] = r.next(t, item)
+		frames[i] = r.session.next(t, item)
 		r.session.reply(frames[i], bus.RelayReplyReceived)
 		if i > 0 {
 			withhold(frames[i])
@@ -88,14 +78,14 @@ func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts
 	received := seriesValue(t, r.met, receivedOutcome)
 	frames, again := make([]relayedFrame, len(items)), make([]relayedFrame, len(items))
 	for i, item := range items {
-		frames[i] = r.next(t, item)
+		frames[i] = r.session.next(t, item)
 		r.session.reply(frames[i], bus.RelayReplyReceived)
 	}
 	awaitCounts(t, r.met, outcomeCounts{receivedOutcome: received + float64(len(items))})
 	r.registerAgain(t)
 	requireFrames(t, r.session.receive(t, len(before)), before...)
 	for i, item := range items {
-		again[i] = r.next(t, item)
+		again[i] = r.session.next(t, item)
 		r.session.reply(again[i], bus.RelayReplyReceived)
 		r.session.reply(frames[i], bus.RelayReplyNak)
 		r.session.reply(frames[i], bus.RelayReplyReceived)
@@ -155,7 +145,7 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 
 			other := newUnfinishedSession(t, r.outcomeRig, testnats.Connect(t, r.url), "ses_record_bound_other")
 			otherUnanswered, _ := other.store(t)
-			other.next(t, otherUnanswered)
+			other.session.next(t, otherUnanswered)
 			otherItem, otherSeq, otherReceipt := other.storeOwed(t, "record-other", "legion-outbox:50")
 			otherLeft := listener.leaveOpen(other, t, []contracts.Envelope{otherUnanswered}, []contracts.Envelope{otherItem})
 			otherLeft.settle()
@@ -163,7 +153,7 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 			other.awaitRelay(t, other.sessionID, "keep its one unfinished message", otherKeeps)
 
 			unanswered, unansweredSeq := r.store(t)
-			r.next(t, unanswered)
+			r.session.next(t, unanswered)
 			items, seqs := make([]contracts.Envelope, kept+1), make([]uint64, kept+1)
 			items[0], seqs[0], _ = r.storeOwed(t, "record-lowest", "legion-outbox:51")
 			for i := 1; i < kept; i++ {
@@ -208,16 +198,16 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 
 			other.awaitRelay(t, other.sessionID, "still keep its one unfinished message", otherKeeps)
 			otherNext, _ := other.store(t)
-			other.session.reply(other.next(t, otherNext), bus.RelayReplyDone)
+			other.session.reply(other.session.next(t, otherNext), bus.RelayReplyDone)
 			other.session.reply(otherLeft.client, bus.RelayReplyDone)
 			other.awaitRelay(t, other.sessionID, "drop the message its client finished", func(view relayView) bool { return len(view.kept) == 0 })
 			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 4, doneOutcome: 3, openReceiptsMetric: kept + 1})
 			r.requireReceiptIDs(t, receipt, otherReceipt)
 
 			r.registerAgain(t)
-			last := r.next(t, unanswered)
+			last := r.session.next(t, unanswered)
 			for _, item := range items[:2] {
-				again := r.next(t, item)
+				again := r.session.next(t, item)
 				r.session.reply(again, bus.RelayReplyReceived)
 				r.session.reply(again, bus.RelayReplyDone)
 			}

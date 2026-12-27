@@ -299,7 +299,9 @@ func TestATooLargeResultAfterItsMessageLeftTheRecordMarksNoNotice(t *testing.T) 
 		{
 			name:   "a new stream",
 			copies: []orderCopy{{frame: 0, notice: true}},
-			leave:  func(r *orderRelay) { r.relays.presenceSweep("stream-replacing", 1) },
+			leave: func(r *orderRelay) {
+				r.relays.presenceSweep("stream-replacing", 1, r.relays.presenceReadStarts())
+			},
 		},
 		{
 			name:   "a floor past the message",

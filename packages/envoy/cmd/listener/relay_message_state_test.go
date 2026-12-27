@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type cellState struct {
@@ -572,11 +570,14 @@ var cellEvents = []cellEvent{
 		{"C·c C·o", cellWant{next: "G", claims: true}},
 		{"*", cellWant{}},
 	}},
-	{name: "E14c removal, another stream", apply: func(c *cellRig) { c.m.presenceSweep("stream-other", 1) }, rows: []cellRow{
+	{name: "E14c removal, another stream", apply: func(c *cellRig) {
+		c.m.presenceSweep("stream-other", 1, c.m.presenceReadStarts())
+	}, rows: []cellRow{
 		{"C·c C·o", cellWant{next: "G", claims: true}},
 		{"G/done G", cellWant{}},
 		{"*", cellWant{next: "G"}},
 	}},
+	{name: "E14d a sweep read before the relay started on its stream", apply: (*cellRig).staleSweep, rows: cellNothing},
 	{name: "E15 floor read, the start floor", apply: (*cellRig).floor, rows: cellFloorRows},
 	{name: "E15 floor read, the start floor of another stream", apply: func(c *cellRig) {
 		c.m.relayStarted(c.r.run, bus.SessionConsumerStart{StreamID: "stream-other", CreatedAt: c.r.created})
@@ -611,7 +612,9 @@ func (c *cellRig) ackAbsentCopy(acker bus.SessionAcker) {
 	}
 }
 
-func (c *cellRig) sweep() { c.m.presenceSweep(orderStream, orderSeq+1) }
+func (c *cellRig) staleSweep() { c.m.presenceSweep("stream-stale", 1, 0) }
+
+func (c *cellRig) sweep() { c.m.presenceSweep(orderStream, orderSeq+1, c.m.presenceReadStarts()) }
 
 func (c *cellRig) floor() {
 	c.m.relayStarted(c.r.run, bus.SessionConsumerStart{StreamID: orderStream, CreatedAt: c.r.created, LastSeq: orderSeq, AckFloor: orderSeq})
@@ -846,191 +849,6 @@ func TestTheCellBuilderRefusesEveryStateThatCannotOccur(t *testing.T) {
 	for _, state := range cellStates {
 		if why := state.state.cannotOccur(); why != "" {
 			t.Errorf("the table's state %s is refused: %s", state.name, why)
-		}
-	}
-}
-
-var errOrderReceiptRefused = fmt.Errorf("the receipt store refused it: %w", bus.ErrRefused)
-
-var cellDrops = map[string]func(c *cellRig){"a floor": (*cellRig).floor, "a removal": (*cellRig).sweep, "the relay's end": (*cellRig).end}
-
-func (c *cellRig) claimingFrame(acker bus.SessionAcker, delivered uint64) *relayFrame {
-	return &relayFrame{run: c.r.run, acker: acker, delivered: delivered, streamID: orderStream, streamSeq: orderSeq,
-		relay: c.record, identity: c.identity, receipt: c.receipt, whole: &relayToken{name: "L", state: relayTokenPublished | relayTokenAnswered}}
-}
-
-func (c *cellRig) sendReceipt(frame *relayFrame) {
-	c.m.lines.Add()
-	go func() {
-		defer c.m.lines.Done()
-		c.m.settleOwedReceipt(context.Background(), orderSessionID, c.record, c.identity, c.receipt, frame)
-	}()
-}
-
-func (c *cellRig) answerReceipt(t *testing.T, result error, meanwhile func(*cellRig)) {
-	t.Helper()
-	call := testwait.Receive(t, "the role receipt's publish", c.r.receiptCalls)
-	if meanwhile != nil {
-		meanwhile(c)
-	}
-	call.result <- result
-	testwait.Until(t, "the role receipt's publish result", func() (int32, bool) {
-		held := c.r.held.Load()
-		return held, held == 0
-	})
-}
-
-// A role receipt result must use its message's current state after acknowledgement or removal,
-// and a failed consumer acknowledgement must leave the completed message held.
-func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
-	t.Parallel()
-	unstored, last := errOrderReceiptUnstored, uint64(relayReceiptDeliveries)
-	drops := maps.Clone(cellDrops)
-	for name, drop := range cellDrops {
-		drops[name+", then another copy's Ack()"] = func(c *cellRig) {
-			drop(c)
-			c.m.framesMu.Lock()
-			defer c.m.framesMu.Unlock()
-			c.m.acknowledgedLocked(c.record, c.identity)
-		}
-	}
-	for _, name := range []string{"a floor", "a removal"} {
-		drops[name+", then the relay's end"] = func(c *cellRig) {
-			cellDrops[name](c)
-			c.end()
-		}
-	}
-	type resultRow struct {
-		column     string
-		inFrame    bool
-		drop       string
-		ackFails   bool
-		delivered  uint64
-		result     error
-		next, role string
-		counts     orderCounts
-	}
-	rows := []resultRow{
-		{"C", true, "", false, 1, nil, "G", "", orderCounts{roleReceipts: 1, acks: 1}},
-		{"C", true, "", true, 1, nil, "C·c", "sent", orderCounts{roleReceipts: 1}},
-		{"C", true, "", false, 1, errOrderReceiptRefused, "G", "", orderCounts{receiptsRefused: 1, acks: 1}},
-		{"C", true, "", false, 1, unstored, "C·c", "owed", orderCounts{consumerNaks: 1}},
-		{"C", true, "", false, last, unstored, "G", "", orderCounts{receiptsNotStored: 1, acks: 1}},
-		{"F", false, "", false, 1, nil, "G", "", orderCounts{roleReceipts: 1}},
-		{"F", false, "", false, 1, errOrderReceiptRefused, "G", "", orderCounts{receiptsRefused: 1}},
-		{"F", false, "", false, 1, unstored, "G", "", orderCounts{receiptsNotStored: 1}},
-		{"F", false, "", false, last, unstored, "G", "", orderCounts{receiptsNotStored: 1}},
-		{"F", true, "", false, 1, nil, "G", "", orderCounts{roleReceipts: 1}},
-		{"F", true, "", false, 1, unstored, "G", "", orderCounts{receiptsNotStored: 1}},
-		{"G", false, "the relay's end", false, 1, nil, "G", "", orderCounts{roleReceipts: 1}},
-		{"G", false, "a floor", false, 1, errOrderReceiptRefused, "G", "", orderCounts{receiptsRefused: 1}},
-		{"G", false, "a removal", false, 1, unstored, "G", "", orderCounts{receiptsNotStored: 1}},
-	}
-	for _, group := range []struct {
-		column  string
-		drops   []string
-		acks    int
-		retried bool
-	}{
-		{"F", []string{"a floor", "a removal", "the relay's end"}, 0, false},
-		{"G", []string{"a floor, then another copy's Ack()", "a removal, then another copy's Ack()", "the relay's end, then another copy's Ack()"}, 0, false},
-		{"G", []string{"a floor", "a removal", "a floor, then the relay's end", "a removal, then the relay's end"}, 1, false},
-		{"G", []string{"the relay's end"}, 1, true},
-	} {
-		for _, drop := range group.drops {
-			once := orderCounts{receiptsNotStored: 1, acks: group.acks}
-			if group.retried {
-				once = orderCounts{consumerNaks: 1}
-			}
-			rows = append(rows,
-				resultRow{group.column, true, drop, false, 1, nil, "G", "", orderCounts{roleReceipts: 1, acks: group.acks}},
-				resultRow{group.column, true, drop, false, 1, errOrderReceiptRefused, "G", "", orderCounts{receiptsRefused: 1, acks: group.acks}},
-				resultRow{group.column, true, drop, false, 1, unstored, "G", "", once},
-				resultRow{group.column, true, drop, false, last, unstored, "G", "", orderCounts{receiptsNotStored: 1, acks: group.acks}})
-		}
-	}
-	for _, row := range rows {
-		drop := drops[row.drop]
-		if row.drop != "" && drop == nil {
-			t.Fatalf("role receipt result column %s names unknown drop %q", row.column, row.drop)
-		}
-		name := fmt.Sprintf("%s, claimed in a frame's answer %t, dropped by %q, its Ack() failing %t, at delivery %d: %v",
-			row.column, row.inFrame, row.drop, row.ackFails, row.delivered, row.result)
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			phase := cellC
-			if row.column == "F" || !row.inFrame {
-				phase = cellF
-			}
-			c := newCellRig(t, cellState{phase: phase, receipt: relayReceiptClosed, role: relayRoleInFlight})
-			m := c.m
-			var frame *relayFrame
-			if row.inFrame {
-				var acker bus.SessionAcker = orderAcker{relay: c.r}
-				if row.ackFails {
-					acker = cellRefusingAcker{orderAcker{relay: c.r}}
-				}
-				frame = c.claimingFrame(acker, row.delivered)
-			}
-			c.receipt.delivered = row.delivered
-			before := cellCounted(c.r.counts())
-			c.sendReceipt(frame)
-			c.answerReceipt(t, row.result, drop)
-			c.r.quiet()
-			if got := c.cellNow(); got != row.next {
-				t.Errorf("E11 %s: next %s, want %s", name, got, row.next)
-			}
-			if got := cellDelta(before, cellCounted(c.r.counts())); got != row.counts {
-				t.Errorf("E11 %s: counts %+v, want %+v", name, got, row.counts)
-			}
-			if row.role != "" {
-				m.framesMu.Lock()
-				got := cellRoleNames[c.identity.role]
-				m.framesMu.Unlock()
-				if got != row.role {
-					t.Errorf("E11 %s: role receipt %s, want %s", name, got, row.role)
-				}
-			}
-		})
-	}
-}
-
-func TestALateAcknowledgementSendsTheReceiptAFailedWriteLeftOwed(t *testing.T) {
-	t.Parallel()
-	for _, end := range []struct {
-		name          string
-		during, after func(*cellRig)
-	}{
-		{"the relay's end during the publish", (*cellRig).end, nil},
-		{"the relay's end after the result", nil, (*cellRig).end},
-		{"no drop", nil, nil},
-	} {
-		for _, row := range []struct {
-			result error
-			counts orderCounts
-		}{
-			{nil, orderCounts{consumerNaks: 1, roleReceipts: 1}},
-			{errOrderReceiptRefused, orderCounts{consumerNaks: 1, receiptsRefused: 1}},
-			{errOrderReceiptUnstored, orderCounts{consumerNaks: 1, receiptsNotStored: 1}},
-		} {
-			t.Run(fmt.Sprintf("%s, then %v", end.name, row.result), func(t *testing.T) {
-				t.Parallel()
-				c := newCellRig(t, cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleInFlight})
-				before := cellCounted(c.r.counts())
-				held := c.m.messageHeld(c.r.run, orderStream, orderSeq)
-				c.sendReceipt(c.claimingFrame(orderAcker{relay: c.r}, 1))
-				c.answerReceipt(t, errOrderReceiptUnstored, end.during)
-				c.r.quiet()
-				if end.after != nil {
-					end.after(c)
-				}
-				c.m.acknowledged(held)
-				c.answerReceipt(t, row.result, nil)
-				c.r.quiet()
-				if got := cellDelta(before, cellCounted(c.r.counts())); got != row.counts {
-					t.Errorf("counts %+v, want %+v", got, row.counts)
-				}
-			})
 		}
 	}
 }

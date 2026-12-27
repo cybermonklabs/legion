@@ -67,6 +67,7 @@ func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads pre
 }
 
 func (o *presenceObserver) cycle(ctx context.Context) {
+	since := o.relays.presenceReadStarts()
 	state, err := o.reads.StreamPresence(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -80,7 +81,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		o.state = state
 		clear(o.present)
 	}
-	owed := o.relays.presenceSweep(state.StreamID, state.FirstSeq)
+	owed := o.relays.presenceSweep(state.StreamID, state.FirstSeq, since)
 	for seq := range o.present {
 		if _, found := slices.BinarySearch(owed, seq); !found {
 			delete(o.present, seq)
@@ -115,7 +116,24 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 	o.relays.outcomes().presenceBacklog(len(queue) - read)
 }
 
-func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64 {
+func (m *sessionRelays) streamStartedLocked(streamID string) {
+	if _, known := m.streamStarts[streamID]; known || streamID == "" {
+		return
+	}
+	if m.streamStarts == nil {
+		m.streamStarts = map[string]uint64{}
+	}
+	m.lastStreamStart++
+	m.streamStarts[streamID] = m.lastStreamStart
+}
+
+func (m *sessionRelays) presenceReadStarts() uint64 {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	return m.lastStreamStart
+}
+
+func (m *sessionRelays) presenceSweep(streamID string, firstSeq, since uint64) []uint64 {
 	var owed []uint64
 	removed := 0
 	m.framesMu.Lock()
@@ -123,7 +141,9 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 	for record := range m.records {
 		for key, identity := range record.identities {
 			if key.streamID != streamID {
-				m.dropAfterReceiptCheckLocked(record, identity)
+				if m.streamStarts[key.streamID] <= since {
+					m.dropAfterReceiptCheckLocked(record, identity)
+				}
 				continue
 			}
 			owes := owedNow(identity, unseen)
@@ -137,9 +157,14 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 			}
 		}
 		for id := range record.done {
-			if id != streamID {
+			if id != streamID && m.streamStarts[id] <= since {
 				delete(record.done, id)
 			}
+		}
+	}
+	for id, start := range m.streamStarts {
+		if id != streamID && start <= since {
+			delete(m.streamStarts, id)
 		}
 	}
 	m.framesMu.Unlock()
