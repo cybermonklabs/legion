@@ -268,6 +268,9 @@ Ship the contraction no earlier than the following release, once no running buil
 
 - An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store once the process serves rather than by a migration ([Retired indexes](#retired-indexes)).
 
+Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
+See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
+
 **A migration that removes or renames a table or a column, or changes a column's type, names the release that stopped using it.**
 Write that release in a comment line directly above the Squawk waiver, and the waiver directly above the clause that it covers.
 For example:
@@ -286,9 +289,6 @@ In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the 
 The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
 So the author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
 Neither test uses every table and column, so a pass does not prove that no use is left.
-
-Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
-See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.

@@ -1265,6 +1265,7 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestThePreviousReleaseServesTheSchemaOfThisTree",
+    tools = ["jq"],
 )
 
 # keep
