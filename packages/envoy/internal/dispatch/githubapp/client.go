@@ -555,6 +555,7 @@ type Client struct {
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
 	installationOf    map[string]mintedToken
+	holds             map[holdView]*rememberedHold
 	repositories      *ttlCache[string, int64]
 	installations     *ttlCache[string, []Installation]
 	grants            *ttlCache[int64, map[string]string]
@@ -626,6 +627,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		appScope:       AppScope,
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
+		holds:          map[holdView]*rememberedHold{},
 	}
 	if app.ID > 0 {
 		c.rateApp = strconv.FormatInt(app.ID, 10)
@@ -659,6 +661,7 @@ func NewRepositoryReader(base string, source RepositoryTokenSource, options ...O
 		limitClock:       clock.Real(),
 		appScope:         AppScope,
 		installationOf:   map[string]mintedToken{},
+		holds:            map[holdView]*rememberedHold{},
 		repositoryTokens: source,
 	}
 	if err := c.configureREST(options); err != nil {
@@ -1317,6 +1320,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, us
 	defer cancel()
 	if secondary && installation != "" {
 		limited.Scope = installation
+		c.rememberHold(installation, c.holdFor(limited.Wait, false), false)
 		if !user {
 			if limit, err := c.limits.Record(record, GraphQLScope, limited.Wait, githubrate.CauseSecondaryLimit); err != nil {
 				slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded for the App's queries; other processes may query inside it", "scope", GraphQLScope, "wait", limited.Wait, "error", err)
@@ -1331,6 +1335,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, us
 		}
 		c.reportHold(struck, struck.Strikes)
 		limited.Wait = max(limited.Wait, struck.Wait)
+		c.rememberHold(installation, c.holdFor(limited.Wait, true), false)
 		return
 	}
 	graphQL := graphQLScope(installation)
@@ -1649,7 +1654,7 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	if held := c.heldLimit(ctx, scope, Limits.SharedWait); held != nil {
+	if held, _ := c.heldLimit(ctx, scope, true); held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
