@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -171,6 +174,15 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !d.refresh(ctx) {
 			return false
 		}
+		visible, err := d.workflowRecordVisible(event.Event)
+		if err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the record event", err: err})
+			return false
+		}
+		if !visible {
+			after = event.Event.ID
+			continue
+		}
 		if liveEventNeedsProjection(event.Event.Type) {
 			if !resolved || resolvedEpoch != d.epoch {
 				var err error
@@ -202,6 +214,36 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 
 func liveEventNeedsProjection(kind string) bool {
 	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+}
+
+func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, error) {
+	if event.Type != model.StepRecordedEventType && event.Type != model.PlanRecordedEventType {
+		return true, nil
+	}
+	caller, socket := model.SocketReader(d.ctx)
+	if !socket {
+		if viewer, held := viewerFrom(d.ctx); held && viewer.All {
+			return true, nil
+		}
+		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
+		if !ok {
+			return false, nil
+		}
+		caller = request.caller
+	}
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return false, err
+	}
+	var visible bool
+	err = d.server.deps.Store.Pool.QueryRow(d.ctx, workflowRecordVisibilitySQL("$3")+`select `+workflowRecordVisibleSQL+`
+		from events e left join issues i on i.key = e.issue_key
+		where e.id = $1 and e.created_at = $2
+	`, event.ID, event.CreatedAt, credential).Scan(&visible)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errSocketEventLogChanged
+	}
+	return visible, err
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
@@ -262,6 +304,9 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 			return false
 		}
 		for _, frame := range progress.dropped {
+			if frame.wire.Event == nil {
+				continue
+			}
 			frame.epoch = d.epoch
 			if d.stream.SendWait(ctx, frame) != nil {
 				return false
@@ -272,11 +317,16 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEvent) error {
 	last := frames[len(frames)-1]
+	ids := make([]int64, len(frames))
+	for i, frame := range frames {
+		ids[i] = frame.position
+	}
 	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
-		order by e.id asc limit $4
-	`, after, last.position, last.createdAt, len(frames)+1)
+		  and e.id = any($4)
+		order by e.id asc
+	`, after, last.position, last.createdAt, ids)
 	if err != nil {
 		return err
 	}
@@ -289,6 +339,14 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	for i, event := range rows {
 		if event.ID != frames[i].position || !event.CreatedAt.Equal(frames[i].createdAt) {
 			return errSocketEventLogChanged
+		}
+		visible, err := d.workflowRecordVisible(event)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			frames[i].wire.Event = nil
+			continue
 		}
 		if !liveEventNeedsProjection(event.Type) {
 			continue

@@ -1666,15 +1666,6 @@ export const LegionClaimTaskResponse = z
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
-const legionWatchedWorkflow = /* @__PURE__ */ lazySchema("legionWatchedWorkflow", () =>
-  z.object({
-    owner: nonEmptyString,
-    repo: nonEmptyString,
-    workflow: nonEmptyString,
-    events: z.array(nonEmptyString).min(1),
-  })
-);
-
 const legionRepositorySkillFile = /* @__PURE__ */ lazySchema("legionRepositorySkillFile", () =>
   z.object({
     path: nonEmptyString,
@@ -1692,7 +1683,6 @@ export const LegionControllerRegisterResponse = /* @__PURE__ */ lazySchema(
       generation: z.number().int().positive(),
       secret: nonEmptyString,
       replaces: nonEmptyString.optional(),
-      watchedWorkflows: z.array(legionWatchedWorkflow.partial()).optional(),
       repositorySkills: z.array(legionRepositorySkillFile).optional(),
     })
 );
@@ -1708,7 +1698,6 @@ export const LegionControllerSecretResponse = /* @__PURE__ */ lazySchema(
       repositoryRole: z.string().optional(),
       repositorySkills: z.array(legionRepositorySkillFile).optional(),
       designGateSteps: z.array(legionDesignStep),
-      watchedWorkflows: z.array(legionWatchedWorkflow),
     })
 );
 
