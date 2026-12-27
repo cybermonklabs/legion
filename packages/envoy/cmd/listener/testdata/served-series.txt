@@ -78,6 +78,8 @@
 # TYPE envoy_sessions_reaped_total counter
 # TYPE envoy_sessions_without_consumer gauge
 # TYPE envoy_stopped_interests gauge
+# TYPE envoy_unreadable_subject_total counter
+# TYPE envoy_unreadable_subjects gauge
 # TYPE envoy_webhook_body_refused_total counter
 # TYPE envoy_webhook_ci_lane_total counter
 envoy_listener_interest_row_held_total{writer="relay restart",cause="absent"}
