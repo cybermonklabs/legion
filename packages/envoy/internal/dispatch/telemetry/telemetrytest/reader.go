@@ -80,6 +80,7 @@ func (s *Store) grantWriter(t testing.TB) {
 
 func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE start the reader")()
 	if s.running != nil {
 		t.Fatal("start the store's reader: it already runs")
 	}
@@ -111,6 +112,7 @@ func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 
 func (s *Store) StopReader(t testing.TB) {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE stop the reader")()
 	if s.running == nil {
 		t.Fatal("stop the store's reader: none runs")
 	}
