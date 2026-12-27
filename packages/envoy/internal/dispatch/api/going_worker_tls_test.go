@@ -865,7 +865,12 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 			workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
 		})
 	}
-	for _, name := range []string{"approved_landing_shared_cookie_expires", "finish_shared_cookie_expires", "plan_changed_with_live_authority"} {
+	for _, name := range []string{
+		"approved_landing_shared_cookie_expires",
+		"approved_landing_shared_cookie_expires_after_statement_error",
+		"finish_shared_cookie_expires",
+		"plan_changed_with_live_authority",
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newCommandWitness(t)
@@ -895,6 +900,8 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 			if planChanged {
 				change = `update going_plan_rows set state = 'waiting'
 					where run_id = new.run_id and plan = new.plan and row = new.row;`
+			} else if name == "approved_landing_shared_cookie_expires_after_statement_error" {
+				change += ` raise exception 'cannot record the plan landing';`
 			}
 			s7Exec(t, w.db, `create sequence landing_attempted`)
 			s7Exec(t, w.db, `create function interrupt_plan_landing() returns trigger language plpgsql as $$
@@ -918,7 +925,7 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 				update going_runs set lease_ends_at = (select expires_at from grant_expiry) where id = $1`, id, plan.Number)
 			}
 			var callErr error
-			if name == "approved_landing_shared_cookie_expires" {
+			if strings.HasPrefix(name, "approved_landing_") {
 				_, callErr = client.Call(ctx, request)
 			} else {
 				listener := &AgentListener{s: w.server, private: &privateWorker{}}
