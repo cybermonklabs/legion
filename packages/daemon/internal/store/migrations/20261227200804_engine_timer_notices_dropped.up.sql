@@ -1,4 +1,4 @@
--- 20261226114650_engine_timer_notices_dropped.up.sql — delete the queued notices of kinds this daemon
+-- 20261227200804_engine_timer_notices_dropped.up.sql — delete the queued notices of kinds this daemon
 -- no longer has and every queued check_look and retro_bound row, and take the tick keys it no longer
 -- has off queued ticks: the outbox decodes strictly. outbox_project_kind_due loses the kinds
 -- check_look and retro_bound, as record's projectKindDueKinds does. run_retros required a bound_at
@@ -30,7 +30,7 @@
 -- update run_retros set ended_by='bound' where ended_by='agent_gone';
 -- alter table run_retros add constraint run_retros_ended_by_check
 --   check (ended_by in ('', 'report', 'bound', 'todo', 'return', 'next_change', 'restart', 'merge_moved'));
--- delete from schema_version where version=20261226114650;
+-- delete from schema_version where version=20261227200804;
 -- commit;
 delete from outbox where kind in ('notice', 'controller_notice')
   and payload->>'kind' in ('design-gate-overdue', 'tree-stalled');
