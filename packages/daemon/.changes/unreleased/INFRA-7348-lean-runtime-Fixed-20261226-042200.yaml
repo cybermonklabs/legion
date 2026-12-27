@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The agent-session Lean comparisons link the pinned unwinder and declare its
+  dynamic-loader dependency, so their transitioned Go binaries resolve the Lean
+  runtime's exception-handling symbols.
+time: 2026-12-26T04:22:00Z
+custom:
+  Issue: INFRA-7348

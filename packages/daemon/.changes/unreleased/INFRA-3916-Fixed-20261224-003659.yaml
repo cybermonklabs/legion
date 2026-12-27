@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    An Oh My Pi relaunch into a kept issue pod whose template records a daemon API contract
+    other than this daemon's (`legion.dev/daemon-api-version`), or a record that does not read as
+    a number, now installs the plugin pair the daemon pins (`runtime.kubernetes.plugins`). Before,
+    a claim that had registered on the daemon's contract carried no pair, so after a retirement for
+    prompt failures its new process in a pod an older release made loaded that image's plugins,
+    registered on the old contract, was refused, and was relaunched once more. A pod that records
+    this daemon's contract gets no install, whatever image it runs, and so does a pod with no
+    record on the configured image. A Spawn, a Claude Code launch, a replaced pod and a daemon that
+    pins no pair install nothing, as before; a stale claim's launch installs its own pair, as
+    before.
+time: 2026-12-24T00:36:59Z
+custom:
+    Issue: INFRA-3916

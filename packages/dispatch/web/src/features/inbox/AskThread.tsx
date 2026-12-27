@@ -7,6 +7,7 @@ import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -35,7 +36,6 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { type DocumentOwner, itemRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -103,7 +103,7 @@ const AskReply = memo(function AskReply({
           taskComments={WHOLE_TEXT}
           deleted={postDeletion(comment)}
           markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key)}
+          source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
           surface="ask-thread-reply"
           tree={comment.body_tree}
           wholeText
