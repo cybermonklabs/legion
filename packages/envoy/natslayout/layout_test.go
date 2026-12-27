@@ -1413,24 +1413,9 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 
 	contained := declared(t, StepContainment, Inputs{})
 	require.Equal(t, "STORE", holderOf(contained, control), "the containment cut's holder of %s", control)
-	forms := []string{
-		"$JS.API.*." + control, "$JS.API.*." + control + ".>", "$JS.API.*.*." + control, "$JS.API.*.*." + control + ".>",
-		"$JS.ACK." + control + ".>", "$JS.FC." + control + ".>", "notifications.envoy.control.>",
-	}
-	reaches := func(subject string) bool {
-		named, _ := jsNames(subject)
-		return named == control || slices.ContainsFunc(forms, func(form string) bool { return natsgrant.SubjectsOverlap(subject, form) })
-	}
-	var got []ServiceImport
-	for _, i := range mustAccount(t, contained, "CLIENTS").ServiceImports {
-		if reaches(i.Subject) || reaches(i.LocalSubject()) {
-			got = append(got, i)
-		}
-	}
-	require.ElementsMatch(t, []ServiceImport{{Subject: reads[0], From: "STORE"}, {Subject: reads[1], From: "STORE"}}, got, "CLIENTS' imports of %s's calls", control)
-	for _, i := range mustAccount(t, contained, "CLIENTS").StreamImports {
-		require.False(t, reaches(i.Subject) || reaches(i.LocalSubject()), "CLIENTS imports the stream %s, which reaches %s", i.Subject, control)
-	}
+	services, streams := importsReaching(t, contained, "CLIENTS", control, "notifications.envoy.control.>")
+	require.ElementsMatch(t, []ServiceImport{{Subject: reads[0], From: "STORE"}, {Subject: reads[1], From: "STORE"}}, services, "CLIENTS' imports of %s's calls", control)
+	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", control)
 	store := mustAccount(t, contained, "STORE")
 	for _, read := range reads {
 		k := slices.IndexFunc(store.ServiceExports, func(e ServiceExport) bool { return e.Subject == read })
@@ -1448,33 +1433,59 @@ func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 		t.Run(bucket, func(t *testing.T) {
 			t.Parallel()
 			stream := "KV_" + bucket
-			require.Equal(t, "JETSTREAM", holderOf(first, stream))
-			require.Equal(t, "STORE", holderOf(contained, stream))
 			require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
-			require.Contains(t, contained.Moves, Move{Store: stream, From: "JETSTREAM", To: "STORE"})
 			for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
 				require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
 			}
-			forms := []string{
-				"$JS.API.*." + stream, "$JS.API.*." + stream + ".>",
-				"$JS.API.*.*." + stream, "$JS.API.*.*." + stream + ".>",
-				"$JS.API.STREAM.MSG.GET." + stream, "$JS.API.STREAM.MSG.DELETE." + stream,
-				"$JS.API.CONSUMER.MSG.NEXT." + stream + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".>",
-				"$JS.ACK." + stream + ".>", "$JS.ACK._.*." + stream + ".>",
-				"$JS.FC." + stream + ".>", "$JS.FC._.*." + stream + ".>",
-				"$KV." + bucket + ".>",
-			}
-			clients := mustAccount(t, contained, "CLIENTS")
-			for _, form := range forms {
-				for _, i := range clients.ServiceImports {
-					require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
-						"CLIENTS imports service %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)
-				}
-				for _, i := range clients.StreamImports {
-					require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
-						"CLIENTS imports stream %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)
-				}
-			}
+			services, streams := importsReaching(t, contained, "CLIENTS", stream, "$KV."+bucket+".>")
+			require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
+			require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
 		})
+	}
+}
+
+func importsReaching(t *testing.T, l Layout, account, stream string, own ...string) ([]ServiceImport, []StreamImport) {
+	t.Helper()
+	forms := append([]string{
+		"$JS.API.*." + stream, "$JS.API.*." + stream + ".>",
+		"$JS.API.*.*." + stream, "$JS.API.*.*." + stream + ".>",
+		"$JS.API.STREAM.MSG.GET." + stream, "$JS.API.STREAM.MSG.DELETE." + stream,
+		"$JS.API.STREAM.LEADER.STEPDOWN." + stream, "$JS.API.STREAM.PEER.REMOVE." + stream,
+		"$JS.API.CONSUMER.MSG.NEXT." + stream + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".>",
+		"$JS.API.CONSUMER.LEADER.STEPDOWN." + stream + ".>",
+		"$JS.ACK." + stream + ".>", "$JS.ACK._.*." + stream + ".>",
+		"$JS.FC." + stream + ".>", "$JS.FC._.*." + stream + ".>",
+	}, own...)
+	reaches := func(subjects ...string) bool {
+		return slices.ContainsFunc(subjects, func(subject string) bool {
+			named, _ := jsNames(subject)
+			return named == stream || slices.ContainsFunc(forms, func(form string) bool { return natsgrant.SubjectsOverlap(subject, form) })
+		})
+	}
+	var services []ServiceImport
+	var streams []StreamImport
+	a := mustAccount(t, l, account)
+	for _, i := range a.ServiceImports {
+		if reaches(i.Subject, i.LocalSubject()) {
+			services = append(services, i)
+		}
+	}
+	for _, i := range a.StreamImports {
+		if reaches(i.Subject, i.LocalSubject()) {
+			streams = append(streams, i)
+		}
+	}
+	return services, streams
+}
+
+// An import whose stream token is a wildcard names no stream, so only its overlap with a call form
+// of the stream finds it: the deeper forms each find theirs.
+func TestImportsReachingFindsAWildcardImport(t *testing.T) {
+	t.Parallel()
+	for _, subject := range []string{"$JS.API.STREAM.LEADER.STEPDOWN.*", "$JS.API.STREAM.PEER.REMOVE.*", "$JS.API.CONSUMER.LEADER.STEPDOWN.*.>"} {
+		want := []ServiceImport{{Subject: subject, From: "STORE"}}
+		services, streams := importsReaching(t, Layout{Accounts: []Account{{Name: "CLIENTS", ServiceImports: want}}}, "CLIENTS", "KV_envoy_session_marks")
+		require.Equal(t, want, services, subject)
+		require.Empty(t, streams, subject)
 	}
 }

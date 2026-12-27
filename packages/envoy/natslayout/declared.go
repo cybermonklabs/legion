@@ -36,55 +36,63 @@ var (
 	readResponse     = Response{Type: topology.ResponseSingleton, Threshold: 2 * time.Minute}
 )
 
+type clientCalls int
+
+const (
+	noCalls clientCalls = iota
+	flowReplies
+	todaysCalls
+)
+
 type store struct {
 	stream      string
 	containment string
-	today       bool
+	clients     clientCalls
 }
 
 func stores() []store {
 	rows := []store{
-		{bus.Stream, JetStreamAccount, true},
-		{natsgrant.HoldBarrierStream, JetStreamAccount, false},
-		{native.MailboxStream, MailboxesAccount, false},
+		{bus.Stream, JetStreamAccount, todaysCalls},
+		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
+		{native.MailboxStream, MailboxesAccount, flowReplies},
 	}
-	bucket := func(name, account string, today bool) {
-		rows = append(rows, store{kvStream + name, account, today})
+	bucket := func(name, account string, clients clientCalls) {
+		rows = append(rows, store{kvStream + name, account, clients})
 	}
-	bucket(bus.InterestBucket, LegacyAccount, true)
-	bucket(bus.SessionBucket, LegacyAccount, true)
-	bucket(bus.KnownSessionBucket, LegacyAccount, true)
-	bucket(bus.LegionAgentBucket, LegacyAccount, true)
-	bucket(bus.DPoPProofBucket, LegacyAccount, true)
-	bucket(bus.RoleClaimBucket, RoleClaimsAccount, true)
-	bucket(bus.CIStateBucket, CIStateAccount, true)
-	bucket(bus.MergeStateBucket, CIStateAccount, true)
-	bucket(bus.PrivateProjectsBucket, CIStateAccount, true)
-	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, false)
-	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, false)
-	bucket(native.PresenceBucket, PresenceAccount, false)
-	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, true)
-	bucket(bus.LastSeenBucket, StoreAccount, true)
-	bucket(bus.RefusalsBucket, StoreAccount, true)
-	bucket(consumernames.SessionBucket, StoreAccount, true)
-	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
-	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
-	bucket(native.MarksBucket, StoreAccount, false)
-	bucket(native.EndsBucket, StoreAccount, false)
+	bucket(bus.InterestBucket, LegacyAccount, todaysCalls)
+	bucket(bus.SessionBucket, LegacyAccount, todaysCalls)
+	bucket(bus.KnownSessionBucket, LegacyAccount, todaysCalls)
+	bucket(bus.LegionAgentBucket, LegacyAccount, todaysCalls)
+	bucket(bus.DPoPProofBucket, LegacyAccount, todaysCalls)
+	bucket(bus.RoleClaimBucket, RoleClaimsAccount, todaysCalls)
+	bucket(bus.CIStateBucket, CIStateAccount, todaysCalls)
+	bucket(bus.MergeStateBucket, CIStateAccount, todaysCalls)
+	bucket(bus.PrivateProjectsBucket, CIStateAccount, todaysCalls)
+	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
+	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
+	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
+	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
+	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
+	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
+	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
+	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
+	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
+	bucket(native.MarksBucket, StoreAccount, noCalls)
+	bucket(native.EndsBucket, StoreAccount, noCalls)
+	bucket(native.FanoutBucket, StoreAccount, flowReplies)
+	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
+	bucket(native.PositionsBucket, StoreAccount, flowReplies)
+	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
 	deliveries, bodies, _ := intakeStores()
+	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
+	for _, stream := range catchupStores() {
+		rows = append(rows, store{stream, StoreAccount, noCalls})
+	}
 	for _, declared := range topology.Declared() {
 		name := declared.Name()
 		if name != deliveries && name != bodies && !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
-			rows = append(rows, store{name, StoreAccount, true})
+			rows = append(rows, store{name, StoreAccount, todaysCalls})
 		}
-	}
-	bucket(native.FanoutBucket, StoreAccount, false)
-	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
-	bucket(native.PositionsBucket, StoreAccount, false)
-	bucket(native.ContextRecordsBucket, StoreAccount, false)
-	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
-	for _, stream := range catchupStores() {
-		rows = append(rows, store{stream, StoreAccount, false})
 	}
 	return rows
 }
@@ -229,13 +237,11 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
-		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
-			kvStream+native.MarksBucket, kvStream+native.EndsBucket)
 		for _, st := range table {
-			if !slices.Contains(withoutClientFlow, st.stream) {
+			if st.clients != noCalls {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 			}
-			if st.today {
+			if st.clients == todaysCalls {
 				for _, call := range clientsStreamCalls(st) {
 					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
 				}

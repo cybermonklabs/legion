@@ -1,0 +1,13 @@
+# nats-mark-store-stepdown-imported: at the containment cut CLIENTS imports the leader step-down of the session marks' stream from STORE, a call no client of CLIENTS makes.
+# package: ./natslayout/
+# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_marks
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -251,6 +251,7 @@
+ 		for _, read := range natsgrant.DispatchControlReads() {
+ 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+ 		}
++		b.service(holder(kvStream+native.MarksBucket), ClientsAccount, jsAPI+"STREAM.LEADER.STEPDOWN."+kvStream+native.MarksBucket, readResponse)
+ 	}
+ 	for _, family := range clientsFamilies() {
+ 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
