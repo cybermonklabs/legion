@@ -2,6 +2,7 @@ package checker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -40,6 +42,10 @@ type Command struct {
 	Timeout     time.Duration
 	Deadline    time.Time
 	SplitStderr bool
+	RetainDir   string
+	SourceRoot  string
+	Model       string
+	Inputs      []string
 }
 
 type Run func(context.Context, Command) Output
@@ -92,18 +98,26 @@ func Capture(ctx context.Context, command Command) Output {
 	return captureWithDeadline(ctx, command, context.WithDeadline)
 }
 
-func captureWithDeadline(ctx context.Context, command Command, withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)) Output {
+func captureWithDeadline(ctx context.Context, command Command, withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)) (out Output) {
 	if ctx.Err() != nil {
 		return Output{Code: -1, Problem: stopReason(ctx)}
 	}
-	stdout, err := outputFile()
+	if command.Timeout == 0 {
+		command.Timeout = Timeout
+	}
+	retained, err := retainCommand(ctx, command)
+	if err != nil {
+		return Output{Code: -1, Problem: err.Error()}
+	}
+	defer retained.close(&out)
+	stdout, err := retained.output("stdout", command.SplitStderr)
 	if err != nil {
 		return Output{Code: -1, Problem: err.Error()}
 	}
 	defer stdout.Close()
 	stderr := stdout
 	if command.SplitStderr {
-		stderr, err = outputFile()
+		stderr, err = retained.output("stderr", true)
 		if err != nil {
 			return Output{Code: -1, Problem: err.Error()}
 		}
@@ -117,9 +131,6 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 		}
 	}
 	timeout := command.Timeout
-	if timeout == 0 {
-		timeout = Timeout
-	}
 	end := command.Deadline
 	if end.IsZero() {
 		end = time.Now().Add(timeout)
@@ -144,11 +155,14 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
+			retained.event("cancel", cmd.Process.Pid, Output{Problem: os.ErrProcessDone.Error()})
 			return os.ErrProcessDone
 		}
 		if ctx.Err() != nil {
+			retained.event("cancel", cmd.Process.Pid, Output{Problem: stopReason(ctx)})
 			problem <- stopped{problem: stopReason(ctx)}
 		} else {
+			retained.event("cancel", cmd.Process.Pid, Output{Problem: TimedOutAfter(timeout), Timeout: timeout})
 			problem <- stopped{problem: TimedOutAfter(timeout), timeout: timeout}
 		}
 		return err
@@ -163,9 +177,10 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 		}
 		return Output{Code: -1, Problem: err.Error()}
 	}
+	retained.event("start", cmd.Process.Pid, Output{Started: started})
 	err = cmd.Wait()
 	elapsed := time.Since(started)
-	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
+	out = Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
 	if state := cmd.ProcessState; state != nil {
 		cpu := state.UserTime() + state.SystemTime()
 		out.CPU = &cpu
@@ -190,6 +205,106 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 		}
 	}
 	return out
+}
+
+type retainedCommand struct {
+	dir   string
+	file  *os.File
+	mu    sync.Mutex
+	began time.Time
+}
+
+func retainCommand(ctx context.Context, command Command) (*retainedCommand, error) {
+	if command.RetainDir == "" {
+		return nil, nil
+	}
+	if err := os.MkdirAll(command.RetainDir, 0o700); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(command.RetainDir, "checker-")
+	if err != nil {
+		return nil, err
+	}
+	metadata := struct {
+		Command
+		ParentDeadline   time.Time
+		EffectiveTimeout time.Duration
+	}{Command: command, EffectiveTimeout: command.Timeout}
+	metadata.Env = nil
+	metadata.ParentDeadline, _ = ctx.Deadline()
+	data, err := json.Marshal(metadata)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "command.json"), append(data, '\n'), 0o600)
+	}
+	for i, input := range command.Inputs {
+		if err != nil {
+			break
+		}
+		source, openErr := os.Open(input)
+		if openErr != nil {
+			err = openErr
+			break
+		}
+		target, createErr := os.OpenFile(filepath.Join(dir, fmt.Sprintf("input-%d-%s", i, filepath.Base(input))), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		err = createErr
+		if err == nil {
+			_, err = io.Copy(target, source)
+			err = errors.Join(err, target.Close())
+		}
+		err = errors.Join(err, source.Close())
+	}
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "lifecycle.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	retained := &retainedCommand{dir: dir, file: file, began: time.Now()}
+	retained.event("requested", 0, Output{})
+	return retained, nil
+}
+
+func (r *retainedCommand) output(name string, split bool) (*os.File, error) {
+	if r == nil {
+		return outputFile()
+	}
+	if !split {
+		name = "stdout-stderr"
+	}
+	return os.OpenFile(filepath.Join(r.dir, name+".raw"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+}
+
+func (r *retainedCommand) event(event string, pid int, out Output) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	err := json.NewEncoder(r.file).Encode(struct {
+		Event        string
+		UTC          time.Time
+		SinceRequest time.Duration
+		RunnerPID    int
+		ProcessPID   int
+		ProcessGroup int
+		Output
+	}{event, time.Now().UTC(), time.Since(r.began), os.Getpid(), pid, pid, out})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "models: cannot retain checker lifecycle: %v\n", err)
+	}
+}
+
+func (r *retainedCommand) close(out *Output) {
+	if r == nil {
+		return
+	}
+	terminal := *out
+	terminal.Text, terminal.Stderr = "", ""
+	r.event("end", 0, terminal)
+	if err := r.file.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "models: cannot close checker lifecycle: %v\n", err)
+	}
 }
 
 func outputFile() (*os.File, error) {

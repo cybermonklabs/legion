@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -114,8 +115,19 @@ func (s *session) holdSlots(ctx context.Context, n int, java bool) (func(), chec
 	return func() { s.slots.release(n, exclusive) }, checker.Output{}
 }
 
+func (s *session) retained(command checker.Command) checker.Command {
+	if s.options.Report != "" {
+		command.RetainDir = filepath.Join(filepath.Dir(s.options.Report), "checker-output")
+		command.SourceRoot = s.Root
+		if s.clock != nil {
+			command.Model = s.clock.model
+		}
+	}
+	return command
+}
+
 func (s *session) captureHeld(ctx context.Context, command checker.Command) checker.Output {
-	out := s.Capture(ctx, command)
+	out := s.Capture(ctx, s.retained(command))
 	addCPU(ctx, out.CPU)
 	if out.Incomplete() {
 		out.Problem = limitDetail(ctx, out.Problem)

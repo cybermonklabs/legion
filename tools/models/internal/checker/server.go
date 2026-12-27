@@ -1,32 +1,44 @@
 package checker
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
 type Server struct {
-	pid    int
-	cmd    *exec.Cmd
-	output *os.File
-	done   chan struct{}
-	err    error
+	pid      int
+	cmd      *exec.Cmd
+	output   *os.File
+	done     chan struct{}
+	err      error
+	mu       sync.Mutex
+	retained *retainedCommand
 }
 
-func Start(command Command) (*Server, error) {
+func Start(command Command) (_ *Server, err error) {
+	retained, err := retainCommand(context.Background(), command)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			retained.close(&Output{Code: -1, Problem: err.Error()})
+		}
+	}()
 	path := command.Args[0]
 	if !strings.ContainsRune(path, filepath.Separator) {
-		var err error
 		if path, err = command.Env.LookPath(path); err != nil {
 			return nil, err
 		}
 	}
-	output, err := outputFile()
+	output, err := retained.output("stdout", false)
 	if err != nil {
 		return nil, err
 	}
@@ -40,13 +52,31 @@ func Start(command Command) (*Server, error) {
 	}
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	started := time.Now()
+	if err = cmd.Start(); err != nil {
 		output.Close()
 		return nil, err
 	}
-	s := &Server{pid: cmd.Process.Pid, cmd: cmd, output: output, done: make(chan struct{})}
+	retained.event("start", cmd.Process.Pid, Output{Started: started})
+	s := &Server{pid: cmd.Process.Pid, cmd: cmd, output: output, done: make(chan struct{}), retained: retained}
 	go func() {
 		s.err = cmd.Wait()
+		if retained != nil {
+			elapsed := time.Since(started)
+			out := Output{Code: -1, Started: started, Elapsed: &elapsed}
+			if state := cmd.ProcessState; state != nil {
+				out.Code = state.ExitCode()
+				cpu := state.UserTime() + state.SystemTime()
+				out.CPU = &cpu
+			}
+			var exit *exec.ExitError
+			if s.err != nil && !errors.As(s.err, &exit) {
+				out.Problem = s.err.Error()
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			retained.close(&out)
+		}
 		close(s.done)
 	}()
 	return s, nil
@@ -88,12 +118,19 @@ func (s *Server) Tail() string {
 }
 
 func (s *Server) Stop() *time.Duration {
+	s.mu.Lock()
 	select {
 	case <-s.done:
 	default:
-		_ = syscall.Kill(-s.pid, syscall.SIGKILL)
-		<-s.done
+		err := syscall.Kill(-s.pid, syscall.SIGKILL)
+		var out Output
+		if err != nil {
+			out.Problem = err.Error()
+		}
+		s.retained.event("cancel", s.pid, out)
 	}
+	s.mu.Unlock()
+	<-s.done
 	state := s.cmd.ProcessState
 	if state == nil {
 		return nil
