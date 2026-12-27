@@ -11,11 +11,6 @@ import (
 )
 
 const (
-	versionPauseStopsController   int64 = 20261225235302
-	versionProviderNoticesDropped int64 = 20261225235355
-)
-
-const (
 	archiveSuperseded   = "superseded"
 	archiveCancelled    = "cancelled"
 	archiveNotDelivered = "not_delivered"
@@ -232,21 +227,21 @@ func restoreReleaseObligations(ctx context.Context, tx *pg.MigrationTx, c *upgra
 			lateral jsonb_array_elements_text(coalesce(s.row_image->'suspended', '[]'::jsonb)) as token)
 		insert into release_obligations (conversion_id, release_id, kind, stage, project, issue, pod_uid,
 			claim_token, owed_start_row, receipt)
-		select $1, s.release_id, 'idle', s.stage, s.row_image->>'project', s.row_image->>'issue', s.pod_uid,
+		select $1, s.release_id, 'idle', s.stage, $2::text, s.row_image->>'issue', s.pod_uid,
 			c.token, (select min(o.id) from outbox o where `+startOfClaim+`),
 			nullif(s.receipt, 'null'::jsonb)
-		from stopped s join claims c on c.token = s.token`, c.id); err != nil {
+		from stopped s join claims c on c.token = s.token`, c.id, c.project); err != nil {
 		return fmt.Errorf("record what each idle release still owes: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `insert into release_obligations (conversion_id, release_id, kind, stage,
 			project, issue, pod_uid, claim_token, owed_start_row, receipt)
-		select $1, (r.row_image->>'id')::bigint, 'project', 'recorded', r.row_image->>'project', '', '', '',
+		select $1, (r.row_image->>'id')::bigint, 'project', 'recorded', $2::text, '', '', '',
 			null, r.row_image
 		from (select distinct on (row_key) row_key, row_image from upgrade_captured_rows
 			where conversion_id = $1 and relation = 'project_releases' order by row_key, version, statement) r
 		where not exists (select 1 from release_obligations o where o.conversion_id = $1
 			and o.kind = 'project' and o.release_id = (r.row_image->>'id')::bigint)`,
-		c.id); err != nil {
+		c.id, c.project); err != nil {
 		return fmt.Errorf("record what each project release still owes: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with `+capturedReleases+`,
@@ -395,7 +390,7 @@ func restoreClaimHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 		insert into claim_holds (conversion_id, token, class, project, tree, issue, role, tree_epoch,
 			claim_generation, issue_generation, session, incarnation, run_key, entry, delivery_id,
 			owed_start_row, reason, held_at)
-		select $1, c.token, cap.row_image->>'suspended_by', c.project, c.tree, c.issue, c.role, c.tree_epoch,
+		select $1, c.token, cap.row_image->>'suspended_by', $2::text, c.tree, c.issue, c.role, c.tree_epoch,
 			c.generation, c.serving_generation, c.session,
 			coalesce(cap.row_image->'locator'->>'incarnation', ''),
 			coalesce(cap.row_image->'session_run', '{}'::jsonb), c.served_entry,
@@ -406,14 +401,14 @@ func restoreClaimHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 		where cap.row_image->>'state' = 'suspended'
 			and cap.row_image->>'suspended_by' in ('operator', 'controller')
 			and `+claimIdentityHolds+`
-		on conflict do nothing`, c.id); err != nil {
+		on conflict do nothing`, c.id, c.project); err != nil {
 		return fmt.Errorf("restore the hold of each claim an operator or a controller stopped: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
 		insert into claim_holds (conversion_id, token, class, project, tree, issue, role, tree_epoch,
 			claim_generation, issue_generation, session, incarnation, run_key, entry, delivery_id,
 			owed_start_row, reason, held_at)
-		select $1, c.token, 'operator', c.project, c.tree, c.issue, c.role, c.tree_epoch,
+		select $1, c.token, 'operator', $3::text, c.tree, c.issue, c.role, c.tree_epoch,
 			c.generation, c.serving_generation, c.session,
 			coalesce(cap.row_image->'locator'->>'incarnation', ''),
 			coalesce(cap.row_image->'session_run', '{}'::jsonb), c.served_entry,
@@ -423,7 +418,7 @@ func restoreClaimHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 		from cap join claims c on c.token = cap.token
 		where `+capturedStopMark+`
 			and `+claimIdentityHolds+`
-		on conflict do nothing`, c.id, stopMarkHoldReason); err != nil {
+		on conflict do nothing`, c.id, stopMarkHoldReason, c.project); err != nil {
 		return fmt.Errorf("restore the hold of each claim an operator's stop retired: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
@@ -476,7 +471,7 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 			order by row_key, statement)
 		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation,
 			outbox_row, lease_token, lease_until, attempts, next_at, payload, reason)
-		select $1, 'suspend', c.project, c.issue, c.token,
+		select $1, 'suspend', $3::text, c.issue, c.token,
 			coalesce(cap.row_image->'locator'->>'incarnation', ''),
 			(q.row_image->>'id')::bigint, q.row_image->>'lease_token', (q.row_image->>'lease_until')::timestamptz,
 			(q.row_image->>'attempts')::integer, (q.row_image->>'next_at')::timestamptz, q.row_image->'payload',
@@ -485,7 +480,7 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 		join claims c on c.issue = q.row_image->>'issue'
 			and c.token = coalesce(q.row_image->'payload'->>'claim', `+tokenOfCapturedRole("q")+`)
 		left join cap on cap.token = c.token`,
-		c.id, versionClaimSuspensionRemoved); err != nil {
+		c.id, versionClaimSuspensionRemoved, c.project); err != nil {
 		return fmt.Errorf("record each leased session end the old executor may have sent: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with uncertain as (
@@ -494,11 +489,11 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 				and row_image->>'state' = 'launch_uncertain'
 			order by row_key, statement)
 		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation, reason)
-		select $1, 'launch_uncertain', c.project, c.issue, c.token,
+		select $1, 'launch_uncertain', $3::text, c.issue, c.token,
 			coalesce(u.row_image->'locator'->>'incarnation', ''),
 			'the launch of this incarnation was uncertain when the upgrade ran'
 		from uncertain u join claims c on c.token = u.row_image->>'token'`,
-		c.id, versionClaimsOver); err != nil {
+		c.id, versionClaimsOver, c.project); err != nil {
 		return fmt.Errorf("record each uncertain launch: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with teardowns as (
@@ -507,7 +502,7 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 			order by row_key, version, statement)
 		insert into effect_reconciliations (conversion_id, operation, project, issue, outbox_row, lease_token,
 			lease_until, attempts, next_at, payload, release_id, pod_uid, reason)
-		select $1, 'release_teardown', split_part(t.row_image->>'issue', '-', 1), t.row_image->>'issue',
+		select $1, 'release_teardown', $2::text, t.row_image->>'issue',
 			(t.row_image->>'id')::bigint, t.row_image->>'lease_token', (t.row_image->>'lease_until')::timestamptz,
 			(t.row_image->>'attempts')::integer, (t.row_image->>'next_at')::timestamptz, t.row_image->'payload',
 			(select r.release_id from release_obligations r where r.conversion_id = $1
@@ -518,7 +513,7 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 		where coalesce(t.row_image->>'lease_token', '') <> ''
 			or exists (select 1 from upgrade_captured_rows p where p.conversion_id = $1
 				and p.relation = 'pod_releases' and p.row_image->>'issue' = t.row_image->>'issue')`,
-		c.id); err != nil {
+		c.id, c.project); err != nil {
 		return fmt.Errorf("record each release teardown that may have been sent: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with reads as (
@@ -529,17 +524,17 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 			order by row_key, version, statement)
 		insert into effect_reconciliations (conversion_id, operation, project, issue, outbox_row, lease_token,
 			lease_until, attempts, next_at, payload, reason)
-		select $1, 'workspace_removal', split_part(k.row_image->>'issue', '-', 1), k.row_image->>'issue',
+		select $1, 'workspace_removal', $2::text, k.row_image->>'issue',
 			(k.row_image->>'id')::bigint, k.row_image->>'lease_token', (k.row_image->>'lease_until')::timestamptz,
 			(k.row_image->>'attempts')::integer, (k.row_image->>'next_at')::timestamptz, k.row_image->'payload',
 			'the old executor held this workspace read or removal under a lease when the upgrade ran'
 		from reads k where not exists (select 1 from outbox o where o.id = (k.row_image->>'id')::bigint)`,
-		c.id); err != nil {
+		c.id, c.project); err != nil {
 		return fmt.Errorf("record each leased workspace read the upgrade removed: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `insert into effect_reconciliations (conversion_id, operation, project, issue,
 			claim_token, outbox_row, lease_token, lease_until, attempts, next_at, payload, reason)
-		select $1, 'supervise_start', split_part(a.row_image->>'issue', '-', 1), a.row_image->>'issue',
+		select $1, 'supervise_start', $2::text, a.row_image->>'issue',
 			coalesce(a.row_image->'payload'->>'claim', ''), (a.row_image->>'id')::bigint,
 			a.row_image->>'lease_token', (a.row_image->>'lease_until')::timestamptz,
 			(a.row_image->>'attempts')::integer, (a.row_image->>'next_at')::timestamptz, a.row_image->'payload',
@@ -548,7 +543,7 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 		where a.conversion_id = $1 and a.relation = 'outbox'
 			and a.row_image->>'kind' = 'supervise' and a.row_image->'payload'->>'op' = 'start'
 			and coalesce(a.row_image->>'lease_token', '') <> ''`,
-		c.id); err != nil {
+		c.id, c.project); err != nil {
 		return fmt.Errorf("record each leased start the upgrade removed: %w", err)
 	}
 	return nil
@@ -585,7 +580,7 @@ func archiveUndeliveredNotices(ctx context.Context, tx *pg.MigrationTx, c *upgra
 			order by row_key, statement) n
 		where not exists (select 1 from outbox o where o.id = (n.row_image->>'id')::bigint)
 		on conflict do nothing`,
-		c.id, versionProviderNoticesDropped, archiveNotDelivered); err != nil {
+		c.id, versionControllerNoticesDropped, archiveNotDelivered); err != nil {
 		return fmt.Errorf("list each controller notice the upgrade does not deliver: %w", err)
 	}
 	return nil
@@ -693,7 +688,7 @@ func conversionChecks() []conversionCheck {
 
 func verifyConversion(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
 	for _, check := range conversionChecks() {
-		if check.name == checkPauseScope && c.recorded[int(versionPauseStopsController)] {
+		if check.name == checkPauseScope && c.recorded[int(versionPauseStopsOfTheController)] {
 			continue
 		}
 		found, err := conversionCheckFinds(ctx, tx, check, c)

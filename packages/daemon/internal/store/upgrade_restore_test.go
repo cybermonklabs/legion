@@ -781,3 +781,93 @@ func TestAConversionHoldsTheClaimAnOperatorsStopRetired(t *testing.T) {
 		t.Fatalf("the hold records consumption %q, want the first resume's", got)
 	}
 }
+
+func TestAConversionWritesTheConfiguredProjectKeyOnEveryRecordItRepairs(t *testing.T) {
+	t.Parallel()
+	st, c := convertedStore(t, conversionRun{seed: seedRows(
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('ACME-7', 'ACME-7', 'legion', 'a tree of another key', 'implementing', 1, 'in_progress', 'A', 1),
+			('ACME-8', 'ACME-7', 'legion', 'a child under release', 'implementing', 1, 'in_progress', 'B', 1)`,
+		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
+			suspended_by, stopped_at, locator, last_start_row, retired_at_write_mark) values
+			('legion-legion-acme-7-tester', 'legion', 'ACME-7', 'ACME-7', 'tester', 1, 7, 'ses-t', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'operator', '2026-12-20T10:00:00Z', null, 0, 0),
+			('legion-legion-acme-7-reviewer', 'legion', 'ACME-7', 'ACME-7', 'reviewer', 1, 7, 'ses-r', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'controller', '2026-12-20T11:00:00Z', null, 0, 0),
+			('legion-legion-acme-7-planner', 'legion', 'ACME-7', 'ACME-7', 'planner', 1, 7, 'ses-p', '',
+				'launch_uncertain', 0, 0, 0, 0, 1, 3, '', null,
+				'`+locatorOf("legion-legion-acme-7-planner", "4242:1")+`', 0, 0),
+			('legion-legion-acme-7-merger', 'legion', 'ACME-7', 'ACME-7', 'merger', 1, 7, 'ses-m', '',
+				'retired', 0, 0, 0, 0, 1, 3, '', '2026-12-20T12:00:00Z', null, 900, 100),
+			('legion-legion-acme-8-tester', 'legion', 'ACME-7', 'ACME-8', 'tester', 1, 7, 'ses-8', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'released', null, null, 0, 0)`,
+		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until,
+			write_mark) values
+			(1001, 'supervise', 'ACME-7', '{"op":"start","tree":"ACME-7","role":"merger","generation":1}',
+				0, now(), '', 'lease-s', '2026-12-26T12:00:00Z', 90),
+			(1002, 'supervise', 'ACME-7', '{"op":"suspend","tree":"ACME-7","role":"reviewer","generation":1}',
+				0, now(), '', 'lease-r', '2026-12-26T12:00:00Z', 0),
+			(1009, 'issue_bundle', 'ACME-8', '{"tree":"ACME-7","generation":1,"treeGeneration":1,"role":"tester"}',
+				0, now(), '', 'lease-b', '2026-12-26T12:00:00Z', 0),
+			(1010, 'issue_release', 'ACME-8', '{"tree":"ACME-7","generation":1,"treeGeneration":1,"podUid":"pod-9"}',
+				0, now(), '', 'lease-t', '2026-12-26T12:00:00Z', 0)`,
+		`insert into issue_releases (project, issue, generation, first_row, boundary_row, last_row, started_row, role,
+			kind, committed, suspended) values
+			('legion', 'ACME-8', 1, 1009, 1010, 1010, 0, 'tester', 'idle', false, '{legion-legion-acme-8-tester}')`,
+		`insert into project_releases (project, started_at, bound_at)
+			values ('legion', '2026-12-20T05:00:00Z', '2026-12-20T05:30:00Z')`,
+	)})
+
+	written := rowsOf(t, st, `select r.record || ' ' || r.project from (
+			select 'claim hold of ' || token as record, project from claim_holds where conversion_id = $1
+			union all
+			select 'release obligation ' || kind || ' of ' || coalesce(nullif(issue, ''), 'the project'), project
+				from release_obligations where conversion_id = $1
+			union all
+			select 'effect ' || operation, project from effect_reconciliations where conversion_id = $1) r
+		order by r.record collate "C"`, c.id)
+	want := []string{
+		"claim hold of legion-legion-acme-7-merger LEGION",
+		"claim hold of legion-legion-acme-7-reviewer LEGION",
+		"claim hold of legion-legion-acme-7-tester LEGION",
+		"effect launch_uncertain LEGION",
+		"effect release_teardown LEGION",
+		"effect supervise_start LEGION",
+		"effect suspend LEGION",
+		"effect workspace_removal LEGION",
+		"release obligation idle of ACME-8 LEGION",
+		"release obligation project of the project LEGION",
+	}
+	if strings.Join(written, "|") != strings.Join(want, "|") {
+		t.Fatalf("the records the repair wrote = %q, want %q: every one names the project the daemon is configured "+
+			"with, which the gates match on", written, want)
+	}
+	sources := oneRow(t, st, `select (select string_agg(distinct project, ',' order by project) from claims) || ' ' ||
+		(select string_agg(distinct split_part(issue, '-', 1), ',' order by split_part(issue, '-', 1))
+			from effect_reconciliations where conversion_id = $1 and issue <> '')`, c.id)
+	if sources != "legion ACME" {
+		t.Fatalf("the values the records could have been copied from = %q, want %q: the claims hold the lowercase "+
+			"token and the records name another key's issues, so neither reads as the configured project", sources,
+			"legion ACME")
+	}
+}
+
+func TestAConversionCarriesTheReleasesTreeIntoItsTeardownRecord(t *testing.T) {
+	t.Parallel()
+	st, c := convertedStore(t, conversionRun{seed: seedRows(
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('ACME-7', 'ACME-7', 'legion', 'a tree', 'implementing', 1, 'in_progress', 'A', 1),
+			('ACME-8', 'ACME-7', 'legion', 'a child the release tears down', 'implementing', 1, 'in_progress', 'B', 1)`,
+		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until) values
+			(1010, 'issue_release', 'ACME-8', '{"tree":"ACME-7","generation":1,"treeGeneration":1,"podUid":"pod-9"}',
+				0, now(), '', 'lease-t', '2026-12-26T12:00:00Z')`,
+	)})
+
+	teardown := oneRow(t, st, `select coalesce(payload->>'tree', '<none>') || ' ' || issue || ' ' || pod_uid
+		from effect_reconciliations where conversion_id = $1 and operation = 'release_teardown'`, c.id)
+	if teardown != "ACME-7 ACME-8 pod-9" {
+		t.Fatalf("the teardown record reads %q, want %q: its reconciler reads the tree from the payload, and the "+
+			"issue key names another tree", teardown, "ACME-7 ACME-8 pod-9")
+	}
+}

@@ -804,7 +804,7 @@ func restoreUndeliveredNotices(ctx context.Context, tx *pg.MigrationTx, conversi
 			where conversion_id = $1::uuid and version = $2 and relation = 'outbox' order by row_key, statement) n
 		cross join lateral jsonb_populate_record(null::outbox, n.row_image) as restored
 		where not exists (select 1 from outbox o where o.id = restored.id)`,
-		conversion, versionProviderNoticesDropped); err != nil {
+		conversion, versionControllerNoticesDropped); err != nil {
 		return fmt.Errorf("queue again each controller notice the upgrade dropped: %w", err)
 	}
 	return nil
