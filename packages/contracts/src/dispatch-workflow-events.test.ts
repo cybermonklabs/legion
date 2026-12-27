@@ -40,6 +40,17 @@ for (const [type, events, schema] of [
   });
 }
 
+test("a plan event retains the tasks that deliver separately", () => {
+  const payload = {
+    ...plans[1].payload,
+    merging_tasks: ["default"],
+    changed: ["merging_tasks"],
+  };
+  expect(PlanRecordedPayloadSchema.parse(payload)).toEqual(payload);
+  expect(PlanRecordedPayloadSchema.safeParse({ ...payload, merging_tasks: [1] }).success).toBe(false);
+  expect(PlanRecordedPayloadSchema.parse(plans[1].payload)).not.toHaveProperty("merging_tasks");
+});
+
 test("a step's result is one of its words", () => {
   const end = stepEvents[1]?.payload;
   expect(StepRecordedPayloadSchema.safeParse({ ...end, result: "done" }).success).toBe(false);
