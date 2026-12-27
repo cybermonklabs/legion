@@ -13,7 +13,8 @@ import (
 )
 
 // laterApp and laterProfile name what compareFloors adds to its copy of the rows, as somebody may
-// after the conversion. No App or profile of a deployment has such a name.
+// after the conversion. They are legal names: a deployment that has one stops the run, since the
+// copy then holds the name twice and does not compile.
 const laterApp = "policy-gate.later-app"
 
 func laterProfile(app string) string { return app + ".policy-gate-later" }
@@ -24,8 +25,8 @@ func laterProfile(app string) string { return app + ".policy-gate-later" }
 //
 // To a copy of the converted rows it adds a permit for everybody, one more profile of each App and
 // one more App, and asks for each App and profile which decisions still allow a use: withheld and
-// not, for a second and for a session. It asks as a workload nobody knows, so a floor that spares a
-// requester it names is not seen here.
+// not, for a second and for a session. It asks as a workload nobody knows, so it does not see a
+// floor that spares a requester it names, or a grant longer than a second that is no session's.
 func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, _ []policy.Requester, report *Report) error {
 	rows := snapshot.Rows()
 	apps, profiles := rows.Credentials, rows.Profiles
@@ -117,8 +118,9 @@ func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapsho
 //
 // It is wider than today's broker in three places, by choice. The judge may decide on the agent
 // tier without a judge tag, where automatic is open too. The judge may decide a withheld use, which
-// the request path refuses before it asks (requests' judgeDecides). A service's own App has no
-// floor, since a service approves for nobody and its converted permit names that service alone.
+// the request path itself refuses (requests' currentPolicyAdmits) and must go on refusing. A
+// service's own App has no floor, since a service approves for nobody and its converted permit
+// names that service alone.
 func decisionsLeftOpen(app, s policy.Secret, direct, withheld bool) []string {
 	automatic, judge := true, true
 	for _, held := range []policy.Secret{app, s} {

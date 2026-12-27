@@ -36,8 +36,8 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	})
 	empty := app("EMPTY_APP", "", policy.TypeGitHubAppKMS)
 	empty.Tags[policy.TagJudge] = "soon"
-	pending := app("PENDING_TOKENS", "shared", policy.TypeGitHubInstallations)
-	pending.Value = ""
+	pending := createdWithoutValue("PENDING_TOKENS", time.Now())
+	maps.Copy(pending.Tags, map[string]string{policy.TagType: policy.TypeGitHubInstallations, policy.TagGitHubOwners: policytest.FixtureGitHubOwners})
 	store := memory.New(
 		without,
 		empty,
@@ -56,6 +56,9 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	set, err := policytest.Loader(store, "legion-daemon").Load(t.Context())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if set.Pending[policytest.ID("PENDING_TOKENS")].Created.IsZero() || set.Refused[policytest.ID("REFUSED_TOKENS")].Reason == "" {
+		t.Fatalf("the fixture's pending secret is not pending, or its refused one not refused: %+v, %+v", set.Pending, set.Refused)
 	}
 	store.Put(app("LATER_APP", "shared", policy.TypeGitHubApp))
 	sources, unserved := set.GitHubAppConversionSources(policytest.Prefix, nil)
