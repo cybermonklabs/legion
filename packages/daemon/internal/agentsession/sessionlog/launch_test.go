@@ -617,6 +617,104 @@ func TestARestartContinuesAndItsStaleIncarnationIsRefused(t *testing.T) {
 	}
 }
 
+// A generation whose rights were all revoked and never consumed answers with an empty report -
+// its cutoff is 0, because it started nothing - and that one answer discharges it. The next
+// generation then opens, does the work, and discharges in the other order: its report first, its
+// retirement after. Its aggregate's basis counts from the reservation that generation made.
+func TestARevokedGenerationAnswersEmptyAndTheNextOneSettles(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	reg := testRegistration(Executor{ID: "revoked-gen-exec", URL: "http://127.0.0.1:1", Token: "test"})
+	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+		t.Fatal(err)
+	}
+	reporter := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+	epoch := acquire(t, l, sid, "driver")
+
+	// Generation 1 reserves a reaper and a helper, and forks neither.
+	first := reapGeneration(t, l, sid, reporter, epoch, 1, 5)
+	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
+		CgroupID: 5, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
+		t.Fatalf("the helper of generation 1: %v", err)
+	}
+	if head, err := l.Head(ctx, sid); err != nil || !head.AwaitingEvidence {
+		t.Fatalf("two open reservations left awaiting %v, %v; want the session to owe evidence", head.AwaitingEvidence, err)
+	}
+	firstStop, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-revoked", Reason: "test"}), AppendOpts{})
+	// The stop revokes both unconsumed rights; the instance is alive, so it still answers the
+	// challenge, and its report carries the cutoff 0 of a generation that started nothing.
+	revokedDrain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: firstStop,
+		Incarnation: reporter.Incarnation, Generation: 1})
+	if err != nil {
+		t.Fatalf("the drain of the revoked generation: %v", err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			Generation: 1, RequestSeq: firstStop, DrainID: &revokedDrain.DrainID})); err != nil {
+		t.Fatalf("the report of the revoked generation: %v", err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: firstStop, DeliveryID: "stop-revoked"}))
+	if seen := settlements(t, l, sid); seen != 1 {
+		t.Fatalf("the revoked generation's answer wrote %d aggregates; want exactly one", seen)
+	}
+	// The revoked right grants nothing: the executor that asks for it takes no fork right.
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, first.AttemptID, first.LauncherID,
+		executorForker()); granted || (err != nil && !errors.Is(err, ErrNoTicket)) {
+		t.Fatalf("a revoked right was taken after the stop: %v, %v; want no grant", granted, err)
+	}
+
+	// Generation 2 opens after it, and this time the reaper forks.
+	second := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "reaper", Generation: 2,
+		CgroupID: 6, LauncherID: uuid.New()}
+	opened, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, second)
+	if err != nil {
+		t.Fatalf("generation 2 opened: %v", err)
+	}
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, second.AttemptID, second.LauncherID,
+		executorForker()); err != nil || !granted {
+		t.Fatalf("generation 2's reaper right: %v, %v", granted, err)
+	}
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, second.AttemptID, second.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatal(err)
+	}
+	secondStop, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-second", Reason: "test"}), AppendOpts{})
+	drain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: secondStop,
+		Incarnation: reporter.Incarnation, Generation: 2})
+	if err != nil {
+		t.Fatalf("generation 2's drain: %v", err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			Generation: 2, RequestSeq: secondStop, Cutoff: drain.Cutoff, DrainID: &drain.DrainID})); err != nil {
+		t.Fatalf("generation 2's report: %v", err)
+	}
+	// The retirement arrives after the report this time, and settles nothing further.
+	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindCgroupRetired, event.AuthorExecutor,
+		event.CgroupRetired{Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			CgroupID: 6, RequestSeq: secondStop})); err != nil {
+		t.Fatalf("generation 2's retirement after its report: %v", err)
+	}
+	if seen := settlements(t, l, sid); seen != 2 {
+		t.Fatalf("the two generations wrote %d aggregates; want one each", seen)
+	}
+	settled := lastSettlement(t, l, sid)
+	if settled.Basis != event.BasisGenerations || settled.CoveredThrough < opened.Seq {
+		t.Fatalf("the aggregate is %+v; want a generations basis covering generation 2's reservation", settled)
+	}
+	if head, err := l.Head(ctx, sid); err != nil || head.AwaitingEvidence {
+		t.Fatalf("after both generations the session awaits %v, %v; want nothing owed", head.AwaitingEvidence, err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: secondStop, DeliveryID: "stop-second"}))
+}
+
 // settledIncarnations lists the incarnation of every aggregate the log wrote, in log order.
 func settledIncarnations(t *testing.T, l *PG, sid uuid.UUID) []uuid.UUID {
 	t.Helper()
