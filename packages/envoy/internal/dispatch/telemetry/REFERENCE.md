@@ -127,7 +127,6 @@ The table the reader inserts into: a Null table that keeps no row, whose view wr
 
 Dispatch's event log rows: every event of an issue, a document or a project, from its outbox, one row for each Dispatch event id.
 The rows hold what the outbox publishes, so an unsubscribe request, which Dispatch stores as `subscription.remove_requested`, is a `subscription.removed` here.
-A `subscription.removed` with `reported: true`, a session's report that it ended the subscription, never reaches the bus, so no row holds one.
 `legion_reader` reads them through `events.dispatch_events_public`.
 The table has no version column. Until a merge folds them, it can hold two rows of one event, and the merge keeps the later insert: INFRA-979 row 63's repair of 2026-12-26 wrote a later row for 271 hand-offs (see `events.issue_facts`' `waits_for`). So a statement that copies a row's columns out of this table reads it with `FINAL`; without `FINAL` it can copy the earlier row last.
 

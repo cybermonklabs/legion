@@ -57,6 +57,9 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 	person := model.Actor{Kind: "user", ID: "alice"}
 	itself := model.Actor{Kind: "session", ID: "planner"}
 	another := model.Actor{Kind: "session", ID: "reviewer"}
+	underPersonScope := model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{
+		Session: "reviewer", SessionProven: true, Scopes: []string{model.ScopePerson},
+	}}
 	issue := []string{
 		contracts.LegacyDispatchIssueSubject("T-1", "subscription.removed"),
 		contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed"),
@@ -72,6 +75,7 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		{"a person's request", unsubscribeEvent("subscription.remove_requested", person, nil), false, append(slices.Clone(issue), route, planner)},
 		{"the session's own request", unsubscribeEvent("subscription.remove_requested", itself, nil), false, append(slices.Clone(issue), planner)},
 		{"another session's request", unsubscribeEvent("subscription.remove_requested", another, nil), false, append(slices.Clone(issue), planner)},
+		{"a session's request under the person scope", unsubscribeEvent("subscription.remove_requested", underPersonScope, nil), false, append(slices.Clone(issue), route, planner)},
 		{"a request that says pending is false", unsubscribeEvent("subscription.remove_requested", itself, map[string]any{"pending": false}), false, append(slices.Clone(issue), planner)},
 		{"a person's request on a project document", unsubscribeEvent("subscription.remove_requested", person, nil), true, append(slices.Clone(document), planner)},
 		{"the session's own request on a project document", unsubscribeEvent("subscription.remove_requested", itself, nil), true, append(slices.Clone(document), planner)},
