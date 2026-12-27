@@ -45,7 +45,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The daemon's Postgres tables are its alone, and its schema is embedded, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
-  Before it migrates, a boot refuses, before any write, a store with a lossy v36 migration pending and no converted or native upgrade cutover (`store.Store.RefuseLossyUpgrade`).
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
   The boot migrates through `store.Store.MigrateForBoot`, not `store.Store.Migrate`, so an upgrade that would lose why work was stopped keeps it or is refused before any schema change, and a refused boot exits non-zero while the running daemon keeps serving.
