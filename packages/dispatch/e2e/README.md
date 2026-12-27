@@ -392,7 +392,10 @@ stack starts from a copy of one template cluster. When the run names its server
 in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
 server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
+build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
+names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), the template is that
+archive, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_embedder` and
+`e2e_firefox_alone` start so. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -508,7 +511,7 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
-Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets and the cross-build targets below.
+Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets, the cross-build targets below, `e2e_embedder` and `e2e_firefox_alone`.
 `//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
