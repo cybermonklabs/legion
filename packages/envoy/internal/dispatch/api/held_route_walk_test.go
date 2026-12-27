@@ -238,7 +238,8 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		return testwait.Receive(t, fmt.Sprintf("the %s of the person %s on %s %s to answer", credential, caller.state, route.Method, route.Pattern), answered)
 	}
 
-	routes := (&server{}).routes()
+	// CONTROL ONLY, never merged: the walk's route list is empty, so the count guard must fail.
+	routes := (&server{}).routes()[:0]
 	var probed atomic.Int64
 	var mu sync.Mutex
 	answers := map[string][]string{}
