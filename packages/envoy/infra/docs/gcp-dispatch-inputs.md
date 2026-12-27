@@ -622,6 +622,7 @@ or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, to th
 or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
+Keep the previous release's higher `roles.server` (690 for `legion-envoy-v45.3.0`, or 828 with `migrateStep`) until you no longer need to roll back to it: the component accepts a larger `roles.server` that fits `maxConnections`, while an older build refuses to start below its own budget.
 
 ### NATS routing, replicas and consumers
 

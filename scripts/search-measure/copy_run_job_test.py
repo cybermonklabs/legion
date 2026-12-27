@@ -255,7 +255,8 @@ def stop(*_):
 
 signal.signal(signal.SIGTERM, stop)
 note("boot")
-print("coverage counts recounted", flush=True)
+if os.environ.get("STUB_NO_COUNTS_LOG") != "1":
+    print("coverage counts recounted", flush=True)
 server = HTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False)
 server.socket.close()
 server.socket = socket.socket(fileno=int(os.environ["DISPATCH_LISTEN_FD"]))
@@ -272,6 +273,10 @@ class JobFixture(unittest.TestCase):
         self.tool.mkdir()
         self.events = self.scratch / "events"
         (self.tool / "scripts").symlink_to(HERE.parent, target_is_directory=True)
+        self.write_migrations(self.tool, (
+            20261101182501, 20261109120100, 20261117100016, 20261124011834, 20261201082431,
+            20261203101734, 20261204124952, 20261205103102, 20261206010102, 20261206095644,
+        ))
         self.profile = load_profile(HERE / "testdata/copy_run_profile.example.json")
         self.commit, self.other = "a" * 40, "b" * 40
         self.plan = {"source": {"kind": "seeded", "scale": 0.01}, "profile": self.profile,
@@ -283,6 +288,14 @@ class JobFixture(unittest.TestCase):
         self.server = self.tool / "envoy-dispatch"
         self.server.write_text(f"#!{sys.executable}\n" + STUB_SERVER, encoding="utf-8")
         self.server.chmod(0o700)
+
+    def write_migrations(self, tree, versions):
+        migrations = tree / "packages/envoy/internal/dispatch/store/migrations"
+        migrations.mkdir(parents=True, exist_ok=True)
+        for existing in migrations.glob("*.up.sql"):
+            existing.unlink()
+        for version in versions:
+            (migrations / f"{version}_migration.up.sql").write_text("", encoding="ascii")
 
     def build(self, name, commit=None, *, mark=False, production=False):
         identity = f"dev:{name}"
@@ -471,6 +484,8 @@ class ScoringJoinTest(JobFixture):
         run = self.job()
         other_tree = self.scratch / "other-tree"
         other_tree.mkdir()
+        self.write_migrations(other_tree, SeedGuardAndCoverageLoopTest.ALL_CREATORS)
+        all_migrations = "\n".join(str(v) for v in SeedGuardAndCoverageLoopTest.ALL_CREATORS)
         for tree, build in ((self.tool, main), (other_tree, change)):
             script = tree / "measure.sh"
             script.write_text(f'echo "{build["name"]}:script" >> "$1"\necho "script output"\n',
@@ -486,6 +501,8 @@ class ScoringJoinTest(JobFixture):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
 
         def psql(sql):
+            if "schema_migrations" in sql:
+                return all_migrations
             if sql.startswith("DELETE"):
                 self.assertIsNone(run.server)
                 with self.events.open("a") as stream:
@@ -737,9 +754,11 @@ class ScriptTest(JobFixture):
                 def seed(*_):
                     run.database = job.local_database(job.PG_PORT, "dispatch_seed")
 
+                all_migrations = "\n".join(str(v) for v in SeedGuardAndCoverageLoopTest.ALL_CREATORS)
                 with (patch.object(run, "checkout", side_effect=checkout),
                       patch.object(run, "build", side_effect=build_binary),
-                      patch.object(run, "seed", side_effect=seed), patch.object(run, "psql", return_value="")):
+                      patch.object(run, "seed", side_effect=seed),
+                      patch.object(run, "psql", side_effect=lambda sql: all_migrations if "schema_migrations" in sql else "")):
                     run.run()
                 self.assertEqual(main.exists(), bool(args))
 
@@ -844,9 +863,10 @@ class RoundTripRewriteTest(JobFixture):
             self.assertEqual(Path(args[0]).name, "pg_dump")
             return 0, ""
 
+        all_migrations = "\n".join(str(v) for v in SeedGuardAndCoverageLoopTest.ALL_CREATORS)
         with (patch.object(run, "build"), patch.object(run, "seed"),
-              patch.object(run, "psql", return_value=""), patch.object(run, "serve"),
-              patch.object(run, "command", side_effect=command)):
+              patch.object(run, "psql", side_effect=lambda sql, **_: all_migrations if "schema_migrations" in sql else ""),
+              patch.object(run, "serve"), patch.object(run, "command", side_effect=command)):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
@@ -912,6 +932,134 @@ class RoundTripTest(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaisesRegex(Refused, f"source.{key}"):
                     load_spec(path, profile)
 
+
+
+class SeedGuardAndCoverageLoopTest(JobFixture):
+    ALL_CREATORS = (
+        20261101182501, 20261109120100, 20261117100016, 20261124011834, 20261201082431,
+        20261203101734, 20261204124952, 20261205103102, 20261206010102, 20261206095644,
+    )
+
+    def test_serve_refuses_a_seeded_database_lacking_a_retired_fill_creator_before_boot(self):
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.binaries[self.commit, "dispatch"] = self.server
+        old_ledger = "\n".join(str(v) for v in (*self.ALL_CREATORS[:4], 20261201075933))
+        with patch.object(run, "psql", side_effect=lambda sql: old_ledger if "schema_migrations" in sql else ""):
+            with self.assertRaisesRegex(job.JobError, "20261201082431.*seed_commit"):
+                run.serve(1, self.build("head"), None)
+        self.assertFalse(self.events.exists())
+
+    def test_run_refuses_an_incomplete_seed_before_starting_services_or_earlier_builds(self):
+        old_tree = self.scratch / "old-build"
+        old_tree.mkdir()
+        self.write_migrations(old_tree, self.ALL_CREATORS[:4])
+        self.plan["builds"] = [self.build("older", self.other), self.build("head", self.commit)]
+        self.plan["set"] = None
+        run = self.job()
+        run.trees[self.other] = old_tree
+        old_ledger = "\n".join(str(v) for v in (*self.ALL_CREATORS[:4], 20261201075933))
+
+        def seed(*_):
+            run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+
+        with (patch.object(run, "build", return_value=self.server),
+              patch.object(run, "seed", side_effect=seed),
+              patch.object(run, "psql", side_effect=lambda sql: old_ledger if "schema_migrations" in sql else ""),
+              patch.object(run, "start_services") as start_services,
+              patch.object(run, "serve") as serve):
+            with self.assertRaisesRegex(job.JobError, "20261201082431.*seed_commit"):
+                run.run()
+        start_services.assert_not_called()
+        serve.assert_not_called()
+
+    def test_round_trip_prepare_vectors_refuses_a_seeded_database_lacking_a_retired_fill_creator(self):
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.binaries[self.commit, "dispatch"] = self.server
+        old_ledger = "\n".join(str(v) for v in (*self.ALL_CREATORS[:4], 20261201075933))
+        with (patch.object(run, "psql", side_effect=lambda sql, **_: old_ledger if "schema_migrations" in sql else ""),
+              patch.object(run, "command") as command):
+            with self.assertRaisesRegex(job.JobError, "20261201082431"):
+                run.round_trip({"prepare_vectors": True}, [self.build("head")], self.tool / "dispatch-migrate", None)
+        self.assertFalse(self.events.exists())
+        command.assert_not_called()
+
+    def test_serve_accepts_a_seeded_database_holding_the_builds_creating_migrations(self):
+        for label, build_versions, db_versions in (
+            ("all ten creators", self.ALL_CREATORS, self.ALL_CREATORS),
+            ("matching older build and seed", self.ALL_CREATORS[:4], self.ALL_CREATORS[:4]),
+        ):
+            with self.subTest(label=label):
+                self.events.unlink(missing_ok=True)
+                self.write_migrations(self.tool, build_versions)
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+                run.binaries[self.commit, "dispatch"] = self.server
+                ledger = "\n".join(str(v) for v in db_versions)
+                with patch.object(run, "psql", side_effect=lambda sql: ledger if "schema_migrations" in sql else ""):
+                    run.serve(1, self.build("head"), None)
+                self.assertIn("head:boot", self.events.read_text().splitlines())
+
+    def test_serve_refuses_an_empty_or_malformed_schema_migrations_ledger(self):
+        for bad in ("", "not-a-version"):
+            with self.subTest(bad=bad):
+                self.events.unlink(missing_ok=True)
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+                run.binaries[self.commit, "dispatch"] = self.server
+                with patch.object(run, "psql", side_effect=lambda sql: bad if "schema_migrations" in sql else ""):
+                    with self.assertRaisesRegex(job.JobError, "schema_migrations"):
+                        run.serve(1, self.build("head"), None)
+                self.assertFalse(self.events.exists())
+
+    def test_a_build_from_before_the_counts_loop_reads_coverage_without_a_log_line(self):
+        self.write_migrations(self.tool, (114, 20261101182501, 20261109120100, 20261117100016))
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.binaries[self.commit, "dispatch"] = self.server
+        fake_clock = type("FakeClock", (), {
+            "now": run.deadline - 10,
+            "sleeps": [],
+            "monotonic": lambda self: self.now,
+            "sleep": lambda self, s: (self.sleeps.append(s), setattr(self, "now", self.now + s)),
+        })()
+        build = self.build("old")
+        build["rows"]["STUB_NO_COUNTS_LOG"] = "1"
+        ledger = "114\n20261101182501\n20261109120100\n20261117100016"
+        with (patch.object(job, "RunClock", return_value=fake_clock),
+              patch.object(run, "psql", side_effect=lambda sql, **_: ledger if "schema_migrations" in sql else "")):
+            run.serve(1, build, None)
+        self.assertEqual(fake_clock.sleeps, [])
+        self.assertEqual(self.events.read_text().splitlines(),
+                         ["old:boot", "old:coverage", "old:healthz", "old:coverage", "old:stop"])
+
+    def test_a_build_with_the_counts_loop_still_waits_for_the_log_line(self):
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.binaries[self.commit, "dispatch"] = self.server
+        fake_clock = type("FakeClock", (), {
+            "now": run.deadline - 10,
+            "sleeps": [],
+            "monotonic": lambda self: self.now,
+            "sleep": lambda self, s: (self.sleeps.append(s), setattr(self, "now", self.now + s)),
+        })()
+        build = self.build("current")
+        build["rows"]["STUB_NO_COUNTS_LOG"] = "1"
+        ledger = "\n".join(str(v) for v in self.ALL_CREATORS)
+        with (patch.object(job, "RunClock", return_value=fake_clock),
+              patch.object(run, "psql", side_effect=lambda sql, **_: ledger if "schema_migrations" in sql else "")):
+            with self.assertRaisesRegex(job.JobError, "deadline spent during the coverage wait"):
+                run.serve(1, build, None)
+        self.assertEqual(sum(fake_clock.sleeps), 10)
+        events = self.events.read_text().splitlines() if self.events.exists() else []
+        self.assertNotIn("current:coverage", events)
+
+    def test_build_migration_versions_fails_closed_when_migrations_are_absent(self):
+        empty = self.scratch / "empty-tree"
+        empty.mkdir()
+        with self.assertRaisesRegex(job.JobError, "migrations"):
+            job.build_migration_versions(empty)
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,6 +71,13 @@ TABLE_LINES = tuple(line.split() for line in (TOOL_TREE / "packages/envoy/script
 TABLES = tuple(fields[0] for fields in TABLE_LINES)
 
 OPTIONAL_TABLES = frozenset(fields[0] for fields in TABLE_LINES if fields[1:] == ["optional"])
+MIGRATIONS_DIR = Path("packages/envoy/internal/dispatch/store/migrations")
+MIGRATION_FILE = re.compile(r"([0-9]+)_.+\.up\.sql")
+COVERAGE_COUNTS_MIGRATION = 20261124011834
+RETIRED_FILL_CREATORS = (
+    20261101182501, 20261109120100, 20261117100016, 20261124011834, 20261201082431,
+    20261203101734, 20261204124952, 20261205103102, 20261206010102, 20261206095644,
+)
 REWRITE_SQL = r"""
 BEGIN;
 SET LOCAL session_replication_role = replica;
@@ -122,6 +129,26 @@ ORDER BY table_name;
 
 class JobError(RuntimeError):
     """A failure whose message can go in the container log."""
+
+
+def build_migration_versions(tree):
+    directory = Path(tree) / MIGRATIONS_DIR
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        raise JobError(f"Cannot read Dispatch migrations in {tree}") from None
+    versions = frozenset(
+        int(match[1]) for entry in entries
+        if entry.is_file() and (match := MIGRATION_FILE.fullmatch(entry.name)) is not None
+    )
+    if not versions:
+        raise JobError(f"No Dispatch migrations found in {tree}")
+    return versions
+
+
+def missing_retired_fill_creators(build_versions, seed_versions):
+    return tuple(version for version in RETIRED_FILL_CREATORS
+                 if version in build_versions and version not in seed_versions)
 
 
 def installed_versions(plan):
@@ -732,7 +759,7 @@ class CopyJob:
         args = ["bash", self.tool_tree / "packages/envoy/scripts/corpus-copy.sh",
                 "--source", source, "--pg-data", data, "--port", str(port), "--pg-bin", PG_BIN,
                 "--dispatch-migrate", migrate, "--migrations-dir",
-                main / "packages/envoy/internal/dispatch/store/migrations", "--report", report]
+                main / MIGRATIONS_DIR, "--report", report]
         if not self.seeded:
             args += ["--account", profile["google_account"]]
             if self.source.get("night"):
@@ -798,6 +825,31 @@ class CopyJob:
     def migration_versions(self, phase, **fields):
         versions = self.psql("SELECT version FROM public.schema_migrations ORDER BY version;")
         self.emit("schema_migrations", phase=phase, versions=[int(n) for n in versions.splitlines()], **fields)
+
+    def read_schema_migrations(self):
+        raw = self.psql("SELECT version FROM public.schema_migrations ORDER BY version;")
+        versions = []
+        for line in raw.splitlines():
+            if not re.fullmatch(r"[1-9][0-9]*", line):
+                raise JobError("Cannot read a valid schema_migrations ledger from the seeded database")
+            versions.append(int(line))
+        if not versions:
+            raise JobError("Seeded database returned an empty schema_migrations ledger")
+        return frozenset(versions)
+
+    def check_seeded_migrations(self, builds):
+        if not builds:
+            return
+        seed_versions = self.read_schema_migrations()
+        for build in builds:
+            commit = build["commit"]
+            missing = missing_retired_fill_creators(build_migration_versions(self.trees[commit]), seed_versions)
+            if missing:
+                versions = ", ".join(str(version) for version in missing)
+                raise JobError(
+                    f"{build['name']}: seeded database lacks retired-fill creating migration(s) {versions} "
+                    f"held by build {commit}; omit source.seed_commit or use head, main or a commit that holds them"
+                )
 
     def inventory(self, phase):
         with self.stage(f"bucket-{phase}"):
@@ -899,13 +951,15 @@ class CopyJob:
                 raise JobError(f"{name} /healthz expected commit {commit}, answered {answered} (HTTP {status})")
 
     def coverage(self, build, url, log, phase):
+        tree = self.trees[build["commit"]]
+        counted = (lambda: copy_coverage.counts_ended(log)) if COVERAGE_COUNTS_MIGRATION in build_migration_versions(tree) else None
         with self.stage(f"coverage-{phase}", build=build["name"]):
             try:
                 answer = copy_coverage.wait_for_coverage(
                     lambda timeout: copy_coverage.read_coverage(url, self.bearer, timeout),
                     build["identity"], self.server.poll,
                     lambda row: self.emit("coverage", build=build["name"], phase=phase, at=time.time(), **row),
-                    self.deadline, counted=lambda: copy_coverage.counts_ended(log), clock=RunClock(self))
+                    self.deadline, counted=counted, clock=RunClock(self))
             except copy_coverage.CoverageError as error:
                 raise JobError(str(error)) from None
             self.check()
@@ -990,6 +1044,8 @@ class CopyJob:
     def serve(self, index, build, set_path, *, runs=None, last=False, prepare_only=False):
         name, commit = build["name"], build["commit"]
         tree, binary = self.trees[commit], self.binaries[(commit, "dispatch")]
+        if self.seeded:
+            self.check_seeded_migrations([build])
         directory = self.work / ("prepare" if prepare_only else f"build-{index}")
         directory.mkdir()
         log = directory / "server.log"
@@ -1056,6 +1112,7 @@ class CopyJob:
         if self.seeded:
             seed = self.build(self.source.get("seed_commit", tool), "dispatch-seed")
             self.seed(seed, migrate)
+            self.check_seeded_migrations(builds)
         else:
             profile = self.plan["profile"]
             self.restore(f"gs://{profile['bucket']}/{profile['export_prefix']}", migrate, restore_identity)
