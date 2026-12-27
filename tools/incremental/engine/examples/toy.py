@@ -52,11 +52,11 @@ def say(reply):
     print(json.dumps(reply), flush=True)
 
 
-say({"plugin": {"speaks": 1, "name": "toy", "version": "1"}})
+say({"plugin": {"speaks": 2, "name": "toy", "version": "1"}})
 for request in map(json.loads, sys.stdin):
     if "answer" in request:
         say({"answers": [answer(question) for question in request["answer"]["questions"]]})
     else:
         for unit in request["run"]["units"]:
-            say({"ran": {"unit": unit, "ended": "done"} | run(unit)})
-        say("done")
+            say({"ran": {"unit": unit["unit"], "ended": "done"} | run(unit["unit"])})
+        say({"done": request["run"]["id"]})

@@ -18,7 +18,7 @@ The engine starts your program in the root of the project and talks to it over s
 Your program first says which plug-in it is:
 
 ```json
-{"plugin": {"speaks": 1, "name": "toy", "version": "1"}}
+{"plugin": {"speaks": 2, "name": "toy", "version": "1"}}
 ```
 
 Change `version` when an old record can no longer be compared with a new one.
@@ -58,8 +58,10 @@ You can say more than the answer:
 - `{"answer": "one", "rests_on": [{"file": "lines.txt"}], "complete": true}`: the engine keeps the answer, and next time asks only what it rests on.
   Say `complete` only if the list also names the directory or the list that you looked through, and what you looked for and did not find.
 
-- `"value"`: anything that you want back.
+- `"value"`: anything that you want back, or `"file"`: the path of a file that holds it.
   The engine keeps it with the answer.
+
+- `"text"`: what a person reads beside the answer when it is the reason of a run.
 
 - `{"first": [{"own": ["package", "p"]}]}`: you need the values of these questions first.
   The engine finds them and asks again, with the values in `values`.
@@ -70,33 +72,63 @@ You can say more than the answer:
 To share a long list, make it a question of its own.
 If 9,700 declarations rest on 63 packages, let "declaration F of package P" rest on "package P", and only "package P" on its files.
 
+If most answers depend on the asker, give each unit a `standpoint`: one question that covers all that makes the view of its asker another one, such as the ordered list of the modules that it can see.
+Beside `"by_asker": true` give the answer for all: what every module of the project says of this question, in order.
+While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
+
 ### `run`: do this work
 
 ```json
-{"run": {"units": ["count"], "jobs": 8}}
+{"run": {"id": 0, "units": [{"unit": "count", "why": "no_record"}]}}
 {"ran": {"unit": "count", "ended": "done", "outputs": {"count": {"text": "2"}}, "asked": [{"output": ["upper", "text"]}], "complete": true}}
-"done"
+{"done": 0}
 ```
 
-Write one `ran` line for each unit as soon as it ends, and then `"done"`.
+Write one `ran` line for each unit as soon as it ends, and then `done` with the number of the request.
+Units with one `asker` come in one request; a unit without one comes alone.
 
 - `ended` is `done`, `failed`, or `not_run` if another unit ended the process first.
+  A unit that skipped itself is `done`, and not complete.
 
 - `asked` holds each question that the run asked, with the answer that the run got: `[question, answer]`.
-  A question that the engine answers can stand alone.
+  A question that the engine answers can stand alone, and the engine then looks after the run.
 
 - `complete` says that nothing is missing from `asked`.
   Without it, the result is never used again.
   Give a text instead of `true` to say what is missing.
 
-- `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions of the start-up of one process, which count for each unit in it.
+- `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions that belong to no unit alone, such as those of the start-up of one process.
+  They count for each unit that names them.
 
-- `after` names units of the same process whose traces this one used.
-  All that they asked counts for it too.
+- `parts` names a file that the process opened and used only in part, with the questions that stand for it.
 
-- A `{"facts": [[question, answer], …]}` line gives facts that `asked` can name by number, from 0 on in one `run`.
+- If a unit can use what an earlier one in its process left behind, such as a server, the questions behind that are this unit's too.
+
+A unit in the request has the outputs of its newest result, for work that can go on from there.
+
+### When there is much to say
+
+- `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
+  It may ask an `answer` between them.
+
+- `{"names": [question, …]}` gives numbers to questions, from 0 on.
+  Later lines can say the number in place of the question.
+  With `"numbers": true` in your first line, the engine does the same.
+  Each side has its own numbers.
+
+- `{"facts": [[question, answer], …]}` gives numbers to facts, from 0 on.
+  `asked` can then hold those numbers.
 
 ## If something else holds the order
 
 A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.
 It asks which units hold, runs the others, and says what they did in the same `ran` lines.
+A plug-in can answer the questions, or the host gives the answers itself with `found`.
+
+## What is in the store
+
+The store is a directory.
+`records` and `layers` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
+`objects` holds outputs under the SHA-256 of their content.
+`withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
+`incremental-engine withdraw` writes them.

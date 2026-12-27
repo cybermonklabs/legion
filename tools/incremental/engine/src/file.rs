@@ -1,0 +1,450 @@
+//! The files that the engine writes for itself: records and layers.
+//!
+//! The first line has the format and the SHA-256 of all that follows. Then come numbers, seven bits to a byte with the
+//! lowest first, and texts, each after its length. A file with anything wrong in it is refused whole.
+
+use crate::facts::{Facts, Note, NoteNo, Notes, QuestionNo};
+use crate::message::{Answer, Complete, Ended, Kept, Question};
+use crate::store::{Maker, Record};
+use crate::today::{Back, Found, Key, Layer};
+use crate::world::digest;
+use crate::{Error, On, Result};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+const RECORDS: &str = "incremental records 1";
+const LAYERS: &str = "incremental layers 1";
+
+/// Bytes in the making.
+#[derive(Default)]
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn number(&mut self, mut number: u64) {
+        while number >= 0x80 {
+            self.0.push(number as u8 | 0x80);
+            number >>= 7;
+        }
+        self.0.push(number as u8);
+    }
+
+    fn count(&mut self, count: usize) {
+        self.number(count as u64);
+    }
+
+    fn text(&mut self, text: &str) {
+        self.count(text.len());
+        self.0.extend_from_slice(text.as_bytes());
+    }
+
+    fn maybe<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
+        self.0.push(u8::from(value.is_some()));
+        if let Some(value) = value {
+            write(self, value);
+        }
+    }
+
+    fn answer(&mut self, answer: &Answer) {
+        match answer {
+            Answer::Unknown => self.0.push(0),
+            Answer::Absent => self.0.push(1),
+            Answer::Found(text) => {
+                self.0.push(2);
+                self.text(text);
+            }
+        }
+    }
+
+    fn question(&mut self, question: &Question) {
+        let (kind, texts): (u8, [&str; 2]) = match question {
+            Question::File(path) => (0, [path, ""]),
+            Question::Dir(path) => (1, [path, ""]),
+            Question::Tree(path) => (2, [path, ""]),
+            Question::Variable(name) => (3, [name, ""]),
+            Question::Program(name) => (4, [name, ""]),
+            Question::Output(unit, name) => (5, [unit, name]),
+            Question::Units(None) => (6, ["", ""]),
+            Question::Units(Some(unit)) => (7, [unit, ""]),
+            Question::Asks(unit) => (8, [unit, ""]),
+            Question::MayKeep(unit) => (9, [unit, ""]),
+            Question::Own(kind, of) => (10, [kind, of]),
+        };
+        self.0.push(kind);
+        texts.into_iter().for_each(|text| self.text(text));
+    }
+
+    fn maker(&mut self, maker: &Maker) {
+        self.text(&maker.plugin);
+        self.text(&maker.version);
+        self.count(maker.by.len());
+        for (name, text) in &maker.by {
+            self.text(name);
+            self.text(text);
+        }
+    }
+
+    fn finish(self, format: &str) -> (String, Vec<u8>) {
+        let name = digest(&self.0);
+        let first = format!("{format} {name}\n");
+        (name, [first.into_bytes(), self.0].concat())
+    }
+}
+
+/// Bytes that are not read yet. Each method gives `None` where they are not what it reads.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn open(format: &str, name: Option<&str>, bytes: &'a [u8]) -> Result<Self> {
+        let end = bytes.iter().position(|byte| *byte == b'\n').ok_or_else(|| Error::new("it has no first line"))?;
+        let body = &bytes[end + 1..];
+        let first = std::str::from_utf8(&bytes[..end]).on("its first line")?;
+        let named = first.strip_prefix(format).and_then(|rest| rest.strip_prefix(' '));
+        let named = named.ok_or_else(|| Error::new(format!("its first line is not {format:?} and a digest")))?;
+        if named != digest(body) || name.is_some_and(|name| name != named) {
+            return Err(Error::new("its content is not what its name says"));
+        }
+        Ok(Self(body))
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        let (byte, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(*byte)
+    }
+
+    fn number(&mut self) -> Option<u64> {
+        let mut number = 0;
+        for shift in (0..64).step_by(7) {
+            let byte = self.byte()?;
+            let part = u64::from(byte & 0x7f);
+            if part << shift >> shift != part {
+                return None;
+            }
+            number |= part << shift;
+            if byte < 0x80 {
+                return Some(number);
+            }
+        }
+        None
+    }
+
+    fn text(&mut self) -> Option<&'a str> {
+        let size = usize::try_from(self.number()?).ok()?;
+        let (text, rest) = self.0.split_at_checked(size)?;
+        self.0 = rest;
+        std::str::from_utf8(text).ok()
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.text().map(str::to_owned)
+    }
+
+    fn maybe<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<Option<T>> {
+        match self.byte()? {
+            0 => Some(None),
+            1 => Some(Some(read(self)?)),
+            _ => None,
+        }
+    }
+
+    /// As many as a number says. One that is larger than what is left cannot be right.
+    fn all<T>(&mut self, mut read: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let count = usize::try_from(self.number()?).ok().filter(|count| *count <= self.0.len())?;
+        let mut all = Vec::with_capacity(count);
+        for _ in 0..count {
+            all.push(read(self)?);
+        }
+        Some(all)
+    }
+
+    fn one_of<T: Clone>(&mut self, all: &[T]) -> Option<T> {
+        all.get(usize::try_from(self.number()?).ok()?).cloned()
+    }
+
+    fn answer(&mut self) -> Option<Answer> {
+        match self.byte()? {
+            0 => Some(Answer::Unknown),
+            1 => Some(Answer::Absent),
+            2 => Some(Answer::Found(self.string()?)),
+            _ => None,
+        }
+    }
+
+    fn question(&mut self) -> Option<Question> {
+        let (kind, first, second) = (self.byte()?, self.string()?, self.string()?);
+        let two = matches!(kind, 5 | 10);
+        if !two && !second.is_empty() {
+            return None;
+        }
+        Some(match kind {
+            0 => Question::File(first),
+            1 => Question::Dir(first),
+            2 => Question::Tree(first),
+            3 => Question::Variable(first),
+            4 => Question::Program(first),
+            5 => Question::Output(first, second),
+            6 if first.is_empty() => Question::Units(None),
+            7 => Question::Units(Some(first)),
+            8 => Question::Asks(first),
+            9 => Question::MayKeep(first),
+            10 => Question::Own(first, second),
+            _ => return None,
+        })
+    }
+
+    fn maker(&mut self) -> Option<Maker> {
+        let (plugin, version) = (self.string()?, self.string()?);
+        let by = self.all(|from| Some((from.string()?, from.string()?)))?;
+        let count = by.len();
+        let by: BTreeMap<_, _> = by.into_iter().collect();
+        (by.len() == count).then_some(Maker { plugin, version, by })
+    }
+}
+
+/// The questions, notes and texts of one file, numbered from 0 on in the order in which they are first used.
+struct Table<'a> {
+    facts: &'a Facts,
+    questions: Vec<QuestionNo>,
+    question_at: HashMap<QuestionNo, usize>,
+    notes: Vec<NoteNo>,
+    note_at: HashMap<NoteNo, usize>,
+}
+
+impl<'a> Table<'a> {
+    fn new(facts: &'a Facts) -> Self {
+        let (question_at, note_at) = (HashMap::new(), HashMap::new());
+        Self { facts, questions: Vec::new(), question_at, notes: Vec::new(), note_at }
+    }
+
+    fn question(&mut self, question: QuestionNo) -> usize {
+        *self.question_at.entry(question).or_insert_with(|| {
+            self.questions.push(question);
+            self.questions.len() - 1
+        })
+    }
+
+    fn note(&mut self, note: NoteNo) -> usize {
+        if let Some(place) = self.note_at.get(&note) {
+            return *place;
+        }
+        self.question(self.facts.notes.get(note).question);
+        self.notes.push(note);
+        self.note_at.insert(note, self.notes.len() - 1);
+        self.notes.len() - 1
+    }
+
+    fn write(&mut self, to: &mut Writer) {
+        to.count(self.questions.len());
+        for question in &self.questions {
+            to.question(self.facts.questions.get(*question));
+        }
+        to.count(self.notes.len());
+        let mut texts = Vec::new();
+        for (place, note) in self.notes.iter().enumerate() {
+            let note = self.facts.notes.get(*note);
+            to.count(self.question_at[&note.question]);
+            to.answer(&note.answer);
+            to.maybe(note.for_all.as_ref(), Writer::answer);
+            texts.extend(self.facts.text(note.question, &note.answer).map(|text| (place, text)));
+        }
+        to.count(texts.len());
+        for (place, text) in texts {
+            to.count(place);
+            to.text(text);
+        }
+    }
+
+    fn read(from: &mut Reader, facts: &mut Facts) -> Option<(Vec<QuestionNo>, Vec<NoteNo>)> {
+        let questions = from.all(Reader::question)?;
+        let questions: Vec<QuestionNo> = questions.into_iter().map(|one| facts.questions.number(one)).collect();
+        let notes = from.all(|from| {
+            let question = from.one_of(&questions)?;
+            Some(Note { question, answer: from.answer()?, for_all: from.maybe(Reader::answer)? })
+        })?;
+        let notes: Vec<NoteNo> = notes.into_iter().map(|one| facts.notes.number(one)).collect();
+        for (note, text) in from.all(|from| Some((from.one_of(&notes)?, from.string()?)))? {
+            let Note { question, answer, .. } = facts.notes.get(note).clone();
+            facts.say(question, answer, text);
+        }
+        Some((questions, notes))
+    }
+}
+
+/// These records as a file, with its name.
+pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record]) -> (String, Vec<u8>) {
+    let mut table = Table::new(facts);
+    let mut lists: Vec<&Notes> = Vec::new();
+    let mut list_at: HashMap<*const NoteNo, usize> = HashMap::new();
+    let mut rest = Writer::default();
+    rest.count(records.len());
+    for record in records {
+        rest.text(&record.unit);
+        rest.maybe(record.standpoint, |to, note| to.count(table.note(note)));
+        rest.number(record.under);
+        rest.number(record.took_ms);
+        rest.0.push(match record.ended {
+            Ended::Done => 0,
+            Ended::Failed => 1,
+            Ended::NotRun => 2,
+        });
+        rest.maybe(record.word.as_deref(), Writer::text);
+        rest.maybe(
+            match &record.complete {
+                Complete::Yes => None,
+                Complete::No(why) => Some(why),
+            },
+            |to, why| to.text(why),
+        );
+        rest.count(record.outputs.len());
+        for (name, kept) in &record.outputs {
+            rest.text(name);
+            let (path, content) = match kept {
+                Kept::Path(path, content) => (Some(path), content),
+                Kept::Text(text) => (None, text),
+            };
+            rest.maybe(path, |to, path| to.text(path));
+            rest.text(content);
+        }
+        rest.count(record.notes.len());
+        for list in &record.notes {
+            rest.count(*list_at.entry(list.as_ptr()).or_insert_with(|| {
+                lists.push(list);
+                lists.len() - 1
+            }));
+        }
+    }
+    let mut all_lists = Writer::default();
+    all_lists.count(lists.len());
+    for list in lists {
+        all_lists.count(list.len());
+        list.iter().for_each(|note| all_lists.count(table.note(*note)));
+    }
+    let mut to = Writer::default();
+    to.maker(maker);
+    to.number(at_ms);
+    table.write(&mut to);
+    to.0.extend_from_slice(&all_lists.0);
+    to.0.extend_from_slice(&rest.0);
+    to.finish(RECORDS)
+}
+
+/// Reads a file of records with this name.
+pub fn read_records(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<Record>> {
+    let mut from = Reader::open(RECORDS, Some(name), bytes)?;
+    let records = records(&mut from, facts, name).filter(|_| from.0.is_empty());
+    records.ok_or_else(|| Error::new("it is not written as this version says"))
+}
+
+fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Record>> {
+    let (maker, at_ms) = (Rc::new(from.maker()?), from.number()?);
+    let (_, notes) = Table::read(from, facts)?;
+    let lists = from.all(|from| Some(Notes::from(from.all(|from| from.one_of(&notes))?)))?;
+    let mut place = 0;
+    from.all(|from| {
+        let id = format!("{name}:{place}");
+        place += 1;
+        let unit = from.string()?;
+        let standpoint = from.maybe(|from| from.one_of(&notes))?;
+        let (under, took_ms) = (from.number()?, from.number()?);
+        let ended = match from.byte()? {
+            0 => Ended::Done,
+            1 => Ended::Failed,
+            _ => return None,
+        };
+        let word = from.maybe(Reader::string)?;
+        let complete = from.maybe(Reader::string)?.map_or(Complete::Yes, Complete::No);
+        let outputs = from.all(|from| {
+            let (name, path, content) = (from.string()?, from.maybe(Reader::string)?, from.string()?);
+            Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(path, content))))
+        })?;
+        let outputs = outputs.into_iter().collect();
+        let notes = from.all(|from| from.one_of(&lists))?;
+        let mut first = notes.first()?.iter().map(|note| facts.question(*note));
+        if first.next() != Some(&Question::MayKeep(unit.clone())) || first.next() != Some(&Question::Asks(unit.clone()))
+        {
+            return None;
+        }
+        let maker = maker.clone();
+        Some(Record { id, unit, maker, at_ms, standpoint, under, took_ms, ended, word, complete, outputs, notes })
+    })
+}
+
+/// These layers as a file.
+pub fn write_layers(facts: &Facts, maker: &Maker, askers: &[Rc<String>], layers: &HashMap<Key, Layer>) -> Vec<u8> {
+    let mut table = Table::new(facts);
+    let mut rest = Writer::default();
+    let mut order: Vec<(&Key, &Layer)> = layers.iter().collect();
+    order.sort_by_key(|(key, _)| **key);
+    rest.count(order.len());
+    for ((asker, question), Layer { found, notes }) in order {
+        rest.maybe(asker.map(|asker| &askers[asker as usize]), |to, asker| to.text(asker));
+        rest.count(table.question(*question));
+        rest.answer(&found.answer);
+        rest.0.push(u8::from(found.by_asker));
+        rest.maybe(facts.text(*question, &found.answer), |to, text| to.text(text));
+        rest.maybe(found.back.as_ref(), |to, back| match back {
+            Back::Value(value) => {
+                to.0.push(0);
+                to.text(&value.to_string());
+            }
+            Back::File(content) => {
+                to.0.push(1);
+                to.text(content);
+            }
+        });
+        rest.count(notes.len());
+        notes.iter().for_each(|note| rest.count(table.note(*note)));
+    }
+    let mut to = Writer::default();
+    to.maker(&Maker { by: BTreeMap::new(), ..maker.clone() });
+    table.write(&mut to);
+    to.0.extend_from_slice(&rest.0);
+    to.finish(LAYERS).1
+}
+
+/// Reads a file of layers. Those of another plug-in, or of another version of it, are none.
+pub fn read_layers(
+    facts: &mut Facts,
+    maker: &Maker,
+    asker_no: impl FnMut(String) -> u32,
+    bytes: &[u8],
+) -> Result<HashMap<Key, Layer>> {
+    let mut from = Reader::open(LAYERS, None, bytes)?;
+    let wrong = || Error::new("it is not written as this version says");
+    let of = from.maker().ok_or_else(wrong)?;
+    if (&of.plugin, &of.version) != (&maker.plugin, &maker.version) {
+        return Ok(HashMap::new());
+    }
+    layers(&mut from, facts, asker_no).filter(|_| from.0.is_empty()).ok_or_else(wrong)
+}
+
+fn layers(
+    from: &mut Reader,
+    facts: &mut Facts,
+    mut asker_no: impl FnMut(String) -> u32,
+) -> Option<HashMap<Key, Layer>> {
+    let (questions, notes) = Table::read(from, facts)?;
+    let layers = from.all(|from| {
+        let asker = from.maybe(Reader::string)?.map(&mut asker_no);
+        let question = from.one_of(&questions)?;
+        let answer = from.answer()?;
+        let by_asker = match from.byte()? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        if let Some(text) = from.maybe(Reader::string)? {
+            facts.say(question, answer.clone(), text);
+        }
+        let back = from.maybe(|from| {
+            Some(match from.byte()? {
+                0 => Back::Value(Rc::new(serde_json::from_str(from.text()?).ok()?)),
+                1 => Back::File(from.string()?),
+                _ => return None,
+            })
+        })?;
+        let notes = from.all(|from| from.one_of(&notes))?;
+        Some(((asker, question), Layer { found: Found { answer, by_asker, back }, notes }))
+    })?;
+    Some(layers.into_iter().collect())
+}
