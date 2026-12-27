@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
+import { Kvm } from "@nats-io/kv";
 import { newRegistration, registeredProcess, type Rig } from "./host-records-host";
 import type { CodexModel } from "./host-records-codex-model";
 import { freeze, inspect, killOwned, owned, QueueWatch, type ProcessInfo } from "./host-records-codex-process";
@@ -324,7 +325,7 @@ export class CodexHost {
       assert(answer.ok, `The NATS monitor answered ${answer.status}`);
       return ((await answer.json()) as Json).connections?.find((each: Json) => each.authorized_user === user);
     }, 60_000);
-    const sessions = await this.relay.connection.jetstream().views.kv("envoy_sessions", { bindOnly: true });
+    const sessions = await new Kvm(this.relay.connection).open("envoy_sessions");
     const registration = await until(`the listener to record the broker token of ${this.id}`, async () => {
       const entry = await sessions.get(this.id);
       const stored = entry?.operation === "PUT" ? entry.json<Json>() : undefined;

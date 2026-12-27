@@ -2,7 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { randomBytes, randomInt } from "node:crypto";
 import dns from "node:dns";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, ErrorCode, NatsError, nkeys } from "nats";
+import { errors, nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { LoggableError, natsFailureReason } from "../errors";
 import { natsDialedAddress, natsDialFailure, natsServersForLog } from "../nats-connection";
 import { holdNatsTimers } from "./held-nats-timers";
@@ -82,7 +83,7 @@ describe("a failed dial's line holds no part of the server", () => {
     `grüße${tokens.unicode}secret`,
     new URL(`http://Grüße${tokens.unicode}Secret`).hostname,
   ];
-  const aName = ["getaddrinfo", "queryA", "queryAaaa"];
+  const aName = ["getaddrinfo"];
   const anAddress: readonly string[] = [];
   const rows: [
     label: string,
@@ -153,19 +154,8 @@ describe("a failed dial's line holds no part of the server", () => {
       [digits.ipv6],
       anAddress,
     ],
-    ["a token under ws://", `ws://${tokens.special}:4222`, [tokens.special], aName],
-    ["a token under wss://", `wss://${tokens.special}:4222`, [tokens.special], aName],
     ["a token under http://", `http://${tokens.special}:4222`, [tokens.special], aName],
     ["a token under https://", `https://${tokens.special}:4222`, [tokens.special], aName],
-    ["a token under WS://", `WS://${tokens.special}:4222`, [tokens.special], aName],
-    ["a token under ws:// with no port", `ws://${tokens.special}`, [tokens.special], aName],
-    [
-      "a hyphenated token under wss://",
-      `wss://${tokens.specialHyphen}:4222`,
-      [tokens.specialHyphen],
-      aName,
-    ],
-    ["a Unicode name under ws://", unicodeHost("ws://"), unicodeSecrets, aName],
     ["a one-case token pasted as the server", `nats://${tokens.lower}:4222`, [tokens.lower], aName],
     [
       "the first half of a token ENVOY_NATS_URL split at its comma",
@@ -185,6 +175,52 @@ describe("a failed dial's line holds no part of the server", () => {
       `could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: ${reason}`
     );
     for (const secret of secrets) expect(line.toLowerCase()).not.toContain(secret.toLowerCase());
+  });
+
+  // nats.js 3's Node transport refuses a websocket server before it reads it (transport-node's
+  // `connect`, which names `wsconnect` instead), so no part of such a server reaches its error.
+  const websocketRows: [label: string, server: string, secrets: readonly string[]][] = [
+    [
+      "a token under ws:// is refused before nats.js reads it, and logs none of it",
+      `ws://${tokens.special}:4222`,
+      [tokens.special],
+    ],
+    [
+      "a token under wss:// is refused before nats.js reads it, and logs none of it",
+      `wss://${tokens.special}:4222`,
+      [tokens.special],
+    ],
+    [
+      "a token under WS:// is refused before nats.js reads it, and logs none of it",
+      `WS://${tokens.special}:4222`,
+      [tokens.special],
+    ],
+    [
+      "a token under ws:// with no port is refused before nats.js reads it, and logs none of it",
+      `ws://${tokens.special}`,
+      [tokens.special],
+    ],
+    [
+      "a hyphenated token under wss:// is refused before nats.js reads it, and logs none of it",
+      `wss://${tokens.specialHyphen}:4222`,
+      [tokens.specialHyphen],
+    ],
+    [
+      "a Unicode name under ws:// is refused before nats.js reads it, and logs none of it",
+      unicodeHost("ws://"),
+      unicodeSecrets,
+    ],
+  ];
+  test.each(websocketRows)("%s", async (_, server, secrets) => {
+    const error = await realFailure(server);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).name).toBe("InvalidArgumentError");
+    expect(resolverAsked).toEqual([]);
+    for (const secret of secrets) expect(carried(error)).not.toContain(secret.toLowerCase());
+    const line = failureLine(error);
+    expect(line).toBe(
+      "could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: 'servers' node client doesn't support websockets, use the 'wsconnect' function instead"
+    );
   });
 });
 
@@ -241,14 +277,14 @@ async function refusedBy(answer: (connect: string) => string, token: string): Pr
 
 describe("a failed dial's line says why it failed", () => {
   // If this test fails because it is brittle, delete it.
-  test("a server that refuses the connection: CONNECTION_REFUSED", async () => {
+  test("a server that refuses the connection: connection refused", async () => {
     const error = await realFailure("nats://127.0.0.1:1");
     expect(failureLine(error)).toBe(
-      "could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: CONNECTION_REFUSED"
+      "could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: connection refused"
     );
   });
 
-  test("a server that never answers: TIMEOUT", async () => {
+  test("a server that never answers: timeout", async () => {
     const nats = holdNatsTimers();
     const before = muteConnections;
     try {
@@ -259,7 +295,7 @@ describe("a failed dial's line says why it failed", () => {
       );
       nats.runOldest();
       const error = await settled("the dial once its handshake timer ran", failing);
-      expect(natsFailureReason(error)).toBe("TIMEOUT");
+      expect(natsFailureReason(error)).toBe("timeout");
     } finally {
       nats.release();
     }
@@ -290,12 +326,11 @@ describe("a failed dial's line says why it failed", () => {
       "Authorization Violation",
       "User Authentication Expired",
       "Account Authentication Expired",
+      "Authentication Timeout",
     ]) {
       const error = await refusedBy(() => `'${fixed}'`, canary());
       expect(natsFailureReason(error)).toBe(fixed);
     }
-    const timedOut = new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout);
-    expect(natsFailureReason(timedOut)).toBe("Authentication Timeout");
   });
 
   test("a refusal that echoes the CONNECT: its text withheld, and no token in the line", async () => {
@@ -314,31 +349,35 @@ describe("a failed dial's line says why it failed", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("any other text a server sent: withheld, under each code nats.js gives it", () => {
+  test("any other text a server sent: withheld, under each class nats.js gives it", () => {
     const echoed = canary();
-    for (const code of [
-      ErrorCode.AuthorizationViolation,
-      ErrorCode.AuthenticationExpired,
-      ErrorCode.AccountExpired,
-      ErrorCode.AuthenticationTimeout,
-      ErrorCode.ProtocolError,
+    for (const refusal of [
+      new errors.AuthorizationError(echoed),
+      new errors.UserAuthenticationExpiredError(echoed),
+      new errors.ProtocolError(echoed),
     ]) {
-      expect(natsFailureReason(new NatsError(`'${echoed}'`, code))).toBe(
+      expect(natsFailureReason(refusal)).toBe(
         "the server refused the connection (its text is withheld)"
       );
     }
-    const denied = new NatsError(
+    const denied = new errors.PermissionViolationError(
       `Permissions Violation for Subscription to "${echoed}"`,
-      ErrorCode.PermissionsViolation
+      "subscription",
+      echoed
     );
     expect(natsFailureReason(denied)).toBe(
       "the server refused a permission (its text is withheld)"
     );
   });
 
-  test("any other nats.js error: its code alone, whatever its text", () => {
-    const tls = new NatsError(`certificate names ${canary()}.example`, ErrorCode.Tls);
-    expect(natsFailureReason(tls)).toBe("TLS");
+  test("any other nats.js error: its class alone, unless nats.js wrote its text in fixed words", () => {
+    const tls = new errors.ConnectionError(`certificate names ${canary()}.example`);
+    expect(natsFailureReason(tls)).toBe("ConnectionError (message withheld)");
+    expect(natsFailureReason(new errors.ConnectionError("connection closed"))).toBe(
+      "connection closed"
+    );
+    expect(natsFailureReason(new errors.ClosedConnectionError())).toBe("closed connection");
+    expect(natsFailureReason(new errors.TimeoutError())).toBe("timeout");
   });
 
   test("this package's own reason: its message whole, and no cause kept", () => {

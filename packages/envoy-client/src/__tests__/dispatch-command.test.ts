@@ -953,10 +953,12 @@ describe("a bare - given to a text flag", () => {
     for (const spec of dispatchToolSpecs) {
       const command = commandName(spec.name);
       const rows = new Map(
-        commandHelp(spec.name).split("\n").flatMap((line) => {
-          const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
-          return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
-        })
+        commandHelp(spec.name)
+          .split("\n")
+          .flatMap((line) => {
+            const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
+            return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
+          })
       );
       let checked = 0;
       for (const [fileFlag, placeholder] of rows) {

@@ -126,7 +126,7 @@ import { StopUnreadError, untoldWithdrawals } from "@legion/pi-shared/stop-told"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
   type ModContentBlock,
@@ -252,6 +252,7 @@ import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
   ACCEPT_TIMEOUT_MS,
+  type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
@@ -3347,7 +3348,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     taken: UserTurnRouterOptions["taken"],
     records?: ClaudeRecordRuntime,
   ): UserTurnRouter => {
-    const options: UserTurnRouterOptions = {
+    const options: ClaudeUserTurnRouterOptions = {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
