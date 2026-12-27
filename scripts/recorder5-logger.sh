@@ -51,8 +51,11 @@ for pair in "cistore //packages/envoy/internal/cistore cistore_test packages/env
   bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs \
     --//bazel/go:record=true --local_test_jobs=3 -k --target_pattern_file="$RUNNER_TEMP/$name.shards" > "$out/$name.log" 2>&1
   code=$?
-  # The same shards with the setting off, so a failure the recorder causes is told from one it
-  # does not: only the first run's marks are kept, and this one answers for the failures.
+  # The marks are kept before the other arm runs: the setting is a flag of the default
+  # configuration, so both arms write the same test log directory and the second would overwrite
+  # the first's undeclared outputs. Run 20261227T024835Z-dc677c38bad2-1c5e kept nothing for that.
+  if [ -d "$logs" ]; then keep "$name" "$logs"; else echo "PROBE UNKNOWN: no $logs, so $name kept nothing"; status=1; fi
+  # The same shards with the setting off, so a failure the recorder causes is told from one it does not.
   bazel test --config=ci --nocache_test_results -k --target_pattern_file="$RUNNER_TEMP/$name.shards" > "$out/$name-plain.log" 2>&1
   echo "PROBE $name: bazel test with the setting off exit $?"
   grep -E "^(//.*(FAILED|TIMEOUT)|Executed)" "$out/$name-plain.log" | cut -c1-200 | head -60
@@ -63,7 +66,6 @@ for pair in "cistore //packages/envoy/internal/cistore cistore_test packages/env
     echo "PROBE $name: what the run says it ran into"
     grep -E '^(FAIL|---|ok|panic|.*\.go:[0-9]+:|.*service.*)' "$out/$name.log" | cut -c1-300 | head -40
   fi
-  if [ -d "$logs" ]; then keep "$name" "$logs"; else echo "PROBE UNKNOWN: no $logs, so $name kept nothing"; status=1; fi
 done
 find "$out" -name '*.jsonl' -exec gzip -9 {} +
 echo "PROBE kept $(du -sh "$out" | cut -f1) in $out, verdict $status"
