@@ -461,12 +461,11 @@ stop working at once.
   marks, with every result recorded against that check, newest first. Each check says whether a
   pass stands and from which roles, and names what Dispatch compared the results with: each head
   of the pull requests a before-merge check applies to, the branches for the other two kinds,
-  or the reason there is nothing to compare with, which is one of five: the issue has no pull
-  request and no branch; no open or merged pull request of the issue is one the check applies to,
-  where the check names branches or the issue has other pull requests (a check that names a
-  repository in `ci_repo` gives this reason only where the issue has a pull request in that
-  repository, and one of the others where it has none); Dispatch could not read the repository; a
-  read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
+  or why Dispatch has nothing to compare with. The issue can lack a pull request and branch.
+  A check that names branches can have no matching open or merged pull request in its repository scope.
+  If the issue has no pull requests attributed to it in the repository named by `ci_repo`, Dispatch gives another reason.
+  The repository can be unreadable, or a read can fail.
+  For an after-merge check, the issue's work might not yet have
   reached a repository's default branch through a merge. After-merge checks use the newest such
   merge in each repository. A newer merge into a side branch does not change the comparison until
   a pull request lands that work on the default branch. Each result carries the whole commit, the
@@ -482,12 +481,12 @@ stop working at once.
   words, the result cannot supply a standing pass. A database error fails the results request.
   The settler keeps its published states until it can retry.
 
-  For a check that names no branch, `no_pull_request_on_branches` means no pull request of the
-  issue is on a branch the check applies to. It is a comparison reason, not a separate check
-  state.
+  The results route compares a `before_merge` check that names branches with the pull requests
+  on those branches. A check that names no branch compares with all pull requests attributed to
+  the issue. A check that names a valid `ci_repo` compares with that repository alone.
 
-  The results route, the check-state settler and the merge bot's gate decide which `before_merge`
-  checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
+  The check-state settler and the merge bot's gate use `checkapply.ChecksForPR` to decide which
+  `before_merge` checks apply to a pull request:
 
   - A check that names branches applies to a pull request on one of them; a check that names no
     branch applies to each pull request on a branch no check of the issue names.

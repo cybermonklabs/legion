@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch results tool help describes which pull request heads whole-issue checks compare with.
+time: 2026-12-25T21:34:10.129303135Z
+custom:
+    Issue: INFRA-3570
