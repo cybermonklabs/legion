@@ -52,7 +52,10 @@ pg_pid=''
 case_name=''
 note() { printf '%s\n' "$*"; }
 fail() {
-  [ -z "$case_name" ] || record_check unknown "$*"
+  if [ -n "$case_name" ]; then
+    printf '%s' "$*" >"$case_work/fail-reason"
+    jq -nc --rawfile what "$case_work/fail-reason" '{status: "unknown", what: $what}' >>"$case_work/checks.jsonl"
+  fi
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
 }
@@ -785,8 +788,42 @@ daemon_finished() {
   printf -v "${1}_pid" '%s' ''
   stop_keeper "$1"
 }
-daemon_pid() { local var="${1}_pid"; printf '%s' "${!var:-}"; }
-daemon_port() { local var="${1}_port"; printf '%s' "${!var:-}"; }
+daemon_pid() {
+  case $1 in
+  old_a) printf '%s' "${old_a_pid:-}" ;;
+  old_b) printf '%s' "${old_b_pid:-}" ;;
+  old_c) printf '%s' "${old_c_pid:-}" ;;
+  old_r) printf '%s' "${old_r_pid:-}" ;;
+  rel) printf '%s' "${rel_pid:-}" ;;
+  cand) printf '%s' "${cand_pid:-}" ;;
+  cand_c) printf '%s' "${cand_c_pid:-}" ;;
+  *) fail "no daemon of the rig is labelled $1" ;;
+  esac
+}
+daemon_port() {
+  case $1 in
+  old_a) printf '%s' "${old_a_port:-}" ;;
+  old_b) printf '%s' "${old_b_port:-}" ;;
+  old_c) printf '%s' "${old_c_port:-}" ;;
+  old_r) printf '%s' "${old_r_port:-}" ;;
+  rel) printf '%s' "${rel_port:-}" ;;
+  cand) printf '%s' "${cand_port:-}" ;;
+  cand_c) printf '%s' "${cand_c_port:-}" ;;
+  *) fail "no daemon of the rig is labelled $1" ;;
+  esac
+}
+keeper_pid() {
+  case $1 in
+  old_a) printf '%s' "${old_a_keeper_pid:-}" ;;
+  old_b) printf '%s' "${old_b_keeper_pid:-}" ;;
+  old_c) printf '%s' "${old_c_keeper_pid:-}" ;;
+  old_r) printf '%s' "${old_r_keeper_pid:-}" ;;
+  rel) printf '%s' "${rel_keeper_pid:-}" ;;
+  cand) printf '%s' "${cand_keeper_pid:-}" ;;
+  cand_c) printf '%s' "${cand_c_keeper_pid:-}" ;;
+  *) fail "no daemon of the rig is labelled $1" ;;
+  esac
+}
 health_answers() { curl -fsS --max-time 2 "http://127.0.0.1:$1/healthz" >/dev/null 2>&1; }
 daemon_start() {
   daemon_launch "$@"
@@ -804,11 +841,12 @@ daemon_serves() {
   fail "$label did not serve within 120 seconds"
 }
 stop_keeper() {
-  local var="${1}_keeper_pid"
-  [ -n "${!var:-}" ] || return 0
-  kill -TERM "${!var}" 2>/dev/null || true
-  wait "${!var}" 2>/dev/null || true
-  printf -v "$var" '%s' ''
+  local pid
+  pid=$(keeper_pid "$1")
+  [ -n "$pid" ] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  printf -v "${1}_keeper_pid" '%s' ''
 }
 daemon_stop() {
   local label=$1 expected=$2 pid status=0 i
@@ -1236,11 +1274,14 @@ case_boot_late_writer() {
   check "cand: the boot recorded exactly the candidate versions below the one the line names that the store lacked" \
     jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" --argjson candidate "$candidate" \
     '$line != null and $after == ($before + [$candidate[] | select(. < $line.migration)] | unique)'
+  check "cand: the line's applied_versions are the versions the boot recorded, in the order it applied them" \
+    jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" \
+    '$line != null and $line.applied_versions == ([$after[] | select(. as $v | $before | index($v) == null)] | sort)'
   check "cand: the line's applied is the number of versions the boot recorded" \
     jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" \
     '$line != null and $line.applied == (($after | length) - ($before | length))'
-  check "cand: the line's last_applied is the newest version schema_version records" \
-    jq -ne --argjson line "$line" --argjson after "$after" '$line != null and $line.last_applied == ($after | max)'
+  check "cand: the line's last_applied is the last version the boot applied, or 0 where it applied none" \
+    jq -ne --argjson line "$line" '$line != null and $line.last_applied == ($line.applied_versions | last // 0)'
   precheck after-boot "$db" PROOF
   expect_read after-boot refused "$db"
   expect_step after-boot "the writer census finding names OTHER alone" '[.result.findings[] | select(.migration == 0) | .projects] == [["OTHER"]]'
@@ -1252,7 +1293,7 @@ case_boot_late_writer() {
 fixture_refusing='[]' fixture_legacy=null fixture_legacy_version='' fixture_obsolete='' fixture_reported=0
 oracle_psql() { psql -X -q -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" "$@"; }
 legacy_wait_oracle() {
-  local db=$1 file=$2 dir version scratch name v status err issue task generation found='[]' applied=0 i
+  local db=$1 file=$2 dir version scratch name v status row found='[]' applied=0 i
   local -A recorded=()
   dir=${file%/*}
   version=$(basename "$file" | cut -d_ -f1)
@@ -1275,17 +1316,16 @@ legacy_wait_oracle() {
     { printf '\\set VERBOSITY verbose\nbegin;\n'; cat "$file"; printf '\n;\nrollback;\n'; } |
       oracle_psql -d "$scratch" >/dev/null 2>"$case_work/legacy-oracle.err" || status=$?
     [ "$status" != 0 ] || break
-    err=$(<"$case_work/legacy-oracle.err")
-    [[ $err =~ ERROR:\ \ P0001:\ [^:]*:\ issue\ ([^,]+),\ task\ (.+),\ generation\ ([0-9]+),\ place ]] ||
+    row=$(jq -Rsc 'capture("ERROR:  P0001: [^:]*: issue (?<issue>[^,]+), task (?<task>.+), generation (?<generation>[0-9]+), place") | .generation |= tonumber' "$case_work/legacy-oracle.err") ||
       fail "the candidate's $(basename "$file") stopped on a copy of the store at something other than its raise; see $case_work/legacy-oracle.err"
-    issue=${BASH_REMATCH[1]} task=${BASH_REMATCH[2]} generation=${BASH_REMATCH[3]}
-    ! jq -e --arg issue "$issue" --arg task "$task" --argjson generation "$generation" \
-      'any(.[]; . == {issue: $issue, task: $task, generation: $generation})' <<<"$found" >/dev/null ||
-      fail "the candidate's $(basename "$file") stopped twice at issue $issue, task $task, generation $generation, so clearing the row's wait in the copy did not move it on"
-    found=$(jq -c --arg issue "$issue" --arg task "$task" --argjson generation "$generation" '. + [{issue: $issue, task: $task, generation: $generation}]' <<<"$found")
-    oracle_psql -d "$scratch" -v issue="$issue" -v task="$task" -v generation="$generation" >/dev/null <<'SQL'
-update plan_tasks set step_wait = '', step_wait_since = null where issue = :'issue' and task = :'task' and generation = :'generation'::bigint;
-SQL
+    [ -n "$row" ] ||
+      fail "the candidate's $(basename "$file") stopped on a copy of the store at something other than its raise; see $case_work/legacy-oracle.err"
+    ! jq -e --argjson row "$row" 'any(.[]; . == $row)' <<<"$found" >/dev/null ||
+      fail "the candidate's $(basename "$file") stopped twice at the same row, so clearing the row's wait in the copy did not move it on; see $case_work/legacy-oracle.err"
+    found=$(jq -c --argjson row "$row" '. + [$row]' <<<"$found")
+    jq -r --arg q "'" 'def lit: $q + gsub($q; $q + $q) + $q;
+      "update plan_tasks set step_wait = \($q + $q), step_wait_since = null where issue = \(.issue | lit) and task = \(.task | lit) and generation = \(.generation);"' <<<"$row" |
+      oracle_psql -d "$scratch" >/dev/null
   done
   sql postgres "drop database \"$scratch\"" >/dev/null
   jq -nc --arg name "the rows the candidate's $(basename "$file") stops at on a copy of the store" \
