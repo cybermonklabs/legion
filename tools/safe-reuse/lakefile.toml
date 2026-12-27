@@ -1,5 +1,5 @@
 name = "safe-reuse"
-defaultTargets = ["SafeReuse"]
+defaultTargets = ["SafeReuse", "SafeReuseCheck"]
 
 [leanOptions]
 autoImplicit = false
@@ -7,3 +7,12 @@ warningAsError = true
 
 [[lean_lib]]
 name = "SafeReuse"
+
+[[input_file]]
+name = "cases"
+path = "cases.json"
+text = true
+
+[[lean_lib]]
+name = "SafeReuseCheck"
+needs = ["cases"]
