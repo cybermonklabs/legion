@@ -12,4 +12,8 @@ body: |-
   store public projections separately and recompute them when an exact proof
   is inserted, including after an unchanged-Hp reopening.
   Compute both audiences through plain shared rules without repeating nested
-  parameterized-view analysis.
+  parameterized-view analysis, and compute each alias those rules reuse a
+  subquery level below its readers. Migration
+  `20261227121631_private_record_layered_views` makes the shared rules and their
+  authorized views last, so a store whose timeline views were layered before it
+  isolated private records ends with the same views as every other store.
