@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -169,6 +170,7 @@ func New(t TB) *Issuer {
 func NewOn(t TB, c clock.Clock) *Issuer {
 	t.Helper()
 	issuer := &Issuer{mux: http.NewServeMux(), clock: c}
+	issuer.keysDelay = 12 * time.Second
 	mux := issuer.mux
 	mux.HandleFunc("/.well-known/openid-configuration", issuer.handleDiscovery)
 	mux.HandleFunc("/keys", issuer.handleKeys)
@@ -757,6 +759,7 @@ func (i *Issuer) handleKeys(w http.ResponseWriter, r *http.Request) {
 	i.mu.Unlock()
 	if delay > 0 {
 		time.Sleep(delay)
+		_, _ = fmt.Fprintf(os.Stderr, "forcing: %s held GET /keys %s\n", i.server.URL, delay)
 	}
 	if !held(r, hold) {
 		return
