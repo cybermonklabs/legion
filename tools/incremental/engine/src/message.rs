@@ -110,11 +110,18 @@ impl<'de> Deserialize<'de> for Complete {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Question {
-    /// `{"file": "path"}`: the content of a file, and whether it may be executed. The engine answers it.
+    /// `{"file": "path"}`: the content of a file, and whether it may be executed. For what is no regular file, it is what is
+    /// there, such as a directory or a device. The engine answers it.
     File(String),
+    /// `{"link": "path"}`: what is at a path itself: where a symbolic link points, or that it is no link. The engine answers
+    /// it.
+    Link(String),
     /// `{"dir": "path"}`: the names in a directory, and which are files or directories. Not what is in them. The engine
     /// answers it.
     Dir(String),
+    /// `{"dir_without": ["path", ["name", …]]}`: the same without these names, such as those that the unit itself makes there.
+    /// The engine answers it.
+    DirWithout(String, Vec<String>),
     /// `{"tree": "path"}`: a directory with all that is below it. The engine answers it.
     Tree(String),
     /// `{"variable": "NAME"}`: an environment variable. The engine answers it.

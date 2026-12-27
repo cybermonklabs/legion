@@ -658,3 +658,42 @@ fn a_rerun_finds_a_record_that_misses_something() {
     assert_eq!((differ[0].unit.as_str(), &differ[0].new[..]), ("bad", &[file("missed")][..]));
     assert_ne!(differ[0].kept, differ[0].now);
 }
+
+#[test]
+fn what_the_engine_answers_about_paths() {
+    let scratch = Scratch::new();
+    let world = World::new(scratch.path(""));
+    let text = |question: Question| match world.answer(&question) {
+        Some(Answer::Found(text)) => text,
+        other => format!("{other:?}"),
+    };
+    scratch.write("d/file", "1");
+    std::os::unix::fs::symlink("file", scratch.path("d/link")).unwrap();
+    let link = |path: &str| Question::Link(path.to_owned());
+    let dir = |path: &str| Question::Dir(path.to_owned());
+    let without =
+        |names: &[&str]| Question::DirWithout("d".to_owned(), names.iter().map(|name| (*name).to_owned()).collect());
+    assert_eq!(text(file("d")), "directory");
+    assert_eq!(text(file("/dev/null")), "character device");
+    assert_eq!(text(file("d/file")), text(file("d/link")));
+    assert_eq!((text(link("d/link")).as_str(), text(link("d/file")).as_str()), ("link file", "file"));
+    for question in [file("none"), link("none"), dir("none"), file("d/file/below")] {
+        assert_eq!(world.answer(&question), Some(Answer::Absent), "{question:?}");
+    }
+    assert_eq!(world.answer(&own("k", "v")), None);
+    let (both, one) = (text(dir("d")), text(without(&["made"])));
+    assert_eq!(both, one);
+    scratch.write("d/made", "");
+    assert_ne!(both, text(dir("d")));
+    assert_eq!(one, text(without(&["made"])));
+    assert_ne!(one, text(without(&["made", "file"])));
+    let all =
+        [link("a"), without(&["x", "y"]), without(&[]), Question::Units(None), Question::Units(Some("u".to_owned()))];
+    let run = |name: &str| done(name, all.iter().map(|one| got(one.clone(), "1")).collect());
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let store = scratch.store();
+    let notes = store.records("u")[0].notes[0].clone();
+    let read: Vec<Question> = notes[2..].iter().map(|note| store.facts.question(*note).clone()).collect();
+    assert_eq!(read, all, "each kind is read from the file as it was written");
+}

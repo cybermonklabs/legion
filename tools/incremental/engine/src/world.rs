@@ -8,10 +8,10 @@ use sha2::{Digest, Sha256};
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, FileType, Metadata};
 use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -89,7 +89,9 @@ impl World {
     pub fn answer(&self, question: &Question) -> Option<Answer> {
         let found = match question {
             Question::File(path) => self.file(&self.place(path)),
-            Question::Dir(path) => dir(&self.place(path)),
+            Question::Link(path) => link(&self.place(path)),
+            Question::Dir(path) => dir(&self.place(path), &[]),
+            Question::DirWithout(path, names) => dir(&self.place(path), names),
             Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
             Question::Variable(name) => return Some(variable(name)),
             Question::Program(name) => self.program(name),
@@ -112,6 +114,10 @@ impl World {
     pub fn changed_since(&self, question: &Question, moment: SystemTime) -> bool {
         match question {
             Question::File(path) | Question::Dir(path) => changed(&self.place(path), moment, false),
+            Question::Link(path) => {
+                fs::symlink_metadata(self.place(path)).is_ok_and(|there| Stamp::of(&there).since(moment))
+            }
+            Question::DirWithout(..) => false,
             Question::Tree(path) => changed(&self.place(path), moment, true),
             _ => false,
         }
@@ -128,8 +134,8 @@ impl World {
 
     fn file(&self, path: &Path) -> io::Result<String> {
         let there = fs::metadata(path)?;
-        if there.is_dir() {
-            return Ok("directory".to_owned());
+        if !there.is_file() {
+            return Ok(kind(there.file_type()).to_owned());
         }
         let stamp = Stamp::of(&there);
         if let Some((_, content)) = self.seen.borrow().get(path).filter(|(seen, _)| *seen == stamp) {
@@ -281,20 +287,37 @@ fn names(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
     Ok(entries)
 }
 
-fn dir(path: &Path) -> io::Result<String> {
+fn dir(path: &Path, without: &[String]) -> io::Result<String> {
     let mut list = Vec::new();
     for entry in names(path)? {
-        let there = entry.file_type()?;
-        let kind: &[u8] = match (there.is_dir(), there.is_file(), there.is_symlink()) {
-            (true, ..) => b"directory",
-            (_, true, _) => b"file",
-            (.., true) => b"link",
-            _ => b"other",
-        };
-        add(&mut list, &entry.file_name().into_vec());
-        add(&mut list, kind);
+        let name = entry.file_name().into_vec();
+        if without.iter().all(|other| other.as_bytes() != name) {
+            add(&mut list, &name);
+            add(&mut list, kind(entry.file_type()?).as_bytes());
+        }
     }
     Ok(digest(&list))
+}
+
+fn link(path: &Path) -> io::Result<String> {
+    let there = fs::symlink_metadata(path)?.file_type();
+    if !there.is_symlink() {
+        return Ok(kind(there).to_owned());
+    }
+    let to = fs::read_link(path)?.into_os_string().into_string();
+    to.map(|to| format!("link {to}")).map_err(|_| io::Error::other("the link points to no text"))
+}
+
+fn kind(there: FileType) -> &'static str {
+    match there {
+        _ if there.is_dir() => "directory",
+        _ if there.is_file() => "file",
+        _ if there.is_symlink() => "link",
+        _ if there.is_char_device() => "character device",
+        _ if there.is_block_device() => "block device",
+        _ if there.is_fifo() => "pipe",
+        _ => "socket",
+    }
 }
 
 fn changed(path: &Path, moment: SystemTime, below: bool) -> bool {

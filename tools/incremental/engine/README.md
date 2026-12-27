@@ -52,7 +52,7 @@ Four questions exist for every language:
 - `{"own": ["<kind>", "<of what>"]}`: your own questions.
   Name them by what they ask, not by who asks or how you came to them.
 
-The engine itself answers `file`, `dir`, `tree`, `variable`, `program` and `output`.
+The engine itself answers `file`, `link`, `dir`, `dir_without`, `tree`, `variable`, `program` and `output`.
 
 You can say more than the answer:
 

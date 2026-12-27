@@ -69,7 +69,15 @@ impl Writer {
     }
 
     fn question(&mut self, question: &Question) {
+        if let Question::DirWithout(path, names) = question {
+            self.0.push(12);
+            self.text(path);
+            self.count(names.len());
+            return names.iter().for_each(|name| self.text(name));
+        }
         let (kind, texts): (u8, [&str; 2]) = match question {
+            Question::DirWithout(..) => return,
+            Question::Link(path) => (11, [path, ""]),
             Question::File(path) => (0, [path, ""]),
             Question::Dir(path) => (1, [path, ""]),
             Question::Tree(path) => (2, [path, ""]),
@@ -231,7 +239,11 @@ impl<'a> Reader<'a> {
     }
 
     fn question(&mut self) -> Option<Question> {
-        let (kind, first, second) = (self.byte()?, self.string()?, self.string()?);
+        let (kind, first) = (self.byte()?, self.string()?);
+        if kind == 12 {
+            return Some(Question::DirWithout(first, self.all(Reader::string)?));
+        }
+        let second = self.string()?;
         let two = matches!(kind, 5 | 10);
         if !two && !second.is_empty() {
             return None;
@@ -248,6 +260,7 @@ impl<'a> Reader<'a> {
             8 => Question::Asks(first),
             9 => Question::MayKeep(first),
             10 => Question::Own(first, second),
+            11 => Question::Link(first),
             _ => return None,
         })
     }
