@@ -1503,9 +1503,10 @@ A replacement pane resumes the exact native thread recorded by the daemon.
 Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with [a kept volume](kubernetes/a-kept-volume-on-a-microvm-pod.md).
 An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
 An explicit fresh-session operation opens a new thread after the previous native process stops.
-Nobody can approve a tool call in a worker, so Codex refuses each tool of a plugin or an MCP server that is not approved in advance.
-The worker may call `legion`, `dispatch`, `envoy_send`, `envoy_publish`, `envoy_subscribe`, `envoy_unsubscribe`, `envoy_list`, `envoy_inbox`, `envoy_sessions`, `envoy_role_get` and `envoy_whoami`.
-Codex refuses `envoy_role_set`, since the plugin claims the worker's role, and `slack_post`.
+Nobody can approve a tool call in a worker, so Codex refuses a tool that is not approved in advance, unless the tool declares that it only reads.
+The worker's own thread may call `legion`, `dispatch`, `envoy_send`, `envoy_publish`, `envoy_subscribe`, `envoy_unsubscribe`, `envoy_list`, `envoy_inbox`, `envoy_sessions`, `envoy_role_get` and `envoy_whoami`.
+The plugin refuses the Envoy tools to a child thread that the worker delegates to.
+Legion approves neither `envoy_role_set`, since the plugin claims the worker's role, nor `slack_post`, so Codex refuses both.
 Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
 
 ## No limit on a session's GitHub REST calls

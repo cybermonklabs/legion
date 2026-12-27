@@ -25,16 +25,13 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 	calls := []struct{ tool, answer string }{
 		{"dispatch", "ran dispatch"},
 		{"envoy_send", "ran envoy_send"},
+		{"envoy_subscribe", "ran envoy_subscribe"},
 		{"envoy_role_set", refusal},
 	}
 	binary, bun := codexFixturePrograms(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	write := codexFixtureWriter(t, root)
+	root, write := codexFixtureRoot(t)
 	manifest, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), "packages/claude-envoy/codex/.codex-plugin/plugin.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +106,7 @@ const codexFixtureHooks = `{"hooks":{
 const codexFixtureEnvoyServer = `import { createInterface } from "node:readline";
 
 const inputSchema = { type: "object", properties: {} };
-const tools = ["dispatch", "envoy_send", "envoy_role_set"].map((name) => ({ name, inputSchema }));
+const tools = ["dispatch", "envoy_send", "envoy_subscribe", "envoy_role_set"].map((name) => ({ name, inputSchema }));
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;

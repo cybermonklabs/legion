@@ -28,19 +28,7 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	binary, bun := codexFixturePrograms(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	tempParent := os.Getenv("TEST_TMPDIR")
-	if tempParent == "" {
-		tempParent = "/var/tmp"
-	}
-	tempRoot, err := os.MkdirTemp(tempParent, "legion-codex-child-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tempRoot) })
-	root, err := filepath.EvalSymlinks(tempRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	root, write := codexFixtureRoot(t)
 	workspace, proofDir := filepath.Join(root, "repo"), filepath.Join(root, "proof-output")
 	for _, dir := range []string{workspace, proofDir} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -62,7 +50,6 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write := codexFixtureWriter(t, root)
 	boot := write("private/boot", "fixture-boot\n", 0o600)
 	projection := filepath.Join(root, "operator-projection")
 	write("operator-projection/..fixture-old/token", "fixture-gateway\n", 0o600)
@@ -340,8 +327,22 @@ func codexFixturePrograms(t *testing.T) (codex, bun string) {
 	return codex, bun
 }
 
-func codexFixtureWriter(t *testing.T, root string) func(name, body string, mode os.FileMode) string {
-	return func(name, body string, mode os.FileMode) string {
+func codexFixtureRoot(t *testing.T) (root string, write func(name, body string, mode os.FileMode) string) {
+	t.Helper()
+	parent := os.Getenv("TEST_TMPDIR")
+	if parent == "" {
+		parent = "/var/tmp"
+	}
+	dir, err := os.MkdirTemp(parent, "legion-codex-child-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	root, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, func(name, body string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
