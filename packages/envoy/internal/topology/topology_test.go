@@ -308,7 +308,7 @@ func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change 
 
 func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Difference {
 	t.Helper()
-	differences, err := reconcile.Check(testwait.Context(t), h.api, stores)
+	differences, err := reconcile.Check(testwait.Context(t), h.api, stores, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}

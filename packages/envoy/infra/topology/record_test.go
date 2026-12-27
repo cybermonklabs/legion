@@ -81,7 +81,7 @@ func TestTheRunExpectsTheGrantItsPodInputNames(t *testing.T) {
 var (
 	runIDForm   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	digestForm  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	owedReasons = []string{"topology job", "lane key", "containment cut", "unresolved", "held update", "waiting for the auth service", "deny read"}
+	owedReasons = []string{"topology job", "lane key", "containment cut", "unresolved", "held update", "waiting for the auth service"}
 )
 
 type readRecord struct {
@@ -236,26 +236,17 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	require.True(t, liftable(passed, digest), "a record that owes an entry and refuses nothing holds the lift")
 	require.False(t, liftable(passed, hex.EncodeToString(make([]byte, 32))), "a record of another table lifts")
 
-	unmade := []reconcile.Change{
-		{Stream: topology.Stream, Owed: "the deny read refuses it", Owing: reconcile.OwedAdmissionRefused},
+	withheld, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", nil, []reconcile.Change{
+		{Stream: topology.Stream, Owed: "it waits", Owing: reconcile.OwedWithheld},
 		{Stream: topology.Stream, Consumer: topology.ClickHouseNotificationsDurable, Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
-	}
-	absent := &reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.Stream}, Reason: "the row is reserved"}
-	denied, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", nil, unmade, absent))
+	}, nil))
 	require.NoError(t, err)
-	require.Equal(t, "refused", denied.result)
+	require.Equal(t, "passed", withheld.result)
 	require.Equal(t, []map[string]string{
-		{"store": "ENVOY_NOTIFICATIONS", "reason": "deny read"},
+		{"store": "ENVOY_NOTIFICATIONS", "reason": "waiting for the auth service"},
 		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
-	}, denied.owed)
-	require.False(t, liftable(denied, digest), "a record whose deny read refused a stream holds no lift")
-	unmade[0].Owing = reconcile.OwedAdmissionWaits
-	waiting, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", nil, unmade, absent))
-	require.NoError(t, err)
-	require.Equal(t, "refused", waiting.result)
-	require.Equal(t, []map[string]string{{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"}}, waiting.refused)
-	require.Equal(t, "waiting for the auth service", waiting.owed[0]["reason"])
-	require.False(t, liftable(waiting, digest), "a record that leaves a reserved stream unmade for the auth service holds the lift")
+	}, withheld.owed)
+	require.True(t, liftable(withheld, digest), "a record whose one gap is a withheld row holds the lift")
 
 	t.Run("control: a digest with its algorithm's prefix", func(t *testing.T) {
 		prefixed := maps.Clone(passedData)

@@ -8,9 +8,11 @@ body: |-
   `none` or the applied block's digest, which the key `layout` of `envoy-deny-proofs` must name).
   It exits 1 naming each family with a fault. It names any other as not judged, waiting for the
   auth service, and exits 0, as it does every family while the release's family table is empty,
-  until `natsgrant` exports its rows. `topology apply` makes no stream whose create captures a
-  protected family: it owes the stream as `waiting for the auth service` and exits 0 for it. Under
-  the hold, before the stack's cut, it makes any other missing reserved stream by its first
+  until `natsgrant` exports its rows. `topology apply` withholds each row that adds a protected
+  family to its stream, by a create or by an update: it sends neither, owes the row as `waiting for
+  the auth service`, records nothing refused for it and exits 0. `topology check` prints such a row
+  as owed and exits 0 for it, and still exits 1 for any other difference of its stream. Under the
+  hold, before the stack's cut, `apply` makes any other missing reserved stream by its first
   creation: one create of the complete row but its keyed lanes, a read back and its declared
   consumers. After the cut, or under `off`, it refuses a missing reserved stream. The record's owed
   reasons are `unresolved`, `lane key`, `held update`, `waiting for the auth service` and

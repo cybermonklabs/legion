@@ -163,8 +163,8 @@ func (h *commandHub) makeReserved(t *testing.T, store topology.Store) {
 	require.NoError(t, createReserved(testwait.Context(t), h.adminConn, store))
 }
 
-// createReserved makes the reserved stream of store as its first creation does once the deny read
-// passes it, before the stack's cut, at a fixture max_msg_size where its owners owe one: under
+// createReserved makes the reserved stream of store as its first creation does where nothing
+// withholds it, before the stack's cut, at a fixture max_msg_size where its owners owe one: under
 // off, which these tests apply under, the topology Job makes no reserved stream.
 func createReserved(ctx context.Context, conn *nats.Conn, store topology.Store) error {
 	_, err := reconcile.Apply(ctx, conn, []topology.Store{atFixtureMsgSize(store)}, reconcile.Options{Hold: true, BeforeCut: true})
@@ -183,7 +183,7 @@ func atFixtureMsgSize(store topology.Store) topology.Store {
 	return store
 }
 
-// So that ENVOY_NOTIFICATIONS' first creation meets the deny read.
+// So that ENVOY_NOTIFICATIONS' row is resolved, and only its protected captures withhold it.
 func fixtureMsgSizeArgs() []string {
 	return []string{"--fixture-msg-size", topology.Stream + "=" + strconv.Itoa(fixtureMsgSize)}
 }

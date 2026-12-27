@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -78,8 +79,8 @@ func readRecordOf(t *testing.T, record *command.FakeRecord) readRecord {
 // Under ENVOY_TOPOLOGY_HOLD unset or reserved, on a stack that has not cut, apply makes a reserved
 // row's missing stream only where its create captures no protected family: given the fixture
 // max_msg_size of ENVOY_NOTIFICATIONS, it makes nothing of that stream, prints it and its declared
-// consumer owed, makes every other row, and exits 0, its record reading refused with the owed
-// reasons waiting for the auth service and topology job.
+// consumer owed, refuses neither, makes every other row, and exits 0, its record reading passed with
+// the owed reasons waiting for the auth service and topology job.
 // Once the operator has made the stream, as production holds it with no max_msg_size, the held
 // apply makes the declared consumer it lacks, sends nothing for the stream, owes its keyed lanes,
 // fast batches and max_msg_size, the last unresolved in its record, and refuses a raise it would
@@ -103,8 +104,8 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	require.Contains(t, stdout.String(), "left stream ENVOY_NOTIFICATIONS unmade: waiting for the auth service: ")
 	require.Contains(t, stdout.String(), "left consumer clickhouse-notifications on stream ENVOY_NOTIFICATIONS unmade: ")
 	read := readRecordOf(t, record)
-	require.Equal(t, "refused", read.result)
-	require.Equal(t, []map[string]string{{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"}}, read.refused)
+	require.Equal(t, "passed", read.result)
+	require.Empty(t, read.refused)
 	require.Equal(t, []map[string]string{
 		{"store": "ENVOY_NOTIFICATIONS", "reason": "waiting for the auth service"},
 		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
@@ -130,7 +131,7 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 		`ENVOY_NOTIFICATIONS allow_batched true`,
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.brokerwake.>"`,
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.notice.>"`,
-		`ENVOY_NOTIFICATIONS max_msg_size at least 87791`,
+		fmt.Sprintf("ENVOY_NOTIFICATIONS max_msg_size at least %d", 87_791+topology.FastBatchRequestInfoHeaderMaxBytes),
 	}, owedFields(stdout.String()))
 	read = readRecordOf(t, record)
 	require.Equal(t, "passed", read.result)
@@ -528,7 +529,7 @@ func (h *commandHub) prepare(t *testing.T) {
 		declared[store.Name()] = true
 		rows = append(rows, atFixtureMsgSize(store))
 	}
-	differences, err := reconcile.Check(testwait.Context(t), h.adminConn, rows)
+	differences, err := reconcile.Check(testwait.Context(t), h.adminConn, rows, nil)
 	require.NoError(t, err)
 	stale := map[string]bool{}
 	for _, difference := range differences {
@@ -559,7 +560,7 @@ func (h *commandHub) prepare(t *testing.T) {
 	_, err = reconcile.Apply(testwait.Context(t), h.adminConn, topology.Declared(), reconcile.Options{})
 	require.NoError(t, err)
 	h.settle(t)
-	differences, err = reconcile.Check(testwait.Context(t), h.adminConn, rows)
+	differences, err = reconcile.Check(testwait.Context(t), h.adminConn, rows, nil)
 	require.NoError(t, err)
 	for _, difference := range differences {
 		require.NotEmpty(t, difference.Owed, "after its preparation the hub holds %v, which its owners do not owe", difference)

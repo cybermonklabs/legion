@@ -2,8 +2,8 @@ package topology_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -18,35 +18,20 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-type admission struct {
-	stream   string
-	captures []string
-}
-
-type admissions struct {
+type withholding struct {
 	mu     sync.Mutex
-	asked  []admission
-	answer func(stream string) error
+	asked  [][]string
+	answer func(captures []string) string
 }
 
-func (a *admissions) admit(_ context.Context, stream string, captures []string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.asked = append(a.asked, admission{stream, slices.Clone(captures)})
-	if a.answer == nil {
-		return nil
+func (w *withholding) why(captures []string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.asked = append(w.asked, captures)
+	if w.answer == nil {
+		return ""
 	}
-	return a.answer(stream)
-}
-
-func (a *admissions) streams() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	streams := make([]string, len(a.asked))
-	for i, asked := range a.asked {
-		streams[i] = asked.stream
-	}
-	return streams
+	return w.answer(captures)
 }
 
 func owings(changes []reconcile.Change) map[changeKey]reconcile.Owing {
@@ -59,32 +44,32 @@ func owings(changes []reconcile.Change) map[changeKey]reconcile.Owing {
 	return owed
 }
 
-// Under the hold, on a stack that has not cut, Apply makes a reserved row's absent stream once
-// Admit passes the captures its create adds: one create of the complete row, its create-only
+// Under the hold, on a stack that has not cut, Apply makes a reserved row's absent stream where
+// nothing withholds the captures its create adds: one create of the complete row, its create-only
 // captures included and its keyed lanes left out, which a read back finds equal to the row, then
 // the row's declared consumers. It owes the keyed lanes and the fast batches to the held update.
 // ENVOY_NOTIFICATIONS' row takes a fixture max_msg_size in place of the one production's
-// measurement owes. The breaks it catches are a first creation that skips Admit, a create short of
+// measurement owes. The breaks it catches are a first creation that asks nothing, a create short of
 // its row and a declared consumer left unmade.
-func applyMakesAReservedRowsAbsentStreamOnceAdmitted(t *testing.T, h *hub) {
+func applyMakesAReservedRowsAbsentStreamNothingWithholds(t *testing.T, h *hub) {
 	stores := []topology.Store{atFixtureMsgSize(rowNamed(t, topology.Stream))}
-	var asked admissions
-	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
+	var asked withholding
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if got := asked.streams(); !slices.Equal(got, []string{topology.Stream}) {
-		t.Fatalf("Admit was asked for %v, want ENVOY_NOTIFICATIONS once", got)
+	if len(asked.asked) != 1 {
+		t.Fatalf("Withheld was asked about %v, want ENVOY_NOTIFICATIONS' captures once", asked.asked)
 	}
-	captures := asked.asked[0].captures
+	captures := asked.asked[0]
 	for _, want := range []string{"notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>", "notifications.envoy.hold.barrier", "notifications.agent.>"} {
 		if !slices.Contains(captures, want) {
-			t.Fatalf("Admit was asked about ENVOY_NOTIFICATIONS' captures %v, which lack %s", captures, want)
+			t.Fatalf("Withheld was asked about ENVOY_NOTIFICATIONS' captures %v, which lack %s", captures, want)
 		}
 	}
 	for _, lane := range []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"} {
 		if slices.Contains(captures, lane) {
-			t.Fatalf("Admit was asked about ENVOY_NOTIFICATIONS' captures %v, which hold the keyed lane %s", captures, lane)
+			t.Fatalf("Withheld was asked about ENVOY_NOTIFICATIONS' captures %v, which hold the keyed lane %s", captures, lane)
 		}
 	}
 	made := []changeKey{{topology.Stream, "", ""}, {topology.Stream, topology.ClickHouseNotificationsDurable, ""}}
@@ -103,7 +88,7 @@ func applyMakesAReservedRowsAbsentStreamOnceAdmitted(t *testing.T, h *hub) {
 		got[changeKey{topology.Stream, "", "subjects"}] != reconcile.OwedLane {
 		t.Fatalf("apply owed %v, want %v", got, wantOwed)
 	}
-	differences, err := reconcile.Check(testwait.Context(t), h.api, stores)
+	differences, err := reconcile.Check(testwait.Context(t), h.api, stores, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -119,18 +104,18 @@ func applyMakesAReservedRowsAbsentStreamOnceAdmitted(t *testing.T, h *hub) {
 
 // ENVOY_MAILBOXES' row, at a fixture capacity in place of the counts its owners owe and at a fixture
 // max_msg_size of its own, since the role service's growth term of it is owed too, so that
-// ENVOY_NOTIFICATIONS' fixture value would not give it one, takes the same first creation once
-// Admit passes its one capture: the stream is made with its republish, its per-message TTLs, its
-// denied purge and its atomic batches, and Check then finds no difference. The table's own row,
+// ENVOY_NOTIFICATIONS' fixture value would not give it one, takes the same first creation where
+// nothing withholds its one capture: the stream is made with its republish, its per-message TTLs and
+// its denied purge, and Check then finds no difference. The table's own row,
 // whose byte limit and max_msg_size wait for those inputs, is never made and never asked about:
-// Apply owes it as unresolved. The breaks it catches are a first creation that skips Admit, a
+// Apply owes it as unresolved. The breaks it catches are a first creation that asks nothing, a
 // republish Check cannot match, and an unresolved reserved row made.
-func applyMakesTheMailboxStreamOnceAdmittedAtAFixtureCapacity(t *testing.T, h *hub) {
+func applyMakesTheMailboxStreamAtAFixtureCapacity(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.MailboxStream)
-	var asked admissions
-	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
-	if err != nil || len(changes) != 1 || changes[0].Owing != reconcile.OwedUnresolved || len(asked.streams()) != 0 {
-		t.Fatalf("apply of the unresolved row returned %v (%v), asking Admit for %v; want it owed as unresolved and Admit asked nothing", changes, err, asked.streams())
+	var asked withholding
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
+	if err != nil || len(changes) != 1 || changes[0].Owing != reconcile.OwedUnresolved || len(asked.asked) != 0 {
+		t.Fatalf("apply of the unresolved row returned %v (%v), asking Withheld about %v; want it owed as unresolved and Withheld asked nothing", changes, err, asked.asked)
 	}
 	if _, there := (&single{admin: h.admin}).streamConfig(t, topology.MailboxStream); there {
 		t.Fatal("apply made ENVOY_MAILBOXES while its byte limit waits")
@@ -139,19 +124,19 @@ func applyMakesTheMailboxStreamOnceAdmittedAtAFixtureCapacity(t *testing.T, h *h
 	stream := *fixture.Stream
 	stream.MaxBytes = 64 << 20
 	fixture.Stream = &stream
-	changes, err = reconcile.Apply(testwait.Context(t), h.api, []topology.Store{fixture}, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
+	changes, err = reconcile.Apply(testwait.Context(t), h.api, []topology.Store{fixture}, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
 	if err != nil || !slices.Equal(changes, []reconcile.Change{{Stream: topology.MailboxStream}}) {
 		t.Fatalf("apply returned %v (%v), want ENVOY_MAILBOXES made", changes, err)
 	}
-	if len(asked.asked) != 1 || !slices.Equal(asked.asked[0].captures, []string{"notifications.envoy.mailbox.>"}) {
-		t.Fatalf("Admit was asked %+v, want ENVOY_MAILBOXES' one capture once", asked.asked)
+	if len(asked.asked) != 1 || !slices.Equal(asked.asked[0], []string{"notifications.envoy.mailbox.>"}) {
+		t.Fatalf("Withheld was asked about %v, want ENVOY_MAILBOXES' one capture once", asked.asked)
 	}
 	config, _ := (&single{admin: h.admin}).streamConfig(t, topology.MailboxStream)
 	if config.RePublish == nil || config.RePublish.Source != "notifications.envoy.mailbox.session.>" || config.RePublish.Destination != "envoy.live.session.>" ||
 		!config.AllowMsgTTL || !config.DenyPurge || config.Duplicates != 72*time.Hour {
 		t.Fatalf("ENVOY_MAILBOXES was made as %+v, want its row's republish, per-message TTLs, denied purge and 72-hour window", config)
 	}
-	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{fixture}); err != nil || len(differences) != 0 {
+	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{fixture}, nil); err != nil || len(differences) != 0 {
 		t.Fatalf("after the first creation Check finds %v (%v), want nothing", differences, err)
 	}
 }
@@ -167,14 +152,14 @@ func TestCheckComparesADeclaredRepublish(t *testing.T) {
 	if _, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{row}, reconcile.Options{}); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if differences, err := reconcile.Check(testwait.Context(t), s.api, []topology.Store{row}); err != nil || len(differences) != 0 {
+	if differences, err := reconcile.Check(testwait.Context(t), s.api, []topology.Store{row}, nil); err != nil || len(differences) != 0 {
 		t.Fatalf("Check of a stream with its declared republish finds %v (%v), want nothing", differences, err)
 	}
 	other := row
 	otherStream := *row.Stream
 	otherStream.RePublish = &nats.RePublish{Source: "test.REPUBLISHED.session.>", Destination: "elsewhere.session.>"}
 	other.Stream = &otherStream
-	differences, err := reconcile.Check(testwait.Context(t), s.api, []topology.Store{other})
+	differences, err := reconcile.Check(testwait.Context(t), s.api, []topology.Store{other}, nil)
 	if err != nil || len(differences) != 1 || differences[0].Field != "republish" || differences[0].Declared != `"test.REPUBLISHED.session.> to elsewhere.session.>"` {
 		t.Fatalf("Check against another destination finds %v (%v), want one republish difference", differences, err)
 	}
@@ -188,8 +173,7 @@ func TestCheckComparesADeclaredRepublish(t *testing.T) {
 }
 
 // After the cut, which the hold without BeforeCut stands for, and without the hold, Apply makes no
-// reserved row's absent stream and asks Admit nothing: it refuses the stream and each of its
-// declared consumers, naming held provisioning, and makes every other row. The break it catches is
+// reserved row's absent stream: it refuses the stream and each of its declared consumers, naming held provisioning, and makes every other row. The break it catches is
 // a topology Job that makes a reserved stream on a stack that has cut.
 func TestApplyMakesNoReservedStreamAfterTheCut(t *testing.T) {
 	t.Parallel()
@@ -197,8 +181,6 @@ func TestApplyMakesNoReservedStreamAfterTheCut(t *testing.T) {
 		t.Run(fmt.Sprintf("hold %t before the cut %t", options.Hold, options.BeforeCut), func(t *testing.T) {
 			t.Parallel()
 			s := startServer(t, 1<<30)
-			var asked admissions
-			options.Admit = asked.admit
 			_, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{reservedRow(), plainRow("PLAIN", 1<<20)}, options)
 			got := findingsOf(err)
 			want := []changeKey{{"RESERVED", "", ""}, {"RESERVED", "first", ""}, {"RESERVED", "second", ""}}
@@ -216,55 +198,123 @@ func TestApplyMakesNoReservedStreamAfterTheCut(t *testing.T) {
 			if _, there := s.streamConfig(t, "PLAIN"); !there {
 				t.Fatal("apply left PLAIN unmade")
 			}
-			if streams := asked.streams(); !slices.Equal(streams, []string{"PLAIN"}) {
-				t.Fatalf("Admit was asked for %v, want PLAIN alone", streams)
+		})
+	}
+}
+
+const withheldWhy = "the fixture withholds it"
+
+func withholds(subject string) reconcile.Withholding {
+	return func(captures []string) string {
+		if slices.Contains(captures, subject) {
+			return withheldWhy
+		}
+		return ""
+	}
+}
+
+// Where the captures of a row's absent stream are withheld, Apply makes nothing of that stream under
+// the hold, after the cut and without the hold: it returns the stream owed with the reason, and each
+// of its declared consumers owed as one only the topology Job makes, refuses neither, and makes the
+// next row. Check, asked the same, reports them missing and owed. The breaks it catches are a
+// withheld stream made, one refused as the hold and the cut refuse a reserved stream, and a Check
+// that reports it as a plain difference.
+func TestApplyOwesAWithheldRowsAbsentStream(t *testing.T) {
+	t.Parallel()
+	for _, options := range []reconcile.Options{{Hold: true, BeforeCut: true}, {Hold: true}, {}} {
+		t.Run(fmt.Sprintf("hold %t before the cut %t", options.Hold, options.BeforeCut), func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t, 1<<30)
+			stores := []topology.Store{reservedRow(), plainRow("PLAIN", 1<<20)}
+			options.Withheld = withholds("reserved.main.>")
+			changes, err := reconcile.Apply(testwait.Context(t), s.api, stores, options)
+			want := []reconcile.Change{
+				{Stream: "RESERVED", Owed: withheldWhy, Owing: reconcile.OwedWithheld},
+				{Stream: "RESERVED", Consumer: "first", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+				{Stream: "RESERVED", Consumer: "second", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+				{Stream: "PLAIN"},
+			}
+			if err != nil || !slices.Equal(changes, want) {
+				t.Fatalf("apply returned %v (%v), want %v and nothing refused", changes, err, want)
+			}
+			if _, there := s.streamConfig(t, "RESERVED"); there {
+				t.Fatal("apply made the withheld stream")
+			}
+			differences, err := reconcile.Check(testwait.Context(t), s.api, stores, options.Withheld)
+			wantMissing := []reconcile.Difference{
+				{Stream: "RESERVED", Owed: withheldWhy, Owing: reconcile.OwedWithheld},
+				{Stream: "RESERVED", Consumer: "first", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+				{Stream: "RESERVED", Consumer: "second", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+			}
+			if err != nil || !slices.Equal(differences, wantMissing) {
+				t.Fatalf("Check returned %v (%v), want %v", differences, err, wantMissing)
 			}
 		})
 	}
 }
 
-// Where Admit refuses the captures of a reserved row's first creation, or answers that its
-// admission waits, Apply makes nothing of that store: it returns the stream owed with Admit's
-// words, refused or waiting, and each of its declared consumers owed as one only the topology Job
-// makes, refuses the absent stream as the hold refuses each reserved store it leaves absent, and
-// goes on to the next row. The break it catches is a first creation that goes ahead past Admit.
-func TestApplyOwesAReservedStreamAdmitDoesNotPass(t *testing.T) {
+// A standing stream whose row adds a withheld capture is sent no update: Apply keeps its subjects
+// and its lower byte limit, returns the subjects owed with the reason, whether an update or only a
+// create carries the capture, and raises the next row. Without the hold the byte limit is owed too,
+// since no update sets it; under the hold it is refused, as each other difference of a held row is.
+// Check owes the subjects alone, so a limit that drifts is still reported. A row that adds a capture
+// nothing withholds is updated, and one whose stream holds the withheld capture already is left as it
+// is. The breaks it catches are a capture added by an update, a withheld row that hides another
+// difference from Check, and an unchanged row owed.
+func TestApplySendsNoUpdateOfAWithheldRow(t *testing.T) {
 	t.Parallel()
+	const kept, added = "test.WIDENED.kept.>", "test.WIDENED.added.>"
 	for _, row := range []struct {
-		name   string
-		answer error
-		owing  reconcile.Owing
-	}{
-		{"refused", errors.New("the fixture refuses it"), reconcile.OwedAdmissionRefused},
-		{"waiting", fmt.Errorf("the fixture waits: %w", reconcile.ErrAdmissionWaits), reconcile.OwedAdmissionWaits},
-	} {
+		name       string
+		reserved   bool
+		createOnly []string
+	}{{"without the hold", false, nil}, {"under the hold", true, nil}, {"a create-only capture", false, []string{added}}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := startServer(t, 1<<30)
-			asked := admissions{answer: func(stream string) error {
-				if stream == "RESERVED" {
-					return row.answer
+			widened, plain := plainRow("WIDENED", 4<<20), plainRow("PLAIN", 2<<20)
+			widened.Stream.Subjects, widened.Reserved, widened.CreateOnlySubjects = []string{kept, added}, row.reserved, row.createOnly
+			for _, held := range []topology.Store{plainRow("WIDENED", 1<<20), plainRow("PLAIN", 1<<20)} {
+				if held.Name() == "WIDENED" {
+					held.Stream.Subjects = []string{kept}
 				}
-				return nil
-			}}
-			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{reservedRow(), plainRow("PLAIN", 1<<20)},
-				reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
-			got := findingsOf(err)
-			if keys := refusedKeys(got); !slices.Equal(keys, []changeKey{{"RESERVED", "", ""}}) || len(got.missing)+len(got.rooms)+len(got.other) > 0 ||
-				!strings.Contains(got.reasons[0], "first creation waits for the deny read") {
-				t.Fatalf("apply returned %v, want the absent reserved stream refused alone", err)
+				if _, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{held}, reconcile.Options{}); err != nil {
+					t.Fatalf("make %s: %v", held.Name(), err)
+				}
 			}
-			want := []reconcile.Change{
-				{Stream: "RESERVED", Owed: row.answer.Error(), Owing: row.owing},
-				{Stream: "RESERVED", Consumer: "first", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
-				{Stream: "RESERVED", Consumer: "second", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
-				{Stream: "PLAIN"},
+			stores := []topology.Store{widened, plain}
+			changes, err := reconcile.Apply(testwait.Context(t), s.api, stores, reconcile.Options{Hold: true, Withheld: withholds(added)})
+			wantOwed := map[changeKey]reconcile.Owing{{"WIDENED", "", "subjects"}: reconcile.OwedWithheld}
+			var wantRefused []changeKey
+			if row.reserved {
+				wantRefused = []changeKey{{"WIDENED", "", "max_bytes"}}
+			} else {
+				wantOwed[changeKey{"WIDENED", "", "max_bytes"}] = reconcile.OwedWithheld
 			}
-			if !slices.Equal(changes, want) {
-				t.Fatalf("apply returned the changes %v, want %v", changes, want)
+			if got := owings(changes); !maps.Equal(got, wantOwed) {
+				t.Fatalf("apply owed %v, want %v", got, wantOwed)
 			}
-			if _, there := s.streamConfig(t, "RESERVED"); there {
-				t.Fatal("apply made the reserved stream past Admit")
+			if got := findingsOf(err); !slices.Equal(refusedKeys(got), wantRefused) || len(got.missing)+len(got.rooms)+len(got.other) > 0 {
+				t.Fatalf("apply returned %v, want %v refused", err, wantRefused)
+			}
+			if config, _ := s.streamConfig(t, "WIDENED"); !slices.Equal(config.Subjects, []string{kept}) || config.MaxBytes != 1<<20 {
+				t.Fatalf("after the apply WIDENED captures %v within %d bytes, want it as the hub held it", config.Subjects, config.MaxBytes)
+			}
+			if config, _ := s.streamConfig(t, "PLAIN"); config.MaxBytes != 2<<20 {
+				t.Fatalf("after the apply PLAIN holds %d bytes, want its row's", config.MaxBytes)
+			}
+			differences, err := reconcile.Check(testwait.Context(t), s.api, stores, withholds(added))
+			if err != nil || len(differences) != 2 || differences[0].Field != "max_bytes" || differences[0].Owed != "" ||
+				differences[1].Field != "subjects" || differences[1].Owing != reconcile.OwedWithheld || !strings.Contains(differences[1].Declared, added) {
+				t.Fatalf("Check returned %v (%v), want the byte limit as a difference and the subjects owed", differences, err)
+			}
+
+			widened.Reserved, widened.CreateOnlySubjects = false, nil
+			if changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{widened}, reconcile.Options{Withheld: withholds("test.WIDENED.other.>")}); err != nil || len(changes) != 2 {
+				t.Fatalf("apply of a capture nothing withholds returned %v (%v), want the subjects and the byte limit set", changes, err)
+			}
+			if changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{widened}, reconcile.Options{Withheld: withholds(added)}); err != nil || len(changes) != 0 {
+				t.Fatalf("apply of a standing withheld capture returned %v (%v), want nothing", changes, err)
 			}
 		})
 	}
@@ -330,7 +380,7 @@ func theListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow(t *testin
 		t.Fatalf("open the stream as a listener that owns it: %v", err)
 	}
 	listener.Close()
-	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}

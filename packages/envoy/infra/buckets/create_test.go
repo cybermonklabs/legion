@@ -301,7 +301,7 @@ func TestTheTopologyJobFindsNothingToChangeOnTheBucketsCreateMakes(t *testing.T)
 		t.Fatalf("the table marks %d rows copied, want one for each of the %d buckets a listener copies", len(rows), len(bus.CopiedBuckets()))
 	}
 	conn, _ := jetStream(t, uri)
-	differences, err := reconcile.Check(t.Context(), conn, rows)
+	differences, err := reconcile.Check(t.Context(), conn, rows, nil)
 	if err != nil || len(differences) != 0 {
 		var found []string
 		for _, difference := range differences {

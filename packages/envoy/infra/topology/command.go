@@ -71,13 +71,15 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       nothing, makes no missing reserved stream and refuses it, and a refusal exits 1.
     A protected family is a capture production does not hold, such as
       notifications.envoy.mailbox.> or notifications.envoy.control.>. This release cannot read
-      that the auth service denies one, so apply makes nothing of a stream whose create captures
-      one, prints it owed, waiting for the auth service, and exits 0 for it. deny-check looks for a
-      fault in each such family and exits 1 where it finds one: no row of the release's family
-      table covers the family, a builder of the release or a static user of the hub that the row
-      does not name a writer can publish on it, an input is unset or a read failed, or the layout
-      gate refuses. It prints a family with no fault as not judged and exits 0, as it does each
-      family while the release's family table is empty. It reads:
+      that the auth service denies one, so it withholds each row that adds one to its stream.
+      apply sends no create and no update of a withheld row's stream, held or not, prints it owed,
+      waiting for the auth service, and exits 0 for it. check prints it owed and exits 0 for it;
+      any other difference of that stream exits 1. deny-check looks for a fault in each such
+      family and exits 1 where it finds one: no row of the release's family table covers the
+      family, a builder of the release or a static user of the hub that the row does not name a
+      writer can publish on it, an input is unset or a read failed, or the layout gate refuses.
+      It prints a family with no fault as not judged and exits 0, as it does each family while
+      the release's family table is empty. It reads:
       ENVOY_TOPOLOGY_AUTH_CONF, <namespace>/<name> of the ConfigMap whose key auth.conf holds the
         hub's static users, read through the pod's Kubernetes API access;
       ENVOY_TOPOLOGY_ACCOUNTS_BLOCK, none where the render holds no accounts block, or the 64
@@ -117,8 +119,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     the table does not declare or whose byte limit, or max_msg_size, it states.
   Exit codes: 0 applied, or no difference but owed ones, or under the hold refusals alone, or no
     family deny-check refuses; 1 a difference, a refusal outside the hold, a missing copied
-    bucket, a deny read's refusal, a failed request or record write, or a run that exits without
-    acting; 2 usage or a malformed pod input.
+    bucket, a family deny-check refuses, a failed request or record write, or a run that exits
+    without acting; 2 usage or a malformed pod input.
 `
 
 const admissionInterval = 10 * time.Second
@@ -272,7 +274,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: pod,
 			configMap: around.configMap, families: around.families}.run(work, conn)
 	}
-	differences, err := reconcile.Check(work, conn, stores)
+	differences, err := reconcile.Check(work, conn, stores, withheldFamilies)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
