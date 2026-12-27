@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -275,15 +276,13 @@ func schemaRelations(t *testing.T, ctx context.Context, database *store.Store) (
 func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProcess, database *store.Store, extraIndexes ...string) servedSizes {
 	t.Helper()
 	var served servedSizes
-	var want relations
-	since := int64(-1)
+	want, since := schemaRelations(t, context.WithoutCancel(ctx), database)
+	wantIndexes := append(slices.Clone(want.indexes), extraIndexes...)
 	var difference string
 	testwait.Until(t, "a complete size read, begun after the test read pg_class, that serves each table and index of the schema", func() (string, bool) {
-		if since < 0 {
-			want, since = schemaRelations(t, context.WithoutCancel(ctx), database)
-			want.indexes = append(want.indexes, extraIndexes...)
-		}
-		served = scrapeSizes(t, ctx, process)
+		scrapeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		served = scrapeSizes(t, scrapeCtx, process)
 		if served.readAt <= since {
 			if difference != "" {
 				return fmt.Sprintf("no complete read begun after %d; the read before it: %s", since, difference), false
@@ -297,7 +296,7 @@ func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProces
 			want   []string
 		}{
 			{store.DBTableBytesMetric, served.tables, want.tables},
-			{store.DBIndexBytesMetric, served.indexes, want.indexes},
+			{store.DBIndexBytesMetric, served.indexes, wantIndexes},
 		} {
 			got := make([]string, 0, len(series.served))
 			for name := range series.served {
@@ -312,7 +311,12 @@ func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProces
 		}
 		difference = strings.Join(differences, "; ")
 		if difference != "" {
-			since = -1
+			current, at := schemaRelations(t, context.WithoutCancel(ctx), database)
+			if slices.Equal(want.tables, current.tables) && slices.Equal(want.indexes, current.indexes) {
+				t.Fatalf("size read begun at %d differed from stable schema: %s", served.readAt, difference)
+			}
+			want, since = current, at
+			wantIndexes = append(slices.Clone(want.indexes), extraIndexes...)
 		}
 		return difference, difference == ""
 	})
@@ -323,7 +327,9 @@ func awaitReadAfter(t *testing.T, ctx context.Context, process *dispatchProcess,
 	t.Helper()
 	_, since := schemaRelations(t, ctx, database)
 	return testwait.Until(t, fmt.Sprintf("a complete size read begun after %d", since), func() (servedSizes, bool) {
-		served := scrapeSizes(t, ctx, process)
+		scrapeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		served := scrapeSizes(t, scrapeCtx, process)
 		return served, served.readAt > since
 	})
 }

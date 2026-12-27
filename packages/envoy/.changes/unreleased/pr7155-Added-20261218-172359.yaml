@@ -24,6 +24,7 @@ body: |-
   parent values, deadlines or cancellation.
   The label-cardinality proof loads every seeded document before comparing pool labels, so
   lazy pool creation cannot masquerade as data-dependent label growth.
+  The metrics guide shows how to match SQL statement labels to the running build's source.
 time: 2026-12-18T17:23:59Z
 custom:
   Issue: pr7155

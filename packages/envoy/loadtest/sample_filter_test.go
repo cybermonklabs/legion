@@ -189,17 +189,23 @@ func TestSampleFilterRefusesMalformedJSONRequests(t *testing.T) {
 		"other message":     strings.Replace(good, `"message":"dispatch: request"`, `"message":"dispatch: model aid run"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			for form, value := range map[string]any{"object": json.RawMessage(line), "encoded JSON": line} {
+			for form, lines := range map[string][]any{
+				"object":       {json.RawMessage(good), json.RawMessage(line), json.RawMessage(good)},
+				"encoded JSON": {good, line, good},
+			} {
 				t.Run(form, func(t *testing.T) {
-					path := writeStubSample(t, "2026-11-30", "a request sample", value)
+					path := writeStubSample(t, "2026-11-30", "a request sample", lines...)
 					if _, err := filterStandInSample("identity", path); err == nil {
 						t.Error("sample-filter accepted a malformed request")
 					}
 					optional := name == "missing timing" || name == "missing database" || name == "missing db wait" || name == "missing roster"
-					if !optional {
-						if _, err := stubIdentityArgs([]string{"-describe", "-sample", path}); err == nil {
-							t.Error("stub-identity accepted a malformed request")
+					opts, err := stubIdentityArgs([]string{"-describe", "-sample", path})
+					if optional {
+						if err != nil || opts.answerTime.Answers != 3 || opts.answerTime.P50Seconds != 0.09 {
+							t.Errorf("stub-identity read %+v (%v), want three sampled answers with a 90ms median", opts.answerTime, err)
 						}
+					} else if err == nil {
+						t.Error("stub-identity accepted a malformed request")
 					}
 				})
 			}

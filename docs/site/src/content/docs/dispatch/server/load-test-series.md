@@ -74,6 +74,56 @@ Alongside these five and the judge's other three, `/metrics` exports the instrum
 Use that build's `/metrics` output for its registered names, help text, labels and bucket bounds, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
 The [access writer reference](/legion/dispatch/server/access-log/#access-writer) defines `envoy_dispatch_access_lines_total`, its outcome values and shutdown bounds.
 
+### Finding a statement's SQL
+
+`envoy_dispatch_db_statement_seconds` labels each observation with `module` and `statement="<function>/<fingerprint>"`.
+Use the source revision of the running build: a later revision can change the SQL or its owning function.
+`module` is the owner's package path below `internal/dispatch/`, or below the Envoy module root for another package.
+The function name includes its receiver; closures use the enclosing function's name.
+A statement queued into a batch belongs to the function that queued it, not the function that sends the batch.
+The [owner resolver](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/statement_owner.go) defines which forwarding frames are skipped.
+
+Find candidate SQL in that function and compute its suffix with the same revision's exported [`store.StatementFingerprint`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/statement_fingerprint.go).
+From the repository root, save one complete SQL text in `statement.sql`, then run:
+
+```sh
+(
+  set -eu
+  scratch=$(mktemp -d "$PWD/packages/envoy/statement-fingerprint.XXXXXX")
+  trap 'rm -rf -- "$scratch"' EXIT
+  cat > "$scratch/main.go" <<'GO'
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func main() {
+	sql, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println(store.StatementFingerprint(string(sql)))
+}
+GO
+  go -C packages/envoy run "$scratch" < statement.sql
+)
+```
+
+The normalizer drops comments, lowercases unquoted words, replaces values and positional parameters with `?`, and replaces quoted identifiers with `"?"`.
+It folds repeated list items, tuples and repeated term sequences joined by `+`, `and`, `or`, commas or `union all`, as well as repeated `case` arms.
+The suffix is the first eight lowercase hexadecimal digits of SHA-256 over the normalized text, not over the original SQL and not PostgreSQL's `queryid`.
+Use the implementation rather than reproducing its tokenizer in a shell command.
+A single pgx call containing several SQL statements has one fingerprint for its whole text; each queued batch statement has its own.
+For dynamically assembled SQL, reconstruct the complete text the call sends, including fixed prefixes and suffixes.
+The fingerprint is a lookup aid, not a reversible encoding or a unique identifier: distinct normalized texts can collide.
+Confirm a candidate against its owner and source rather than treating a suffix match alone as proof.
+
 ### Combining replicas
 
 Dispatch's request, committed-event and room-sync counters count each process's own work and restart with that process.
