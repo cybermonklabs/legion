@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   The issue references endpoint accepts `graph=true` to include visible child and blocker relationships and outgoing links.
+  Reference names and display trees no longer expose private issue keys from generated status comments. Graph and link reads share the reference timeout, excluding the issue lookup and document reads.
 time: 2026-12-26T09:29:35Z
 custom:
     Issue: issue-backlinks

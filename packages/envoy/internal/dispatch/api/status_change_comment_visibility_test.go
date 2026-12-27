@@ -385,3 +385,61 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueReferenceNamesFollowAccessToStatusCommentSources(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, brokerTestProject, "Reader of a repair", nil)
+	parent := rig.issue(t, brokerTestProject, "Visible repaired issue", nil)
+	child := rig.issue(t, privateTestProject, "Private issue named in repair", nil)
+	body := fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.", child)
+	repair := storeLegacyStatusComment(t, rig, parent, body)
+	requireTaken(t, "cite the repair", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]string{"body": "See dispatch://" + parent + "/comment/" + repair + " here."}), http.StatusCreated)
+
+	read := func(t *testing.T, graph, tag string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := rig.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/references"+graph, scopedToken, nil)
+		req.Header.Set(displayTreesHeader, "1")
+		if tag != "" {
+			req.Header.Set("If-None-Match", tag)
+		}
+		return rig.serve(req)
+	}
+	check := func(t *testing.T, response *httptest.ResponseRecorder, want string) string {
+		t.Helper()
+		requireTaken(t, "read the references", response, http.StatusOK)
+		links := decodeBody[issueReferencesRead](t, response).Links
+		if len(links) != 1 || links[0].Node.ID != repair || links[0].Name != want || links[0].NameTree == nil {
+			t.Fatalf("repair link does not show the visible comment: %s", response.Body)
+		}
+		tag := response.Header().Get("ETag")
+		if tag == "" {
+			t.Fatal("missing references validator")
+		}
+		return tag
+	}
+	tags := map[string]string{}
+	for _, graph := range []string{"", "?graph=true"} {
+		tags[graph] = check(t, read(t, graph, ""), body)
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "private source", rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+	comment := rig.send(t, scopedToken, http.MethodGet, "/api/v1/comments/"+repair, nil)
+	requireTaken(t, "visible comment", comment, http.StatusOK)
+	visible := decodeBody[commentRead](t, comment).Comment.Body
+	if visible == "" || strings.Contains(visible, child) {
+		t.Fatal("direct comment did not conceal the private issue")
+	}
+	for graph, tag := range tags {
+		t.Run("references"+graph, func(t *testing.T) {
+			response := read(t, graph, "")
+			if strings.Contains(response.Body.String(), child) {
+				t.Errorf("reference name or display tree exposed a private issue: %s", response.Body)
+			}
+			if check(t, read(t, graph, tag), visible) == tag {
+				t.Error("the old validator still matched after the name changed")
+			}
+		})
+	}
+}
