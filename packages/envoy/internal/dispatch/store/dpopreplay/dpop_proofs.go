@@ -15,15 +15,30 @@ const jtiRetentionMargin = time.Minute
 
 const proofSpendTimeout = 2 * time.Second
 
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+
 type DPoPProofs struct {
 	pool    *store.Pool
 	judgeAt *time.Time
+	arm     WaitArm
 }
 
 func NewDPoPProofs(pool *store.Pool) *DPoPProofs { return &DPoPProofs{pool: pool} }
 
+// NewArmedDPoPProofs is for a test that spends proofs on its own database and does not measure
+// proofSpendTimeout: its arm (testwait.BoundArm) ends each spend at the test's give-up instead, so a
+// slow machine is not answered PROOF_STORE_UNAVAILABLE as a store that does not answer would be.
+func NewArmedDPoPProofs(pool *store.Pool, arm WaitArm) *DPoPProofs {
+	return &DPoPProofs{pool: pool, arm: arm}
+}
+
 func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, proofSpendTimeout)
+	var cancel context.CancelFunc
+	if d.arm != nil {
+		ctx, cancel = d.arm(ctx, proofSpendTimeout)
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, proofSpendTimeout)
+	}
 	defer cancel()
 	var recorded bool
 	err := d.pool.QueryRow(ctx, `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
