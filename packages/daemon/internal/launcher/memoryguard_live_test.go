@@ -3481,6 +3481,10 @@ func issueLiveWarmUp() error {
 
 func issueLiveWarmUpChild() error {
 	dir := os.Getenv(issueLiveDirEnv)
+	release, err := heldFIFO(filepath.Join(dir, "warmupchild.go"))
+	if err != nil {
+		return err
+	}
 	if err := issueLiveOwnPID(dir, "warmupchild"); err != nil {
 		return err
 	}
@@ -3492,8 +3496,7 @@ func issueLiveWarmUpChild() error {
 	if err := controllerLiveWrite(filepath.Join(dir, "warmupchild.held"), fmt.Sprintf("%d\n", len(held))); err != nil {
 		return err
 	}
-	time.Sleep(controllerLiveKillBound + controllerLiveStartBound)
-	return nil
+	return awaitFIFO(release)
 }
 
 func issueLiveWarmUpAgent() error {
