@@ -55,6 +55,7 @@ func run(args []string, stderr io.Writer) int {
 	flags.Usage = func() { fmt.Fprintln(stderr, usage) }
 	var o Options
 	flags.StringVar(&o.ImportPath, "importpath", "", "the import path of the package")
+	flags.StringVar(&o.Hook, "hook", hookPath, "the import path of the package the marks go to")
 	flags.StringVar(&o.Var, "var", "", "the suffix of the registration variable and the generated files")
 	flags.StringVar(&o.Out, "out", "", "the directory to write to")
 	flags.BoolVar(&o.External, "external", false, "write the registration of the external test package too")

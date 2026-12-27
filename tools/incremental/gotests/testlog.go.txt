@@ -1,0 +1,16 @@
+package PACKAGE
+
+import "internal/testlog"
+
+type logger struct{}
+
+func (logger) Getenv(key string) { Saw("getenv", key) }
+func (logger) Stat(name string)  { Saw("stat", name) }
+func (logger) Open(name string)  { Saw("open", name) }
+func (logger) Chdir(string)      {}
+
+func init() {
+	if Recording() {
+		testlog.SetLogger(logger{})
+	}
+}

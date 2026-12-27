@@ -32,6 +32,9 @@ type record struct {
 	path    string
 	name    string
 	created uint64
+
+	seen      seenSet
+	seenBelow []Seen
 }
 
 func (r *record) mark(id int) bool {

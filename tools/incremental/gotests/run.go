@@ -1,0 +1,287 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
+	"github.com/sjawhar/legion/tools/incremental/gotests/uses"
+	"github.com/sjawhar/legion/tools/testkeys/analysis"
+)
+
+// longest is the most bytes of test names that one process is given. Linux refuses a single argument of
+// more than 128 KiB.
+const longest = 100 << 10
+
+// batches says which tests share a process. An example takes no testing value, so nothing says what it
+// alone ran, and each gets a process of its own. The other tests share one, as they do in go test.
+func batches(names []string) [][]string {
+	var out [][]string
+	var together []string
+	size := 0
+	for _, name := range names {
+		if strings.HasPrefix(name, "Example") {
+			out = append(out, []string{name})
+			continue
+		}
+		if size += len(name) + 1; size > longest {
+			out, together, size = append(out, together), nil, len(name)+1
+		}
+		together = append(together, name)
+	}
+	if len(together) > 0 {
+		out = append([][]string{together}, out...)
+	}
+	return out
+}
+
+// process is one run of the test binary.
+type process struct {
+	asked    []string
+	outcomes map[string]outcome
+	exit     int
+	marks    marks.Process
+	// blind says why the marks do not show what the process ran, and is empty where they do.
+	blind string
+	temp  string
+}
+
+// start runs these tests in one process of the recorded binary, in the directory of their package.
+func start(ctx context.Context, binary, dir, work string, names []string, limit time.Duration, to io.Writer) (process, error) {
+	p := process{asked: names}
+	raw, err := os.MkdirTemp(work, "marks-")
+	if err != nil {
+		return p, err
+	}
+	if p.temp, err = os.MkdirTemp(work, "tmp-"); err != nil {
+		return p, err
+	}
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = regexp.QuoteMeta(name)
+	}
+	cmd := exec.CommandContext(ctx, binary, "-test.v=test2json", "-test.count=1", "-test.timeout="+limit.String(), "-test.run=^("+strings.Join(quoted, "|")+")$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+raw, "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.temp, "PWD="+dir)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return p, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = io.MultiWriter(&stderr, to)
+	if err := cmd.Start(); err != nil {
+		return p, err
+	}
+	p.outcomes = read(out, to)
+	var failed *exec.ExitError
+	if err := cmd.Wait(); errors.As(err, &failed) {
+		p.exit = failed.ExitCode()
+	} else if err != nil {
+		return p, err
+	}
+	p.blind = p.read(raw, fmt.Sprint(cmd.Process.Pid)+".jsonl")
+	return p, nil
+}
+
+// read takes the marks of the process that this program started, which wrote the file main, and says why
+// they do not show all that ran. A test can start the test binary again. What such a process ran is in
+// a file of its own, and nothing says which test started it, so it is shared by all of them.
+func (p *process) read(raw, main string) string {
+	entries, err := os.ReadDir(raw)
+	if err != nil {
+		return err.Error()
+	}
+	blind := "the process wrote no marks"
+	for _, e := range entries {
+		one, err := marks.Read(filepath.Join(raw, e.Name()))
+		if err != nil {
+			return err.Error()
+		}
+		if e.Name() == main {
+			blind = ""
+			p.marks.Tests = one.Tests
+		} else {
+			for _, t := range one.Tests {
+				one.Shared = append(one.Shared, t.Decls...)
+				one.SharedSeen = append(one.SharedSeen, t.Seen...)
+			}
+		}
+		p.marks.Shared = append(p.marks.Shared, one.Shared...)
+		p.marks.SharedSeen = append(p.marks.SharedSeen, one.SharedSeen...)
+		p.marks.Why = cmp.Or(p.marks.Why, one.Why)
+	}
+	return cmp.Or(blind, p.marks.Why)
+}
+
+// ends says how each asked test ended, in the engine's words. Where the process died, the test that ended
+// it is failed, and one that it kept from its end is not run. Nothing says which of several tests running
+// at once ended the process, unless one of them is reported as failed, so then each of them is failed.
+func (p *process) ends() map[string]ran {
+	died := 0
+	culprit := false
+	for _, name := range p.asked {
+		switch o := p.outcomes[name]; {
+		case o.word == wordRunning:
+			died++
+		case o.word == "fail":
+			culprit = true
+		}
+	}
+	out := map[string]ran{}
+	for _, name := range p.asked {
+		o := p.outcomes[name]
+		r := ran{TookMS: o.took.Milliseconds(), Word: o.word}
+		switch {
+		case !o.started:
+			r.Ended, r.Word = "not_run", "the process never started it"
+		case o.word == "pass" && p.exit != 0 && died == 0 && !culprit:
+			r.Ended, r.Word = "failed", fmt.Sprintf("it passed, and the process then ended with %d", p.exit)
+		case o.word == "pass":
+			r.Ended = "done"
+		case o.word == wordPaused, o.word == wordRunning && died > 1 && culprit:
+			r.Ended = "not_run"
+		default:
+			r.Ended = "failed"
+		}
+		out[name] = r
+	}
+	// Every test that never started would be asked for again. Where nothing in this process says that a
+	// test ended it, the next process would end the same way.
+	if died == 0 && !culprit {
+		for name, r := range out {
+			if r.Ended == "not_run" {
+				r.Ended = "failed"
+				r.Word = fmt.Sprintf("the process ended with %d and ran no such test", p.exit)
+				out[name] = r
+			}
+		}
+	}
+	return out
+}
+
+// facts numbers each question once for a run.
+type facts struct {
+	at    map[question]int
+	lines []any
+}
+
+func (f *facts) number(q question, answer any) int {
+	if i, ok := f.at[q]; ok {
+		return i
+	}
+	i := len(f.lines)
+	f.at[q] = i
+	f.lines = append(f.lines, fact{q, answer})
+	return i
+}
+
+func (f *facts) alone(q question) int {
+	if i, ok := f.at[q]; ok {
+		return i
+	}
+	i := len(f.lines)
+	f.at[q] = i
+	f.lines = append(f.lines, q)
+	return i
+}
+
+// say reports one process: its shared questions, and each of its tests.
+func (p *process) say(to speaker, f *facts, b *analysis.Binary, root, name string, unitOf func(test string) string) error {
+	from := len(f.lines)
+	run := uses.Of(p.marks, b)
+	shared := sharedLine{Name: name, Asked: []any{f.number(own("build", b.Path), b.Build), f.number(own("order", b.Path), b.Order)}}
+	decl := func(i int32) any { return f.number(own("code", b.Uses[i].ID), b.Uses[i].Code) }
+	for _, i := range run.Shared {
+		shared.Asked = append(shared.Asked, decl(i))
+	}
+	for _, s := range p.marks.SharedSeen {
+		shared.Asked = append(shared.Asked, p.outside(f, root, s)...)
+	}
+	of := map[string]uses.Test{}
+	for _, t := range run.Tests {
+		of[t.Name] = t
+	}
+	ends := p.ends()
+	var lines []ran
+	for _, test := range p.asked {
+		r := ends[test]
+		r.Unit, r.Shared = unitOf(test), []string{name}
+		t, marked := of[test]
+		alone := len(p.asked) == 1
+		switch {
+		case p.blind != "":
+			r.Complete = p.blind
+		case !marked && !alone:
+			r.Complete = "no mark names it"
+		case t.Unknown != "":
+			r.Complete = "the analysis does not hold " + t.Unknown + ", which it ran"
+		default:
+			r.Complete = true
+		}
+		for _, i := range slices.Concat(t.Own, t.Left) {
+			r.Asked = append(r.Asked, decl(i))
+		}
+		for _, m := range p.marks.Tests {
+			if m.Name == test {
+				for _, s := range m.Seen {
+					r.Asked = append(r.Asked, p.outside(f, root, s)...)
+				}
+			}
+		}
+		lines = append(lines, r)
+	}
+	if err := to.tell("facts", f.lines[from:]); err != nil {
+		return err
+	}
+	if err := to.tell("shared", shared); err != nil {
+		return err
+	}
+	for _, r := range lines {
+		if err := to.tell("ran", r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// outside turns something that the process looked at into the engine's question about it. What stands in
+// the process's own temporary directory, which was empty as it started, the process made.
+func (p *process) outside(f *facts, root string, s marks.Seen) []any {
+	kind, name := s[0], s[1]
+	if kind == "getenv" {
+		if name == "TMPDIR" || name == "PWD" || strings.HasPrefix(name, "LEGION_RECORD_") {
+			return nil
+		}
+		return []any{f.alone(question{kind: "variable", of: name})}
+	}
+	name = filepath.Clean(name)
+	if name == p.temp || strings.HasPrefix(name, p.temp+"/") {
+		return nil
+	}
+	if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		name = rel
+	}
+	at := name
+	if !filepath.IsAbs(at) {
+		at = filepath.Join(root, at)
+	}
+	if info, err := os.Stat(at); err == nil && info.IsDir() {
+		return []any{f.alone(question{kind: "dir", of: name})}
+	} else if err == nil && !info.Mode().IsRegular() {
+		return nil
+	}
+	return []any{f.alone(question{kind: "file", of: name})}
+}
+
+func limitOr(limit time.Duration) time.Duration { return cmp.Or(limit, 10*time.Minute) }

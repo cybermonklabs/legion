@@ -1,0 +1,278 @@
+// Command gotests is the engine's plug-in for Go tests (tools/incremental/engine). A unit is one top-level
+// test, fuzz target or example of a package, named by the package's import path and its own name.
+//
+//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [<package>...]
+//
+// It asks nothing of the project but that go test works in it.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/testkeys/analysis"
+)
+
+type plugin struct {
+	root     string
+	work     string
+	rewriter string
+	keep     string
+	patterns []string
+	flags    flags
+	limit    time.Duration
+	say      speaker
+
+	// today is what is known of each test binary since the last run.
+	today map[string]*analysis.Binary
+	runs  int
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "gotests:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	p := &plugin{today: map[string]*analysis.Binary{}, say: speaker{bufio.NewWriter(os.Stdout)}}
+	flag.StringVar(&p.rewriter, "rewrite", "", "the program of tools/reusego/rewrite")
+	flag.StringVar(&p.flags.tags, "tags", "", "comma-separated build tags")
+	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
+	flag.StringVar(&p.keep, "keep", "", "a directory that keeps the analysis of each package")
+	flag.DurationVar(&p.limit, "timeout", 0, "how long one process may take (default 10m)")
+	flag.Parse()
+	if p.patterns = flag.Args(); len(p.patterns) == 0 {
+		p.patterns = []string{"./..."}
+	}
+	if p.rewriter == "" {
+		return fmt.Errorf("-rewrite names no program")
+	}
+	var err error
+	if p.rewriter, err = filepath.Abs(p.rewriter); err != nil {
+		return err
+	}
+	if p.root, err = os.Getwd(); err != nil {
+		return err
+	}
+	if p.root, err = filepath.EvalSymlinks(p.root); err != nil {
+		return err
+	}
+	if p.work, err = os.MkdirTemp("", "gotests-"); err != nil {
+		return err
+	}
+	defer os.RemoveAll(p.work)
+	if err := p.say.tell("plugin", map[string]any{"speaks": 1, "name": "gotests", "version": version()}); err != nil {
+		return err
+	}
+	return requests(os.Stdin, func(r request) error {
+		var err error
+		switch {
+		case r.Answer != nil:
+			err = p.answer(context.Background(), r.Answer.Questions, r.Answer.Asker)
+		case r.Run != nil:
+			err = p.run(context.Background(), r.Run.Units, r.Run.Jobs)
+		}
+		if err != nil {
+			return p.say.tell("failed", err.Error())
+		}
+		return nil
+	})
+}
+
+// version changes with the code of the plug-in, because an answer of another version may mean something
+// else.
+func version() string {
+	info, _ := debug.ReadBuildInfo()
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return s.Value
+		}
+	}
+	return "unversioned"
+}
+
+func (p *plugin) binary(ctx context.Context, path string) (*analysis.Binary, error) {
+	if b := p.today[path]; b != nil {
+		return b, nil
+	}
+	o := analysis.Options{Store: p.keep, Race: p.flags.race}
+	if p.flags.tags != "" {
+		o.Tags = strings.Split(p.flags.tags, ",")
+	}
+	b, err := analysis.Load(ctx, p.root, path, o)
+	if err == nil {
+		p.today[path] = b
+	}
+	return b, err
+}
+
+// unit names are "<import path> <test>". An import path holds no space.
+func unitName(path, test string) string { return path + " " + test }
+
+func (p *plugin) paths(ctx context.Context) ([]string, error) {
+	args := append([]string{"list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, p.flags.args()...)
+	out, err := command(ctx, p.root, "go", append(args, p.patterns...)...)
+	if err != nil {
+		return nil, fmt.Errorf("go list: %w\n%s", err, out)
+	}
+	return strings.Fields(out), nil
+}
+
+func (p *plugin) answer(ctx context.Context, questions []question, asker *string) error {
+	answers := make([]any, len(questions))
+	code := map[string]map[string]string{}
+	for i, q := range questions {
+		switch {
+		case q.kind == "units":
+			units, err := p.units(ctx)
+			if err != nil {
+				return err
+			}
+			answers[i] = full{Value: units}
+		case q.kind == "asks":
+			path, _, _ := strings.Cut(q.of, " ")
+			answers[i] = full{Value: asks{
+				Asks:     []question{own("build", path), own("order", path)},
+				Complete: "what a test uses shows only as it runs",
+			}}
+		case q.kind == "may_keep":
+			path, test, _ := strings.Cut(q.of, " ")
+			b, err := p.binary(ctx, path)
+			if err != nil {
+				return err
+			}
+			if b.Unknown == "" && slices.Contains(b.Tests, test) {
+				answers[i] = "yes"
+			} else {
+				fmt.Fprintf(os.Stderr, "gotests: %s may not be kept: %s\n", q.of, b.Unknown)
+			}
+		case q.kind == "own" && q.of == "code":
+			if asker == nil {
+				answers[i] = map[string]bool{"by_asker": true}
+				continue
+			}
+			b, err := p.binary(ctx, *asker)
+			if err != nil {
+				return err
+			}
+			held := code[*asker]
+			if held == nil {
+				held = make(map[string]string, len(b.Uses))
+				for _, u := range b.Uses {
+					held[u.ID] = u.Code
+				}
+				code[*asker] = held
+			}
+			answers[i] = false
+			if c, ok := held[q.name]; ok {
+				answers[i] = c
+			}
+		case q.kind == "own" && (q.of == "build" || q.of == "order"):
+			b, err := p.binary(ctx, q.name)
+			if err != nil {
+				return err
+			}
+			if answers[i] = b.Build; q.of == "order" {
+				answers[i] = b.Order
+			}
+		}
+	}
+	return p.say.tell("answers", answers)
+}
+
+func (p *plugin) units(ctx context.Context) ([]unit, error) {
+	paths, err := p.paths(ctx)
+	if err != nil {
+		return nil, err
+	}
+	units := []unit{}
+	for _, path := range paths {
+		b, err := p.binary(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		for _, test := range b.Tests {
+			units = append(units, unit{Unit: unitName(path, test), Asker: path})
+		}
+	}
+	return units, nil
+}
+
+func (p *plugin) run(ctx context.Context, units []string, jobs int) error {
+	tests := map[string][]string{}
+	for _, u := range units {
+		path, test, _ := strings.Cut(u, " ")
+		tests[path] = append(tests[path], test)
+	}
+	f := &facts{at: map[question]int{}}
+	for path, names := range tests {
+		b, err := p.binary(ctx, path)
+		if err != nil {
+			return err
+		}
+		p.runs++
+		work := filepath.Join(p.work, fmt.Sprint(p.runs))
+		if err := os.MkdirAll(work, 0o755); err != nil {
+			return err
+		}
+		binary, err := build(ctx, b, p.rewriter, p.root, work, p.flags)
+		if err != nil {
+			return err
+		}
+		dir, err := command(ctx, p.root, "go", append(append([]string{"list", "-f", "{{.Dir}}"}, p.flags.args()...), path)...)
+		if err != nil {
+			return err
+		}
+		if err := p.each(ctx, b, binary, dir, work, names, jobs, f); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(work); err != nil {
+			return err
+		}
+	}
+	p.today = map[string]*analysis.Binary{}
+	return p.say.say("done")
+}
+
+func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work string, names []string, jobs int, f *facts) error {
+	type ended struct {
+		at      int
+		process process
+		err     error
+	}
+	all := batches(names)
+	done := make(chan ended, len(all))
+	slots := make(chan struct{}, max(1, jobs))
+	for i, batch := range all {
+		go func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			one, err := start(ctx, binary, dir, work, batch, limitOr(p.limit), os.Stderr)
+			done <- ended{i, one, err}
+		}()
+	}
+	for range all {
+		e := <-done
+		if e.err != nil {
+			return e.err
+		}
+		name := fmt.Sprintf("%s process %d", b.Path, e.at)
+		if err := e.process.say(p.say, f, b, p.root, name, func(test string) string { return unitName(b.Path, test) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var _ json.Marshaler = question{}

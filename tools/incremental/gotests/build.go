@@ -1,0 +1,208 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/sjawhar/legion/tools/reusego"
+	"github.com/sjawhar/legion/tools/testkeys/analysis"
+)
+
+// hook is the import path that rewritten code calls. It has no dot in it, so the go command looks for it
+// in the standard library, where the overlay puts it. So any module can import it, whatever its go.mod or
+// vendor directory says, and it can import the standard library's internal test logger.
+const hook = "legionrechook"
+
+//go:embed testlog.go.txt
+var testlog string
+
+// flags are how the test binary is built.
+type flags struct {
+	tags string
+	race bool
+}
+
+func (f flags) args() []string {
+	var out []string
+	if f.tags != "" {
+		out = append(out, "-tags="+f.tags)
+	}
+	if f.race {
+		out = append(out, "-race")
+	}
+	return out
+}
+
+// build compiles the recorded test binary of b into work, from a rewritten copy of each package of our
+// own. It writes nothing outside work and the go command's cache.
+func build(ctx context.Context, b *analysis.Binary, rewriter, root, work string, f flags) (string, error) {
+	replace := map[string]string{}
+	if err := installHook(ctx, work, replace); err != nil {
+		return "", err
+	}
+	if err := rewriteAll(ctx, b, rewriter, work, replace); err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		return "", err
+	}
+	overlay := filepath.Join(work, "overlay.json")
+	if err := os.WriteFile(overlay, data, 0o644); err != nil {
+		return "", err
+	}
+	binary := filepath.Join(work, "recorded.test")
+	args := append([]string{"test", "-c", "-vet=off", "-o", binary, "-overlay", overlay}, f.args()...)
+	if out, err := command(ctx, root, "go", append(args, b.Path)...); err != nil {
+		return "", fmt.Errorf("the recorded test binary of %s does not build: %w\n%s", b.Path, err, out)
+	}
+	return binary, nil
+}
+
+func command(ctx context.Context, dir, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	return strings.TrimSpace(out.String()), err
+}
+
+func installHook(ctx context.Context, work string, replace map[string]string) error {
+	goroot, err := exec.CommandContext(ctx, "go", "env", "GOROOT").Output()
+	if err != nil {
+		return err
+	}
+	place := filepath.Join(strings.TrimSpace(string(goroot)), "src", hook)
+	put := func(name, source string) error {
+		file := filepath.Join(work, "hook", filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			return err
+		}
+		replace[filepath.Join(place, filepath.FromSlash(name))] = file
+		return os.WriteFile(file, []byte(source), 0o644)
+	}
+	err = fs.WalkDir(reusego.Hook, "rechook", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		source, err := reusego.Hook.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		text := strings.ReplaceAll(string(source), "github.com/sjawhar/legion/tools/reusego/rechook", hook)
+		text = strings.ReplaceAll(text, "package rechook\n", "package "+hook+"\n")
+		text = strings.ReplaceAll(text, "rechook.", hook+".")
+		return put(strings.TrimPrefix(name, "rechook/"), strings.ReplaceAll(text, "legion"+hook, hook))
+	})
+	return errors.Join(err, put("testlog.go", strings.ReplaceAll(testlog, "PACKAGE", hook)))
+}
+
+// rewriting is one call of the rewriter: the files of one package that are compiled together.
+type rewriting struct {
+	path     string
+	suffix   string
+	external bool
+	files    []string
+}
+
+func rewritings(b *analysis.Binary) []rewriting {
+	library := map[string]rewriting{}
+	test := rewriting{path: b.Path, suffix: "test_rec", external: true}
+	for _, p := range b.Packages {
+		if !p.Own {
+			continue
+		}
+		lib := rewriting{path: p.Path, suffix: "lib_rec"}
+		for _, file := range p.GoFiles {
+			switch {
+			case !strings.HasSuffix(file, "_test.go"):
+				lib.files = append(lib.files, file)
+			case !slices.Contains(test.files, file):
+				test.files = append(test.files, file)
+			}
+		}
+		if len(lib.files) > 0 {
+			library[p.Path] = lib
+		}
+	}
+	out := []rewriting{test}
+	for _, r := range library {
+		out = append(out, r)
+	}
+	return out
+}
+
+func rewriteAll(ctx context.Context, b *analysis.Binary, rewriter, work string, replace map[string]string) error {
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var failed error
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for _, r := range rewritings(b) {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			made, err := rewrite(ctx, r, rewriter, work)
+			mu.Lock()
+			defer mu.Unlock()
+			failed = errors.Join(failed, err)
+			for from, to := range made {
+				replace[from] = to
+			}
+		})
+	}
+	wg.Wait()
+	return failed
+}
+
+func rewrite(ctx context.Context, r rewriting, rewriter, work string) (map[string]string, error) {
+	into := filepath.Join(work, "src", filepath.FromSlash(r.path), r.suffix)
+	if err := os.MkdirAll(into, 0o755); err != nil {
+		return nil, err
+	}
+	args := []string{"-hook", hook, "-importpath", r.path, "-var", r.suffix, "-out", into}
+	if r.external {
+		args = append(args, "-external")
+	}
+	if out, err := command(ctx, work, rewriter, append(args, r.files...)...); err != nil {
+		return nil, fmt.Errorf("%s: %w\n%s", r.path, err, out)
+	}
+	dir := filepath.Dir(r.files[0])
+	sources := map[string]bool{}
+	for _, file := range r.files {
+		sources[filepath.Base(file)] = true
+	}
+	made := map[string]string{}
+	entries, err := os.ReadDir(into)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case !strings.HasSuffix(name, ".go"):
+			continue
+		case !sources[name]:
+			// The compiler initializes a package's variables in the order of its files' names where
+			// nothing else decides, and the registration has to come first.
+			name = "00" + name
+			if r.external && !strings.HasSuffix(name, "_test.go") {
+				name = strings.TrimSuffix(name, ".go") + "_test.go"
+			}
+		}
+		made[filepath.Join(dir, name)] = filepath.Join(into, e.Name())
+	}
+	return made, nil
+}

@@ -22,10 +22,15 @@ import (
 // the declarations that ran while no test held a record: start-up, and work that nothing ties to a
 // test. Why says why the file does not show everything that ran, and is empty where it does.
 type Process struct {
-	Tests  []Test
-	Shared []string
-	Why    string
+	Tests      []Test
+	Shared     []string
+	SharedSeen []Seen
+	Why        string
 }
+
+// Seen is something outside the process that code looked at: "open" or "stat" with a path, or "getenv"
+// with the name of a variable.
+type Seen [2]string
 
 // Test is one test or subtest. Name is as go test reports it, and Decls are the declarations that ran
 // while it held the record, those of its subtests among them.
@@ -33,6 +38,7 @@ type Test struct {
 	Name   string
 	Result string
 	Decls  []string
+	Seen   []Seen
 }
 
 type line struct {
@@ -44,6 +50,7 @@ type line struct {
 	Parts   []string `json:"parts"`
 	Result  string   `json:"result"`
 	IDs     string   `json:"ids"`
+	Seen    []Seen   `json:"seen"`
 }
 
 // ReadDir reads every process of a run. A run that wrote no file is an error, because nothing can tell
@@ -108,6 +115,7 @@ func Read(path string) (Process, error) {
 				return Process{}, fmt.Errorf("%s: %w", path, err)
 			}
 			shared = append(shared, ids...)
+			p.SharedSeen = append(p.SharedSeen, l.Seen...)
 		case "test":
 			tests = append(tests, l)
 		default:
@@ -120,7 +128,7 @@ func Read(path string) (Process, error) {
 		if err != nil {
 			return Process{}, fmt.Errorf("%s: %w", path, err)
 		}
-		p.Tests = append(p.Tests, Test{Name: strings.Join(l.Parts, "/"), Result: l.Result, Decls: p.named(names, ids)})
+		p.Tests = append(p.Tests, Test{Name: strings.Join(l.Parts, "/"), Result: l.Result, Decls: p.named(names, ids), Seen: l.Seen})
 	}
 	return p, nil
 }

@@ -1,0 +1,410 @@
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestMain runs the plug-in itself where the test below starts this binary as one.
+func TestMain(m *testing.M) {
+	if args := os.Getenv("GOTESTS_PLUGIN"); args != "" {
+		os.Args = append(os.Args[:1], strings.Split(args, "\n")...)
+		if err := run(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// host stands in for the engine: it holds one record for each unit and compares answers, as the
+// contract says, with no layer and no store. So these tests show the plug-in alone.
+type host struct {
+	t       *testing.T
+	root    string
+	env     []string
+	args    []string
+	records map[string]kept
+}
+
+type kept struct {
+	ended string
+	facts map[question]string
+	why   string
+}
+
+type talk struct {
+	t   *testing.T
+	in  io.WriteCloser
+	out *json.Decoder
+}
+
+func (h *host) start() *talk {
+	cmd := exec.Command(os.Args[0])
+	cmd.Dir = h.root
+	cmd.Env = append(append(os.Environ(), h.env...), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		h.t.Fatal(err)
+	}
+	c := &talk{t: h.t, in: in, out: json.NewDecoder(bufio.NewReader(out))}
+	h.t.Cleanup(func() {
+		_ = in.Close()
+		_ = cmd.Wait()
+		if h.t.Failed() {
+			h.t.Log(stderr.String())
+		}
+	})
+	if hello := c.next(); hello["plugin"] == nil {
+		h.t.Fatalf("the first line is %v", hello)
+	}
+	return c
+}
+
+func (c *talk) next() map[string]json.RawMessage {
+	c.t.Helper()
+	var raw json.RawMessage
+	if err := c.out.Decode(&raw); err != nil {
+		c.t.Fatalf("the plug-in said no more: %v", err)
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return map[string]json.RawMessage{strings.Trim(string(raw), `"`): raw}
+	}
+	if why := m["failed"]; why != nil {
+		c.t.Fatalf("the plug-in cannot: %s", why)
+	}
+	return m
+}
+
+func (c *talk) say(what any) {
+	c.t.Helper()
+	if err := json.NewEncoder(c.in).Encode(what); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// ask gives each answer as a text, and its value where it has one.
+func (c *talk) ask(asker string, questions ...question) (texts []string, values []json.RawMessage) {
+	c.t.Helper()
+	c.say(map[string]any{"answer": map[string]any{"asker": asker, "questions": questions, "values": []any{}}})
+	var answers []json.RawMessage
+	if err := json.Unmarshal(c.next()["answers"], &answers); err != nil || len(answers) != len(questions) {
+		c.t.Fatalf("%d questions have %d answers: %v", len(questions), len(answers), err)
+	}
+	for _, a := range answers {
+		var f struct {
+			Answer json.RawMessage `json:"answer"`
+			Value  json.RawMessage `json:"value"`
+		}
+		_ = json.Unmarshal(a, &f)
+		if f.Value != nil {
+			a = f.Value
+		}
+		texts, values = append(texts, string(a)), append(values, f.Value)
+	}
+	return texts, values
+}
+
+// outside answers a question of the engine's own.
+func (h *host) outside(q question) string {
+	path := q.of
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(h.root, path)
+	}
+	switch q.kind {
+	case "variable":
+		for _, e := range slices.Backward(append(os.Environ(), h.env...)) {
+			if value, ok := strings.CutPrefix(e, q.of+"="); ok {
+				return "=" + value
+			}
+		}
+		return "none"
+	case "file":
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "none"
+		}
+		return fmt.Sprintf("%x", sha256.Sum256(data))
+	case "dir":
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return "none"
+		}
+		names := ""
+		for _, e := range entries {
+			names += e.Name() + "\n"
+		}
+		return names
+	}
+	h.t.Fatalf("the engine has no question of the kind %s", q.kind)
+	return ""
+}
+
+// settle runs what does not hold, and gives the word of each unit that ran, by the unit's test.
+func (h *host) settle() map[string]string {
+	h.t.Helper()
+	c := h.start()
+	_, values := c.ask("", question{kind: "units"})
+	var units []unit
+	if err := json.Unmarshal(values[0], &units); err != nil {
+		h.t.Fatal(err)
+	}
+	var stale []string
+	for _, u := range units {
+		may, _ := c.ask(u.Asker, question{kind: "may_keep", of: u.Unit})
+		record, held := h.records[u.Unit]
+		if may[0] == "null" || !held || record.why != "" || record.ended != "done" || !h.holds(c, u.Asker, record) {
+			stale = append(stale, u.Unit)
+		}
+	}
+	out := map[string]string{}
+	if len(stale) == 0 {
+		return out
+	}
+	c.say(map[string]any{"run": map[string]any{"units": stale, "jobs": 4}})
+	h.record(c, out)
+	return out
+}
+
+func (h *host) holds(c *talk, asker string, r kept) bool {
+	var own []question
+	for q, answer := range r.facts {
+		if q.kind == "own" {
+			own = append(own, q)
+		} else if h.outside(q) != answer {
+			return false
+		}
+	}
+	if len(own) == 0 {
+		return true
+	}
+	texts, _ := c.ask(asker, own...)
+	for i, q := range own {
+		if texts[i] != r.facts[q] {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *host) record(c *talk, out map[string]string) {
+	h.t.Helper()
+	type numbered struct {
+		question question
+		answer   string
+	}
+	var facts []numbered
+	shared := map[string][]int{}
+	var lines []ran
+	for {
+		m := c.next()
+		if m["done"] != nil {
+			break
+		}
+		switch {
+		case m["facts"] != nil:
+			var raw []json.RawMessage
+			if err := json.Unmarshal(m["facts"], &raw); err != nil {
+				h.t.Fatal(err)
+			}
+			for _, one := range raw {
+				var q question
+				var two [2]json.RawMessage
+				if json.Unmarshal(one, &two) == nil {
+					if err := json.Unmarshal(two[0], &q); err != nil {
+						h.t.Fatal(err)
+					}
+					facts = append(facts, numbered{q, string(two[1])})
+				} else if err := json.Unmarshal(one, &q); err != nil {
+					h.t.Fatal(err)
+				} else {
+					facts = append(facts, numbered{q, h.outside(q)})
+				}
+			}
+		case m["shared"] != nil:
+			var s struct {
+				Name  string
+				Asked []int
+			}
+			if err := json.Unmarshal(m["shared"], &s); err != nil {
+				h.t.Fatal(err)
+			}
+			shared[s.Name] = s.Asked
+		case m["ran"] != nil:
+			var r ran
+			if err := json.Unmarshal(m["ran"], &r); err != nil {
+				h.t.Fatal(err)
+			}
+			lines = append(lines, r)
+		}
+	}
+	for _, r := range lines {
+		k := kept{ended: r.Ended, facts: map[question]string{}}
+		if r.Complete != true {
+			k.why = fmt.Sprint(r.Complete)
+		}
+		var numbers []int
+		for _, a := range r.Asked {
+			numbers = append(numbers, int(a.(float64)))
+		}
+		for _, name := range r.Shared {
+			numbers = append(numbers, shared[name]...)
+		}
+		for _, n := range numbers {
+			k.facts[facts[n].question] = facts[n].answer
+		}
+		h.records[r.Unit] = k
+		_, test, _ := strings.Cut(r.Unit, " ")
+		out[test] = r.Ended
+	}
+}
+
+// project copies testdata/project, whose Go files end in .txt so that no tool takes them for ours.
+func project(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	from := filepath.Join("testdata", "project")
+	err := filepath.WalkDir(from, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(root, strings.TrimSuffix(rel, ".txt"))
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(to, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func newHost(t *testing.T) *host {
+	t.Helper()
+	rewriter := filepath.Join(t.TempDir(), "rewrite")
+	if out, err := exec.Command("go", "build", "-o", rewriter, "github.com/sjawhar/legion/tools/reusego/rewrite").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", t.TempDir()}, records: map[string]kept{}}
+}
+
+func (h *host) write(name, text string) {
+	h.t.Helper()
+	if err := os.WriteFile(filepath.Join(h.root, name), []byte(text), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *host) edit(name, from, to string) {
+	h.t.Helper()
+	data, err := os.ReadFile(filepath.Join(h.root, name))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if !strings.Contains(string(data), from) {
+		h.t.Fatalf("%s holds no %q", name, from)
+	}
+	h.write(name, strings.Replace(string(data), from, to, 1))
+}
+
+func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
+	const always = "TestSkips"
+	all := []string{"ExampleGreeting", "TestArea", "TestConfig", "TestCount", "TestDescribe", "TestGreeting", "TestServerFirst", "TestServerSecond", "TestSkips", "TestWritesItsOwn"}
+	h := newHost(t)
+	expect := func(what string, tests ...string) {
+		t.Helper()
+		slices.Sort(tests)
+		var got []string
+		for test := range h.settle() {
+			got = append(got, test)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tests) {
+			t.Errorf("after %s these ran:\n  %s\nwant\n  %s", what, strings.Join(got, " "), strings.Join(tests, " "))
+		}
+	}
+	expect("the first run", all...)
+	expect("no edit", always)
+
+	h.edit("shape/shape.go", "// Package shape holds types.", "// Package shape holds other types.")
+	expect("a comment", always)
+	h.edit("shape/shape.go", `return "unused"`, `return "still unused"`)
+	expect("an edit to a function that no test runs", always)
+	h.edit("shape/shape.go", "const Sides = 4", "const Sides = 2 + 2")
+	expect("a constant with the value it had", always)
+
+	h.edit("store/store.go", `return "one"`, `return "o" + "ne"`)
+	expect("an edit to what starts the server that one test starts and two use", always, "TestServerFirst", "TestServerSecond")
+
+	h.edit("project_test.go", "Side: 3}).Area(); got != 9", "Side: 4}).Area(); got != 16")
+	expect("an edit to one subtest", always, "TestArea")
+
+	h.write("shape/string.go", "package shape\n\nfunc (s Square) Double() int { return 2 * s.Side }\n")
+	expect("a new file with a method of a type that two tests use", always, "TestArea", "TestDescribe")
+
+	h.write("data/b", "b")
+	expect("a new file in a directory that one test lists", always, "TestCount")
+	h.write("config.txt", "there")
+	expect("a file that one test looked for and did not find", always, "TestConfig")
+	h.env = []string{"PROJECT_NAME=you"}
+	expect("a variable that one function reads", always, "TestGreeting", "ExampleGreeting")
+
+	h.write("shape/aaa.go", "package shape\n\nfunc init() {}\n")
+	expect("a new first file with an empty init", all...)
+	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
+	expect("a new file that the build tags leave out", always)
+	h.args = append(h.args, "-tags", "special")
+	expect("the tag that brings the file in", all...)
+}
+
+func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
+	h := newHost(t)
+	h.write("ends_test.go", "package project\n\nimport \"testing\"\n\nfunc TestPanics(t *testing.T) { panic(\"no\") }\n\nfunc TestZLast(t *testing.T) {}\n")
+	for test, ended := range h.settle() {
+		want := "not_run"
+		switch test {
+		case "TestPanics":
+			want = "failed"
+		case "ExampleGreeting":
+			want = "done"
+		}
+		if ended != want {
+			t.Errorf("%s is %s, want %s", test, ended, want)
+		}
+	}
+	h.edit("ends_test.go", `panic("no")`, `t.Log("yes")`)
+	for test, ended := range h.settle() {
+		if ended != "done" && test != "TestSkips" {
+			t.Errorf("%s is %s once nothing ends the process", test, ended)
+		}
+	}
+}
