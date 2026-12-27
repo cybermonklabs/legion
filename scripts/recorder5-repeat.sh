@@ -29,7 +29,19 @@ for label in "$@"; do
       # What each failing attempt said, whole: the test names it reported failed.
       if [ "$got" != PASSED ]; then
         echo "PROBE   $name record=$setting attempt $attempt said:"
-        grep -E -- '^\s*--- (FAIL|SKIP)|^(FAIL|ERROR|panic)' "$work/$name.$setting.$attempt.log" | cut -c1-240 | sort -u
+        grep -E -- '^\s*--- (FAIL|SKIP)|^(FAIL|ERROR|panic)|DATA RACE|signal|timed out' "$work/$name.$setting.$attempt.log" | cut -c1-240 | sort -u | head -20
+        # The shard's own log, which --test_output=errors does not always reach the client: the
+        # tests it reported failed, and the last lines before the end.
+        shard=$(bazel info --config=ci bazel-testlogs 2>/dev/null)/${label#//}
+        shard=${shard/:/\/}/test.log
+        if [ -f "$shard" ]; then
+          echo "PROBE   its test.log names:"
+          grep -E -- '^\s*--- (FAIL|SKIP)|^(FAIL|ok|panic)|DATA RACE' "$shard" | cut -c1-240 | sort -u | head -20
+          echo "PROBE   and ends:"
+          tail -25 "$shard" | cut -c1-240
+        else
+          echo "PROBE   no test.log at $shard"
+        fi
       fi
     done
     echo "PROBE $name record=$setting:$verdicts"
