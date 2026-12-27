@@ -139,8 +139,16 @@ test("the page goes when Dispatch refuses the issue's short read after its own g
     page.getIssue.mockRejectedValue(noAnswer());
     await readOwn();
     expect(drawn()).toBe(false);
-    page.getIssue.mockResolvedValue(issue);
+    page.getIssue.mockImplementation(async (_key, query) => {
+      if (query !== undefined) throw noAnswer();
+      return issue;
+    });
     await readOwn();
+    expect(drawn()).toBe(true);
+    await act(() =>
+      queryClient.fetchQuery({ ...issueQuery("CORE-1"), staleTime: 0 }).catch(() => undefined)
+    );
+    await act(afterFrameAndTasks);
     expect(drawn()).toBe(true);
   } finally {
     page.restore();

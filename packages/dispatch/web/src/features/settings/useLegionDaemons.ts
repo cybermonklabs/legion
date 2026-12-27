@@ -1,49 +1,48 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { errorReplaces, useErrorReplaces } from "../../api/page-error";
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
 import type { LegionSetting, Project } from "../../api/types";
+import type { PageRead } from "../../components/RefreshFailed";
 
 export interface LegionDaemons {
   readonly daemons: readonly LegionSetting[] | undefined;
   readonly projects: readonly Project[] | undefined;
   readonly isPending: boolean;
-  readonly isError: boolean;
   readonly isFetching: boolean;
+  readonly reads: readonly PageRead[];
+  /** Whether the error of a read takes the list's place (`useErrorReplaces`). */
+  readonly replaced: boolean;
   readonly retry: () => void;
 }
 
 export function useLegionDaemons(): LegionDaemons {
+  const client = useQueryClient();
   const projects = useQuery(projectsQuery());
+  const projectsReplaced = useErrorReplaces(projectsQuery().queryKey)(projects);
   const keys = projects.data?.map((project) => project.key) ?? [];
-  const reads = useQueries({
-    queries: keys.map((key) => legionDaemonQuery(key)),
-    combine: (results) => ({
-      daemons: results.every((result) => result.isSuccess)
-        ? results
-            .flatMap((result) => (result.data == null ? [] : [result.data]))
-            .sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0))
-        : undefined,
-      isError: results.some((result) => result.isError),
-      isFetching: results.some((result) => result.isFetching),
-      isPending: results.some((result) => result.isPending),
-      retryFailed: () => {
-        for (const result of results) if (result.isError) void result.refetch();
-      },
-    }),
-  });
-  const ready = projects.isSuccess && reads.daemons !== undefined;
+  const settings = useQueries({ queries: keys.map((key) => legionDaemonQuery(key)) });
+  const replaced =
+    projectsReplaced ||
+    settings.some((setting, at) =>
+      errorReplaces(client, legionDaemonQuery(keys[at] ?? "").queryKey, setting)
+    );
+  const isPending = projects.isPending || settings.some((setting) => setting.isPending);
+  const ready = !replaced && !isPending;
+  const reads = [projects, ...settings];
   return {
-    daemons: ready ? reads.daemons : undefined,
-    isError: projects.isError || reads.isError,
-    isFetching: projects.isFetching || reads.isFetching,
-    isPending: projects.isPending || reads.isPending,
+    daemons: ready
+      ? settings
+          .flatMap((setting) => (setting.data == null ? [] : [setting.data]))
+          .sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0))
+      : undefined,
+    isFetching: reads.some((read) => read.isFetching),
+    isPending,
     projects: ready ? projects.data : undefined,
+    reads,
+    replaced,
     retry: () => {
-      if (projects.isError) {
-        void projects.refetch();
-        return;
-      }
-      reads.retryFailed();
+      for (const read of reads) if (read.isError) void read.refetch();
     },
   };
 }

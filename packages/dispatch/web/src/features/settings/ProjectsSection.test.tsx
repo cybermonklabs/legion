@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pick, rows, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -15,6 +16,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectDefaultAssigneesQuery, projectsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   AuthenticatedUser,
   DispatchUser,
@@ -276,37 +278,55 @@ test("a project's Default assignee list says the people could not be loaded, and
   }
 });
 
-test("New project hands the focus to Retry when its own refresh fails, and on when its live event's read succeeds", async () => {
+test("New project keeps the focus, and its form, through its own refresh that gets no answer and its live event's read", async () => {
   const user = userEvent.setup();
   const read = Promise.withResolvers<Project[]>();
-  const eventRead = Promise.withResolvers<Project[]>();
   const view = renderSection();
   const stopFixup = emulateChromiumFocusFixup();
   try {
     const create = await screen.findByRole("button", { name: "New project" });
     await user.type(screen.getByLabelText("Key"), "WEB");
     await user.type(screen.getByLabelText("Name"), "Web");
-    view.listProjects.mockReturnValueOnce(read.promise).mockReturnValueOnce(eventRead.promise);
+    view.listProjects.mockReturnValueOnce(read.promise);
     act(() => create.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(view.listProjects).toHaveBeenCalledTimes(2));
+    refreshQueries(view.queryClient, [{ queryKey: projectsQuery().queryKey }]);
+    const eventRead = Promise.withResolvers<Project[]>();
+    view.listProjects.mockReturnValueOnce(eventRead.promise);
+    await act(async () => read.reject(noAnswer()));
+    await waitFor(() => expect(view.listProjects).toHaveBeenCalledTimes(3));
     await afterFrameAndTasks();
-    expect(create).toHaveFocus();
+    expectKept("the projects", create, "New project");
 
-    void view.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
-    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
-    await waitFor(() => expect(create).not.toBeInTheDocument());
+    await act(async () => eventRead.resolve([core, { ...core, key: "WEB", name: "Web" }]));
+    await screen.findByText("WEB");
     await afterFrameAndTasks();
-    const retry = screen.getByRole("button", { name: "Retry" });
-    expect(focusedName(retry, "Retry")).toBe("Retry");
-
-    await act(async () => eventRead.resolve([core]));
-    await waitFor(() => expect(retry).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    expect(document.body).not.toHaveFocus();
+    expect(screen.queryByText(/Could not refresh the projects/)).toBeNull();
+    expect(focusedName(create, "New project")).toBe("New project");
   } finally {
     read.resolve([core]);
-    eventRead.resolve([core]);
+    stopFixup();
+    view.done();
+  }
+});
+
+test("New project hands the focus on when Dispatch refuses the refresh after it", async () => {
+  const user = userEvent.setup();
+  const view = renderSection();
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const create = await screen.findByRole("button", { name: "New project" });
+    await user.type(screen.getByLabelText("Key"), "WEB");
+    await user.type(screen.getByLabelText("Name"), "Web");
+    view.listProjects.mockRejectedValue(new ApiError(403, { error: "no" }));
+    act(() => create.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByText("Couldn't load projects.");
+    await afterFrameAndTasks();
+    expect(create).not.toBeInTheDocument();
+    expect(document.body).not.toHaveFocus();
+  } finally {
     stopFixup();
     view.done();
   }
@@ -506,8 +526,8 @@ test.each([
   ["Save", () => screen.getByRole("button", { name: "Save the default repository of CORE" })],
   ["Enter in the box", () => screen.getByLabelText("Default repository of CORE")],
 ] as const)(
-  "%s keeps the focus on the page when the refresh after a default repository's save fails",
-  async (_press, control) => {
+  "%s keeps the focus, and the form, when the refresh after a default repository's save gets no answer, and hands it on when Dispatch refuses the next one",
+  async (press, control) => {
     const user = userEvent.setup();
     const read = Promise.withResolvers<Project[]>();
     const server = projectServer(withDefault);
@@ -526,7 +546,15 @@ test.each([
       await afterFrameAndTasks();
       expect(pressed).toHaveFocus();
 
-      await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+      await act(async () => read.reject(noAnswer()));
+      await afterFrameAndTasks();
+      expectKept("the projects", pressed, press);
+
+      listProjects.mockRejectedValue(new ApiError(403, { error: "no" }));
+      await user.clear(box);
+      await user.type(box, "acme/widgets");
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
       await waitFor(() => expect(pressed).not.toBeInTheDocument());
       await afterFrameAndTasks();
       expect(screen.getByRole("main")).toHaveFocus();

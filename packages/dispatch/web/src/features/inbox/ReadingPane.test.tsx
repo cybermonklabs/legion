@@ -20,6 +20,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   Anchor,
@@ -328,11 +329,13 @@ function PhoneSlots({
 
 function renderPane({
   ask,
+  client = createQueryClient(),
   createEditor,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
+  client?: QueryClient;
   createEditor?: (inner: CreateEditor) => CreateEditor;
   seed?: (client: QueryClient) => void;
   slots?: boolean;
@@ -349,7 +352,6 @@ function renderPane({
       };
     },
   };
-  const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
   const answered: string[] = [];
@@ -1154,6 +1156,47 @@ test("on a phone Approve keeps the focus, and the page, when the read after it g
   } finally {
     view.unmount();
     stopFixup();
+  }
+});
+
+test("an approval keeps the document's text when its version's read gets no answer, Retry reads it too, and a refusal takes it away", async () => {
+  await warmMarkdownRenderer();
+  defaultGetArtifactVersion.mockResolvedValue(versionText(4, "# Spec\n"));
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    client,
+    seed: (seeded) => seedPhoneSpec(seeded, "awaiting"),
+  });
+  const versionReads = () =>
+    act(() =>
+      client.refetchQueries({
+        predicate: ({ queryKey }) => queryKey[2] === "version",
+        type: "active",
+      })
+    );
+  const text = () => screen.queryByRole("region", { name: "Document version 4" });
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+
+    defaultGetArtifactVersion.mockRejectedValue(noAnswer());
+    await versionReads();
+    expect(text()).toBeInTheDocument();
+    screen.getByText("Could not refresh this document. Showing what was last loaded.");
+
+    defaultGetArtifactVersion.mockResolvedValue(versionText(4, "# Spec\n"));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(/Could not refresh this document/)).toBeNull());
+    expect(text()).toBeInTheDocument();
+
+    defaultGetArtifactVersion.mockRejectedValue(new ApiError(404, { error: "no such version" }));
+    await versionReads();
+    expect(text()).toBeNull();
+    screen.getByText("Could not load this document version.");
+  } finally {
+    view.unmount();
   }
 });
 

@@ -665,7 +665,7 @@ test("the Architecture tab keeps the focus, and itself, when a later read of its
     );
     await afterFrameAndTasks();
     expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(2);
-    expect(focusedName(tab, "Architecture")).toBe("Architecture");
+    expectKept("this project", tab, "Architecture");
   } finally {
     page.restore();
     stopFixup();

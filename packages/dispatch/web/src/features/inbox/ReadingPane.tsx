@@ -356,7 +356,11 @@ function ApprovalBody({
     return (
       <>
         {question}
-        <RefreshFailed className="mb-3" reads={[artifactQuery]} what="this document" />
+        <RefreshFailed
+          className="mb-3"
+          reads={[artifactQuery, versionQuery]}
+          what="this document"
+        />
         <ApprovalExchange ask={ask} key={ask.id} />
         <FloorHeld per={ask.id}>
           {opening ? (

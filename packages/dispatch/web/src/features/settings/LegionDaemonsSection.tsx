@@ -8,6 +8,7 @@ import type { LegionSetting } from "../../api/types";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -200,7 +201,7 @@ export function LegionDaemonsSection(): ReactNode {
       {legion.isPending ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading Legion daemons…</p>
       ) : null}
-      {legion.isError ? (
+      {legion.replaced ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load the Legion daemons."
@@ -210,7 +211,8 @@ export function LegionDaemonsSection(): ReactNode {
         </div>
       ) : null}
       {legion.daemons !== undefined && legion.projects !== undefined ? (
-        <div>
+        <>
+          <RefreshFailed className="mt-6" reads={legion.reads} what="the Legion daemons" />
           <TableShell
             className="mt-6"
             holdsControls={human && legion.daemons.length > 0}
@@ -308,7 +310,7 @@ export function LegionDaemonsSection(): ReactNode {
               />
             </div>
           ) : null}
-        </div>
+        </>
       ) : null}
     </section>
   );

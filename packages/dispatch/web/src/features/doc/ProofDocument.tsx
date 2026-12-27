@@ -30,7 +30,9 @@ import {
   isDocumentRemoved,
   isDocumentSchemaError,
   isDocumentUnloadable,
+  isReadRefusal,
 } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
@@ -44,6 +46,8 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -489,6 +493,9 @@ export function ProofDocument({
     queryKey: ["artifact", artifact.id, "version", version],
     queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
   });
+  const versionReplaced = useErrorReplaces(["artifact", artifact.id, "version", version])(
+    versionQuery
+  );
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
   );
@@ -1508,7 +1515,7 @@ export function ProofDocument({
           </aside>
         ) : null}
       </article>
-      {version === undefined ? null : versionQuery.isError ? (
+      {version === undefined ? null : versionReplaced && isReadRefusal(versionQuery.error) ? (
         <section aria-label={`Document version ${version}`} className="space-y-3">
           <p>
             No version {version} of {artifact.name}.
@@ -1533,25 +1540,37 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
+      ) : versionReplaced ? (
+        <QueryError
+          error={versionQuery.error}
+          message={`Could not load version ${version} of ${artifact.name}.`}
+          onRetry={() => void versionQuery.refetch()}
+          retrying={versionQuery.isFetching}
+        />
       ) : versionQuery.isPending ? (
         <p>Loading version…</p>
-      ) : showDiff && versionMarkdown !== undefined ? (
-        <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (
-        <div data-testid="version-view">
-          <VersionView
-            artifactId={artifact.id}
-            asks={blockAsks}
-            createdAt={versions.find((item) => item.number === version)?.created_at}
-            definePlace={definePlace}
-            highlight={highlight}
-            issueKey={artifact.issue_key}
-            keyScope={page ? "document" : "inbox"}
-            owner={owner.kind === "document" ? owner : undefined}
-            servedAsk={servedAsk}
-            version={version}
-          />
-        </div>
+        <>
+          <RefreshFailed reads={[versionQuery]} what={`version ${version}`} />
+          {showDiff && versionMarkdown !== undefined ? (
+            <ChangeView after={liveMarkdown} before={versionMarkdown} />
+          ) : (
+            <div data-testid="version-view">
+              <VersionView
+                artifactId={artifact.id}
+                asks={blockAsks}
+                createdAt={versions.find((item) => item.number === version)?.created_at}
+                definePlace={definePlace}
+                highlight={highlight}
+                issueKey={artifact.issue_key}
+                keyScope={page ? "document" : "inbox"}
+                owner={owner.kind === "document" ? owner : undefined}
+                servedAsk={servedAsk}
+                version={version}
+              />
+            </div>
+          )}
+        </>
       )}
     </section>
   );

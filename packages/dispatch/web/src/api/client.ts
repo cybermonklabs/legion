@@ -468,15 +468,17 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
 }
 
 /**
- * Whether a request ended with no answer about what it asked for: the network, a time limit, or a
- * server that was busy or failed. Every other error is Dispatch's answer.
+ * Whether Dispatch refused a read: a 4xx, but for the 408 and the 429 of a server that is slow or
+ * busy. Every other error, such as a lost network, a body that breaks off or a proxy's page, says
+ * nothing about what was asked for.
  */
-export function endedUnanswered(error: unknown): boolean {
+export function isReadRefusal(error: unknown): boolean {
   return (
-    error instanceof NetworkError ||
-    error instanceof RequestTimeoutError ||
-    ((error instanceof ApiError || error instanceof UnreadableAnswerError) &&
-      (error.status === 408 || error.status === 429 || error.status >= 500))
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
   );
 }
 

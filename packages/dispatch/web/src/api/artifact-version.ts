@@ -1,3 +1,4 @@
+import { isReadRefusal } from "./client";
 import type { ArtifactVersionContent, ArtifactVersionText } from "./types";
 
 export function isText(
@@ -8,22 +9,20 @@ export function isText(
 
 export interface ComparedRead {
   readonly data: ArtifactVersionContent | undefined;
+  readonly error: unknown;
   readonly isError: boolean;
-  readonly isSuccess: boolean;
+}
+
+function comparesNothing({ data, error, isError }: ComparedRead): boolean {
+  if (data === undefined) return isError;
+  return !isText(data) || (isError && isReadRefusal(error));
 }
 
 export function comparedTexts(
   before: ComparedRead,
   after: ComparedRead
 ): { before: string; after: string } | "failed" | "loading" {
-  if (
-    before.isError ||
-    after.isError ||
-    (before.isSuccess && !isText(before.data)) ||
-    (after.isSuccess && !isText(after.data))
-  ) {
-    return "failed";
-  }
+  if (comparesNothing(before) || comparesNothing(after)) return "failed";
   if (isText(before.data) && isText(after.data)) {
     return { after: after.data.markdown, before: before.data.markdown };
   }

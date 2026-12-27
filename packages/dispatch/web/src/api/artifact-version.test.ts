@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
 
 import { type ComparedRead, comparedTexts } from "./artifact-version";
+import { ApiError } from "./client";
 
-const pending: ComparedRead = { data: undefined, isError: false, isSuccess: false };
+const pending: ComparedRead = { data: undefined, error: null, isError: false };
 
-const failed: ComparedRead = { data: undefined, isError: true, isSuccess: false };
+const failed: ComparedRead = {
+  data: undefined,
+  error: new ApiError(503, { error: "busy" }),
+  isError: true,
+};
 
 function text(markdown: string): ComparedRead {
   return {
@@ -16,8 +21,8 @@ function text(markdown: string): ComparedRead {
       number: 1,
       summary: null,
     },
+    error: null,
     isError: false,
-    isSuccess: true,
   };
 }
 
@@ -27,8 +32,8 @@ const storedFile: ComparedRead = {
     mime: "application/json",
     version: 1,
   },
+  error: null,
   isError: false,
-  isSuccess: true,
 };
 
 test("a side that answered a stored file's bytes fails the compare, on either side", () => {
@@ -62,4 +67,17 @@ test("two texts are the compare's, an empty text included", () => {
   expect(comparedTexts(text(""), text("After\n"))).toEqual({ after: "After\n", before: "" });
   expect(comparedTexts(text("Before\n"), text(""))).toEqual({ after: "", before: "Before\n" });
   expect(comparedTexts(text(""), text(""))).toEqual({ after: "", before: "" });
+});
+
+test("a compare that is drawn stays when a later read of a side gets no answer, and goes when Dispatch refuses it", () => {
+  const after = text("After\n");
+  const later = (status: number): ComparedRead => ({
+    ...text("Before\n"),
+    error: new ApiError(status, { error: "no" }),
+    isError: true,
+  });
+  expect(comparedTexts(later(503), after)).toEqual({ after: "After\n", before: "Before\n" });
+  expect(comparedTexts(after, later(503))).toEqual({ after: "Before\n", before: "After\n" });
+  expect(comparedTexts(later(403), after)).toBe("failed");
+  expect(comparedTexts(after, later(404))).toBe("failed");
 });

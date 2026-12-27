@@ -4,6 +4,7 @@ import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -65,6 +66,7 @@ export function VersionView({
     queryKey: ["artifact", artifactId, "version", version],
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
+  const replaced = useErrorReplaces(["artifact", artifactId, "version", version]);
   const definable = definePlace !== undefined;
   const { define, popover: definition } = useDocumentDefine(
     root,
@@ -184,7 +186,7 @@ export function VersionView({
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
   }
-  if (versionQuery.isError || markdown === undefined) {
+  if (replaced(versionQuery) || markdown === undefined) {
     return <p>Could not load this document version.</p>;
   }
 

@@ -6,7 +6,8 @@ import userEvent from "@testing-library/user-event";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -16,6 +17,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type { AuthenticatedUser, LegionSetting } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -165,7 +167,7 @@ test("naming a project's daemon sends the PUT and lists what the server stored",
   expect(section.getByLabelText("Legion daemon state URL")).toHaveProperty("value", "");
 });
 
-test("Save Legion daemon hands the focus to Retry when its own refresh fails after an earlier read was paused at its landing", async () => {
+test("Save Legion daemon keeps the focus, and its form, through its own refresh that gets no answer after an earlier read was paused, and its live event's read", async () => {
   const user = userEvent.setup();
   const server = legionServer([setting]);
   const written = Promise.withResolvers<void>();
@@ -203,10 +205,43 @@ test("Save Legion daemon hands the focus to Retry when its own refresh fails aft
 
   resumeReads();
   await waitFor(() => expect(reads).toBe(2));
-  await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
-  await waitFor(() => expect(save).not.toBeInTheDocument());
+  refreshQueries(client, [{ queryKey: key }]);
+  const eventRead = Promise.withResolvers<LegionSetting>();
+  read.promise.catch(() => undefined);
+  getLegionDaemon.mockReturnValueOnce(eventRead.promise);
+  await act(async () => read.reject(noAnswer()));
+  await screen.findByText("Could not refresh the Legion daemons. Showing what was last loaded.");
   await afterFrameAndTasks();
-  expect(document.activeElement).toBe(section.queryByRole("button", { name: "Retry" }));
+  expectKept("the Legion daemons", save, "Save Legion daemon");
+
+  await act(async () =>
+    eventRead.resolve({ ...setting, project: "ACME", state_url: "http://127.0.0.1:9732" })
+  );
+  await waitFor(() => expect(screen.queryByText(/Could not refresh the Legion/)).toBeNull());
+  await afterFrameAndTasks();
+  expect(focusedName(save, "Save Legion daemon")).toBe("Save Legion daemon");
+});
+
+test("Save Legion daemon hands the focus on when Dispatch refuses the refresh after it", async () => {
+  const user = userEvent.setup();
+  const server = legionServer([setting]);
+  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(server.put);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const section = await renderSection(server, true, client);
+  const stopFixup = emulateChromiumFocusFixup();
+  spies.push(putLegionDaemon, { mockRestore: stopFixup });
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
+  await user.click(section.getByLabelText("Legion daemon state URL"));
+  await user.paste("http://127.0.0.1:9732");
+  const save = section.getByRole("button", { name: "Save Legion daemon" });
+  act(() => save.focus());
+  const getLegionDaemon = api.getLegionDaemon as unknown as Mock<typeof api.getLegionDaemon>;
+  getLegionDaemon.mockRejectedValue(new ApiError(403, { error: "no" }));
+  await user.keyboard("{Enter}");
+  await section.findByText("Couldn't load the Legion daemons.");
+  await afterFrameAndTasks();
+  expect(save).not.toBeInTheDocument();
+  expect(document.body).not.toHaveFocus();
 });
 
 test("removing a project's daemon sends the DELETE and drops its row", async () => {

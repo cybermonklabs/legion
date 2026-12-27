@@ -3014,6 +3014,81 @@ test("a refused read takes the open questions off the margin until a read succee
   }
 });
 
+test("the margin of a refused document draws none of its questions or comments, whatever their own reads hold, until the document answers", async () => {
+  const restoreWidth = stubViewport(1280);
+  const open: Ask = { ...anchoredAsk, issue_key: null };
+  const root = documentComment("root-refused", "A comment to review");
+  const getAsk = answerAskThreads(open);
+  const margin = renderDocumentMargin([root], [open]);
+  const getProjectArtifact = spyOn(api, "getProjectArtifact");
+  const drawn = async (read: "refused" | "no answer" | "answered") => {
+    if (read === "answered") getProjectArtifact.mockResolvedValue(documentArtifact);
+    else {
+      getProjectArtifact.mockRejectedValue(
+        read === "refused" ? new ApiError(404, { error: "Document not found" }) : noAnswer()
+      );
+    }
+    await act(() => margin.queryClient.refetchQueries({ queryKey: ["artifact-ref"] }));
+    return [`ask-${open.id}`, `margin-comment-${root.id}`].map(
+      (id) => screen.queryByTestId(id) !== null
+    );
+  };
+  try {
+    await screen.findByTestId(`ask-${open.id}`);
+    expect(await drawn("no answer")).toEqual([true, true]);
+    margin.listArtifactAsks.mockRejectedValue(noAnswer());
+    margin.listArtifactComments.mockRejectedValue(noAnswer());
+    await act(() => margin.queryClient.refetchQueries({ queryKey: ["artifact"] }));
+    expect(await drawn("refused")).toEqual([false, false]);
+    expect(await drawn("no answer")).toEqual([false, false]);
+    margin.listArtifactAsks.mockResolvedValue([open]);
+    margin.listArtifactComments.mockResolvedValue([root]);
+    await act(() => margin.queryClient.refetchQueries({ queryKey: ["artifact"] }));
+    expect(await drawn("answered")).toEqual([true, true]);
+  } finally {
+    margin.restore();
+    getAsk.mockRestore();
+    getProjectArtifact.mockRestore();
+    restoreWidth();
+  }
+});
+
+test("the margin of a refused issue draws none of its questions or comments, and keeps the reader's unsent words", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(DESKTOP_WIDTH);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["user-state"], {});
+  seedMarginAsks(queryClient, [askRow(anchoredAsk)]);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
+  const getAsk = answerAskThreads(anchoredAsk);
+  const getIssue = spyOn(api, "getIssue").mockRejectedValue(
+    new ApiError(403, { error: "not yours" })
+  );
+  const view = render(marginPage(queryClient, <MarkComposerProbe />));
+  try {
+    await screen.findByTestId(`ask-${anchoredAsk.id}`);
+    await screen.findByTestId(`margin-comment-${comment.id}`);
+    await user.click(screen.getByRole("button", { name: "Compose first" }));
+    const field = await screen.findByLabelText<HTMLTextAreaElement>("Comment");
+    await user.type(field, "My own words");
+
+    await act(() => queryClient.refetchQueries({ exact: true, queryKey: ["issue", issue.key] }));
+    expect(screen.queryByTestId(`ask-${anchoredAsk.id}`)).toBeNull();
+    expect(screen.queryByTestId(`margin-comment-${comment.id}`)).toBeNull();
+    expect(field).toBeInTheDocument();
+    expect(field.value).toBe("My own words");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+    restoreWidth();
+  }
+});
+
 for (const name of ["Send", "Ask"] as const) {
   test(`${name} hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();

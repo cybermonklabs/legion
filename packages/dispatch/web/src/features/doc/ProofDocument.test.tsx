@@ -6,6 +6,7 @@ import { http } from "msw";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, settle } from "../../__tests__/fake-clock";
+import { noAnswer } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -16,6 +17,7 @@ import {
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   Ask,
@@ -896,7 +898,7 @@ test("a focus in the editor reveals its target until a run has found it, and its
 
 test("ProofDocument links to the current version when a historic version is unavailable", async () => {
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
-    new Error("version not found")
+    new ApiError(404, { error: "version not found" })
   );
   const { view } = renderProofDocument({ version: 9 });
 
@@ -905,6 +907,60 @@ test("ProofDocument links to the current version when a historic version is unav
     expect(
       within(view.container).getByRole("link", { name: "View current version" })
     ).toHaveAttribute("href", "/issues/CORE-1/spec");
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+test("an older version keeps its text, with Retry, when its read gets no answer, and goes when Dispatch refuses it", async () => {
+  const text = {
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "The barges leave at dawn.",
+    named: false,
+    number: 1,
+    summary: null,
+  };
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(text);
+  const { view } = renderProofDocument({ queryClient, version: 1 });
+  const page = within(view.container);
+  const readAgain = () =>
+    act(() => queryClient.refetchQueries({ queryKey: ["artifact", artifact.id, "version", 1] }));
+  try {
+    await page.findByTestId("version-view");
+
+    getArtifactVersion.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(page.getByTestId("version-view")).toBeInTheDocument();
+    expect(page.queryByText("No version 1 of spec.md.")).toBeNull();
+    page.getByText("Could not refresh version 1. Showing what was last loaded.");
+    getArtifactVersion.mockResolvedValue(text);
+    await userEvent.setup().click(page.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(page.queryByText(/Could not refresh version 1/)).toBeNull());
+    expect(page.getByTestId("version-view")).toBeInTheDocument();
+
+    getArtifactVersion.mockRejectedValue(new ApiError(404, { error: "version not found" }));
+    await readAgain();
+    expect(page.getByText("No version 1 of spec.md.")).toBeInTheDocument();
+    expect(page.queryByTestId("version-view")).toBeNull();
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+test("an older version whose first read gets no answer says so, with Retry, and not that there is no such version", async () => {
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(noAnswer());
+  const { view } = renderProofDocument({ version: 1 });
+  try {
+    await within(view.container).findByText("Could not load version 1 of spec.md.");
+    expect(within(view.container).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(view.container).queryByText("No version 1 of spec.md.")).toBeNull();
   } finally {
     view.unmount();
     getArtifactVersion.mockRestore();

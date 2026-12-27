@@ -39,23 +39,50 @@ test.each(
     const stands = () => [refusalStands(client, refused), refusalStands(client, other)];
     const succeed = (queryKey: readonly unknown[]) =>
       client.fetchQuery({ queryFn: async () => ({ ...item }), queryKey });
+    const fail = (status: number) =>
+      client
+        .fetchQuery({
+          queryFn: () => Promise.reject(new ApiError(status, { error: "no" })),
+          queryKey: refused,
+        })
+        .catch(() => undefined);
     await succeed(refused);
     await succeed(other);
     await succeed(["issue", "CORE-2"]);
     expect(stands()).toEqual([false, false]);
 
-    await client
-      .fetchQuery({
-        queryFn: () => Promise.reject(new ApiError(404, { error: "not found" })),
-        queryKey: refused,
-      })
-      .catch(() => undefined);
+    await fail(404);
     expect(stands()).toEqual([true, true]);
     expect(refusalStands(client, ["issue", "CORE-2"])).toBe(false);
 
     await succeed(other);
     expect(stands()).toEqual([true, false]);
+    await fail(503);
+    expect(stands()).toEqual([true, false]);
+    await fail(404);
+    expect(stands()).toEqual([true, true]);
+    await succeed(other);
     await succeed(refused);
     expect(stands()).toEqual([false, false]);
+
+    const retried = Promise.withResolvers<void>();
+    const cut = client
+      .fetchQuery({
+        queryFn: () => {
+          retried.resolve();
+          return Promise.reject(new ApiError(404, { error: "no" }));
+        },
+        queryKey: refused,
+        retry: 1,
+        retryDelay: 60_000,
+      })
+      .catch(() => undefined);
+    await retried.promise;
+    await new Promise((heard) => setTimeout(heard));
+    await client.cancelQueries({ queryKey: refused });
+    await cut;
+    await succeed(other);
+    await fail(503);
+    expect(stands()).toEqual([true, false]);
   }
 );

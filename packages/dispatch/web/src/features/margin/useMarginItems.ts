@@ -5,8 +5,8 @@ import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { errorReplaces, useErrorReplaces } from "../../api/page-error";
-import { issueCommentsKey, userStateQuery } from "../../api/queries";
+import { errorReplaces, useErrorReplaces, useRefusalStands } from "../../api/page-error";
+import { issueCommentsKey, issueQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
@@ -25,7 +25,7 @@ import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
-import { useProjectArtifact } from "../document/useProjectArtifact";
+import { projectArtifactQuery, useProjectArtifact } from "../document/useProjectArtifact";
 import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
@@ -78,6 +78,16 @@ export function useMarginOwner(): MarginOwner | undefined {
     return undefined;
   }, [artifactId, issueKey, project, slug]);
 }
+
+function useOwnerRefused(owner: MarginOwner | undefined, newPage: boolean): boolean {
+  return useRefusalStands(
+    owner?.kind === "document"
+      ? projectArtifactQuery({ kind: "document", project: owner.project, slug: owner.slug })
+          .queryKey
+      : issueQuery(owner?.key, newPage).queryKey
+  );
+}
+
 export type MarginItemAction = CommentAction;
 export interface DecisionMarginItem {
   readonly blockId: string;
@@ -385,6 +395,7 @@ export function useMarginItems(
         ? ["artifact", owner.artifactId, "comments"]
         : ["comments", undefined];
   const freshness = useNewIssuePageFreshness();
+  const ownerRefused = useOwnerRefused(owner, newPage);
   const comments = useQuery({
     enabled: readsComments,
     queryKey: commentsQueryKey,
@@ -398,7 +409,8 @@ export function useMarginItems(
     },
     ...freshness,
   });
-  const commentRows = useErrorReplaces(commentsQueryKey)(comments) ? undefined : comments.data;
+  const commentsReplaced = useErrorReplaces(commentsQueryKey)(comments);
+  const commentRows = ownerRefused || commentsReplaced ? undefined : comments.data;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -420,10 +432,14 @@ export function useMarginItems(
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
     everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
     issueRead: asksRead?.issueRead ?? true,
+    ownerRefused,
     reached: (asksRead?.reached ?? false) || tab === "pinned",
   });
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
-  const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
+  const pinnedMarkers = useMemo(
+    () => (ownerRefused ? [] : pinnedConversations(dismissed)),
+    [dismissed, ownerRefused]
+  );
   const pinnedMessageIds = useMemo(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
     [pinnedMarkers]
@@ -583,14 +599,15 @@ export function useMarginItems(
     () => sortedThreads.filter((thread) => placement.get(thread.key) ?? thread.resolved),
     [placement, sortedThreads]
   );
-  const decisionsView = useQuery({
-    ...issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks"),
-    ...freshness,
-  });
+  const decisionsRead = issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks");
+  const decisionsView = useQuery({ ...decisionsRead, ...freshness });
+  const decisionsReplaced = useErrorReplaces(decisionsRead.queryKey)(decisionsView);
+  const decisionEntries =
+    ownerRefused || decisionsReplaced ? undefined : decisionsView.data?.entries;
   const specRefKey = visibleArtifact?.ref_key;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
-    const decisionItems = (decisionsView.data?.entries ?? []).flatMap((decision) => {
+    const decisionItems = (decisionEntries ?? []).flatMap((decision) => {
       if (decision.replaced || !isDecisionEntry(decision)) return [];
       const nodes = new Map<string, string>();
       for (const link of decision.shaped ?? []) {
@@ -620,7 +637,7 @@ export function useMarginItems(
   }, [
     blockFilterId,
     blockPlacements,
-    decisionsView.data,
+    decisionEntries,
     issue,
     markPlacements,
     showsDecisions,
@@ -718,7 +735,7 @@ export function useMarginItems(
     mutateItem,
     openAskCount,
     pendingActionIds,
-    pinned: pinnedIds.length === 0 || pinnedReplaced ? [] : (pinned.data ?? []),
+    pinned: pinnedIds.length === 0 || ownerRefused || pinnedReplaced ? [] : (pinned.data ?? []),
     pinnedConversations: pinnedCards,
     pinnedIds,
     resolvedThreads,

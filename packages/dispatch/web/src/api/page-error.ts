@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
-import { endedUnanswered } from "./client";
+import { isReadRefusal } from "./client";
 import { refusalStands } from "./query-client";
 
 /**
@@ -24,7 +24,7 @@ export function errorReplaces<TData, TError>(
 ): query is QueryObserverLoadingErrorResult<TData, TError> {
   return (
     refusalStands(client, queryKey) ||
-    (query.isError && (query.data === undefined || !endedUnanswered(query.error)))
+    (query.isError && (query.data === undefined || isReadRefusal(query.error)))
   );
 }
 
@@ -35,13 +35,25 @@ export function errorReplaces<TData, TError>(
  */
 export function useErrorReplaces(queryKey: QueryKey) {
   const client = useQueryClient();
-  const subscribe = useCallback(
-    (changed: () => void) => client.getQueryCache().subscribe(notifyManager.batchCalls(changed)),
-    [client]
-  );
-  useSyncExternalStore(subscribe, () => refusalStands(client, queryKey));
+  useRefusalStands(queryKey);
   return <TData, TError>(
     query: UseQueryResult<TData, TError>
   ): query is QueryObserverLoadingErrorResult<TData, TError> =>
     errorReplaces(client, queryKey, query);
+}
+
+/** `refusalStands` for the read of `queryKey`, drawn again when a refusal comes to stand or ends. */
+export function useRefusalStands(queryKey: QueryKey): boolean {
+  const client = useQueryClient();
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      const redraw = notifyManager.batchCalls(changed);
+      return client.getQueryCache().subscribe((event) => {
+        if (event.type !== "updated") return;
+        if (event.action.type === "error" || event.action.type === "success") redraw();
+      });
+    },
+    [client]
+  );
+  return useSyncExternalStore(subscribe, () => refusalStands(client, queryKey));
 }

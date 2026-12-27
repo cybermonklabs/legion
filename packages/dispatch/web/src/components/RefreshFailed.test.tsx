@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -98,6 +98,7 @@ test("Retry reads what failed again, and keeps the focus when that fails too", a
       name: "Retry",
       sent: () => page.reads.page - before.page,
     });
+    expect(retry).toHaveTextContent("Retrying…");
     expect(page.reads.notes).toBe(before.notes);
 
     await act(async () => again.reject(new Error("down again")));
@@ -105,6 +106,38 @@ test("Retry reads what failed again, and keeps the focus when that fails too", a
     expect(retry).toHaveFocus();
     expect(retry).not.toHaveAttribute("aria-disabled");
   } finally {
+    page.close();
+  }
+});
+
+test("Retry pressed with no network is held until the read it paused has run", async () => {
+  const page = await openPage();
+  const online = onlineManager.isOnline();
+  const user = userEvent.setup();
+  try {
+    page.answerWith(Promise.reject(new Error("down")));
+    await page.readAgain();
+    const { page: before } = page.reads;
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    act(() => onlineManager.setOnline(false));
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveTextContent("Retrying…");
+    expect(retry).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(page.reads.page).toBe(before);
+
+    page.answerWith(Promise.reject(new Error("down again")));
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(page.reads.page).toBe(before + 1));
+    await waitFor(() => expect(retry).toHaveTextContent("Retry"));
+    await afterFrameAndTasks();
+    expect(retry).not.toHaveAttribute("aria-disabled");
+    expect(retry).toHaveFocus();
+  } finally {
+    onlineManager.setOnline(online);
     page.close();
   }
 });

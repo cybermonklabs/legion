@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import {
   projectDefaultAssigneesQuery,
@@ -13,18 +14,19 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import { readWithinBound, rereadWithEvent } from "../../api/read-bound";
+import { holdReadThrough } from "../../api/read-bound";
 import type {
   CreateProjectInput,
   Project,
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
 } from "../../api/types";
-import { holdHandOff, pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -64,6 +66,7 @@ export function ProjectsSection(): ReactNode {
   const [projectAssignee, setProjectAssignee] = useState<string | null>(null);
   const projectSubmitGuard = useSubmitGuard();
   const projects = useQuery(projectsQuery());
+  const projectsReplaced = useErrorReplaces(projectsQuery().queryKey)(projects);
   const createProject = useKeyedWrite({
     inline: true,
     label: (input: CreateProjectInput) => `New project ${input.key}`,
@@ -71,7 +74,7 @@ export function ProjectsSection(): ReactNode {
     write: (input, bounds) => api.createProject(input, bounds),
     onSettled: () => projectSubmitGuard.release(),
     onSuccess: () => {
-      const read = rereadWithEvent(queryClient, projectsQuery().queryKey);
+      const read = queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
       void queryClient.invalidateQueries({ queryKey: projectDefaultAssigneesQuery().queryKey });
       setProjectKey("");
       setProjectName("");
@@ -108,7 +111,7 @@ export function ProjectsSection(): ReactNode {
       </p>
 
       {projects.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading projects…</p> : null}
-      {projects.isError ? (
+      {projectsReplaced ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load projects."
@@ -117,8 +120,9 @@ export function ProjectsSection(): ReactNode {
           />
         </div>
       ) : null}
-      {projects.isSuccess ? (
-        <div>
+      {projectsReplaced || projects.data === undefined ? null : (
+        <>
+          <RefreshFailed className="mt-6" reads={[projects]} what="the projects" />
           <TableShell className="mt-6" holdsControls={projects.data.length > 0} label="Projects">
             <TableHead>
               <TableHeadCell>Key</TableHeadCell>
@@ -257,8 +261,8 @@ export function ProjectsSection(): ReactNode {
               />
             </div>
           ) : null}
-        </div>
-      ) : null}
+        </>
+      )}
     </section>
   );
 }
@@ -379,8 +383,8 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
         }
       }
       if (saved == null || !("superseded" in saved)) {
-        const answered = error === null ? holdHandOff(press ?? null) : () => undefined;
-        void readWithinBound(queryClient.invalidateQueries({ queryKey })).then(answered);
+        const read = queryClient.invalidateQueries({ queryKey });
+        if (error === null) void holdReadThrough(queryClient, queryKey, read, press ?? null);
       }
     },
   });

@@ -3612,7 +3612,7 @@ test("IssuePage shows a failed historical document version", async () => {
     token: "sha256:primary",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
-    new Error("missing version")
+    new ApiError(404, { error: "missing version" })
   );
   const view = renderIssuePage("/issues/CORE-1/artifacts/spec?v=999");
 

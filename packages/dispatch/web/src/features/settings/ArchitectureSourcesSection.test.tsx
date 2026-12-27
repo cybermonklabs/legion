@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -14,6 +15,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { architectureSourcesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type { ArchitectureSource, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -410,7 +412,7 @@ test("the Source project list holds a text box that narrows the projects, and a 
   }
 });
 
-test("Add source hands the focus to Retry when its own refresh fails, and on when its live event's read succeeds", async () => {
+test("Add source keeps the focus, and its form, through its own refresh that gets no answer and its live event's read, and hands it on when Dispatch refuses the next one", async () => {
   const user = userEvent.setup();
   const read = Promise.withResolvers<ArchitectureSource[]>();
   const eventRead = Promise.withResolvers<ArchitectureSource[]>();
@@ -438,16 +440,26 @@ test("Add source hands the focus to Retry when its own refresh fails, and on whe
     await afterFrameAndTasks();
     expect(add).toHaveFocus();
 
-    void client.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
-    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
-    await waitFor(() => expect(add).not.toBeInTheDocument());
+    refreshQueries(client, [{ queryKey: architectureSourcesQuery().queryKey }]);
+    await act(async () => read.reject(noAnswer()));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
     await afterFrameAndTasks();
-    const retry = screen.getByRole("button", { name: "Retry" });
-    expect(focusedName(retry, "Retry")).toBe("Retry");
+    expectKept("the architecture sources", add, "Add source");
 
     await act(async () => eventRead.resolve([architectureSource]));
-    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await screen.findByText("legion/arch");
     await afterFrameAndTasks();
+    expect(screen.queryByText(/Could not refresh the architecture sources/)).toBeNull();
+    expect(focusedName(add, "Add source")).toBe("Add source");
+
+    await pickFromLabelled(user, "Source project", "CORE · Core");
+    await user.type(screen.getByLabelText("Source repository"), "legion/arch");
+    list.mockRejectedValue(new ApiError(403, { error: "no" }));
+    act(() => add.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByText("Couldn't load architecture sources.");
+    await afterFrameAndTasks();
+    expect(add).not.toBeInTheDocument();
     expect(document.body).not.toHaveFocus();
   } finally {
     read.resolve([]);
@@ -459,13 +471,13 @@ test("Add source hands the focus to Retry when its own refresh fails, and on whe
   }
 });
 
-test("Refresh of a source keeps the focus on the page when its own refresh of the list fails", async () => {
+test("Refresh of a source keeps the focus, and the list, when its own refresh of the list gets no answer, and hands it to Retry when Dispatch refuses the next one", async () => {
   const user = userEvent.setup();
   const read = Promise.withResolvers<ArchitectureSource[]>();
   const list = spyOn(api, "listArchitectureSources").mockResolvedValue([architectureSource]);
   const projects = spyOn(api, "listProjects").mockResolvedValue([core]);
   const sync = spyOn(api, "syncArchitectureSource").mockResolvedValue(architectureSource);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const stopFixup = emulateChromiumFocusFixup();
   render(
     <QueryClientProvider client={client}>
@@ -485,10 +497,15 @@ test("Refresh of a source keeps the focus on the page when its own refresh of th
     await afterFrameAndTasks();
     expect(refresh).toHaveFocus();
 
-    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await act(async () => read.reject(noAnswer()));
+    await afterFrameAndTasks();
+    expectKept("the architecture sources", refresh, "Refresh");
+
+    list.mockRejectedValue(new ApiError(403, { error: "no" }));
+    await act(() => client.refetchQueries({ queryKey: architectureSourcesQuery().queryKey }));
     await waitFor(() => expect(refresh).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(screen.getByRole("main")).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
   } finally {
     read.resolve([]);
     cleanup();

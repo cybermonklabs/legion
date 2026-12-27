@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { QueryError } from "./QueryError";
 
 /** The parts of a page's query that its failed-refresh line reads. */
-export type PageRead = Pick<UseQueryResult, "error" | "isError" | "isFetching" | "refetch">;
+export type PageRead = Pick<UseQueryResult, "error" | "fetchStatus" | "isError" | "refetch">;
 
 /**
  * The line over a page that keeps what it last loaded, while its newest read has failed
@@ -22,6 +22,7 @@ export function RefreshFailed({
   const failed = reads.filter((read) => read.isError);
   const [first] = failed;
   if (first === undefined) return null;
+  const reading = failed.some((read) => read.fetchStatus !== "idle");
   return (
     <div className={className}>
       <QueryError
@@ -30,7 +31,8 @@ export function RefreshFailed({
         onRetry={() => {
           for (const read of failed) void read.refetch();
         }}
-        retrying={failed.some((read) => read.isFetching)}
+        retryLabel={reading ? "Retrying…" : "Retry"}
+        retrying={reading}
       />
     </div>
   );

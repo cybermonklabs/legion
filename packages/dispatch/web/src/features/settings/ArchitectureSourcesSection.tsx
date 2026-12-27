@@ -3,13 +3,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { rereadWithEvent, useReadBound } from "../../api/read-bound";
+import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -57,8 +59,11 @@ export function ArchitectureSourcesSection(): ReactNode {
   const [repository, setRepository] = useState("");
   const [branch, setBranch] = useState("main");
   const submitGuard = useSubmitGuard();
+  const readKey = architectureSourcesQuery().queryKey;
   const sources = useQuery(architectureSourcesQuery());
+  const sourcesReplaced = useErrorReplaces(readKey)(sources);
   const projects = useQuery(projectsQuery());
+  const projectsReplaced = useErrorReplaces(projectsQuery().queryKey)(projects);
   const saveSource = useKeyedWrite({
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
@@ -68,14 +73,13 @@ export function ArchitectureSourcesSection(): ReactNode {
       api.putArchitectureSource(input.project, input.repo, { branch: input.branch }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: () => {
-      const read = rereadWithEvent(queryClient, architectureSourcesQuery().queryKey);
+      const read = queryClient.invalidateQueries({ queryKey: readKey });
       setProject("");
       setRepository("");
       setBranch("main");
       return read;
     },
   });
-  const readKey = architectureSourcesQuery().queryKey;
   const [, holdThrough] = useReadBound(readKey);
   const deleteSource = useKeyedWrite({
     label: (source: SourceKey) => `${source.project}'s architecture source ${source.repo} removed`,
@@ -94,7 +98,7 @@ export function ArchitectureSourcesSection(): ReactNode {
       `Refresh of ${source.project}'s architecture source ${source.repo}`,
     method: "POST",
     write: (source, bounds) => api.syncArchitectureSource(source.project, source.repo, bounds),
-    onSettled: () => rereadWithEvent(queryClient, architectureSourcesQuery().queryKey),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: readKey }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -135,17 +139,28 @@ export function ArchitectureSourcesSection(): ReactNode {
       {sources.isPending || projects.isPending ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading architecture sources…</p>
       ) : null}
-      {sources.isError ? (
+      {sourcesReplaced || projectsReplaced ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load architecture sources."
-            onRetry={() => void sources.refetch()}
-            retrying={sources.isFetching}
+            onRetry={() => {
+              if (sourcesReplaced) void sources.refetch();
+              if (projectsReplaced) void projects.refetch();
+            }}
+            retrying={sources.isFetching || projects.isFetching}
           />
         </div>
       ) : null}
-      {sources.isSuccess && projects.isSuccess ? (
-        <div>
+      {sourcesReplaced ||
+      projectsReplaced ||
+      sources.data === undefined ||
+      projects.data === undefined ? null : (
+        <>
+          <RefreshFailed
+            className="mt-6"
+            reads={[sources, projects]}
+            what="the architecture sources"
+          />
           <TableShell
             className="mt-6"
             holdsControls={sources.data.length > 0}
@@ -328,8 +343,8 @@ export function ArchitectureSourcesSection(): ReactNode {
               />
             </div>
           )}
-        </div>
-      ) : null}
+        </>
+      )}
     </section>
   );
 }
