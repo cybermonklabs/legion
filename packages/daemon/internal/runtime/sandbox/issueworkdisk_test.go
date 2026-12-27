@@ -52,19 +52,38 @@ func TestIssueBlockWorkRender(t *testing.T) {
 		t.Fatal("the mount placeholder can hold workspace or toolchain writes when ext4 does not propagate")
 	}
 	init := p.Spec.InitContainers
-	if len(init) != 3 || init[0].Name != "workdisk" || init[1].Name != initContainer || init[2].Name != "workdisk-seed" {
-		t.Fatalf("expected mount, checkout, then seed before launcher: %#v", init)
+	for _, containers := range [][]corev1.Container{init, p.Spec.Containers} {
+		for _, c := range containers {
+			if len(c.VolumeDevices) != 0 && c.RestartPolicy != nil {
+				t.Errorf("%s holds the Block device and restarts: under Kata a restarted container cannot attach the disk again", c.Name)
+			}
+		}
 	}
-	if !slices.Equal(init[0].VolumeDevices, []corev1.VolumeDevice{{Name: "issue", DevicePath: "/dev/work-disk"}}) || init[0].Image != testWorkDiskImage || init[0].SecurityContext.Privileged == nil || !*init[0].SecurityContext.Privileged {
-		t.Fatalf("unexpected workdisk sidecar: %#v", init[0])
+	if len(init) != 4 || init[0].Name != "workdisk-mount" || init[1].Name != "workdisk" || init[2].Name != initContainer || init[3].Name != "workdisk-seed" {
+		t.Fatalf("expected mount, fill sidecar, checkout, then seed before launcher: %#v", init)
 	}
-	if len(init[2].VolumeDevices) != 0 || init[2].SecurityContext.Privileged != nil || init[2].Image != p.Spec.Containers[0].Image {
-		t.Fatalf("Lean seed should use only the ordinary worker image and its propagated mount: %#v", init[2])
+	mount := init[0]
+	if !slices.Equal(mount.VolumeDevices, []corev1.VolumeDevice{{Name: "issue", DevicePath: "/dev/work-disk"}}) || mount.Image != testWorkDiskImage ||
+		mount.SecurityContext.Privileged == nil || !*mount.SecurityContext.Privileged || mount.StartupProbe != nil || mount.RestartPolicy != nil ||
+		!slices.Equal(mount.Command, []string{"/usr/local/bin/workdisk", "issue"}) {
+		t.Fatalf("unexpected one-shot workdisk mount: %#v", mount)
+	}
+	fill := init[1]
+	if len(fill.VolumeDevices) != 0 || fill.Image != testWorkDiskImage || fill.RestartPolicy == nil || *fill.RestartPolicy != corev1.ContainerRestartPolicyAlways ||
+		fill.SecurityContext.Privileged != nil || fill.SecurityContext.AllowPrivilegeEscalation == nil || *fill.SecurityContext.AllowPrivilegeEscalation ||
+		!slices.Equal(fill.Command, []string{"/usr/local/bin/workdisk", "fill"}) ||
+		!slices.ContainsFunc(fill.VolumeMounts, func(m corev1.VolumeMount) bool {
+			return m.Name == "work-mount" && m.MountPath == "/work" && m.MountPropagation != nil && *m.MountPropagation == corev1.MountPropagationHostToContainer
+		}) {
+		t.Fatalf("unexpected workdisk fill sidecar: %#v", fill)
+	}
+	if len(init[3].VolumeDevices) != 0 || init[3].SecurityContext.Privileged != nil || init[3].Image != p.Spec.Containers[0].Image {
+		t.Fatalf("Lean seed should use only the ordinary worker image and its propagated mount: %#v", init[3])
 	}
 	if p.Spec.Containers[0].Image != testWorkDiskWorkerImage || p.Spec.Containers[0].Command[0] != "/usr/local/libexec/legion-workdisk-launcher" {
 		t.Error("the selected worker does not run the first-build log relay")
 	}
-	for _, c := range []corev1.Container{init[1], p.Spec.Containers[0]} {
+	for _, c := range []corev1.Container{init[2], p.Spec.Containers[0]} {
 		if !slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool {
 			return m.Name == "work-mount" && m.MountPath == TreeRoot && m.MountPropagation != nil && *m.MountPropagation == corev1.MountPropagationHostToContainer
 		}) {
@@ -144,8 +163,10 @@ func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
 			changedContainer: initContainer, other: nextImage, expected: testWorkDiskWorkerImage},
 		{name: "Block seed uses another image", before: selected, after: selected, projectImage: testImage,
 			changedContainer: workDiskSeed, other: nextImage, expected: testWorkDiskWorkerImage},
-		{name: "the helper uses an older reviewed image", before: selected, after: selected, projectImage: testImage,
-			changedContainer: workDiskHelper, other: nextImage, expected: testWorkDiskImage},
+		{name: "the mount uses an older reviewed image", before: selected, after: selected, projectImage: testImage,
+			changedContainer: workDiskMounter, other: nextImage, expected: testWorkDiskImage},
+		{name: "the fill sidecar uses an older reviewed image", before: selected, after: selected, projectImage: testImage,
+			changedContainer: workDiskFill, other: nextImage, expected: testWorkDiskImage},
 		{name: "a Block Pod survives deselection with its pin now the project image", before: selected, after: unselected, projectImage: testWorkDiskWorkerImage},
 		{name: "a Block Pod survives deselection with a different project image", before: selected, after: unselected, projectImage: nextImage,
 			other: testWorkDiskWorkerImage, expected: nextImage},
@@ -186,7 +207,7 @@ func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
 				o.Sandbox = tc.after
 				o.Contracts = resumeInCWDContracts
 			}))
-			if hasIssueBlockWork(&pod.Spec) && (tc.changedContainer == initContainer || tc.changedContainer == workDiskSeed || tc.changedContainer == workDiskHelper) {
+			if hasIssueBlockWork(&pod.Spec) && slices.Contains([]string{initContainer, workDiskSeed, workDiskMounter, workDiskFill}, tc.changedContainer) {
 				g.r.warnPodDrift(u)
 				want := "container " + tc.changedContainer + " runs image " + tc.other + ", the configured image is " + tc.expected
 				if logged := logs.String(); !strings.Contains(logged, want) {
@@ -212,7 +233,7 @@ func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
 				t.Errorf("Pod shape drift = %v, want %v", got, wantShapeDrift)
 			}
 			err = g.r.resumeDirectoryUnknown(l, &s, pod)
-			if tc.other == "" || tc.changedContainer == workDiskHelper {
+			if tc.other == "" || tc.changedContainer == workDiskMounter || tc.changedContainer == workDiskFill {
 				if err != nil {
 					t.Errorf("resume on the configured worker image was refused: %v", err)
 				}
@@ -233,6 +254,8 @@ func TestIssueBlockWorkReservesItsVolumesAndMount(t *testing.T) {
 		{"work mount", "operator", "/work", "/work"},
 		{"under work", "operator", "/work/extra", "/work"},
 		{"unrelated path", "operator", "/workshop", ""},
+		{"over the Block work launcher", "operator", "/usr/local/libexec", "/usr/local/libexec/legion-workdisk-launcher"},
+		{"at the Lean seed tool", "operator", "/usr/local/libexec/legion-seed-lean", "/usr/local/libexec/legion-seed-lean"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := goldenOptions()

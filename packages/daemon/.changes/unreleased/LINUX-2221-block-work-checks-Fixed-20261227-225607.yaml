@@ -5,6 +5,10 @@ body: |-
   image that lacks the launcher or `legion-seed-lean`. Configuration with `block_work` is refused
   when it sets `keep_volume`, selects a gVisor or virtual issue, or omits `issues` beside a
   `virtual` selector, and an omitted `issues` list no longer stops the daemon at startup.
-  `block_work` reserves the `work-mount` and `workdisk-state` volume names and the `/work` mount.
+  `block_work` reserves the `work-mount` and `workdisk-state` volume names, the `/work` mount and
+  the worker image's launcher and seed tool paths. A selected pod now mounts its disk with a
+  one-shot `workdisk-mount` init container and reports disk fill from a diskless `workdisk`
+  sidecar, because a container that holds a block device cannot start a second time in a Kata
+  pod; a restart of that sidecar keeps the pod, and a failed mount replaces it.
 custom:
   Issue: LINUX-2221

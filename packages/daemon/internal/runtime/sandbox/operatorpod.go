@@ -162,6 +162,9 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 	if tools.AgentSecrets != "" {
 		imageOwned = append(imageOwned, tools.AgentSecrets)
 	}
+	if blockWork {
+		imageOwned = append(imageOwned, workDiskLauncher, workDiskSeedTool)
+	}
 	owners := []struct {
 		paths           []string
 		owns, forbidden string

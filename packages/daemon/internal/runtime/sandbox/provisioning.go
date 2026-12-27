@@ -23,7 +23,7 @@ func initEnd(status corev1.ContainerStatus) *corev1.ContainerStateTerminated {
 }
 
 func issueWorkDiskSidecar(pod *corev1.Pod, name string) bool {
-	if name != workDiskHelper {
+	if name != workDiskFill {
 		return false
 	}
 	return slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool {
@@ -47,8 +47,6 @@ func failedInit(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated) {
 		return "", nil
 	}
 	for _, status := range pod.Status.InitContainerStatuses {
-		// The issue helper leaves the propagated mount in place across restarts.
-		// Replacing a running pod because the helper exited would discard its disk.
 		if (phaseOf(pod) == corev1.PodRunning || status.State.Running != nil) && issueWorkDiskSidecar(pod, status.Name) {
 			continue
 		}

@@ -761,7 +761,7 @@ func (r *Runtime) configuredImageDrift(p *corev1.Pod) *workerImageMismatch {
 	cfg := r.blockWorkForLabel(p.Labels[labelIssue])
 	if cfg != nil {
 		for _, c := range p.Spec.InitContainers {
-			if c.Name == workDiskHelper && c.Image != cfg.Image {
+			if (c.Name == workDiskMounter || c.Name == workDiskFill) && c.Image != cfg.Image {
 				return &workerImageMismatch{container: c.Name, image: c.Image, expected: cfg.Image}
 			}
 		}
@@ -1246,7 +1246,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	}
 	if mismatch := r.configuredImageDrift(pod); mismatch != nil {
 		release := "its agents call this daemon as the older release, and "
-		if mismatch.container == initContainer || mismatch.container == workDiskSeed || mismatch.container == workDiskHelper {
+		if slices.Contains([]string{initContainer, workDiskSeed, workDiskMounter, workDiskFill}, mismatch.container) {
 			release = ""
 		}
 		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; %s%s",

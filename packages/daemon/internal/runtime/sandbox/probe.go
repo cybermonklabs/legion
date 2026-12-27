@@ -85,9 +85,8 @@ type ImageProbe struct {
 	RoleReferences     promptrefs.Names
 	RequireResumeInCWD bool
 	Resources          corev1.ResourceRequirements
-	// image is the worker image one probe runs, the project's when empty; blockWork runs it as Block work does.
-	image     string
-	blockWork bool
+	image              string
+	blockWork          bool
 }
 
 func probeCommandBudget(budget time.Duration) time.Duration {
@@ -145,8 +144,6 @@ func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.Image
 	return report, nil
 }
 
-// imageProbes probes each worker image this daemon runs: the project's, and the one Block work runs, through Block work's launcher.
-// When Block work runs the project's image, the one probe through the launcher checks both.
 func (r *Runtime) imageProbes(p ImageProbe) []ImageProbe {
 	p.image, p.blockWork = r.image, false
 	vm := r.sandboxConfig.MicroVM
@@ -188,7 +185,7 @@ func (r *Runtime) probeOneImage(ctx context.Context, p ImageProbe) (bootprobe.Im
 	case err != nil && p.blockWork && p.image != r.image:
 		return bootprobe.ImageReport{}, fmt.Errorf("runtime.kubernetes.sandbox.microvm.block_work.worker_image %s: %w", p.image, err)
 	case err != nil && p.blockWork:
-		return bootprobe.ImageReport{}, fmt.Errorf("runtime.kubernetes.image %s, which runtime.kubernetes.sandbox.microvm.block_work runs when it names no worker_image: %w", p.image, err)
+		return bootprobe.ImageReport{}, fmt.Errorf("runtime.kubernetes.image %s, which runtime.kubernetes.sandbox.microvm.block_work also runs: %w", p.image, err)
 	case err != nil:
 		return bootprobe.ImageReport{}, err
 	}
@@ -1072,7 +1069,7 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 	if r.testPostgres {
 		command = append(command, "--test-postgres", RoleProbeDir+"/"+launcher.TestPGDirName)
 	}
-	if r.sandboxConfig.Virtual != nil {
+	if r.sandboxConfig.Virtual != nil && (!p.blockWork || p.image == r.image) {
 		command = append(command, "--virtual-workspace")
 	}
 	for _, role := range r.launcherRoles() {

@@ -212,6 +212,9 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
 		{"implicit selection includes virtual repositories", microVM + work + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
 			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.virtual.repositories"},
+		{"not a mapping", microVM + "        block_work: " + helper + "\n", "block_work"},
+		{"unknown key", microVM + work + ", sidecar: true}\n", "sidecar"},
+		{"worker image not a string", microVM + work + ", worker_image: [registry.example.com/worker]}\n", "worker_image"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.sandbox), noEnv)
