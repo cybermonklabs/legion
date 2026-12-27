@@ -1,0 +1,171 @@
+[
+  {
+    "description": "Forms of a sender's budget record that both decoders read or refuse alike, beside packages/envoy/listenerwire/testdata/catchup/CatchupBudgetRecord.json.",
+    "type": "CatchupBudgetRecord",
+    "valid": [
+      {
+        "name": "the fields in another order",
+        "value": "{\"t\":7,\"b\":5,\"v\":1}",
+        "encoded": "{\"v\":1,\"b\":5,\"t\":7}"
+      },
+      {
+        "name": "white space around the object and its fields",
+        "value": " {\"v\": 1,\n\"b\":0,\t\"t\":0}\r\n",
+        "encoded": "{\"v\":1,\"b\":0,\"t\":0}"
+      },
+      {
+        "name": "a balance named twice, whose last value counts",
+        "value": "{\"v\":1,\"b\":4,\"b\":5,\"t\":7}",
+        "encoded": "{\"v\":1,\"b\":5,\"t\":7}"
+      }
+    ],
+    "refused": [
+      { "name": "a list, not an object", "value": "[]" },
+      { "name": "null", "value": "null" },
+      { "name": "two JSON values", "value": "{\"v\":1,\"b\":5,\"t\":7} {}" },
+      { "name": "text after the object", "value": "{\"v\":1,\"b\":5,\"t\":7}x" },
+      { "name": "an escaped lone surrogate", "value": "{\"v\":1,\"b\":5,\"t\":7,\"\\ud800\":1}" },
+      { "name": "v 1.0", "value": "{\"v\":1.0,\"b\":5,\"t\":7}" },
+      { "name": "a balance in upper case", "value": "{\"v\":1,\"B\":5,\"t\":7}" },
+      { "name": "a balance of 5.0", "value": "{\"v\":1,\"b\":5.0,\"t\":7}" },
+      { "name": "a balance of 5e0", "value": "{\"v\":1,\"b\":5e0,\"t\":7}" },
+      { "name": "a balance of -0", "value": "{\"v\":1,\"b\":-0,\"t\":7}" },
+      { "name": "a balance that is a string", "value": "{\"v\":1,\"b\":\"5\",\"t\":7}" },
+      { "name": "a balance of null", "value": "{\"v\":1,\"b\":null,\"t\":7}" }
+    ]
+  },
+  {
+    "description": "The ends of a charge's source, beside packages/envoy/listenerwire/testdata/catchup/CatchupChargeRequest.json.",
+    "type": "CatchupChargeRequest",
+    "valid": [
+      {
+        "name": "a source at its bound",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agggggggggggggggggggggggggggggg-\"}"
+      },
+      {
+        "name": "a source of one letter",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"a\"}"
+      },
+      {
+        "name": "a source with a digit and an underscore",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"a0_b\"}"
+      }
+    ],
+    "refused": [
+      {
+        "name": "an empty source",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"\"}"
+      },
+      {
+        "name": "a source that begins with a digit",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"0a\"}"
+      },
+      {
+        "name": "a source that ends in a line feed",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\\n\"}"
+      },
+      {
+        "name": "a source of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"source\":null}"
+      }
+    ]
+  },
+  {
+    "description": "Each refusal code with the fields it carries, beside packages/envoy/listenerwire/testdata/catchup/CatchupChargeAnswer.json.",
+    "type": "CatchupChargeAnswer",
+    "valid": [
+      {
+        "name": "retired with its retirement sequence",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\",\"retirement_seq\":4}}"
+      },
+      {
+        "name": "unknown",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\"}}"
+      },
+      {
+        "name": "restricted_lane",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\"}}"
+      },
+      {
+        "name": "restricted_lane naming its subject",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"notifications.ci.\\\"x\\\".>\"}}"
+      },
+      {
+        "name": "subject_not_visible",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"subject_not_visible\"}}"
+      },
+      {
+        "name": "other_project",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"other_project\"}}"
+      },
+      {
+        "name": "copy_not_found",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"copy_not_found\"}}"
+      },
+      {
+        "name": "bad_request",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "name": "not_native",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"not_native\"}}"
+      },
+      {
+        "name": "fields the decoder does not know in the answer and its result",
+        "value": "{\"later\":1,\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"later\":1,\"counted\":true}}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true}}"
+      },
+      {
+        "name": "a field the decoder does not know in the refusal, whose fields are in another order",
+        "value": "{\"refusal\":{\"later\":1,\"reason\":\"sender_rate_limited\",\"retry_after_ms\":9007199254740991,\"code\":\"unavailable\"},\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":9007199254740991,\"reason\":\"sender_rate_limited\"}}"
+      }
+    ],
+    "refused": [
+      {
+        "name": "a result of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":null}"
+      },
+      {
+        "name": "a refusal of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":null}"
+      },
+      {
+        "name": "a result beside a refusal of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true},\"refusal\":null}"
+      },
+      {
+        "name": "a refusal with no code",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{}}"
+      },
+      {
+        "name": "a retry interval past the largest number",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":9007199254740992}}"
+      },
+      {
+        "name": "a retry interval of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":null}}"
+      },
+      {
+        "name": "transfer_pending with no retry interval",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"transfer_pending\"}}"
+      },
+      {
+        "name": "a reason of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1,\"reason\":null}}"
+      },
+      {
+        "name": "an empty subject",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"\"}}"
+      },
+      {
+        "name": "a subject outside notifications.",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"envoy.ci.x\"}}"
+      },
+      {
+        "name": "a subject with a wildcard inside a token",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"notifications.ci.x*\"}}"
+      }
+    ]
+  }
+]

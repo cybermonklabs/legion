@@ -10,4 +10,5 @@ export * from "./envoy-native-role-calls";
 export * from "./envoy-native-role-chain";
 export * from "./envoy-native-roles";
 export * from "./envoy-native-role-service";
+export * from "./envoy-native-sender-budget";
 export * from "./envoy-native-subjects";

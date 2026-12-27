@@ -33,6 +33,10 @@ const (
 	listenerRoleUnreadableWriter    = "listener_role"
 )
 
+// SenderBudgetWriter is the writer label of a sender's budget record in the count of unreadable
+// subjects.
+const SenderBudgetWriter = "sender_budget"
+
 func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil

@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -111,5 +112,31 @@ func TestParseSessionMaxAgeRefusesAnAgeThatIsNotAPositiveDuration(t *testing.T) 
 				t.Fatalf("error = %v, want a refusal naming %s and %q", err, bus.SessionMaxAgeEnvVar, value)
 			}
 		})
+	}
+}
+
+func TestSenderRefillTimeIsAtMostABillionSeconds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		perMinute, burst int
+		want             time.Duration
+		ok               bool
+	}{
+		{0, 0, 0, true},
+		{120, 1, time.Second, true},
+		{7, 2, 18 * time.Second, true},
+		{2001, 2001, time.Minute, true},
+		{4, 66_666_666, 999_999_990 * time.Second, true},
+		{4, 66_666_667, 0, false},
+		{3, 50_000_000, 1_000_000_000 * time.Second, true},
+		{3, 50_000_001, 0, false},
+		{bus.MaxSenderMessagesPerMinute, 1_000_000_000_000, 1_000_000_000 * time.Second, true},
+		{bus.MaxSenderMessagesPerMinute, 1_000_000_000_001, 0, false},
+		{1, math.MaxInt64/60 + 1, 0, false},
+		{1, math.MaxInt64, 0, false},
+	} {
+		if got, ok := bus.SenderRefillTime(tc.perMinute, tc.burst); got != tc.want || ok != tc.ok {
+			t.Errorf("SenderRefillTime(%d, %d) = %s, %t; want %s, %t", tc.perMinute, tc.burst, got, ok, tc.want, tc.ok)
+		}
 	}
 }
