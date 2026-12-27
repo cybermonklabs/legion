@@ -55,7 +55,10 @@ def main():
     asked, ended, unclean, found, validations = count(sys.argv[1])
     judged = {kinds['testSummary'].get('label'): event.get('testSummary', {}).get('overallStatus')
               for kinds, event in events_of(sys.argv[3]) if 'testSummary' in kinds}
-    whole = bool(asked) and ended == asked and bool(judged)
+    # Bazel also names a test that it did not start.
+    judged = {label: verdict for label, verdict in judged.items() if verdict != 'NO_STATUS'}
+    # Exit 3 says that every test ran and one failed.
+    whole = bool(asked) and ended == asked and bool(judged) and tests in (0, 3)
     status = lint or tests or (0 if whole else 1)
     exits = f'exits {lint} and {tests}'
     if not asked:
@@ -64,7 +67,7 @@ def main():
     ran = 'an unknown number of' if validations is None else f'{validations:,}'
     said = (f'{len(ended):,} of {len(asked):,} targets ended, {len(unclean):,} of them with a finding or a failure below; '
             f'{ran} validations ran, {found:,} of them with findings; '
-            f'{sum(verdict == "PASSED" for verdict in judged.values()):,} of {len(judged):,} tests of findings passed')
+            f'{sum(verdict == "PASSED" for verdict in judged.values()):,} of the {len(judged):,} tests of findings that ran passed')
     if whole:
         print(f'{"::error::" if status else ""}The lint of every package is complete: {said} ({exits}).')
     else:
