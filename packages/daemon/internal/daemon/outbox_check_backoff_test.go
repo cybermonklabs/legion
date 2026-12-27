@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -643,6 +645,10 @@ const (
 	checkPodSiblingClaim
 	checkPodStartApplied
 	checkPodOtherSession
+	checkPodReceiptAbort
+	checkPodReceiptAbortThenNewLook
+	checkPodForeignMark
+	checkPodForeignOperation
 )
 
 func TestATaskMergeCheckStartsBesideAKeptPodWithOnlyTheOrdinaryTesterSlot(t *testing.T) {
@@ -650,7 +656,23 @@ func TestATaskMergeCheckStartsBesideAKeptPodWithOnlyTheOrdinaryTesterSlot(t *tes
 	checkPodReplacement(t, "", checkPodUnchanged)
 }
 
-func TestATaskMergeCheckKeepsAnUnownedPodWhoseWorkspaceCannotBeReleased(t *testing.T) {
+func TestATaskMergeCheckRecoversOnlyItsOwnCheckedPodMark(t *testing.T) {
+	t.Parallel()
+	t.Run("retry the same operation after its database receipt rolls back", func(t *testing.T) {
+		checkPodReplacement(t, "", checkPodReceiptAbort)
+	})
+	t.Run("do not recover a mark for a look that moved during rollback", func(t *testing.T) {
+		checkPodReplacement(t, "", checkPodReceiptAbortThenNewLook)
+	})
+	t.Run("refuse a pre-existing mark without our operation", func(t *testing.T) {
+		checkPodReplacement(t, "", checkPodForeignMark)
+	})
+	t.Run("refuse a pre-existing mark owned by a different operation", func(t *testing.T) {
+		checkPodReplacement(t, "", checkPodForeignOperation)
+	})
+}
+
+func TestATaskMergeCheckReplacesAnUnownedPodWithoutReadingItsWorkspace(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{pods.DeclineUnpushedWork, pods.DeclineWorkspaceUnread} {
 		t.Run(reason, func(t *testing.T) {
@@ -687,6 +709,85 @@ func TestATaskMergeCheckRejectsPodReplacementAfterItsStartOrClaimMoves(t *testin
 			checkPodReplacement(t, "", tc.change)
 		})
 	}
+}
+
+func TestBootCarriesOnlyTheOriginalProductionCheckRound(t *testing.T) {
+	t.Parallel()
+	for _, current := range []bool{true, false} {
+		t.Run(fmt.Sprintf("current look=%t", current), func(t *testing.T) {
+			r := newBuilderRig(t)
+			issue := checkRoot()
+			r.put(issue)
+			r.openTree(issue.Key)
+			check := openCheck(issue, "a1b2c3d4")
+			check.Task, check.Role = "deliver", claim.RoleTester
+			check.Generation, check.OpenedGeneration = issue.Generation, issue.Generation
+			putProductionCheck(t, r.pool, r.records, check)
+			checker, err := claim.AgentToken("legion", issue.Key, check.FreshWorkerSlot())
+			if err != nil {
+				t.Fatal(err)
+			}
+			const uid, operation = "first-pod", "original-production-start"
+			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+				Claim: checker, Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+				LookID: check.CurrentLookID(), Task: "Production check at a1b2c3d4",
+				RoundFence: &record.CheckStartRound{TreeGeneration: issue.TreeRun(), PodUID: uid, Operation: operation}}, time.Now().Add(time.Hour))
+			var id int64
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				id, err = r.records.EnqueueID(ctx, tx, row)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !current {
+				check.LookID = "superseding-look"
+				putProductionCheck(t, r.pool, r.records, check)
+			}
+			if _, err := r.st.PutClaim(r.ctx, supervise.Claim{Token: checker, Project: "legion", Issue: issue.Key, Tree: issue.Tree,
+				Role: check.Role, State: supervise.StateLaunching, Generation: 1, LastStartRow: id,
+				BootTokenHash: supervise.HashBootToken("interrupted-launch")}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := testConfig(t)
+			cfg.Project, cfg.PostgresDSN = "LEGION", r.dsn()
+			writePrompt(t, cfg, checker)
+			rt := &roundObservingRuntime{Runtime: fake.NewRuntime(), launched: make(chan runtime.SpawnSpec, 2)}
+			var builtDaemon built
+			startDaemonLogging(t, cfg, fakeRuntime(rt, &builtDaemon), quietLogger())
+			if current {
+				spec := testwait.Receive(t, "daemon boot to reach the Pod launch boundary for its interrupted check", rt.launched)
+				if spec.Claim != checker || spec.Generation != 2 || spec.RoundFence == nil ||
+					spec.RoundFence.PodUID != uid || spec.RoundFence.Operation != operation {
+					t.Fatalf("daemon boot tried %s generation %d with fence %+v; want the original claim and round at generation 2",
+						spec.Claim, spec.Generation, spec.RoundFence)
+				}
+				return
+			}
+			testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "daemon boot to review the superseded claim", func() bool {
+				c, found, err := r.st.ReadClaim(t.Context(), checker)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return found && c.Generation == 2 && c.State == supervise.StateQueued && c.Locator == nil
+			})
+			select {
+			case spec := <-rt.launched:
+				t.Fatalf("daemon boot started the superseded claim %s at generation %d", spec.Claim, spec.Generation)
+			default:
+			}
+		})
+	}
+}
+
+type roundObservingRuntime struct {
+	*fake.Runtime
+	launched chan runtime.SpawnSpec
+}
+
+func (r *roundObservingRuntime) Spawn(_ context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	r.launched <- spec
+	return runtime.Locator{}, fmt.Errorf("%w: hold the launch at the Pod round", runtime.ErrAwaitingPodRound)
 }
 
 func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
@@ -736,7 +837,57 @@ func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
 		},
 		"data": map[string]any{sandbox.LauncherTokenFile: base64.StdEncoding.EncodeToString([]byte(testerLauncherToken))},
 	}
-	url := api.serve(t)
+	evictions := make(chan string, 1)
+	var markWrites atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPatch && strings.HasSuffix(req.URL.Path, "/sandboxes/"+name) {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = req.Body.Close()
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(`"legion.dev/round-displaced-pod"`)) {
+				markWrites.Add(1)
+			}
+		}
+		if req.Method != http.MethodPost || req.URL.Path != "/api/v1/namespaces/"+sandboxNamespace+"/pods/"+name+"/eviction" {
+			api.ServeHTTP(w, req)
+			return
+		}
+		var eviction struct {
+			DeleteOptions struct {
+				Preconditions struct{ UID string }
+			}
+		}
+		if err := json.NewDecoder(req.Body).Decode(&eviction); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		expected := eviction.DeleteOptions.Preconditions.UID
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		pod, exists := api.objects["pods"][name]
+		if !exists {
+			http.Error(w, "no such pod", http.StatusNotFound)
+			return
+		}
+		actual := pod["metadata"].(map[string]any)["uid"].(string)
+		if expected == "" || expected != actual {
+			http.Error(w, "the requested UID is not the current pod", http.StatusConflict)
+			return
+		}
+		select {
+		case evictions <- actual:
+		default:
+			t.Error("the fresh tester requested another eviction")
+		}
+		api.deleteLocked("pods", name)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(server.Close)
+	url := server.URL
 	ctx, stop := context.WithCancel(t.Context())
 	t.Cleanup(stop)
 	opts := issueSandboxOptions(t, sandboxAgentStore{r.st}, quietLogger())
@@ -753,7 +904,7 @@ func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
 	if err := os.WriteFile(prompt, []byte("Check the merge."), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.sup.deps.Specs = checkPodSpecs{prompt: prompt}
+	r.sup.deps.Specs = checkRoundSpecs{Specs: checkPodSpecs{prompt: prompt}, pool: r.pool, records: r.records}
 
 	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the existing pod with the ordinary tester slot and without an extra slot", func() bool {
 		pod, lack := rt.PodLacks(issue.Key, "unmounted-test-slot", claim.RoleTester)
@@ -783,6 +934,19 @@ func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
 	serve(shimwire.LauncherHello{Token: testerLauncherToken, Sandbox: name, Role: string(claim.RoleTester),
 		PodUID: old.uid, LauncherID: "old-tester", ReadsWorkspace: true}, workspace, ready)
 	testwait.Receive(t, "the original pod's launcher to be ready to read its workspace", ready)
+	if decline != "" {
+		_, _ = r.runner.readIssueWorkspace(r.ctx, issue.Key, record.IssueWorkspaceCheck{Launcher: true, PodUID: old.uid})
+		if pod := testwait.Receive(t, "the planted workspace probe to reach the original launcher", reads); pod != old.uid {
+			t.Fatalf("workspace probe saw %s, want the original Pod %s", pod, old.uid)
+		}
+	}
+	defer func() {
+		select {
+		case pod := <-reads:
+			t.Errorf("checked replacement inspected the workspace in %s", pod)
+		default:
+		}
+	}()
 
 	check.OpenedAt = time.Now().UTC().Truncate(time.Microsecond)
 	check.BoundAt, check.LookIDOpenedAt = check.OpenedAt.Add(6*time.Hour), check.OpenedAt
@@ -811,8 +975,12 @@ func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
 		}
 	}
 	api.run(t)
+	named := checker
+	if decline == pods.DeclineUnpushedWork {
+		named = ""
+	}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
-		Claim: checker, Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+		Claim: named, Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
 		LookID: check.CurrentLookID(), Task: "Production check at " + check.MergeSHA}, check.OpenedAt)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.Enqueue(ctx, tx, row)
@@ -844,15 +1012,12 @@ func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
 	}
 	run(record.OutboxKindSupervise)
 	run(record.OutboxKindSupervise)
-	run(record.OutboxKindIssueBundle)
-	if pod := testwait.Receive(t, "the workspace read of the old pod", reads); pod != old.uid {
-		t.Fatalf("the workspace was read in pod %s, want %s", pod, old.uid)
+	if got := outboxRowsOfKind(t, r.pool, issue.Key, record.OutboxKindIssueBundle); got != 0 {
+		t.Fatalf("the checked replacement queued %d workspace reads, want none", got)
 	}
-	var retry string
-	if err := r.pool.QueryRow(r.ctx, `select last_error from outbox where issue = $1 and kind = 'issue_bundle'
-		and payload->'checkReplacement'->>'lookId' = $2`, issue.Key, check.CurrentLookID()).Scan(&retry); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("the production check's workspace read did not finish: retry reason %q, query error %v", retry, err)
-	}
+	receiptAbort := change == checkPodReceiptAbort || change == checkPodReceiptAbortThenNewLook
+	foreignMark := change == checkPodForeignMark || change == checkPodForeignOperation
+	const otherOperation runtime.RoundOperation = "a-different-production-check-start"
 	switch change {
 	case checkPodNewLookID:
 		changed := readCheckOpenedAt(t, r.pool, r.records, check)
@@ -889,27 +1054,48 @@ func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
 		if _, err := r.pool.Exec(r.ctx, `update claims set session = 'replacement-check-session' where token = $1`, checker); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if decline != "" {
-		if got := outboxRowsOfKind(t, r.pool, issue.Key, record.OutboxKindIssueSuspend); got != 0 {
-			t.Fatalf("workspace decline queued %d teardown rows, want none", got)
+	case checkPodReceiptAbort, checkPodReceiptAbortThenNewLook:
+		if _, err := r.pool.Exec(r.ctx, `create function test_refuse_check_pod_receipt() returns trigger language plpgsql as $$
+			begin raise exception 'test: the checked Pod receipt could not commit'; end; $$;
+			create constraint trigger test_refuse_check_pod_receipt after update on outbox
+			deferrable initially deferred for each row when (new.payload->'roundFence' ? 'operation'
+			and not coalesce(old.payload->'roundFence' ? 'operation', false)) execute function test_refuse_check_pod_receipt()`); err != nil {
+			t.Fatal(err)
 		}
-	} else {
-		run(record.OutboxKindIssueSuspend)
-	}
-	if decline != "" {
-		run(record.OutboxKindSupervise)
-		got := readCheckOpenedAt(t, r.pool, r.records, check)
-		if !got.Open() || !got.LookOpen || got.CurrentLookID() != check.CurrentLookID() {
-			t.Fatalf("after retrying the start on the declined pod the check = %+v, want its original open look", got)
+	case checkPodForeignMark, checkPodForeignOperation:
+		var mark runtime.RoundMark
+		var err error
+		if change == checkPodForeignOperation {
+			mark, err = rt.ReplaceCheckedIssuePod(r.ctx, issue.Key, old.uid, otherOperation,
+				func(_ context.Context, mark func() error, replay bool) error {
+					if replay {
+						return errors.New("the foreign operation was already marked")
+					}
+					return mark()
+				})
+		} else {
+			mark, err = rt.ReplaceIssuePod(r.ctx, issue.Key, old.uid, func(context.Context) error { return nil })
 		}
+		if err != nil || mark != runtime.Marked {
+			t.Fatalf("another round could not mark the original Pod: %v, %v", mark, err)
+		}
+		testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the runtime to see the other round's exact mark", func() bool {
+			_, err := rt.IssuePodDrift(r.ctx, issue.Key, old.uid, nil)
+			return errors.Is(err, runtime.ErrPodDecided)
+		})
 	}
-	if decline != "" || change != checkPodUnchanged {
+	run(record.OutboxKindIssueSuspend)
+	if change != checkPodUnchanged && !receiptAbort && !foreignMark {
+		select {
+		case uid := <-evictions:
+			t.Fatalf("the refused release evicted %s", uid)
+		default:
+		}
 		if pod, present := api.controllerSandboxPodOf(name); !present || pod.uid != old.uid {
 			t.Fatalf("the pod after refusing release = %q, present=%t, want the original pod %s", pod.uid, present, old.uid)
 		}
-		if held, err := r.st.IdleDeclineOf(r.ctx, "legion", issue.Key); err != nil || held.Reason != decline {
-			t.Fatalf("the workspace decline = %+v, %v, want reason %q", held, err, decline)
+		if held, err := r.st.IdleDeclineOf(r.ctx, "legion", issue.Key); err != nil || held.Reason != "" {
+			t.Fatalf("the checked replacement recorded a workspace decline: %+v, %v", held, err)
 		}
 		var releasePending bool
 		if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'
@@ -929,14 +1115,162 @@ func checkPodReplacement(t *testing.T, decline string, change checkPodChange) {
 		}
 		return
 	}
-	if api.pod(name) {
-		t.Fatal("the original pod is still present after the release finished")
+	if pod, present := api.controllerSandboxPodOf(name); !present || pod.uid != old.uid || api.mode(name) != "Running" {
+		t.Fatalf("after marking, the pod should still be %s and its sandbox should be running; got %q, present=%t, mode=%s",
+			old.uid, pod.uid, present, api.mode(name))
 	}
-	run(record.OutboxKindSupervise)
+	metadata := api.sandbox(name)["metadata"].(map[string]any)
+	annotations, _ := metadata["annotations"].(map[string]any)
+	if mark := annotations["legion.dev/round-displaced-pod"]; mark != old.uid {
+		t.Fatalf("the release marked %q, want only the recorded pod %s", mark, old.uid)
+	}
+	select {
+	case uid := <-evictions:
+		t.Fatalf("the release evicted %s before the tester's launcher was prepared", uid)
+	default:
+	}
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the runtime to see the marked pod still occupying the tester's slot boundary", func() bool {
+		uid, read := rt.IssuePod(issue.Key)
+		_, err := rt.IssuePodDrift(r.ctx, issue.Key, old.uid, nil)
+		return read && uid == old.uid && errors.Is(err, runtime.ErrPodDecided)
+	})
+	waiting, err := r.runner.listDue(r.ctx, issue.Key, []record.OutboxKind{record.OutboxKindSupervise}, check.BoundAt)
+	if err != nil || len(waiting) != 1 || waiting[0].AwaitsPodSince == nil {
+		t.Fatalf("waiting starts after the mark = %+v, %v; want the original held start", waiting, err)
+	}
+	if receiptAbort || foreignMark {
+		receiptExists := func() bool {
+			t.Helper()
+			var found bool
+			if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from outbox where id = $1
+				and payload->'roundFence' ? 'operation')`, waiting[0].ID).Scan(&found); err != nil {
+				t.Fatal(err)
+			}
+			return found
+		}
+		if receiptExists() {
+			t.Fatal("the first replacement left a local receipt without a committed owned mark")
+		}
+		if held, err := r.runner.roleWaitsForItsPod(r.ctx, waiting[0], issue, claim.Agent(slot), check.Role, &check); held || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+			t.Fatalf("the same UID without a local receipt authorized this start: held=%t, err=%v", held, err)
+		}
+		if foreignMark {
+			if got := outboxRowsOfKind(t, r.pool, issue.Key, record.OutboxKindIssueSuspend); got != 0 {
+				t.Fatalf("the old suspension still owns %d replacement requests", got)
+			}
+			if writes := markWrites.Load(); writes != 1 {
+				t.Fatalf("the fresh check rewrote another operation's mark; saw %d mark writes", writes)
+			}
+			run(record.OutboxKindSupervise)
+			select {
+			case uid := <-evictions:
+				t.Fatalf("a foreign mark authorized eviction of %s", uid)
+			default:
+			}
+			t.Logf("the other round's mark for %s did not authorize our start", old.uid)
+			return
+		}
+		var reason string
+		if err := r.pool.QueryRow(r.ctx, `select last_error from outbox where issue = $1 and kind = 'issue_suspend'`,
+			issue.Key).Scan(&reason); err != nil || !strings.Contains(reason, "test: the checked Pod receipt could not commit") {
+			t.Fatalf("retry row after the durable mark has error %q, query %v; want the injected receipt failure", reason, err)
+		}
+		t.Logf("observed mark on %s with the database receipt rolled back", old.uid)
+		if _, err := r.pool.Exec(r.ctx, `drop trigger test_refuse_check_pod_receipt on outbox`); err != nil {
+			t.Fatal(err)
+		}
+		if change == checkPodReceiptAbortThenNewLook {
+			changed := readCheckOpenedAt(t, r.pool, r.records, check)
+			changed.LookID = "superseding-look"
+			putProductionCheck(t, r.pool, r.records, changed)
+		}
+		run(record.OutboxKindIssueSuspend)
+		if writes := markWrites.Load(); writes != 1 {
+			t.Fatalf("the retry changed the durable Pod mark; saw %d writes, want one", writes)
+		}
+		if change == checkPodReceiptAbortThenNewLook {
+			if receiptExists() {
+				t.Fatal("the original mark yielded a receipt after the look moved")
+			}
+			run(record.OutboxKindSupervise)
+			changed := readCheckOpenedAt(t, r.pool, r.records, check)
+			newStart := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+				Op: "start", Tree: issue.Tree, Role: changed.Role, Claim: checker, Generation: issue.Generation,
+				CheckLook: changed.Looks, CheckOpenedAt: changed.OpenedAt, LookID: changed.CurrentLookID(),
+				Task: "Production check at " + changed.MergeSHA,
+			}, now)
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.Enqueue(ctx, tx, newStart)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			run(record.OutboxKindSupervise)
+			after, err := r.runner.listDue(r.ctx, issue.Key, []record.OutboxKind{record.OutboxKindSupervise}, check.BoundAt)
+			if err != nil || len(after) != 2 || receiptExists() {
+				t.Fatalf("expected the fenced old start and the new wait without its mark: starts=%+v, %v", after, err)
+			}
+			for _, row := range after {
+				saved, err := record.DecodeOutboxPayload(row)
+				current, ok := saved.(record.SuperviseRequest)
+				if err != nil || !ok || row.AwaitsPodSince == nil {
+					t.Fatalf("start %d is not waiting for its Pod: %+v, %v", row.ID, row, err)
+				}
+				if row.ID == waiting[0].ID {
+					if current.RoundFence == nil || current.RoundFence.Operation != "" || current.LookID != check.CurrentLookID() {
+						t.Fatalf("superseded start lost its recovery hold or gained a mark: %+v", current)
+					}
+				} else if current.RoundFence != nil || current.LookID != changed.CurrentLookID() {
+					t.Fatalf("new start inherited the original fence or look: %+v", current)
+				}
+			}
+			select {
+			case uid := <-evictions:
+				t.Fatalf("the superseded look evicted %s", uid)
+			default:
+			}
+			return
+		}
+		if !receiptExists() {
+			t.Fatal("retry of the original start did not recover its local receipt from the durable mark")
+		}
+	}
+	unrelated := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+		Claim: checker, Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+		LookID: check.CurrentLookID(), Task: "Another start of this production look"}, now)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		unrelated.ID, err = r.records.EnqueueID(ctx, tx, unrelated)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.runner.runRow(r.ctx, unrelated); err != nil {
+		t.Fatal(err)
+	}
+	var foreignFence bool
+	var waitSince *time.Time
+	if err := r.pool.QueryRow(r.ctx, `select payload ? 'roundFence', awaits_pod_since from outbox where id = $1`, unrelated.ID).
+		Scan(&foreignFence, &waitSince); err != nil || foreignFence || waitSince == nil {
+		t.Fatalf("the unrelated start is fenced=%t waiting=%t, query %v; want a wait without the original decision", foreignFence, waitSince != nil, err)
+	}
+	select {
+	case uid := <-evictions:
+		t.Fatalf("the unrelated start evicted %s", uid)
+	default:
+	}
+	if now.Before(waiting[0].NextAt) {
+		now = waiting[0].NextAt
+	}
+	if err := r.runner.runRow(r.ctx, waiting[0]); err != nil {
+		t.Fatal(err)
+	}
 	r.settle()
 	launch := testwait.Receive(t, "the fresh tester's launcher to receive its start", started)
 	if launch.PodUID == old.uid || launch.Role != slot {
 		t.Fatalf("the launcher starts as %s on pod %s, want slot %s on a replacement for %s", launch.Role, launch.PodUID, slot, old.uid)
+	}
+	if evicted := testwait.Receive(t, "the checked eviction requested by the fresh launch", evictions); evicted != old.uid {
+		t.Fatalf("the fresh launch evicted %s, want the recorded pod %s", evicted, old.uid)
 	}
 	claims, err := r.st.IssueClaims(r.ctx, "legion", issue.Key)
 	if err != nil || len(claims) != 1 {

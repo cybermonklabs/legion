@@ -2799,7 +2799,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if check != nil {
+			if payload.RoundFence != nil {
+				slot, _ := worker.Slot()
+				if payload.Role != check.Role || payload.Claim != "" && payload.Claim != worker || !r.fencesCheckStart(check, slot) {
+					return r.staleCheckRoundWait(ctx, issue.Key, payload)
+				}
+			}
 			payload.Role, payload.Claim = check.Role, worker
+		}
+	}
+	if whyLookEnded != "" || checkerStart(payload) && record.VerificationParked(issue) {
+		if err := r.staleCheckRoundWait(ctx, issue.Key, payload); err != nil {
+			return err
 		}
 	}
 	token, targetSlot, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
@@ -3205,6 +3216,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {
+			if err := r.staleCheckRoundWait(ctx, issue.Key, payload); err != nil {
+				return err
+			}
 			if payload.AfterSignOff {
 				if err := machine.EndSignOffMark(ctx, row.ID); err != nil {
 					return fmt.Errorf("end the sign-off mark of claim %s for the start its issue left: %w", token, err)
@@ -3215,6 +3229,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		if errors.Is(brought, supervise.ErrStartStopped) {
+			if err := r.staleCheckRoundWait(ctx, issue.Key, payload); err != nil {
+				return err
+			}
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			return nil
@@ -3276,6 +3293,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					Paced: true}, r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
+		}
+		if r.fencesCheckStart(check, targetSlot) && machine.Claim().Locator == nil {
+			return checkPodRoundWait(issue.Key, payload.Role, "the original launch has not been recorded")
 		}
 		if payload.FirstMessage {
 			return r.awaitFirstMessageTurn(row, issue.Key, token, machine.Claim())
@@ -4277,6 +4297,13 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		return false, wait.Errorf("%w", heldPodWait(row.LastError))
 	}
 	if made == "" {
+		if r.fencesCheckStart(check, slot) {
+			worker, err := claim.AgentToken(r.project, issue.Key, slot)
+			if err != nil {
+				return false, err
+			}
+			return false, r.prepareCheckStartRound(ctx, row, issue, check, slot, worker)
+		}
 		return false, nil
 	}
 	if replacing, err := r.replacePodForCheck(ctx, row, issue, check, slot, pod); err != nil || replacing {
@@ -4722,7 +4749,7 @@ func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload recor
 		if err != nil {
 			return false, err
 		}
-		if made != "" {
+		if made != "" && !r.fencesCheckStart(check, slot) {
 			w, err := r.readPodStartWait(ctx, key, check.Role, pod)
 			if err != nil {
 				return false, err

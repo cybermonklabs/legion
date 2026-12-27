@@ -1466,7 +1466,7 @@ func (m *Machine) rereadOver(ctx context.Context) error {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return ClaimOver(&m.claim) && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return ClaimOver(&m.claim) && !m.bootRelaunchOwed && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
@@ -2012,6 +2012,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
+		}
+		if errors.Is(err, ErrStartLeft) {
+			return m.startLeft(starting, err)
 		}
 		if errors.Is(err, errForgetUnwritten) {
 			return m.tryUnwritten(starting, l, err)

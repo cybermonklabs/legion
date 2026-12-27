@@ -268,6 +268,23 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries"],
+      ["POST", "/api/v2/issues/{key}/result-carries"],
+    ]),
+    fields: exclusions(["carried_from", "references to code, deployments or attachments"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
+      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
+    ]),
+    fields: exclusions(
+      ["carried_from", "references to code, deployments or attachments"],
+      ["reason", "result dry run; nothing is recorded"]
+    ),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/projects/{key}/delivery-rank"],
       ["POST", "/api/v2/projects/{key}/delivery-rank"],
     ]),
@@ -373,6 +390,27 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["action", "state or routing tags (join or end)"],
       ["subject", "references to other records (the obligation's subject)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/going-requests"]]),
+    fields: exclusions(
+      ["context.block context.path context.project", "unused context inputs on this route"],
+      [
+        "context.issue",
+        "current-page context hint, only presence affects answer validation, not stored or displayed prose",
+      ]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
+    fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]]),
+    fields: exclusions(
+      ["decision", "state or routing tags (approve or reject)"],
+      ["version", "write precondition, not the replacement"]
     ),
   },
   {

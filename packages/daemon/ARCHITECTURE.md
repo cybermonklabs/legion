@@ -291,6 +291,10 @@ A fact passes through one pipeline:
   An act that was not made releases it durably before work is sent or retired; a pod the runtime reads as decided, which stands until the next launch into its Sandbox evicts it, is an act that was made, so the record stands from the decision until the eviction.
   It reaches no API, tool or state projection.
 
+- A production check that needs a fresh tester slot replaces only the Pod named by its original start; it does not read the workspace.
+  Before marking the Pod, the daemon keeps a fence on that queued start. It records the Pod and operation together at the mark, so a retry after a failed commit can recover only its own decision.
+  A relaunch reads that same start through the claim's last-start row and rechecks that the check, tree and claim are still current. The runtime checks the Pod and operation again before changing its template or evicting it.
+
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
 

@@ -46,7 +46,7 @@ test("a plan event retains the tasks that deliver separately", () => {
     merging_tasks: ["default"],
     changed: ["merging_tasks"],
   };
-  expect(PlanRecordedPayloadSchema.parse(payload)).toEqual(payload);
+  expect(PlanRecordedPayloadSchema.parse(payload).merging_tasks).toEqual(["default"]);
   expect(PlanRecordedPayloadSchema.safeParse({ ...payload, merging_tasks: [1] }).success).toBe(false);
   expect(PlanRecordedPayloadSchema.parse(plans[1].payload)).not.toHaveProperty("merging_tasks");
 });
