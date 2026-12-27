@@ -77,11 +77,8 @@ function moveToNewForm(store: IDBObjectStore, key: PendingKey, row: PendingRow):
 
 function parkRows(store: IDBObjectStore, keys: readonly PendingKey[]): void {
   eachStoredRow(store, keys, (row, key) => {
-    if (row.artifactId.startsWith(NEW_FORM)) {
-      store.put({ ...row, parked: true });
-      return;
-    }
-    moveToNewForm(store, key, { ...row, parked: true });
+    store.delete(key);
+    store.put({ ...row, artifactId: row.artifactId.replace(NEW_FORM, ""), parked: true });
   });
 }
 
