@@ -126,15 +126,22 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	} {
 		t.Run(rule.name, func(t *testing.T) {
 			t.Parallel()
-			decided, wrong := false, 0
+			decided, compared, wrong := false, false, 0
 			for i, item := range agreementItems(t, reader, previous, rule.bodies) {
 				data := marshalListenerEnvelope(t, item)
 				scope := copyScopeOf(reader, own, own, data)
 				if rule.withholds(scope) {
 					continue
 				}
-				if read := origins[i%len(origins)].read; !reflect.DeepEqual(scopeFromOrigin(scope, read), copyScopeOf(reader, own, read, data)) {
-					t.Fatalf("the scope of a copy with topic %s, role %q and source %s, given the origin %s after it was read, is not the scope read with that origin", item.Topic, item.Role, item.Source, read)
+				sample := i % len(origins)
+				compare := origins[sample : sample+1]
+				if !compared && scope.source != "dispatch" {
+					compare, compared = origins, true
+				}
+				for _, origin := range compare {
+					if !reflect.DeepEqual(scopeFromOrigin(scope, origin.read), copyScopeOf(reader, own, origin.read, data)) {
+						t.Fatalf("the scope of a copy with topic %s, role %q and source %s, given the origin %s after it was read, is not the scope read with that origin", item.Topic, item.Role, item.Source, origin.read)
+					}
 				}
 				for _, origin := range origins {
 					keeps := bus.OriginNamesMore(origin.named, item)
@@ -153,6 +160,9 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 							origin.named, item.Topic, item.Role, item.Source, item.Payload)
 					}
 				}
+			}
+			if !compared {
+				t.Error("no copy was compared with the full read of every origin")
 			}
 			if !decided || wrong > 10 {
 				t.Errorf("an origin that the size rule keeps decides a copy: %t; origins that it may drop decide %d copies; want true and none", decided, wrong)
