@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -535,29 +534,43 @@ func TestAStoredAnchorRefreshHoldsNoAttemptTimes(t *testing.T) {
 
 func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		"s-takes": {title: "takes", capabilities: []string{"steer"}},
-	}, nil)
-	rig := newIntentRig(t, "LATE", listener, nil, testServerOptions{})
-	comment, _ := rig.mention(t, t.Name(), "session:s-takes")
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		update comment_deliveries set state = 'failed', error = $2, claimed_at = null where comment_id = $1
-	`, comment, undeliverableMentionGone); err != nil {
-		t.Fatalf("fail the attempt as the delivery sweep does: %v", err)
-	}
-	target := commentListOf(rig.issue)
-	before := commentListValidator(t, rig.handler, target, "GET "+target+" with the attempt failed")
-	relaySeededIntents(t, rig.served, rig.database, comment)
-	requireMovedValidator(t, rig.handler, target, before, "the intent of the failed attempt ended")
+	for name, unreadable := range map[string]bool{
+		"the relay reads its attempt":                       false,
+		"the relay cannot read its attempt, past its bound": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+				"s-takes": {title: "takes", capabilities: []string{"steer"}},
+			}, nil)
+			rig := newIntentRig(t, "LATE", listener, nil, testServerOptions{})
+			comment, _ := rig.mention(t, t.Name(), "session:s-takes")
+			if _, err := rig.database.Pool.Exec(t.Context(), `
+				update comment_deliveries
+				set state = 'failed', error = $2, claimed_at = null, requested_by = case when $3 then '5'::jsonb end
+				where comment_id = $1
+			`, comment, undeliverableMentionGone, unreadable); err != nil {
+				t.Fatalf("fail the attempt as the delivery sweep does: %v", err)
+			}
+			target := commentListOf(rig.issue)
+			before := commentListValidator(t, rig.handler, target, "GET "+target+" with the attempt failed")
+			intent := intentsOf(t, rig.database, comment)[0]
+			intent.PastBound = unreadable
+			if _, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil {
+				t.Fatalf("end the intent of the failed attempt: %v", err)
+			}
+			requireMovedValidator(t, rig.handler, target, before, "the intent of the failed attempt ended")
 
-	doc, err := decodeAsOfBody(commentListBody(t, listRead(t, rig.handler, target, browserListRead), "GET "+target))
-	if err != nil {
-		t.Fatalf("decode the comment list: %v", err)
-	}
-	deliveries, _ := postsByID(doc)[comment][0].object["deliveries"].([]any)
-	listed, _ := deliveries[0].(map[string]any)
-	want := "first try left out, stop " + intentsOf(t, rig.database, comment)[0].SettledAt.UTC().Format(time.RFC3339Nano)
-	if got := attemptTimes(t, listed); got != want {
-		t.Errorf("the kept list reads %q, want %q", got, want)
+			doc, err := decodeAsOfBody(commentListBody(t, listRead(t, rig.handler, target, browserListRead), "GET "+target))
+			if err != nil {
+				t.Fatalf("decode the comment list: %v", err)
+			}
+			deliveries, _ := postsByID(doc)[comment][0].object["deliveries"].([]any)
+			listed, _ := deliveries[0].(map[string]any)
+			want := "first try left out, stop " + intentsOf(t, rig.database, comment)[0].SettledAt.UTC().Format(time.RFC3339Nano)
+			if got := attemptTimes(t, listed); got != want {
+				t.Errorf("the kept list reads %q, want %q", got, want)
+			}
+		})
 	}
 }
