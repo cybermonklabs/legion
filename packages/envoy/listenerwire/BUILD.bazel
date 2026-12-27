@@ -15,8 +15,6 @@ go_library(
         "recovery.go",
         "retirements.go",
         "retirements_generated.go",
-        "role_claim.go",
-        "role_claim_generated.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
@@ -44,7 +42,6 @@ go_test(
         "outage_test.go",
         "recovery_live_test.go",
         "retirements_test.go",
-        "role_claim_test.go",
         "stored_header_block_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -52,7 +49,6 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
-        "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
     ],
     embed = [":listenerwire"],
@@ -85,7 +81,6 @@ filegroup(
         "envelope_generated.go",
         "legion_project_token_generated.go",
         "retirements_generated.go",
-        "role_claim_generated.go",
         ":catchup_vectors",
         ":retirement_vectors",
     ],
