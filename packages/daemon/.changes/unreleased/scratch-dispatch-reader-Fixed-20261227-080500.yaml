@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A test's Dispatch with a message bus stops at once instead of after five seconds, and
+    its start waits as long as the test may run.
+time: 2026-12-27T08:05:00Z
+custom:
+    Issue: INFRA-7828
