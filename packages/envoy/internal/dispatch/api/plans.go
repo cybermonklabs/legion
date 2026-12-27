@@ -48,27 +48,79 @@ type planTaskInput struct {
 	PullRequest int                   `json:"pull_request,omitempty"`
 }
 
+type admittedPlanBodyKey struct{}
+
+func (s *server) gateIssuePlan(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		var input planRecordInput
+		if route.decoded() {
+			input = v2Body[planRecordInput](r)
+		} else {
+			body, err := readJSONBody(r, &input, route.BodyLimit.Bytes, route.BodyLimit.TooLarge)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			logUndeclaredMembers(r, &input, body)
+			r = r.WithContext(context.WithValue(r.Context(), admittedPlanBodyKey{}, input))
+		}
+		key := r.PathValue("key")
+		if workflowstore.IsTaskPlan(input.storeTasks()) {
+			writer, err := s.requestWriter(r, input.Actor)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !writer.provesProjectDaemon(legionProjectOf(key)) {
+				writeError(w, r, apicode.StepWriter, "the issue's proven daemon selects its task plan")
+				return
+			}
+		} else {
+			actor, err := recordedActor(r, caller, human, input.Actor)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !s.isIssueDaemon(r, actor, key) {
+				s.refuseCaller(w, r, route.Caller)
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
-	var input planRecordInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	input, ok := r.Context().Value(admittedPlanBodyKey{}).(planRecordInput)
+	if !ok {
+		s.writeHandlerError(w, r, errNoAdmittedCaller)
 		return
 	}
 	s.putIssuePlanFrom(w, r, input, nil)
 }
 
+func (input planRecordInput) storeTasks() []workflowstore.PlanTask {
+	if input.Tasks == nil {
+		return nil
+	}
+	tasks := make([]workflowstore.PlanTask, len(input.Tasks))
+	for i, task := range input.Tasks {
+		tasks[i] = workflowstore.PlanTask(task)
+	}
+	return tasks
+}
+
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a plan")
+	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	var tasks []workflowstore.PlanTask
-	if input.Tasks != nil {
-		tasks = make([]workflowstore.PlanTask, len(input.Tasks))
-		for i, task := range input.Tasks {
-			tasks[i] = workflowstore.PlanTask(task)
-		}
-	}
+	key := r.PathValue("key")
+	tasks := input.storeTasks()
 	taskForm := workflowstore.IsTaskPlan(tasks)
 	ctx := r.Context()
 	var project string
@@ -85,6 +137,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 	}
+
 	if unchanged != nil {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			held, found, err := workflowstore.PlanOfIssue(r.Context(), s.deps.Store.Pool, key, id.String())
@@ -319,9 +372,6 @@ func (input planRecordInput) document() workflowstore.PlanDocument {
 }
 
 func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	window, err := parsePlansWindow(query)
 	if err != nil {

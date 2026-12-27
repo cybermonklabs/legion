@@ -20,7 +20,7 @@ import (
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
+	if !s.requireIssueV2(w, r, key) {
 		return
 	}
 	answer, err := s.readIssueWorkflow(r.Context(), key)
@@ -80,13 +80,7 @@ func taskWriteError(err error) error {
 }
 
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	var writer issueWriter
-	var err error
-	if personAllowed {
-		writer, err = s.requestWriter(r, nil)
-	} else {
-		writer, err = s.runReportWriter(r)
-	}
+	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -189,7 +183,7 @@ func (s *server) openTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
-	writer, err := s.runReportWriter(r)
+	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

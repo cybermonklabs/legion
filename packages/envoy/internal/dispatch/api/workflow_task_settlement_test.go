@@ -59,6 +59,16 @@ func (f taskSettlementFixture) workflow(t *testing.T) workflowstore.TaskWorkflow
 	return decodeBody[workflowstore.TaskWorkflow](t, wantStatus(t, "read the task workflow after settlement", f.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
 }
 
+func (f taskSettlementFixture) workflowWithPlan(t *testing.T) (workflowstore.TaskWorkflow, string) {
+	t.Helper()
+	response := wantStatus(t, "read the selected plan and task workflow", f.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK)
+	wire := decodeBody[report.IssueWorkflowSnapshot](t, response)
+	if wire.Plan == nil || wire.Plan.ID == "" {
+		t.Fatalf("the workflow response names no selected plan: %s", response.Body)
+	}
+	return decodeBody[workflowstore.TaskWorkflow](t, response), wire.Plan.ID
+}
+
 func (f taskSettlementFixture) reportFor(t *testing.T, attempt, binding string, worker tourCaller, facts report.Facts) report.Receipt {
 	t.Helper()
 	result := decodeBody[report.Receipt](t, wantStatus(t, "record the bound attempt's report", f.submit(t, attempt, binding, worker, facts), http.StatusOK))

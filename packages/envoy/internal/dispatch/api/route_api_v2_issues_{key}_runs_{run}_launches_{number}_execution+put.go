@@ -16,7 +16,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Auth: authBearer, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: callerRule{Kind: callerTaskExecutionDaemon}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Record the resolved execution model or confirmed end time for an exact task launch. The proven daemon of " +
 			"the team that took the attempt supplies its stored team run and binding ID. Repeating the same observation succeeds. " +
@@ -52,11 +52,7 @@ func (s *server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			input.EndedAt = new(input.EndedAt.UTC().Truncate(time.Microsecond))
 		}
 		ctx := r.Context()
-		project := write.writer.callerProject
-		if !write.writer.provesProjectDaemon(project) {
-			project = ""
-		}
-		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.issue, write.run, number, project, input)
+		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.issue, write.run, number, write.writer.callerProject, input)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil, errReportMissing

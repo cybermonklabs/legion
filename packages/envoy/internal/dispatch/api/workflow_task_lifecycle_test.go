@@ -234,7 +234,7 @@ func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
 	current := f.take(t, "join", f.team)
 	worker := f.worker(t, "session-joiner")
 	binding := f.confirmAt(t, current, worker, taskWorkflowHead)
-	selected := f.workflow(t).Plan.ID
+	_, selected := f.workflowWithPlan(t)
 	legacy := tourBearer("agent-token")
 	body := defaultPlanBody(daemonSessionOf(legionProjectOf(f.issue.Key)), 2)
 
@@ -258,15 +258,15 @@ func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
 			}
 		})
 	}
-	after := f.workflow(t)
-	if after.Plan.ID != selected || taskSlotIn(t, after, "join").Attempt != current || !taskAttemptIn(t, after, current).Current {
+	after, afterPlan := f.workflowWithPlan(t)
+	if afterPlan != selected || taskSlotIn(t, after, "join").Attempt != current || !taskAttemptIn(t, after, current).Current {
 		t.Fatalf("a positional refusal changed the selected plan or in-flight custody: %+v", after)
 	}
 	f.reportFor(t, current, binding, worker, report.Facts{Summary: "Reported after refusal", Verdict: "pass", Commit: taskWorkflowHead})
 	removed := map[string]any{"source": "default", "generation": 3, "tasks": []map[string]any{{"id": "next", "role": "reviewer"}}}
 	requireRefused(t, f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, removed), http.StatusBadRequest, "PLAN_INPUT")
-	if after := f.workflow(t); after.Plan.ID != selected || taskAttemptIn(t, after, current).Report == nil {
-		t.Fatalf("removing the producer without an archive changed the plan or lost its report: %+v", after)
+	if after, afterPlan := f.workflowWithPlan(t); afterPlan != selected || taskAttemptIn(t, after, current).Report == nil {
+		t.Fatalf("removing the producer without an archive changed the plan (%s) or lost its report: %+v", afterPlan, after)
 	}
 }
 
@@ -336,7 +336,7 @@ func TestReaddedDefaultTaskNeedsOldLaunchEndAndFreshCustody(t *testing.T) {
 			path := "/plans/" + uuid.NewString()
 			body := map[string]any{"source": "default", "generation": 3, "tasks": []map[string]any{joinedTask(), owed}}
 			requireRefused(t, f.call(t, http.MethodPut, path, f.daemon, body), http.StatusBadRequest, "PLAN_INPUT")
-			if after := f.workflow(t); after.Plan.ID != removedID || !taskSlotIn(t, after, "owed").Cancelled {
+			if after, afterPlan := f.workflowWithPlan(t); afterPlan != removedID || !taskSlotIn(t, after, "owed").Cancelled {
 				t.Fatalf("refusing re-add before launch end changed the selected workflow: %+v", after)
 			}
 			wantStatus(t, "record the exact old launch's end", f.call(t, http.MethodPut, "/runs/"+old+"/launches/1/execution", f.daemon,
@@ -393,14 +393,14 @@ func TestReaddedTaskWaitsForRoundThatStillOwesItsCancelledAttempt(t *testing.T) 
 	}), http.StatusOK)
 	wantStatus(t, "record the cancelled review's exact end", f.call(t, http.MethodPut, "/runs/"+owed+"/launches/1/execution", f.daemon,
 		report.LaunchExecution{BindingID: owedBinding, TeamRun: f.team, EndedAt: new(time.Now().UTC())}), http.StatusOK)
-	before := f.workflow(t)
+	before, beforePlan := f.workflowWithPlan(t)
 	if len(before.FailureRounds) != 1 || !slices.Contains(before.FailureRounds[0].Members, owed) || !slices.Contains(before.FailureRounds[0].Members, last) {
 		t.Fatalf("the fixture did not leave one round with the cancelled reviewer and the live reviewer: %+v", before.FailureRounds)
 	}
 	path := "/plans/" + uuid.NewString()
 	body := map[string]any{"source": "default", "generation": 3, "tasks": []map[string]any{joinedTask(), reviewOfJoin("fail"), reviewOfJoin("owed"), reviewOfJoin("last")}}
 	requireRefused(t, f.call(t, http.MethodPut, path, f.daemon, body), http.StatusBadRequest, "PLAN_INPUT")
-	if after := f.workflow(t); after.Plan.ID != before.Plan.ID || !taskSlotIn(t, after, "owed").Cancelled {
+	if after, afterPlan := f.workflowWithPlan(t); afterPlan != beforePlan || !taskSlotIn(t, after, "owed").Cancelled {
 		t.Fatalf("the refused re-add changed the selected workflow: %+v", after)
 	}
 	f.reportReview(t, last, lastBinding, reviewer, "pass")

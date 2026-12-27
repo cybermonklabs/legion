@@ -74,24 +74,22 @@ func runReportLaunchNumber(r *http.Request) (int64, error) {
 	return number, nil
 }
 
+const (
+	reportSessionRefusal = "the report requires the launch's exact worker session, proven by its credential, or forwarding by the issue's own proven daemon"
+	reportDaemonRefusal  = "only the issue's own proven daemon can change its launch or a receipt's disposition"
+)
+
 var (
-	errReportSession = errorf(apicode.RunReportForbidden, "the report requires the launch's exact worker session, proven by its credential, or forwarding by the issue's own proven daemon")
-	errReportDaemon  = errorf(apicode.RunReportForbidden, "only the issue's own proven daemon can change its launch or a receipt's disposition")
+	errReportSession = errorf(apicode.RunReportForbidden, reportSessionRefusal)
+	errReportDaemon  = errorf(apicode.RunReportForbidden, reportDaemonRefusal)
 	errReportMissing = errorf(apicode.RunReportMissing, "this issue and run hold no matching launch or report receipt")
 	errReportStale   = errorf(apicode.RunReportConflict, "the run or launch is not current")
 	errReportHeld    = errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
 )
 
-func (s *server) runReportWriter(r *http.Request) (issueWriter, error) {
-	writer, err := s.requestWriter(r, nil)
-	if err != nil {
-		return issueWriter{}, err
-	}
-	if writer.credential == nil || writer.credential.Delegated || !writer.caller.Proven ||
-		!credentialProvesSession(writer.caller) || writer.credential.Session != writer.caller.ID {
-		return issueWriter{}, errReportSession
-	}
-	return writer, nil
+func (writer issueWriter) provesReportSession() bool {
+	return writer.credential != nil && !writer.credential.Delegated && writer.caller.Proven &&
+		credentialProvesSession(writer.caller) && writer.credential.Session == writer.caller.ID
 }
 
 type runReportWrite struct {
@@ -104,8 +102,8 @@ type runReportWrite struct {
 	events  []model.Event
 }
 
-func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonOnly bool, run func(*runReportWrite) (any, error)) {
-	writer, err := s.runReportWriter(r)
+func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, issueDaemonOnly bool, run func(*runReportWrite) (any, error)) {
+	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -136,7 +134,7 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if daemonOnly && !writer.provesProjectDaemon(write.project) {
+	if issueDaemonOnly && !writer.provesProjectDaemon(write.project) {
 		s.writeHandlerError(w, r, errReportDaemon)
 		return
 	}
@@ -549,7 +547,7 @@ func (s *server) replayRunReport(w http.ResponseWriter, r *http.Request, point r
 }
 
 func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID string, replay bool) {
-	writer, err := s.runReportWriter(r)
+	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

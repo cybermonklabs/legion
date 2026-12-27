@@ -51,6 +51,7 @@ func newAsOfThreadWorld(t *testing.T, project string) (*asOfThreadWorld, func() 
 
 func (w *asOfThreadWorld) settle(t *testing.T) {
 	t.Helper()
+	awaitEveryIntentSettled(t, w.served.deps.Store)
 	awaitBackgroundWrites(t, w.served)
 	safeHorizon(t, w.served)
 }
