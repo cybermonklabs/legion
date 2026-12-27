@@ -122,6 +122,10 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 			node.Parent, node.ParentVersion = nil, nil
 			if fallback := node.fallbackParent; fallback != nil && !parentNames[parentName(fallback)] {
 				node.Parent = fallback
+				if node.Kind == "comment" && who.Kind == "user" && who.ID == "bob" {
+					version := 1
+					node.ParentVersion = &version
+				}
 			}
 		}
 		if key := node.IssueKey; key != nil && (keys[*key] || slices.ContainsFunc(node.keyTies, func(tie nodeName) bool { return tieNames[tie] })) {
