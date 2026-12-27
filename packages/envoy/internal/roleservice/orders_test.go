@@ -48,16 +48,29 @@ func TestTwoEnginesInEveryOrder(t *testing.T) {
 		}
 		return
 	}
-	for shard := range uint64(orderShards) {
-		t.Run(fmt.Sprintf("shard %d", shard), func(t *testing.T) {
-			t.Parallel()
-			for seed := shard + 1; seed <= orderSeeds; seed += orderShards {
-				if problem, order := playSeed(t, seed, nil); problem != "" {
-					t.Fatalf("seed %d: %s\n%s\nrun it again with -order-seed=%d", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"), seed)
-				}
-			}
-		})
+	if seed, problem, order := firstProblem(t, nil); seed != 0 {
+		t.Fatalf("seed %d: %s\n%s\nrun it again with -order-seed=%d", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"), seed)
 	}
+}
+
+// firstProblem plays the seeds until one shows a problem. The seed is 0 if none does.
+func firstProblem(t *testing.T, plant planted) (seed uint64, problem string, order []string) {
+	var found sync.Once
+	var over atomic.Bool
+	t.Run("seeds", func(t *testing.T) {
+		for shard := range uint64(orderShards) {
+			t.Run(fmt.Sprintf("shard %d", shard), func(t *testing.T) {
+				t.Parallel()
+				for next := shard + 1; next <= orderSeeds && !over.Load(); next += orderShards {
+					if p, o := playSeed(t, next, plant); p != "" {
+						found.Do(func() { seed, problem, order = next, p, o })
+						over.Store(true)
+					}
+				}
+			})
+		}
+	})
+	return seed, problem, order
 }
 
 func TestASeedGivesTheSameOrderAgain(t *testing.T) {
@@ -115,13 +128,11 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
-			for seed := range uint64(orderSeeds) {
-				if problem, _ := playSeed(t, seed+1, plant); problem != "" {
-					t.Logf("seed %d finds it: %s", seed+1, problem)
-					return
-				}
+			seed, problem, _ := firstProblem(t, plant)
+			if seed == 0 {
+				t.Errorf("%d seeds do not find it", orderSeeds)
 			}
-			t.Errorf("%d seeds do not find it", orderSeeds)
+			t.Logf("seed %d finds it: %s", seed, problem)
 		})
 	}
 }
