@@ -85,13 +85,13 @@ func (s *consumerSeen) step(look consumerLook, step bus.SessionConsumerStep) {
 			}
 		}
 		s.attempt = next
+	case bus.ConsumerMade:
+		if last != nil {
+			last.sent, last.made = false, step.CreatedAt
+		}
 	case bus.ConsumerCreateRefused:
 		if last != nil {
 			last.sent = false
-		}
-	case bus.ConsumerMade:
-		if last != nil {
-			last.made = step.CreatedAt
 		}
 	}
 }

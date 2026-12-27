@@ -837,21 +837,26 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
-	look := &consumerLook{by: lookRegistration}
-	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
+	var look *consumerLook
+	prepare := func() (err error) {
 		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
-		look.steps = append(look.steps, start.Steps...)
+		look = &consumerLook{by: lookRegistration, at: m.mark(), steps: start.Steps}
+		if err != nil {
+			m.unregistered(body.SessionID, look)
+		}
+		return err
+	}
+	if err := m.retryLeaderless(ctx, body.SessionID, func() error {
+		err := prepare()
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
-			look.steps = append(look.steps, start.Steps...)
+			err = prepare()
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
-		look.at = m.mark()
 		return err
 	}); err != nil {
 		refusal := m.refused(body.SessionID, lostWaitEnded(ctx, err))
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
-		return sessionDeliveryOutcome{look: look}, refusal, unlock
+		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
@@ -1036,7 +1041,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 	switch {
 	case detached:
 		outcome := m.consumerAnswer(sessionID, streamID, epoch, creating.start, gap, true, toldResume)
-		outcome.look = &consumerLook{by: lookRegistration, at: m.mark(), steps: append(slices.Clone(steps), bus.SessionConsumerStep{Kind: bus.ConsumerCreateSent, Plan: create.Start})}
+		outcome.look = &consumerLook{by: lookRegistration, at: m.mark(), steps: append(slices.Clone(steps), create.SentStep())}
 		return outcome, nil
 	case creating.err != nil:
 		refusal := m.refused(sessionID, lostWaitEnded(ctx, creating.err))
@@ -1080,12 +1085,15 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	sendCtx, cancelSend := m.clk().WithDeadline(ctx, creating.ends.Add(-consumerCreateInfoShare))
 	var landed bus.SessionConsumerStart
 	mayHaveWritten := false
-	err := m.retryLeaderless(sendCtx, sessionID, func() (err error) {
+	send := func() (err error) {
 		landed, err = create.Send(sendCtx)
 		creating.steps = append(creating.steps, landed.Steps...)
+		return err
+	}
+	err := m.retryLeaderless(sendCtx, sessionID, func() error {
+		err := send()
 		for bus.Reconnected(sendCtx, err) {
-			landed, err = create.Send(sendCtx)
-			creating.steps = append(creating.steps, landed.Steps...)
+			err = send()
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
@@ -1144,9 +1152,6 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
-		unlock := m.locks.lock(sessionID)
-		defer unlock()
-		m.unregistered(sessionID, creating.look())
 		return
 	}
 	m.granted()

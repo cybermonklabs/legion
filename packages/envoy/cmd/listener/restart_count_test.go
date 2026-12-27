@@ -384,7 +384,10 @@ func restartRows() []restartRow {
 		}},
 		{name: "the relay's restart gets no answer to its create, and a read outside the lock finds the consumer first", want: []countedRestart{{reason: redeliver, raises: true}}, play: func(t *testing.T, r *restartRig) {
 			r.holdsMessage(t)
-			r.losesNextAnswer(t, r.info(t).AckFloor.Stream+1, func() { r.info(t) })
+			r.losesNextAnswer(t, r.info(t).AckFloor.Stream+1, func() {
+				r.info(t)
+				storeAs(t, r.relayRig, landedCreateSession, "unsent-")
+			})
 			r.starts(t)
 		}},
 		{name: "the session ends during a restart whose create gets no answer, the relay is told, and a delete finds the consumer", want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
@@ -392,6 +395,24 @@ func restartRows() []restartRow {
 		}},
 		{name: "the session ends during a restart whose create gets no answer, the relay is not told, and a delete finds the consumer", want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
 			r.endsDuringARestart(t, false)
+		}},
+		{name: "the session ends during a restart whose create is answered, another process replaces that consumer, and a delete finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.run = r.nextRun(t, true)
+			r.reads(t, byStart)
+			r.deps.consumers.consumers.SetCreateFault(func(string) error {
+				r.deps.consumers.consumers.SetCreateFault(nil)
+				r.ends(t)
+				return nil
+			})
+			if _, pull, _ := r.relays.restart(testwait.Context(t), r.run); pull != nil {
+				pull.Stop()
+			}
+			view, _ := r.relayOf(landedCreateSession)
+			r.boundary = view.boundary
+			r.relays.runExited(r.run, relayCancelSessionGone)
+			r.replacedElsewhere(t)
+			r.deletes(t)
 		}},
 		{name: "a registration makes the consumer, and the session bucket is made again without the session", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.vanishes(t)

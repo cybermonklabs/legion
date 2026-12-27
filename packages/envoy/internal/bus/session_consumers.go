@@ -1371,7 +1371,7 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
-	takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Plan: c.Start})
+	takeStep(ctx, c.SentStep())
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()

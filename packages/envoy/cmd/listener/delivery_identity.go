@@ -213,7 +213,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	start, created := record.withLandedCreates(start)
 	record.holdGap(&start)
 	position, seen := record.positions[start.StreamID]
-	if !seen || start.MadeHere() {
+	if !seen || start.Created && start.MadeHere() {
 		position.boundary = max(position.boundary, start.LastSeq)
 	}
 	for _, recreation := range created {

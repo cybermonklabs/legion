@@ -35,8 +35,14 @@ type SessionConsumerStep struct {
 	Plan      SessionConsumerStart
 }
 
-// MadeHere reports whether the call's own create made the consumer that start names. It is false
-// for one that the call found, or that another call's create had made before this one finished it.
+// SentStep is the step of the create once it may have reached the server.
+func (c *SessionConsumerCreate) SentStep() SessionConsumerStep {
+	return SessionConsumerStep{Kind: ConsumerCreateSent, Plan: c.Start}
+}
+
+// MadeHere reports whether the call's own create made the consumer that start names. It is true
+// also where the call then read that consumer again and kept it, so Created is false and LastSeq was
+// read after the create. It is false for a consumer that another call's create made.
 func (start SessionConsumerStart) MadeHere() bool {
 	made := false
 	for _, step := range start.Steps {

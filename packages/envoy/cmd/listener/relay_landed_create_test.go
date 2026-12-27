@@ -667,6 +667,34 @@ func TestARegistrationsUnansweredCreateCountsOnce(t *testing.T) {
 	}
 }
 
+// A first look counts nothing, so the create that finished another process's replacement is all that
+// remembers the messages missing below the new consumer. Control: keep no uncounted create.
+func TestTheGapOfAReplacementFinishedForAnotherProcessWaitsForAStart(t *testing.T) {
+	t.Parallel()
+	r, replaced := newLandedCreateRig(t, consumernames.ModeFresh)
+	other := r.otherProcess(t, consumernames.ModeFresh)
+	other.SetCreateFault(func(string) error { return errors.New("the create was not sent") })
+	if start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, replaced.Config.FilterSubjects); err == nil {
+		t.Fatalf("the plant did not take: the other process finished its replacement: %+v", start)
+	}
+	_, last := storeAs(t, r.relayRig, landedCreateSession, "later-")
+	if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: last}); err != nil {
+		t.Fatalf("purge the stream below %d: %v", last, err)
+	}
+	r.relays.looks.forget(landedCreateSession)
+	if unread := r.restartUnread(t, []byte("{")); unread.pull != nil || r.info(t).Created.Equal(replaced.Created) {
+		t.Fatalf("the plant did not take: the restart = %+v, want a new consumer and no pull", unread)
+	}
+	next := r.restart(t)
+	if next.pull == nil || next.start.Created {
+		t.Fatalf("the plant did not take: the next start = %+v, want the new consumer kept and a pull", next)
+	}
+	if !next.start.Gap {
+		t.Errorf("the next start = %+v, want the gap below message %d that the create found", next.start, last)
+	}
+	r.requireRestarts(t, "after the next start", nil, 0)
+}
+
 func (r *landedCreateRig) requireRestarts(t *testing.T, what string, want map[string]float64, records int) []map[string]any {
 	t.Helper()
 	series := seriesOf(t, string(r.met.Text(consumerRestartsMetric)), consumerRestartsMetric)

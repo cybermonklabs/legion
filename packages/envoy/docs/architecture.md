@@ -1117,7 +1117,7 @@ It looks at these points, each time under the session's lock, and a read made be
 - its own delete of the consumer (`tryDelete`).
 
 Each call answers what it read and did, in order (`bus.SessionConsumerStep`), and the read is the look, also where the call then fails.
-What a call began is kept until a look finds the consumer, also where its create got no answer, its registration was refused or its session ended meanwhile, so the look that finds the new consumer knows what made it.
+What a call began is kept until a look finds the consumer or the relay finds none, also where its create got no answer, its registration was refused or its session ended meanwhile, so the look that finds the new consumer knows what made it.
 The first consumer it finds counts nothing, unless its relay had looked before and found none, and a consumer found again after the relay found none is the same one and counts nothing.
 
 It forgets what it last found:
@@ -1140,6 +1140,7 @@ The `reason` is one of these:
 - `repair`: this listener's repair made the consumer.
 
 - `other`: a restart of the relay replaced a consumer with nothing awaiting, such as one whose next sequence was past the stream's end or one with a waiting pull request of a lost connection (`RestartAtFloorDroppingRequests`), or something else than this listener replaced it, as at a hand-over between two processes.
+  A replacement that another process began and a call of this listener finished counts here too, since that call read no missing consumer.
 
 The count is an estimate, because a listener knows only what it found.
 It is wrong in these cases:
