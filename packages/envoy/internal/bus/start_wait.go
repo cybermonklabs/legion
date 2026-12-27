@@ -258,6 +258,12 @@ func durableLimitOf(ctx context.Context) *readLimit {
 	return &readLimit{first: RequestTimeout, limit: RequestTimeout, clock: run.clock}
 }
 
+func withTwoSendsBefore(ctx context.Context, end time.Time) context.Context {
+	run := *readLimitOf(ctx)
+	run.limit = min(run.limit, end.Sub(run.clock.Now())/2)
+	return context.WithValue(ctx, readLimitKey{}, &run)
+}
+
 func (r *readLimit) lost() {
 	r.limit = min(2*r.limit, RequestTimeout)
 }
@@ -287,9 +293,10 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 	var lastErr error
 	answers, over := make(chan sentRead[T]), make(chan struct{})
 	defer close(over)
+	open := 0
 	answeredWithin := func(ctx context.Context, newest int) (sentRead[T], bool) {
-		got, answered := firstAnswer(ctx, logger, answers, newest)
-		if answered && !unanswered(got.err) && !errors.Is(got.err, ErrReconnecting) {
+		got, answered := firstAnswer(ctx, logger, answers, newest, &open)
+		if answered && !unanswered(got.err) && !refusedInReconnect(got.err) {
 			limit.answered(limit.clock.Now().Sub(got.sent))
 		}
 		return got, answered
@@ -300,6 +307,7 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		}
 		wait := limit.limit
 		waiting, stop := limit.clock.WithTimeout(ctx, wait)
+		open++
 		sendRead(answers, over, logger, sends, limit.clock.Now(), read)
 		got, answered := answeredWithin(waiting, sends)
 		stop()
@@ -319,7 +327,7 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 			slog.String("request", request), slog.Int("sent", sends), slog.String("error", lastErr.Error()))
 		awaitReconnect(ctx, limit.clock, lastErr)
 		pausing, stop := context.WithTimeout(ctx, bucketAppliedInterval)
-		got, answered = answeredWithin(pausing, sends+1)
+		got, answered = answeredWithin(pausing, 0)
 		stop()
 		if answered {
 			return got.value, got.err
@@ -350,7 +358,9 @@ func sendRead[T any](answers chan<- sentRead[T], over <-chan struct{}, logger *s
 	}()
 }
 
-func firstAnswer[T any](ctx context.Context, logger *slog.Logger, answers <-chan sentRead[T], newest int) (sentRead[T], bool) {
+func refusedInReconnect(err error) bool { return errors.Is(Reconnecting(err), ErrReconnecting) }
+
+func firstAnswer[T any](ctx context.Context, logger *slog.Logger, answers <-chan sentRead[T], newest int, open *int) (sentRead[T], bool) {
 	for {
 		var got sentRead[T]
 		select {
@@ -362,8 +372,14 @@ func firstAnswer[T any](ctx context.Context, logger *slog.Logger, answers <-chan
 				return sentRead[T]{}, false
 			}
 		}
+		*open--
 		got.raise(func() *slog.Logger { return logger })
-		if got.send == newest || !unanswered(got.err) && !errors.Is(got.err, ErrReconnecting) {
+		silent, refused := unanswered(got.err), refusedInReconnect(got.err)
+		switch {
+		case !silent && !refused, got.send == newest && (silent || *open == 0):
+			return got, true
+		case newest > 0 && *open == 0:
+			got.err = fmt.Errorf("no send is open any more: %w: %w", context.DeadlineExceeded, got.err)
 			return got, true
 		}
 	}

@@ -46,15 +46,16 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	defer cancel()
 	info, err := readDurable(reading, logger, js, ClickHouseDurable)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
+		end := waitClockOf(ctx).Now().Add(RequestTimeout)
 		creating, cancel := hangGuard(ctx, RequestTimeout)
 		defer cancel()
-		err = c.createClickHouseDurable(creating, want)
+		err = c.createClickHouseDurable(withTwoSendsBefore(creating, end), want)
 		if err == nil {
 			logger.Info("created ClickHouse's durable", "stream", Stream, "durable", ClickHouseDurable, "filters", want.FilterSubjects)
 			return nil
 		}
 		if errors.Is(err, jetstream.ErrConsumerExists) {
-			info, err = readDurable(creating, logger, js, ClickHouseDurable)
+			info, err = readDurable(withTwoSendsBefore(creating, end), logger, js, ClickHouseDurable)
 		}
 	}
 	if err != nil {

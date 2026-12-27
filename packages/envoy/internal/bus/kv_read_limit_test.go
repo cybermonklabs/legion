@@ -468,3 +468,46 @@ func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 		t.Fatalf("%v after %s", err, answeredAt.Sub(start))
 	}
 }
+
+func TestARefusedResendEndsTheWaitOnlyWithNoEarlierSendOpen(t *testing.T) {
+	t.Parallel()
+	for _, refusal := range []error{ErrReconnecting, nats.ErrReconnectBufExceeded} {
+		for _, row := range []struct {
+			name      string
+			firstTook time.Duration
+			firstErr  error
+			want      time.Duration
+			wantErr   error
+			sends     int32
+		}{
+			{"the first send is answered later", time.Second, nil, time.Second, nil, 2},
+			{"the first send has ended", 100 * time.Millisecond, nats.ErrTimeout, 100*time.Millisecond + bucketAppliedInterval, refusal, 2},
+			{"the first send ends later without an answer", time.Second, nats.ErrTimeout, time.Second + bucketAppliedInterval, nil, 3},
+		} {
+			t.Run(refusal.Error()+", "+row.name, func(t *testing.T) {
+				testwait.Bubble(t, func(t testing.TB) {
+					ctx := withReadLimit(context.Background())
+					var sent atomic.Int32
+					began := time.Now()
+					_, err := readAgain(ctx, slog.New(slog.DiscardHandler), "REFUSED STREAM.INFO", readLimitOf(ctx), func() (int, error) {
+						switch send := int(sent.Add(1)); send {
+						case 1:
+							time.Sleep(row.firstTook)
+							return send, row.firstErr
+						case 2:
+							return 0, refusal
+						default:
+							return send, nil
+						}
+					})
+					if took := time.Since(began); took != row.want || !errors.Is(err, row.wantErr) {
+						t.Errorf("the read ended after %s with %v, want %s and %v", took, err, row.want, row.wantErr)
+					}
+					if sends := sent.Load(); sends != row.sends {
+						t.Errorf("the read was sent %d times, want %d", sends, row.sends)
+					}
+				})
+			})
+		}
+	}
+}
