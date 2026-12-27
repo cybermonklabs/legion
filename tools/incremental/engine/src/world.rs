@@ -70,13 +70,14 @@ impl Stamp {
 pub struct Moment {
     /// What changed before it has an earlier time in its file system.
     time: SystemTime,
+    system: SystemTime,
     clock: Instant,
 }
 
 impl Moment {
     /// The moment that is now, for which the file system gives this time.
     pub fn now(time: SystemTime) -> Self {
-        Self { time, clock: Instant::now() }
+        Self { time, system: SystemTime::now(), clock: Instant::now() }
     }
 
     /// The earlier of two.
@@ -86,9 +87,12 @@ impl Moment {
 
     /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
     fn is_lost(&self) -> bool {
-        SystemTime::now() + TICK < self.time + self.clock.elapsed()
+        SystemTime::now() + TICK < self.system + self.clock.elapsed()
     }
 }
+
+/// How many links a path can lead through.
+const LINKS: u32 = 40;
 
 /// How something is since a [`Moment`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -265,13 +269,22 @@ impl World {
     /// same now. Then this can say [`Since::Same`] of what came and went again, where no time shows it: a file that is not
     /// there, a name in [`Question::DirWithout`], and what the kernel makes up when it is read.
     pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
-        let mut walk = Walk { moment, is_known, links: 40, is: Since::Same };
+        let mut walk = Walk { moment, is_known, links: LINKS, is: Since::Same };
         if moment.is_lost() {
             return if matches!(question, Question::Variable(_)) { Since::Same } else { Since::CannotTell };
         }
         match question {
             Question::Variable(_) => {}
-            Question::Link(path) => drop(walk.follow(self.root.clone(), Path::new(path), false)),
+            Question::Link(path) => {
+                let at = walk.follow(self.root.clone(), Path::new(path), false);
+                // What is no link now can have been one.
+                let is_new = |at: PathBuf| {
+                    fs::symlink_metadata(at).is_ok_and(|there| !there.is_symlink() && walk.changed(&there))
+                };
+                if !is_known && at.is_some_and(is_new) {
+                    walk.see(Since::CannotTell);
+                }
+            }
             Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
                 if let Some(at) = walk.follow(self.root.clone(), Path::new(path), true) {
                     self.look(question, &at, &mut walk);
@@ -280,6 +293,7 @@ impl World {
             Question::Program(name) => {
                 let path = std::env::var_os("PATH").unwrap_or_default();
                 for dir in std::env::split_paths(&path) {
+                    walk.links = LINKS;
                     let Some(at) = walk.follow(self.root.clone(), &dir.join(name), true) else { continue };
                     self.look(question, &at, &mut walk);
                     if fs::metadata(&at).is_ok_and(|there| there.is_file() && runs(&there)) {

@@ -58,6 +58,7 @@ Four questions exist for every language:
   Name them by what they ask, not by who asks or how you came to them.
 
 The engine itself answers `file`, `link`, `dir`, `dir_without`, `tree`, `variable`, `program` and `output`.
+Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if the file may be executed.
 
 You can say more than the answer:
 
@@ -109,9 +110,15 @@ Your program lives until the engine ends, so it can keep workers warm between re
   A question that the engine answers can also stand alone, and the engine then looks after the run.
   Do that only if the process read it after you were asked to run the unit, and not if a warm process had read it before.
   If the engine cannot tell that it stayed the same during the run, it says so and the unit runs once more.
+  This happens on a first run with a file that was not there, in a directory where the unit writes.
+  It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
+
+- What comes and goes again while the unit runs is not always seen, if you leave the answer to the engine.
+  So give `false` for a file that the run looked for and did not find, and say what each of your own questions rests on.
 
 - For an output of another unit, name that unit in `needs`.
   Without that, the two can run at the same time, and the record is not used.
+  Name also each unit whose output one of your own questions can rest on, because the engine cannot see that for you.
 
 - `complete` says that nothing is missing from `asked`.
   Give a text instead of `true` to say what is missing, and the result is never used again.
@@ -134,12 +141,16 @@ Use them only if the new result is the same as one from nothing.
 
 An output that is a symbolic link is kept as what it points to.
 
+The engine removes nothing from the project.
+If an older result comes back, what a newer run made besides stays where it is.
+
 Stop all work at once when your input ends.
 The engine is gone then, and the next one works in the same directory.
 
 `time_ms` on a unit limits its time.
 A request may take as long as its units together.
-Then the engine ends your program and starts it again, and asks for each unit that had no end alone.
+Then the engine kills your program and starts it again, and asks for each unit that had no end alone.
+See to it that what your program started ends with it.
 
 ### When there is much to say
 

@@ -186,6 +186,8 @@ struct Drive<'a, 'b> {
     queue: Vec<(Unit, Why)>,
     /// The units of a request that took too long, and that nobody knows to be the one that did.
     alone: BTreeSet<String>,
+    /// The units that were decided again.
+    twice: BTreeSet<String>,
     open: HashMap<u64, Open>,
 }
 
@@ -202,6 +204,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             count: 0,
             queue: Vec::new(),
             alone: BTreeSet::new(),
+            twice: BTreeSet::new(),
             open: HashMap::new(),
         }
     }
@@ -246,11 +249,17 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             for unit in ready {
                 let one = self.settled.get(&unit.unit);
-                let before = |one: &&Settled| {
-                    let mut needs = unit.needs.iter().map(|need| self.settled.get(need));
-                    needs.all(|need| need.is_some_and(|need| need.settled <= one.decided))
+                let is_before = |one: &Settled, other: &str| {
+                    self.settled.get(other).is_some_and(|other| other.settled <= one.decided)
                 };
-                let Some(one) = one.filter(before) else {
+                let needs = |one: &&Settled| unit.needs.iter().all(|need| is_before(one, need));
+                // Two units can read from each other, so this counts once.
+                let reads = |one: &&Settled| {
+                    let mut reads = self.plan.reads(&unit.unit);
+                    self.twice.contains(&unit.unit) || reads.all(|other| is_before(one, other))
+                };
+                let Some(one) = one.filter(needs).filter(reads) else {
+                    self.twice.insert(unit.unit.clone());
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 };

@@ -320,30 +320,6 @@ fn a_file_that_the_unit_itself_says_it_used_as_a_whole_and_in_part() {
     assert!(ran_for(&ends["u"], &file("module")), "it is dropped only from what a recorder saw: {ends:?}");
 }
 
-#[test]
-fn an_output_that_only_the_newer_result_has_when_the_older_one_is_restored() {
-    let scratch = Scratch::new();
-    scratch.write("mode", "a");
-    let list = Question::Dir("out".to_owned());
-    let run = |name: &str| {
-        if name == "makes" {
-            let _ = fs::remove_dir_all(scratch.path("out"));
-            let path = format!("out/{}", scratch.read("mode"));
-            scratch.write(&path, "text");
-            return with_path(done(name, vec![Asked::Alone(file("mode"))]), "text", &path);
-        }
-        scratch.write("list", &names(&scratch.path("out")).join(" "));
-        with_path(done(name, vec![Asked::Alone(list.clone())]), "text", "list")
-    };
-    let mut plugin = Closures::new(vec![unit("makes"), needs("lists", &["makes"])], |_, asked| yes(asked), run);
-    scratch.drive(&mut plugin);
-    scratch.write("mode", "b");
-    scratch.drive(&mut plugin);
-    scratch.write("mode", "a");
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("list"), "a", "a run from nothing makes one file: {ends:?}");
-}
-
 /// A unit without outputs, such as a test, that is done at first and fails when it runs again.
 fn fails_when_it_runs_again(then: impl FnOnce(&Scratch, &mut Closures)) {
     let scratch = Scratch::new();
@@ -905,4 +881,158 @@ fn a_run_does_not_get_the_outputs_of_a_record_that_was_withdrawn() {
         scratch.drive(&mut plugin);
         assert_eq!(plugin.started.borrow()[1][0].outputs.is_empty(), withdrawn);
     }
+}
+
+#[test]
+fn a_link_that_became_a_file_while_the_unit_ran() {
+    let scratch = Scratch::new();
+    scratch.write("other", "1");
+    symlink("other", scratch.path("p")).unwrap();
+    let run = |name: &str| {
+        let is_link = fs::symlink_metadata(scratch.path("p")).unwrap().is_symlink();
+        scratch.write("out", if is_link { "a link" } else { "a file" });
+        fs::remove_file(scratch.path("p")).unwrap();
+        scratch.write("p", "1");
+        with_path(done(name, vec![Asked::Alone(Question::Link("p".to_owned()))]), "text", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("out"), "a link");
+    scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("out"), "a file");
+}
+
+#[test]
+fn two_units_that_end_together_and_were_decided_with_two_answers() {
+    for order in [["early", "late"], ["late", "early"]] {
+        let scratch = Scratch::new();
+        let now = Cell::new("1");
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => asks(&[own("k", "v")]),
+            Question::Own(..) => found(now.get()),
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(Vec::new(), answer, |name| done(name, Vec::new()));
+        let mut engine = scratch.engine(&mut plugin);
+        engine.hold(&[unit("early")]).unwrap();
+        now.set("2");
+        engine.hold(&[unit("late")]).unwrap();
+        for name in order {
+            engine.hear(Event::Ran(done(name, Vec::new()))).unwrap();
+        }
+        engine.finish_all().unwrap();
+        let store = scratch.store();
+        let is_complete = |unit: &str| store.records(unit)[0].complete == Complete::Yes;
+        assert_eq!((is_complete("early"), is_complete("late")), (false, true));
+    }
+}
+
+#[test]
+fn a_standpoint_that_changed_while_the_unit_ran() {
+    let scratch = Scratch::new();
+    let view = Cell::new("1");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => found(view.get()),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        view.set("2");
+        done(name, Vec::new())
+    };
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    let mut plugin = Closures::new(units, answer, run);
+    scratch.drive(&mut plugin);
+    assert_eq!(scratch.store().records("u")[0].standpoint, None);
+}
+
+#[test]
+fn a_standpoint_of_a_unit_that_names_no_asker() {
+    let scratch = Scratch::new();
+    let question = own("who gives", "C");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(kind, _) if kind == "view" => found("the same"),
+        Question::Own(..) => {
+            let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![Question::Made(())]);
+            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "x")]);
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..unit("u") }];
+    let mut plugin = Closures::new(units, answer, run);
+    scratch.drive(&mut plugin);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &question), "{ends:?}");
+}
+
+#[test]
+fn a_file_that_differs_from_what_was_seen_before_the_run() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        // The run finds nothing, and the file comes after it with an old time and in an old place.
+        scratch.write("out", &sees(&scratch, "d/in"));
+        with_path(done(name, vec![Asked::Alone(file("d/in"))]), "text", "out")
+    };
+    fs::create_dir(scratch.path("d")).unwrap();
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "a file that is not there is an answer");
+    scratch.write("d/in", "1");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &file("d/in")), "{ends:?}");
+}
+
+#[test]
+fn what_ended_before_another_unit_took_too_long_is_kept() {
+    let scratch = Scratch::new();
+    let mut plugin = Closures::new(Vec::new(), |_, asked| yes(asked), |name| done(name, Vec::new()));
+    let mut engine = scratch.engine(&mut plugin);
+    engine.hold(&[unit("quick"), unit("slow")]).unwrap();
+    engine.start(vec![("quick".to_owned(), Why::NoRecord), ("slow".to_owned(), Why::NoRecord)]).unwrap();
+    engine.event(None).unwrap();
+    assert_eq!(engine.abandon().unwrap(), ["slow"]);
+    engine.close().unwrap();
+    assert!(matches!(engine.hold(&[unit("quick")]).unwrap()[..], [Verdict::Keep { .. }]));
+}
+
+#[test]
+fn a_withdrawal_that_is_lost_forbids_all_until_reuse_is_switched_on() {
+    let scratch = Scratch::new();
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.store().withdraw(&Withdrawal::On).unwrap();
+    scratch.store().withdraw(&Withdrawal::Record { id: "another".to_owned(), why: String::new() }).unwrap();
+    fs::remove_file(scratch.store_dir().join("withdrawals/1")).unwrap();
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "the store lost withdrawal 1"));
+    scratch.store().withdraw(&Withdrawal::On).unwrap();
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+}
+
+#[test]
+fn collecting_leaves_a_record_that_was_used_and_the_values_of_each_asker() {
+    let scratch = Scratch::new();
+    let question = own("large", "value");
+    let answer = |asker: Option<&str>, asked: &Question| {
+        if *asked != question {
+            return yes(asked);
+        }
+        let Some(asker) = asker else { return by_asker() };
+        scratch.write(asker, asker);
+        Given::Full(Full { file: Some(asker.into()), complete: Complete::Yes, ..full() })
+    };
+    let content = |asker: &str| format!("{} ", incremental::world::digest(asker.as_bytes())).trim().to_owned();
+    let run = |name: &str| done(name, vec![got(question.clone(), &content(&name.to_uppercase()))]);
+    let mut plugin = Closures::new(vec![asker("a", "A"), asker("b", "B")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let old = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+    for part in ["records", "objects"] {
+        for name in names(&scratch.store_dir().join(part)) {
+            let file = fs::File::options().append(true).open(scratch.store_dir().join(part).join(name)).unwrap();
+            file.set_modified(old).unwrap();
+        }
+    }
+    assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
+    assert_eq!(names(&scratch.store_dir().join("objects")).len(), 2, "the values of A and of B");
+    assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
 }

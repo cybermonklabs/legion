@@ -194,7 +194,8 @@ impl Today {
         for key in self.found.keys() {
             let question = from.store.facts.questions.get(key.1);
             if World::answers(question) {
-                seen.insert(*key, from.world.since(question, began, true));
+                let is_same = from.world.answer(question).as_ref() == Some(&self.found[key].answer);
+                seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
             }
         }
         let changed = |key: &&Key| self.since(from, **key, began, false, &mut seen) == Since::Changed;

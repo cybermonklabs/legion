@@ -7,13 +7,12 @@ use crate::message::{
     Verdict, Why,
 };
 use crate::plugin::{Event, Plugin};
-use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output, remove};
+use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{AskerNo, Back, Counts, Difference, Found, Key, Settled, Sources, Today, found};
 use crate::world::{Moment, Since, World, question_of};
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -70,6 +69,8 @@ struct Held {
     kept: Option<(Observer, BTreeMap<String, Kept>)>,
     record: Option<Rc<Record>>,
     again: Option<Record>,
+    /// Whether it ended since it was decided that it runs.
+    ended: bool,
 }
 
 /// A unit about which a decision is made.
@@ -242,16 +243,19 @@ impl<'a> Engine<'a> {
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
     ) -> BTreeMap<String, BTreeSet<String>> {
-        let mut made = BTreeMap::new();
-        for unit in makers {
-            let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
-            for kept in done.into_iter().flat_map(|record| record.outputs.values()) {
-                if let Kept::Path(path, _) = kept {
-                    made.insert(self.world.place(path), unit.to_owned());
+        let made = || {
+            let mut made = BTreeMap::new();
+            for unit in makers {
+                let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
+                for kept in done.into_iter().flat_map(|record| record.outputs.values()) {
+                    if let Kept::Path(path, _) = kept {
+                        made.insert(self.world.place(path), unit.to_owned());
+                    }
                 }
             }
-        }
-        self.store.reads(units, &made, |path| self.world.place(path))
+            made
+        };
+        self.store.reads(units, made, |path| self.world.place(path))
     }
 
     /// Whether the plug-in can be asked something now.
@@ -349,8 +353,14 @@ impl<'a> Engine<'a> {
                 let seen = if kept.is_none() { self.seen(&candidate) } else { Map::default() };
                 let Candidate { unit, asker, asks, before, standpoint, .. } = candidate;
                 let (turn, number) = (self.turn, withdrawn.number);
-                let held = Held { asker, standpoint, asks, before, seen, at, turn, number, kept, record, again };
-                self.held.insert(unit.to_owned(), held);
+                // A unit that is held again before it ended may run already, since the first time.
+                let is_open = |old: &Held| old.kept.is_none() && !old.ended;
+                if kept.is_some() || !self.held.get(unit).is_some_and(is_open) {
+                    let ended = false;
+                    let held =
+                        Held { asker, standpoint, asks, before, seen, at, turn, number, kept, record, again, ended };
+                    self.held.insert(unit.to_owned(), held);
+                }
                 verdicts.push(verdict);
             }
             if self.store.withdrawn()?.number == withdrawn.number {
@@ -616,29 +626,11 @@ impl<'a> Engine<'a> {
             Kept::Path(path, content) => self.world.has(path, content),
             Kept::Text(_) => true,
         };
-        if outputs.values().all(is_there) && self.stale(record).is_empty() {
+        if outputs.values().all(is_there) {
             Verdict::Keep { observed_by, outputs }
         } else {
             Verdict::Restore { observed_by, outputs }
         }
-    }
-
-    /// Where something is that the newest run of the unit made, and that is no output of this older result.
-    fn stale(&self, record: &Record) -> Vec<PathBuf> {
-        fn paths(outputs: &BTreeMap<String, Kept>) -> impl Iterator<Item = (&String, &String)> {
-            outputs.values().filter_map(|kept| match kept {
-                Kept::Path(path, content) => Some((path, content)),
-                Kept::Text(_) => None,
-            })
-        }
-        let newest = self.store.records(&record.unit).iter().find(|one| one.ended == Ended::Done);
-        let Some(newest) = newest.filter(|newest| newest.outputs != record.outputs) else { return Vec::new() };
-        let others = self.settled.iter().filter(|(unit, _)| **unit != record.unit).map(|(_, one)| &one.outputs);
-        let used = others.chain([&record.outputs]).flat_map(paths).map(|(path, _)| self.world.place(path));
-        let used: Vec<PathBuf> = used.collect();
-        let is_free = |place: &PathBuf| !used.iter().any(|one| one.starts_with(place) || place.starts_with(one));
-        let left = paths(&newest.outputs).filter(|(path, content)| self.world.has(path, content));
-        left.map(|(path, _)| self.world.place(path)).filter(is_free).collect()
     }
 
     /// Settles a unit that [`Engine::hold`] said to keep, and changes nothing.
@@ -686,10 +678,6 @@ impl<'a> Engine<'a> {
         let withdrawn = || Why::Excluded("something was withdrawn since it was decided".to_owned());
         if self.store.withdrawn()?.number != number {
             return Ok(Verdict::Run(withdrawn()));
-        }
-        let record = self.held.get(unit).and_then(|held| held.record.clone());
-        for place in record.iter().flat_map(|record| self.stale(record)) {
-            remove(&place)?;
         }
         for (name, kept) in &outputs {
             if let Kept::Path(path, content) = kept
@@ -766,13 +754,15 @@ impl<'a> Engine<'a> {
 
     /// Ends all that runs. Gives the units that had not ended.
     pub fn abandon(&mut self) -> Result<Vec<String>> {
-        self.rescue()?;
+        let open: Vec<String> = std::mem::take(&mut self.open).into_values().flatten().collect();
         let plugin = self.plugin.as_deref_mut().ok_or_else(|| Error::new("there is no plug-in to end"))?;
         plugin.restart()?;
+        let ended: Vec<String> = open.iter().filter(|unit| self.ran.contains_key(*unit)).cloned().collect();
+        let open = open.into_iter().filter(|unit| !self.ran.contains_key(unit)).collect();
+        self.finish(ended)?;
         self.facts.clear();
         self.shared.clear();
-        let open = std::mem::take(&mut self.open).into_values().flatten();
-        Ok(open.filter(|unit| !self.settled.get(unit).is_some_and(|one| one.turn >= self.held[unit].turn)).collect())
+        Ok(open)
     }
 
     /// Takes what was said of the units that run.
@@ -799,6 +789,9 @@ impl<'a> Engine<'a> {
                     return Err(Error::new(format!(
                         "of {unit} it says that the engine saw it, which only the engine can say"
                     )));
+                }
+                if let Some(held) = self.held.get_mut(&unit).filter(|_| ran.ended != Ended::NotRun) {
+                    held.ended = true;
                 }
                 let mut outputs = BTreeMap::new();
                 if ran.ended == Ended::Done {
@@ -881,54 +874,65 @@ impl<'a> Engine<'a> {
                 ran.push(one);
             }
         }
-        let changed = self.ask_again(ran.iter().map(|(ran, _)| ran.unit.as_str()))?;
+        self.ask_again(ran.iter().map(|(ran, _)| ran.unit.as_str()))?;
         for (ran, outputs) in ran {
+            let changed = self.changed(&ran.unit);
             let record = self.record(ran, outputs, &mut lists, Some(&changed))?;
             self.keep_later(record);
         }
         if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush() } else { Ok(()) }
     }
 
-    /// The known questions of the plug-in of these units, and their standpoints, that have another answer now than before
-    /// the units ran. A host has no plug-in to ask, and has to see to this itself.
-    fn ask_again<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<Set<Key>> {
-        if self.plugin.is_none() {
-            return Ok(Set::default());
+    /// The known questions of the plug-in for this unit, and its standpoint, each with what was found before it ran.
+    fn known_of_plugin(&self, unit: &str) -> Vec<(Key, Answer)> {
+        let Some(held) = self.held.get(unit).filter(|_| self.plugin.is_some()) else { return Vec::new() };
+        let notes =
+            held.before.iter().map(|note| (held.asker, note)).chain(held.standpoint.iter().map(|one| (None, one)));
+        let notes = notes.map(|(asker, note)| (asker, self.store.facts.notes.get(*note)));
+        let is_own = |note: &Note| {
+            matches!(self.store.facts.questions.get(note.question), Question::Own(..) | Question::Asks(_))
+        };
+        let notes = notes.filter(|(_, note)| is_own(note));
+        notes.map(|(asker, note)| ((asker, note.question), note.answer.clone())).collect()
+    }
+
+    /// Asks the plug-in again what was known of these units before they ran. A host has no plug-in to ask, and has to see to
+    /// this itself.
+    fn ask_again<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<()> {
+        let mut of_asker: BTreeMap<Option<AskerNo>, BTreeSet<QuestionNo>> = BTreeMap::new();
+        for (asker, question) in units.flat_map(|unit| self.known_of_plugin(unit)).map(|(key, _)| key) {
+            of_asker.entry(asker).or_default().insert(question);
         }
-        let mut before: Map<Key, (Answer, Moment)> = Map::default();
-        for held in units.filter_map(|unit| self.held.get(unit)) {
-            let notes =
-                held.before.iter().map(|note| (held.asker, note)).chain(held.standpoint.iter().map(|one| (None, one)));
-            for (asker, note) in notes {
-                let note = self.store.facts.notes.get(*note);
-                if matches!(self.store.facts.questions.get(note.question), Question::Own(..) | Question::Asks(_)) {
-                    let one = before.entry((asker, note.question)).or_insert_with(|| (note.answer.clone(), held.at));
-                    one.1 = one.1.min(held.at);
-                }
-            }
-        }
-        let mut changed = Set::default();
-        if before.is_empty() {
-            return Ok(changed);
+        if of_asker.is_empty() {
+            return Ok(());
         }
         let now = self.now()?;
         self.today.begin(now);
-        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
-        for (asker, question) in before.keys() {
-            of_asker.entry(*asker).or_default().push(*question);
-        }
         for (asker, questions) in of_asker {
-            self.find(asker, &questions)?;
+            self.find(asker, &questions.into_iter().collect::<Vec<_>>())?;
         }
-        for (key, (then, at)) in before {
-            let mut seen = Map::default();
+        Ok(())
+    }
+
+    /// The questions among those of [`Engine::ask_again`] that changed since this unit was decided. What another unit of
+    /// this build made since then counts as a change of a known question, because this one may have read it half made. It
+    /// does not for a standpoint, which rests on what the unit needs.
+    fn changed(&mut self, unit: &str) -> Set<Key> {
+        let known = self.known_of_plugin(unit);
+        let Some((at, standpoint)) = self.held.get(unit).map(|held| (held.at, held.standpoint)) else {
+            return Set::default();
+        };
+        let standpoint = standpoint.map(|note| self.store.facts.notes.get(note).question);
+        let mut changed = Set::default();
+        for (key, then) in known {
             let is_other = *self.answer(key.0, key.1) != then;
+            let made = Some(key.1) == standpoint && key.0.is_none();
             let (today, from) = self.sources();
-            if is_other || today.since(&from, key, at, true, &mut seen) == Since::Changed {
+            if is_other || today.since(&from, key, at, made, &mut Map::default()) == Since::Changed {
                 changed.insert(key);
             }
         }
-        Ok(changed)
+        changed
     }
 
     fn keep_later(&mut self, record: Record) {

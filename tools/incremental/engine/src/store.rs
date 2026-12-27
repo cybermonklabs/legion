@@ -205,34 +205,45 @@ impl Store {
     }
 
     /// The units that make something that each of these units asked about by its path when it ran: its needs that a plug-in
-    /// may not know. `made` has the unit that makes each path.
+    /// may not know. `made` gives the unit that makes each path.
     pub fn reads(
         &self,
         units: &[Unit],
-        made: &BTreeMap<PathBuf, String>,
+        made: impl FnOnce() -> BTreeMap<PathBuf, String>,
         place: impl Fn(&str) -> PathBuf,
     ) -> BTreeMap<String, BTreeSet<String>> {
-        let mut makers: Map<NoteNo, Vec<&String>> = Map::default();
-        for (note, one) in (0..).zip(self.facts.notes.all()).filter(|_| !made.is_empty()) {
-            let (path, below) = match self.facts.questions.get(one.question) {
-                Question::File(path) | Question::Link(path) => (place(path), false),
-                Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => (place(path), true),
-                _ => continue,
-            };
-            let above = path.ancestors().filter_map(|path| made.get(path));
-            let in_it = made.range(path.clone()..).take_while(|(one, _)| below && one.starts_with(&path));
-            let all: Vec<&String> = above.chain(in_it.map(|(_, unit)| unit)).collect();
-            if !all.is_empty() {
-                makers.insert(note, all);
+        let mut asked: Map<&String, Vec<(PathBuf, bool)>> = Map::default();
+        for unit in units {
+            let notes = self.records(&unit.unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
+            let questions: HashSet<u32> = notes.map(|note| self.facts.notes.get(*note).question).collect();
+            let paths = questions.into_iter().filter_map(|question| match self.facts.questions.get(question) {
+                Question::File(path) | Question::Link(path) => Some((place(path), false)),
+                Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => Some((place(path), true)),
+                _ => None,
+            });
+            let paths: Vec<(PathBuf, bool)> = paths.collect();
+            if !paths.is_empty() {
+                asked.insert(&unit.unit, paths);
             }
         }
         let mut reads = BTreeMap::new();
-        for unit in units.iter().map(|unit| &unit.unit).filter(|_| !makers.is_empty()) {
-            let notes = self.records(unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
-            let of_unit = notes.filter_map(|note| makers.get(note)).flatten().filter(|maker| **maker != unit);
-            let of_unit: BTreeSet<String> = of_unit.map(|maker| (*maker).clone()).collect();
-            if !of_unit.is_empty() {
-                reads.insert(unit.clone(), of_unit);
+        if asked.is_empty() {
+            return reads;
+        }
+        let made = made();
+        let by_path: HashMap<&Path, &String> = made.iter().map(|(path, unit)| (&**path, unit)).collect();
+        for (unit, paths) in asked {
+            let mut makers = BTreeSet::new();
+            for (path, below) in &paths {
+                makers.extend(path.ancestors().filter_map(|path| by_path.get(path).copied()));
+                if *below {
+                    let in_it = made.range(path.clone()..).take_while(|(one, _)| one.starts_with(path));
+                    makers.extend(in_it.map(|(_, unit)| unit));
+                }
+            }
+            makers.remove(unit);
+            if !makers.is_empty() {
+                reads.insert(unit.clone(), makers.into_iter().cloned().collect());
             }
         }
         reads
@@ -362,7 +373,7 @@ impl Store {
                     withdrawn.records.insert(id, why);
                 }
                 Some(Withdrawal::Off { why }) => withdrawn.off = Some(why),
-                Some(Withdrawal::On) => withdrawn.off = None,
+                Some(Withdrawal::On) => (withdrawn.off, withdrawn.lost) = (None, None),
                 None => withdrawn.lost = Some(withdrawn.number),
             }
         }
