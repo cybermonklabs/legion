@@ -22,6 +22,16 @@ module lease_schedules {
   // steps are named, so no focus chooses among them.
   action startAt(start: Now): bool = all { R::init, apply(start) }
 
+  // The request of a step called name, which answers answer where the model takes it.
+  pure def asked(name: str, answer: str): Outcome = { ...NO_OUTCOME, name: name, result: answer }
+
+  // The model refuses the step of request after schedule. A run that ends in a step that fails
+  // leaves no state for it, so the state before it holds the request, for the code to refuse too.
+  run refuses(schedule: bool, request: Outcome, step: (Outcome) => bool): bool =
+    schedule
+      .then(commit({ ...now, outcome: { ...request, refused: true } }))
+      .then(step(request).fail())
+
   def stateA: Project = lease.projects.get("a")
   def stateB: Project = lease.projects.get("b")
 
@@ -72,20 +82,44 @@ module lease_schedules {
       .then(receipt(2))
       .expect(outcome.result == "success" and stateA.handled == 2 and mailbox.notices.size() == 1)
 
-  // Schedule 3: the earlier copy is stored and its index key is not yet written; the later
-  // receipt still finds the stored copy and retries until the earlier one is decided.
+  // Schedule 3: the earlier copy is stored and its index key is not yet written, so its sender has no
+  // answer; the later receipt still finds the stored copy, and both wait until the earlier send is
+  // completed and its copy is received.
   run schedule3EarlierCopyWithoutIndexTest =
     startAt(RECEIPTS_NOW)
+      .then(storeCopy("a"))
       .then(publish("a"))
-      .then(publish("a"))
-      .then(writeIndex(2))
+      .expect(not(mailbox.entries.get(1).indexed) and mailbox.entries.get(2).indexed and not(bucket.records.get(1).answered))
       .then(receipt(2))
       .expect(outcome.result == "retry" and stateA.handled == 0)
+      .then(receipt(1))
+      .expect(outcome.result == "retry" and stateA.handled == 0)
       .then(writeIndex(1))
+      .expect(outcome.result == "stored" and mailbox.entries.get(1).indexed and bucket.records.get(1).answered)
+      .then(receipt(2))
+      .expect(outcome.result == "retry" and stateA.handled == 0)
       .then(receipt(1))
       .expect(outcome.result == "success" and stateA.handled == 1)
       .then(receipt(2))
       .expect(outcome.result == "success" and stateA.handled == 2)
+
+  // A copy whose send is not completed does not expire, also past its deadline: the completion
+  // comes first.
+  run acceptingCopyDoesNotExpireTest =
+    refuses(startAt(RECEIPTS_NOW).then(storeCopy("a")).then(ageCopy(1)), { ...asked("expire", "expired"), project: "a", seq: 1 }, q => expire(q.project))
+
+  // A stream restored above the stored copy of an accepting send keeps the send accepting; the
+  // service then completes it from the copy, which the record names by the history that stored it.
+  run acceptingCopyKeepsItsHistoryTest =
+    startAt(RECEIPTS_NOW)
+      .then(storeCopy("a"))
+      .then(publish("b"))
+      .then(restoreStream(1))
+      .then(reconcileRecord(2))
+      .then(recoveryDone)
+      .expect(bucket.records.get(1).state == "accepting")
+      .then(writeIndex(1))
+      .expect(outcome.result == "stored" and mailbox.history == 2 and bucket.records.get(1).original == { seq: 1, history: 1 })
 
   // Schedule 4: the settled expiry's replay admission is purged before the later store; the
   // protected original and its marker stay above handled progress, the host gets the gap of its
@@ -203,11 +237,13 @@ module lease_schedules {
       .expect(outcome.result == "stored" and outcome.generation == 2 and mailbox.entries.get(outcome.seq).pub == 5)
 
   // Schedule 5: the lease bucket and the stream come back together; the host's positions are
-  // clamped to the recovered tail, so it receives the new history's markers.
+  // clamped to the recovered tail, so it receives the new history's markers. The bucket's copy may
+  // predate a read, so each record that it does not show ended has unknown read state.
   run schedule5RestoreBothClampsHostTest =
     startAt(RECOVER_NOW)
       .then(restoreBoth(2))
       .expect(world.host.position == Map("a" -> 1, "b" -> 2))
+      .expect(bucket.records.keys().forall(pub => bucket.records.get(pub).uncertain == (pub != 1)))
 
   // Schedule 5: after one recovery ended project b's records lost, the bucket comes back from its
   // older copy while the stream keeps their lost markers; deciding a record lost again takes its
@@ -221,7 +257,7 @@ module lease_schedules {
       .then(recoveryDone)
       .then(restoreBoth(4))
       .then(reconcileRecord(3))
-      .expect(mailbox.tail == 4 and liveDecisions(ledger).filter(d => d.pub == 3) == Set({ pub: 3, project: "b", kind: "lost", readState: "unknown", nonce: 2 }))
+      .expect(mailbox.tail == 4 and liveDecisions(ledger).filter(d => d.pub == 3) == Set(decision(3, "b", "lost", "unknown", 2)))
       .then(reconcileRecord(4))
       .then(recoveryDone)
       .expect(mailbox.entries.keys().filter(s => mailbox.entries.get(s).kind == "loss").size() == 2)
@@ -256,7 +292,8 @@ module lease_schedules {
       .expect(liveDecisions(ledger).filter(d => d.pub <= 2).size() == 2 and mailbox.entries.keys().forall(s => mailbox.entries.get(s).kind != "loss"))
 
   // Schedule 5: recovery stores no evidence marker above the tail for the pending refusal.
-  run schedule5SweptRefusalNeedsNoEvidenceTest = startAt(SWEPT_NOW).then(restoreBoth(6)).then(pendingEvidence("a")).then(pendingEvidence("b").fail())
+  run schedule5SweptRefusalNeedsNoEvidenceTest =
+    refuses(startAt(SWEPT_NOW).then(restoreBoth(6)).then(pendingEvidence("a")), { ...asked("pendingEvidence", "stored"), project: "b" }, q => pendingEvidence(q.project))
 
   // Schedule 6: several copies of one project expire one at a time, each with its own notice,
   // with a crash between the notices; the project never holds two pending slots.
@@ -270,7 +307,7 @@ module lease_schedules {
       .then(expire("a"))
       .expect(stateA.slot.pub == 1)
 
-  run schedule6OneSlotPerProjectTest = schedule6FirstExpiry.then(expire("a").fail())
+  run schedule6OneSlotPerProjectTest = refuses(schedule6FirstExpiry, { ...asked("expire", "expired"), project: "a", seq: 2 }, q => expire(q.project))
 
   run schedule6SerialNoticesTest =
     schedule6FirstExpiry
@@ -288,15 +325,34 @@ module lease_schedules {
       .expect(stateA.handled == 3 and mailbox.notices.map(n => n.pub) == Set(1, 2))
 
   // Schedule 6: a receipt's prefix spans more than one page; another project's receipt changes
-  // the whole lease revision, and the continuation still completes within the pages it spans.
+  // the whole lease revision, and the continuation still completes within the pages it spans: the
+  // page that finds no message left before the target commits the receipt.
   run schedule6BoundedContinuationTest =
     startAt(SCAN_NOW)
-      .then(scanStart(3))
+      .then(scanStart(7))
       .then(scanPage)
-      .then(receipt(1))
+      .expect(outcome.result == "retry" and replicas.scan.position == 3)
+      .then(receipt(5))
+      .expect(stateB.handled == 5)
       .then(scanPage)
+      .expect(outcome.result == "retry" and replicas.scan.position == 4)
       .then(scanPage)
-      .expect(stateA.handled == 3 and ledger.pages <= ledger.span and replicas.scan.target == 0)
+      .expect(outcome.result == "success" and stateA.handled == 7 and ledger.pages == 3 and replicas.scan.target == 0)
+
+  // Schedule 6: the marker and the notice of one project's expiry are messages and write no lease
+  // key, so the other project's expiry, which read the lease before them, commits.
+  run evidenceStoresLeaveTheRevisionTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(publish("b"))
+      .then(ageCopy(1))
+      .then(ageCopy(2))
+      .then(expire("a"))
+      .then(expiryPause("b"))
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(expiryResume)
+      .expect(outcome.result == "expired" and stateB.floor == 2)
 
   // ICV1: a claim authorized while expiry is due but uncommitted makes the paused expiry give up;
   // the expiry then commits with unknown read state, a new claim against it answers expired, and
@@ -351,12 +407,12 @@ module lease_schedules {
       .then(leaseClaim("s2"))
       .expect(stateA.uncertain == 2 and stateA.owner == NO_OWNER)
       .then(replayClaim("x2"))
-      .expect(outcome.result == "refused")
+      .expect(outcome.result == "not_holder")
       .then(clearOwner("x2"))
-      .expect(outcome.result == "refused" and stateA.uncertain == 2)
+      .expect(outcome.result == "stale" and stateA.uncertain == 2)
       .then(nativeAdmit("x2"))
       .then(completeAttempt("x2"))
-      .expect(outcome.result == "refused" and stateA.handled == 1)
+      .expect(outcome.result == "other_holder" and stateA.handled == 1)
 
   // ICV4: an exact-owner clear whose answer is lost, replayed after a different attempt claimed,
   // changes neither the new O nor its exposure; an older id then claims anew, keeping K.
@@ -368,7 +424,7 @@ module lease_schedules {
       .expect(outcome.result == "cleared")
       .then(inputClaim(2))
       .then(clearOwner("x1"))
-      .expect(outcome.result == "refused" and stateA.owner.attempt == "x2" and stateA.exposed == 2)
+      .expect(outcome.result == "stale" and stateA.owner.attempt == "x2" and stateA.exposed == 2)
       .then(claimInput("replayClaim", "s1", FIRST_PAIR, "x1", 1))
       .expect(outcome.result == "authorized" and stateA.owner.attempt == "x1" and stateA.uncertain == 2)
 
@@ -386,7 +442,7 @@ module lease_schedules {
       .then(localStop("s1"))
       .then(leaseClaim("s2"))
       .then(staleReceipt("s1", FIRST_PAIR, 1))
-      .expect(outcome.result == "refused")
+      .expect(outcome.result == "other_holder")
       .then(cancelReceipt(1, "stop"))
       .expect(outcome.result == "refused")
       .then(inputClaim(1))
@@ -407,11 +463,11 @@ module lease_schedules {
   // legacy path showed expires with unknown read state.
   run icv6Exposed = startAt(EXPOSURE_NOW).then(legacyExpose(1))
 
-  run icv6ConservatismWaitsForTheGateTest = icv6Exposed.then(endConservatism.fail())
+  run icv6ConservatismWaitsForTheGateTest = refuses(icv6Exposed, asked("endConservatism", "ended"), _ => endConservatism)
 
   run icv6GateClosed = icv6Exposed.then(closeGate)
 
-  run icv6ClosedGateStopsLegacyExposureTest = icv6GateClosed.then(legacyExpose(2).fail())
+  run icv6ClosedGateStopsLegacyExposureTest = refuses(icv6GateClosed, { ...asked("legacyExpose", "shown"), seq: 2 }, q => legacyExpose(q.seq))
 
   run icv6LegacyStallAndCutTest =
     icv6GateClosed
@@ -451,7 +507,7 @@ module lease_schedules {
 
   // ICV8: compaction does not cover a copy whose notice is pending; once the notice is stored it
   // compacts, and the notice stays.
-  run icv8PendingNoticeBlocksCompactionTest = startAt(RETAIN_NOW).then(compact("b").fail())
+  run icv8PendingNoticeBlocksCompactionTest = refuses(startAt(RETAIN_NOW), { ...asked("compact", "covered"), project: "b" }, q => compact(q.project))
 
   run icv8CompactionKeepsPendingNoticeTest =
     startAt(RETAIN_NOW)
@@ -471,7 +527,7 @@ module lease_schedules {
       .then(legacyClaim("s2", LEASE_PROCESS))
       .then(quiesce)
 
-  run migrationQuiescedStopsLegacyWritesTest = migrationQuiesced.then(legacyClaim("s1", LEASE_PROCESS).fail())
+  run migrationQuiescedStopsLegacyWritesTest = refuses(migrationQuiesced, { ...asked("legacyClaim", "claimed"), who: "s1" }, q => legacyClaim(q.who, LEASE_PROCESS))
 
   // The commit takes the legacy holder at count 0 of the generation, on the listener side, with
   // legacy conservatism still in force.
@@ -501,9 +557,9 @@ module lease_schedules {
       .then(refuse(1))
       .expect(stateA.slot.kind == "refused" and stateA.slot.seq == 1)
       .then(storeMarker("a"))
-      .expect(mailbox.deadLetters == Set({ pub: 1, seq: 1, history: 1 }))
+      .expect(mailbox.deadLetters == Set({ pub: 1, seq: 1, history: 1, by: FIRST_HOLDER }))
 
-  run refusalNoticeWaitsForTheMoveTest = refusalRecorded.then(storeNotice("a").fail())
+  run refusalNoticeWaitsForTheMoveTest = refuses(refusalRecorded, { ...asked("storeNotice", "refused"), project: "a" }, q => storeNotice(q.project))
 
   run refusalOrderTest =
     refusalRecorded
@@ -518,6 +574,26 @@ module lease_schedules {
       .then(clearSlot("a"))
       .then(receipt(1))
       .expect(outcome.result == "success" and stateA.handled == 1 and not(ledger.decisions.exists(d => d.pub == 1 and d.kind == "handled")))
+
+  // While a refusal holds the slot, a later receipt waits: before its position move, after it, and
+  // after its notice, until the slot clears.
+  run refusalHoldsLaterReceiptsTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(publish("a"))
+      .then(refuse(1))
+      .then(receipt(2))
+      .expect(outcome.result == "retry" and stateA.handled == 0)
+      .then(storeMarker("a"))
+      .then(refusalMove("a"))
+      .then(receipt(2))
+      .expect(outcome.result == "retry" and stateA.handled == 1)
+      .then(storeNotice("a"))
+      .then(receipt(2))
+      .expect(outcome.result == "retry" and stateA.handled == 1)
+      .then(clearSlot("a"))
+      .then(receipt(2))
+      .expect(outcome.result == "success" and outcome.credit and stateA.handled == 2)
 
   // A descriptor covers the trailing marker of the last eligible copy, and that marker is deleted
   // under it.
@@ -570,7 +646,7 @@ module lease_schedules {
       .then(rollbackObject({ ...O2_MOVING, state: "serving", stamp: servingStamp(2, 2) }))
 
   // A start that reads the object's old stamp beside the bucket's newer one does not serve.
-  run generationOldStampDoesNotServeTest = generationLaterMoveDrawsNewNonces.then(startServe.fail())
+  run generationOldStampDoesNotServeTest = refuses(generationLaterMoveDrawsNewNonces, asked("startServe", "serving"), _ => startServe)
 
   // An attempt compares with the stamp that won the object's compare-and-set, so a late helper's
   // stamp ends it.
@@ -582,11 +658,31 @@ module lease_schedules {
       .expect(outcome.result == "current")
       .then(rollbackObject(O2_MOVING))
       .then(moveBegin)
+      .then(moveResume)
       .then(rollbackObject({ ...O2_MOVING, state: "serving", stamp: servingStamp(2, 2) }))
       .then(lateStamp(2))
-      .expect(outcome.result == "stamped" and bucket.stamp == servingStamp(2, 3))
+      .expect(outcome.result == "stamped" and bucket.stamp == servingStamp(2, 6))
       .then(attemptAnswer)
       .expect(outcome.result == "retry" and ledger.answered == Set())
+
+  // A later move puts the same moving stamp again, at a new revision: the helper of the ended move,
+  // which acknowledged under the earlier one, puts no stamp back.
+  run generationEndedMovePutsNoStampTest =
+    generationServedByHelperOne
+      .then(rollbackObject(O2_MOVING))
+      .then(moveBegin)
+      .expect(bucket.stamp == movingStamp(2))
+      .then(rollbackObject({ ...O2_MOVING, state: "serving", stamp: servingStamp(2, 2) }))
+      .then(lateStamp(2))
+      .expect(outcome.result == "refused" and bucket.stamp == movingStamp(2))
+
+  // A generation whose complete key the bucket holds is resumed only once the move's first steps
+  // chose its source: a rollback to the raised object undoes that choice.
+  run generationResumeWaitsForItsSourceTest =
+    refuses(
+      startAt(GENERATION_SERVING_NOW).then(rollbackObject(FIRST_OBJECT)).then(startRaise).then(moveBegin)
+        .then(rollbackObject({ generation: 2, state: "moving", from: 0, stamp: NO_STAMP })),
+      asked("moveResume", "resumed"), _ => moveResume)
 
   // A helper whose object an outside writer rolled back puts its stamp, and its Replace
   // conflicts; the move starts again and serves a higher generation.
@@ -610,7 +706,7 @@ module lease_schedules {
       .then(lateStamp(2))
       .expect(outcome.result == "refused" and bucket.stamp == NO_STAMP)
 
-  run generationLateStampRefusedAfterRecreationTest = generationLateStampAfterRecreation.then(startServe.fail())
+  run generationLateStampRefusedAfterRecreationTest = refuses(generationLateStampAfterRecreation, asked("startServe", "serving"), _ => startServe)
 
   // After a recreation, a move with no complete source is a recovery: with no retained copy it
   // writes no lease, and the role reads absent.
@@ -627,7 +723,7 @@ module lease_schedules {
       .expect(replicas.serving and lease.state == "absent")
 
   // With a retained copy, the recovery rebuilds the vacant lease (g, 0) on the listener side,
-  // legacy conservative.
+  // legacy conservative, and the copy's record with unknown read state.
   run generationRecoveryWithCopyTest =
     startAt(RECEIPTS_NOW)
       .then(publish("a"))
@@ -638,6 +734,7 @@ module lease_schedules {
       .expect(outcome.result == "copied" and lease == recoveredLease(2) and ledger.pairs == [FIRST_PAIR, { generation: 2, count: 0 }])
       .then(moveServe(1))
       .expect(replicas.serving and lease.pair == { generation: 2, count: 0 } and lease.side == "listener" and lease.conservative)
+      .expect(bucket.records.get(1).state == "open" and bucket.records.get(1).uncertain and not(bucket.records.get(1).answered))
 
   // After an outside writer rolls the object back to generation 1's serving value, the start
   // raises the object it read by one, to 2; the move's first step finds no key above generation 2
@@ -685,7 +782,7 @@ module lease_schedules {
       .then(restorePreClaim)
       .expect(bucket.records.get(2).owed and bucket.records.get(1).state == "open")
 
-  run owedDecisionTakesNoSlotTest = owedDecisionWaitsBehindAnUnreadCopy.then(installOwed(2).fail())
+  run owedDecisionTakesNoSlotTest = refuses(owedDecisionWaitsBehindAnUnreadCopy, { ...asked("installOwed", "installed"), pub: 2 }, q => installOwed(q.pub))
 
   run owedDecisionFollowsTheReceiptTest =
     owedDecisionWaitsBehindAnUnreadCopy
@@ -714,7 +811,7 @@ module lease_schedules {
       .then(refuse(3))
       .expect(outcome.result == "retry" and stateB.slot == EMPTY_SLOT)
 
-  run decidedInAnotherStoreWaitsForTheUnreadCopyTest = decidedInAnotherStore.then(installOwed(2).fail())
+  run decidedInAnotherStoreWaitsForTheUnreadCopyTest = refuses(decidedInAnotherStore, { ...asked("installOwed", "installed"), pub: 2 }, q => installOwed(q.pub))
 
   run decidedInAnotherStoreIsKeptTest =
     decidedInAnotherStore
@@ -769,7 +866,7 @@ module lease_schedules {
       .then(compactDelete(6))
       .expect(not(mailbox.entries.get(6).present))
 
-  run retentionKeepsEachSubjectsAnchorTest = retentionWidenedOverTrailingMarker.then(compactDelete(7).fail())
+  run retentionKeepsEachSubjectsAnchorTest = refuses(retentionWidenedOverTrailingMarker, { ...asked("compactDelete", "deleted"), seq: 7 }, q => compactDelete(q.seq))
 
   // Project b's first copy is refused and settled; its second copy's refusal is pending with its
   // dead-letter record when the stream comes back below both. The pending refusal keeps its
@@ -788,7 +885,7 @@ module lease_schedules {
       .expect(replicas.recovering and stateB.handled == 2 and stateB.slot.seq == 4 and mailbox.deadLetters.map(x => x.pub) == Set(3, 4))
 
   // Recovery takes the evidence of pending slots before it decides any loss.
-  run refusalAboveTailEvidenceFirstTest = refusalAboveTail.then(reconcileRecord(5).fail())
+  run refusalAboveTailEvidenceFirstTest = refuses(refusalAboveTail, { ...asked("reconcileRecord", "lost"), pub: 5 }, q => reconcileRecord(q.pub))
 
   // Recovery stores one current-history lost marker, which the slot records; once the role
   // serves, the move passes that marker's sequence, never the old one, the notice keeps the
@@ -807,10 +904,22 @@ module lease_schedules {
       .then(storeNotice("b"))
       .expect(mailbox.notices.exists(n => n.pub == 4 and n.nonce == 3 and n.reason == "refused"))
       .then(clearSlot("b"))
-      .expect(ledger.decisions.filter(d => d.pub == 4) == Set({ pub: 4, project: "b", kind: "refused", readState: "", nonce: 3 }) and mailbox.deadLetters.map(x => x.pub) == Set(3, 4))
+      .expect(ledger.decisions.filter(d => d.pub == 4) == Set({ ...decision(4, "b", "refused", "", 3), by: FIRST_HOLDER }) and mailbox.deadLetters.map(x => x.pub) == Set(3, 4))
       .then(installOwed(3))
       .then(refusalMove("b"))
       .expect(stateB.handled == 4)
       .then(clearSlot("b"))
       .expect(mailbox.notices.filter(n => n.pub == 3).size() == 1 and not(bucket.records.get(3).owed))
+
+  // The recovered refusal holds a later receipt though its copy is gone from the stream: no stored
+  // copy blocks the prefix, and the slot does.
+  run refusalAboveTailHoldsLaterReceiptsTest =
+    refusalAboveTail
+      .then(pendingEvidence("b"))
+      .then(reconcileRecord(3))
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .then(publish("b"))
+      .then(receipt(6))
+      .expect(outcome.result == "retry" and stateB.slot.seq == 3 and stateB.handled == 2)
 }

@@ -91,7 +91,7 @@ module lease_recovery {
     val kept = copyKept(m, pub, original)
     val told = noticesOf(m, pub, original).map(n => n.reason)
     if (markersOf(m, pub, "expired", original) != Set()) "expired"
-    else if (m.deadLetters.contains({ pub: pub, seq: original.seq, history: original.history })) "refused"
+    else if (deadLettersOf(m, pub, original) != Set()) "refused"
     else if (told.contains("lost") and not(kept)) "lost"
     else if (told.contains("expired")) "expired"
     else if (told.contains("refused")) "refused"
@@ -99,17 +99,21 @@ module lease_recovery {
     else ""
   }
   // The decision that recovery keeps or makes for the record of pub, or "" where its project's slot
-  // holds it, a receipt settled it, or its copy is kept undecided.
+  // holds it, a receipt settled it, its copy is kept undecided, or its send is not completed yet,
+  // which the service goes on with once it serves.
   pure def decisionOf(l: Lease, m: Mailbox, b: Bucket, pub: int): str = {
     val r = b.records.get(pub)
     val sl = l.projects.get(r.project).slot
     val named = namedElsewhere(m, b, pub)
-    if ((sl.kind != "" and sl.pub == pub) or r.state == "handled" or r.state == "cancelled") ""
+    if ((sl.kind != "" and sl.pub == pub) or Set("accepting", "handled", "cancelled").contains(r.state)) ""
     else if (r.state != "open") r.state
     else if (named != "") named
     else if (copyKept(m, pub, r.original)) ""
     else "lost"
   }
+  // Who a refusal of pub's copy names: the refuser of its stored dead-letter record.
+  pure def refuserOf(m: Mailbox, b: Bucket, pub: int, kind: str): Refuser =
+    if (kind == "refused") deadLettersOf(m, pub, b.records.get(pub).original).fold(NOBODY, (_, x) => x.by) else NOBODY
   // Its notice nonce: the record's, else a stored notice's, else its marker's, else a new one.
   pure def nonceOf(m: Mailbox, b: Bucket, g: Ledger, pub: int, kind: str): int = {
     val r = b.records.get(pub)
@@ -138,7 +142,10 @@ module lease_recovery {
     val untold = not(noticesOf(m, pub, r.original).exists(n => n.nonce == nonce))
     val unmarked = kind == "expired" and copyKept(m, pub, r.original) and not(passed(pr, r.seq)) and markersOf(m, pub, kind, r.original) == Set()
     if (kind == "") r
-    else { ...r, state: kind, seq: at.seq, history: at.history, owed: untold or (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)) }
+    else {
+      ...r, state: kind, seq: at.seq, history: at.history, ended: r.ended or kind == "lost",
+      owed: untold or (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)),
+    }
   }
 
   // The work of each class, which recovery takes class by class and, within a class, in the
@@ -204,7 +211,8 @@ module lease_recovery {
   }
 
   // The lease bucket comes back from its copy, under the next generation, with the stream at tail
-  // t. Decisions the copy does not hold are lost with the newer lease state.
+  // t. Decisions the copy does not hold are lost with the newer lease state, so the read state of
+  // each record that the copy does not show ended is unknown.
   action restoreBoth(t: int): bool = {
     val back = world.snapshot
     val m = restored(mailbox, t)
@@ -216,7 +224,10 @@ module lease_recovery {
       grant({
         ...now,
         lease: { ...clamped(back.lease, m, t), pair: { generation: g, count: back.lease.pair.count }, rev: lease.rev + 1 },
-        bucket: { ...bucket, records: back.bucket.records },
+        bucket: { ...bucket, records: back.bucket.records.keys().mapBy(pub => {
+          val r = back.bucket.records.get(pub)
+          { ...r, uncertain: r.uncertain or not(r.ended) }
+        }) },
         mailbox: m,
         world: { ...advanced(world, g), host: clampedHost(world.host, t) },
         ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(back.decisions) },
@@ -273,14 +284,14 @@ module lease_recovery {
         ...now,
         mailbox: withEvidence(mailbox, r.project, pub, d),
         bucket: { ...bucket, nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, recovered(lease, mailbox, bucket, ledger, pub)) },
-        ledger: if (r.state == "open") decide(ledger, pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce) else ledger,
+        ledger: if (r.state == "open") decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
         outcome: { ...outcomeOf("reconcileRecord", kind, lease), project: r.project, seq: r.seq, pub: pub },
       }),
     }
   }
 
-  // A retained copy with no admission record gets its record rebuilt from its wrapper, with
-  // unknown read state.
+  // A retained copy with no admission record gets its record rebuilt from its wrapper, completed and
+  // with its index key, and with unknown read state.
   action reconcileOrphan(s: int): bool = {
     val e = mailbox.entries.get(s)
     all {
@@ -291,6 +302,7 @@ module lease_recovery {
       not(mailbox.entries.keys().exists(t => t < s and orphanAt(lease, mailbox, bucket, t))),
       commit({
         ...now,
+        mailbox: { ...mailbox, entries: mailbox.entries.setBy(s, x => { ...x, indexed: true }) },
         bucket: { ...bucket, records: bucket.records.put(e.pub, { ...openRecord(e.project, s, e.history), generation: lease.pair.generation, uncertain: true }) },
         outcome: { ...outcomeOf("reconcileOrphan", "rebuilt", lease), project: e.project, seq: s, pub: e.pub },
       }),
@@ -333,8 +345,9 @@ module lease_recovery {
             pub: pub,
             readState: d.readState,
             nonce: d.nonce,
-            marker: if (r.state == "refused") mailbox.deadLetters.contains({ pub: pub, seq: r.original.seq, history: r.original.history }) else markedAs(mailbox, pub, r.state),
+            marker: if (r.state == "refused") deadLettersOf(mailbox, pub, r.original) != Set() else markedAs(mailbox, pub, r.state),
             notice: noticesOf(mailbox, pub, r.original).exists(n => n.nonce == d.nonce),
+            by: d.by,
           },
         }),
         outcome: { ...outcomeOf("installOwed", "installed", lease), project: r.project, pub: pub },
@@ -373,7 +386,7 @@ module lease_recovery {
         s <= MAX_SEQ,
         commit({
           ...now,
-          mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0, history: mailbox.history }) },
+          mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, { ...storedCopy(p, pub, mailbox.history), indexed: true }) },
           bucket: { ...bucket, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, answered: true }) },
           ledger: { ...ledger, answers: ledger.answers.put(pub, { seq: s, history: mailbox.history, generation: lease.pair.generation, project: p }) },
           outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: s, pub: pub },

@@ -89,7 +89,7 @@ func replayLegacy(t *testing.T, quint modelreplay.QuintRunner, main string) {
 					t.Run(trace.Name, func(t *testing.T) {
 						t.Parallel()
 						counts[j] = map[string]int{}
-						replayTrace(t, testnats.URL(t), decodeTrace(t, trace), counts[j])
+						replayTrace(t, testnats.URL(t), decodeTrace(t, trace), sampledClaimSteps, counts[j])
 					})
 				}
 			})
@@ -117,6 +117,13 @@ type lrOutcome struct{ name, result string }
 
 func (o lrOutcome) String() string { return o.name + "/" + o.result }
 
+func (o outcome) pair() lrOutcome {
+	if o.Refused {
+		return lrOutcome{o.Name, "not " + o.Result}
+	}
+	return lrOutcome{o.Name, o.Result}
+}
+
 type leaseFocusRun struct {
 	traces   [][]decodedState
 	reached  map[lrOutcome]int
@@ -136,14 +143,12 @@ func replayLease(t *testing.T, quint modelreplay.QuintRunner, main string, foci 
 					states := decodeTrace(t, trace)
 					r.traces = append(r.traces, states)
 					for _, s := range states[1:] {
-						if s.Outcome.Name != "" {
-							r.reached[lrOutcome{s.Outcome.Name, s.Outcome.Result}]++
-						}
+						r.reached[s.Outcome.pair()]++
 					}
 					t.Run(trace.Name, func(t *testing.T) {
 						synctest.Test(t, func(t *testing.T) {
 							if k, err := replayLeaseTrace(states, lrReal(), r.replayed); err != nil {
-								t.Fatalf("state %d (%s): %v", states[k].index, states[k].action, err)
+								t.Fatalf("state %d (%s): %v", states[k].index, states[k].step(), err)
 							}
 						})
 					})
@@ -179,7 +184,7 @@ func replayLease(t *testing.T, quint modelreplay.QuintRunner, main string, foci 
 		})
 		t.Run("a removed pair's replay fails the coverage assertion", func(t *testing.T) {
 			r := runs[receipts]
-			lrRemovedPairFailsCoverage(t, r.traces, r.reached, lrOutcome{"staleReceipt", "refused"})
+			lrRemovedPairFailsCoverage(t, r.traces, r.reached, lrOutcome{"staleReceipt", "other_holder"})
 		})
 	})
 }
@@ -215,38 +220,40 @@ func replayLeaseTrace(states []decodedState, impl lrImpl, replayed map[lrOutcome
 	for k := 1; k < len(states); k++ {
 		w.k = k
 		o := states[k].Outcome
-		if k, err := w.replayStep(o); err != nil {
+		if err := w.replayStep(o); err != nil {
 			return k, err
 		}
-		if o.Name != "" && o.Name != impl.skip {
-			replayed[lrOutcome{o.Name, o.Result}]++
+		if o.Name != impl.skip {
+			replayed[o.pair()]++
 		}
 	}
 	return 0, nil
 }
 
-func (w *lrWorld) replayStep(o outcome) (int, error) {
-	switch {
-	case o.Name == "":
-		if err := w.quietStep(w.state().action); err != nil {
-			return w.k, err
-		}
-	case o.Name == w.impl.skip:
-		return w.k, nil
-	default:
-		step, ok := lrSteps[o.Name]
-		if !ok {
-			return w.k, fmt.Errorf("no step replays %s", o.Name)
-		}
-		answer, err := step(w, o)
-		if err != nil {
-			return w.k, fmt.Errorf("%s: %w", o.Name, err)
-		}
-		if answer != o.Result {
-			return w.k, fmt.Errorf("%s: the code answers %q, the model %q", o.Name, answer, o.Result)
-		}
+func (w *lrWorld) replayStep(o outcome) error {
+	if o.Name == "" {
+		return errors.New("the model names no step")
 	}
-	return w.k, w.compare()
+	if o.Name == w.impl.skip {
+		return nil
+	}
+	step, ok := lrSteps[o.Name]
+	if !ok {
+		return fmt.Errorf("no step replays %s", o.Name)
+	}
+	written := w.written()
+	answer, err := step(w, o)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s: %w", o.Name, err)
+	case o.Refused && answer == o.Result:
+		return fmt.Errorf("%s: the code answers %q, and the model refuses the step", o.Name, answer)
+	case o.Refused && w.written() != written:
+		return fmt.Errorf("%s: the code answers %q after it wrote, and the model refuses the step", o.Name, answer)
+	case !o.Refused && answer != o.Result:
+		return fmt.Errorf("%s: the code answers %q, the model %q", o.Name, answer, o.Result)
+	}
+	return w.compare()
 }
 
 func lrFloorFaultFails(t *testing.T, traces [][]decodedState) {
@@ -287,7 +294,7 @@ func lrFloorFaultFails(t *testing.T, traces [][]decodedState) {
 		if err == nil {
 			t.Fatalf("an expiry decision that moves the floor one below its copy landed at state %d, and the replay passed", states[faulted.faultLanded].index)
 		}
-		if failed != faulted.faultLanded || !strings.Contains(err.Error(), "floor") {
+		if failed != faulted.faultLanded || !strings.Contains(err.Error(), " Floor ") {
 			t.Fatalf("the floor fault landed at state %d, and the replay failed at state %d: %v", states[faulted.faultLanded].index, states[failed].index, err)
 		}
 		t.Logf("the floor fault fails the replay at state %d, where it landed: %v", states[failed].index, err)
@@ -327,7 +334,27 @@ type replayer struct {
 	taken  map[string]int
 }
 
-func replayTrace(t *testing.T, url string, states []decodedState, taken map[string]int) {
+type claimStep struct{ action, role, session, process string }
+
+var claimStepPicks = map[string][]string{
+	"claim": {"role", "session", "process"}, "renew": {"role"}, "adopt": {"role", "process"}, "handBack": {"role"}, "release": {"role"},
+	"reap": {"session"}, "readRole": {"role"},
+}
+
+func sampledClaimSteps(_, after decodedState) ([]claimStep, error) {
+	do := claimStep{action: after.action}
+	into := map[string]*string{"role": &do.role, "session": &do.session, "process": &do.process}
+	for _, name := range claimStepPicks[after.action] {
+		value, err := pickString(after, name)
+		if err != nil {
+			return nil, err
+		}
+		*into[name] = value
+	}
+	return []claimStep{do}, nil
+}
+
+func replayTrace(t *testing.T, url string, states []decodedState, stepsOf func(before, after decodedState) ([]claimStep, error), taken map[string]int) {
 	conn := bustest.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -342,7 +369,13 @@ func replayTrace(t *testing.T, url string, states []decodedState, taken map[stri
 	t.Cleanup(func() { r.reg.StopWatch() })
 	for i, state := range states {
 		if i > 0 {
-			if err := r.step(states[i-1], state); err != nil {
+			steps, err := stepsOf(states[i-1], state)
+			for _, do := range steps {
+				if err == nil {
+					err = r.step(do, states[i-1], state)
+				}
+			}
+			if err != nil {
 				t.Fatalf("state %d (%s): %v", state.index, state.action, err)
 			}
 		}
@@ -372,41 +405,30 @@ func (r *replayer) deleteBucket(bucket string) {
 	}
 }
 
-func (r *replayer) step(before, after decodedState) error {
+func (r *replayer) step(do claimStep, before, after decodedState) error {
 	ctx := r.t.Context()
 	r.clock.Set(replayTime(after.Clock))
-	role, _ := pickString(after, "role")
+	role := do.role
 	held := before.Store[role]
 	lane := []string{contracts.RoleTopicPrefix + storeRole(role)}
-	switch after.action {
+	switch do.action {
 	case "claim":
-		session, err := pickString(after, "session")
-		if err != nil {
-			return err
-		}
-		process, err := pickString(after, "process")
-		if err != nil {
-			return err
-		}
 		if _, _, err := r.reg.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-			SessionID: storeSession(session), MachineID: "role-epoch-host", ClientInstanceID: storeProcesses[process], Role: storeRole(role),
+			SessionID: storeSession(do.session), MachineID: "role-epoch-host", ClientInstanceID: storeProcesses[do.process], Role: storeRole(role),
 		}); err != nil {
-			return fmt.Errorf("claim %s for %s/%q: %w", role, session, process, err)
+			return fmt.Errorf("claim %s for %s/%q: %w", role, do.session, do.process, err)
 		}
 		r.taken["grant"]++
 	case "renew", "adopt":
 		process := held.Process
-		if after.action == "adopt" {
-			var err error
-			if process, err = pickString(after, "process"); err != nil {
-				return err
-			}
+		if do.action == "adopt" {
+			process = do.process
 		}
 		renewal, err := r.renew(held.Session, process, role)
 		if err != nil || len(renewal.Renewed) != 1 {
-			return fmt.Errorf("%s %s for %s/%q: renewed %+v, %v", after.action, role, held.Session, process, renewal, err)
+			return fmt.Errorf("%s %s for %s/%q: renewed %+v, %v", do.action, role, held.Session, process, renewal, err)
 		}
-		r.taken[map[string]string{"renew": "renewal", "adopt": "adoption"}[after.action]]++
+		r.taken[map[string]string{"renew": "renewal", "adopt": "adoption"}[do.action]]++
 	case "handBack":
 		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{}, nil); err != nil {
 			return fmt.Errorf("hand back %s: %w", role, err)
@@ -418,10 +440,6 @@ func (r *replayer) step(before, after decodedState) error {
 		}
 		r.taken["release"]++
 	case "reap":
-		session, err := pickString(after, "session")
-		if err != nil {
-			return err
-		}
 		var want int
 		for name, rec := range before.Store {
 			if rec.Kind == "claim" && after.Store[name].Kind == "marker" {
@@ -429,9 +447,9 @@ func (r *replayer) step(before, after decodedState) error {
 			}
 		}
 		r.clock.Set(replayTime(after.Clock).Add(replayTick / 2))
-		sweep, err := r.reg.ReapRoleClaims(ctx, func(id string) bool { return id != storeSession(session) }, 0, replayTick/4)
+		sweep, err := r.reg.ReapRoleClaims(ctx, func(id string) bool { return id != storeSession(do.session) }, 0, replayTick/4)
 		if err != nil || sweep.Reaped != want {
-			return fmt.Errorf("reap %s: %+v, %v; want %d reaped", session, sweep, err, want)
+			return fmt.Errorf("reap %s: %+v, %v; want %d reaped", do.session, sweep, err, want)
 		}
 		r.taken["reap"]++
 	case "copyStore":
@@ -449,7 +467,7 @@ func (r *replayer) step(before, after decodedState) error {
 		if _, err := r.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage}); err != nil {
 			return fmt.Errorf("make %s again: %w", bus.RoleClaimBucket, err)
 		}
-		if after.action == "restore" {
+		if do.action == "restore" {
 			for name, msg := range r.backup {
 				if msg == nil {
 					continue
@@ -489,7 +507,7 @@ func (r *replayer) step(before, after decodedState) error {
 		}
 	case "writePresence", "routeEffect", "destinationRead", "destinationCommit":
 	default:
-		return fmt.Errorf("unrecognized action %q", after.action)
+		return fmt.Errorf("unrecognized action %q", do.action)
 	}
 	return nil
 }

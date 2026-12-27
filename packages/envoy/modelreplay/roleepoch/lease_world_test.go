@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -190,6 +191,7 @@ type lrWorld struct {
 	states      []decodedState
 	times       lrSchedule
 	k           int
+	journal     *leasetest.Journal
 	leases      *leasetest.Bucket
 	mailbox     *leasetest.Mailbox
 	notes       *leasetest.Mailbox
@@ -197,7 +199,8 @@ type lrWorld struct {
 	presence    *leasetest.Presence
 	gen         uint64
 	nonces      lrBijection[int64]
-	ranges      lrBijection[retentionRange]
+	facts       lrFacts
+	placed      map[lrPlace]time.Time
 	stamps      map[string]stamp
 	bodies      map[genObject]rolelease.GenerationBody
 	records     map[int64]string
@@ -210,14 +213,65 @@ type lrWorld struct {
 	faulty      map[*rolelease.Batch]bool
 	faultLanded int
 	snapshotGen uint64
+	snapshotted lrFacts
 	helpers     map[int64]lrHelper
 	attempt     *lrAttempt
 	recovery    *lrRecovery
 	lossy       bool
+	recovered   bool
 	started     rolelease.GenerationBody
 	cuts        map[uint64]leasetest.MailboxCut
-	indexWrites map[int64]rolelease.Batch
 	digests     map[native.PublicationDigest]int64
+}
+
+type lrHeld struct {
+	push string
+	at   time.Time
+}
+
+type lrFacts struct {
+	held     map[uint64]lrHeld
+	answered map[int64]time.Time
+	barrier  rolelease.StreamPosition
+	boundary string
+	deadline time.Time
+	quiesced *rolelease.Quiesced
+	imported *rolelease.ImportDescriptor
+}
+
+func newLRFacts() lrFacts {
+	return lrFacts{held: map[uint64]lrHeld{}, answered: map[int64]time.Time{}}
+}
+
+func (f lrFacts) clone() lrFacts {
+	f.held, f.answered = maps.Clone(f.held), maps.Clone(f.answered)
+	return f
+}
+
+func (f lrFacts) carry(from, to uint64) {
+	if _, held := f.held[to]; !held {
+		f.held[to] = f.held[from]
+	}
+}
+
+func (f lrFacts) follow(records map[int64]record, answeredAt func(pub int64, r record) time.Time) {
+	maps.DeleteFunc(f.answered, func(pub int64, _ time.Time) bool { return !records[pub].Answered })
+	for pub, r := range records {
+		if _, known := f.answered[pub]; r.Answered && !known {
+			f.answered[pub] = answeredAt(pub, r)
+		}
+	}
+}
+
+type lrPlace struct {
+	stream string
+	seq    uint64
+}
+
+func (w *lrWorld) place(seq uint64, at time.Time) {
+	if where := (lrPlace{w.streamID(), seq}); w.placed[where].IsZero() {
+		w.placed[where] = at
+	}
 }
 
 func (w *lrWorld) now() time.Time { return w.times.at[w.k] }
@@ -228,6 +282,17 @@ func (w *lrWorld) before() decodedState { return w.states[w.k-1] }
 
 func (w *lrWorld) streamID() string { return lrStream(w.state().Mailbox.History) }
 
+type lrWritten struct {
+	landed, stored int
+	token          string
+}
+
+func (w *lrWorld) written() lrWritten {
+	landed := len(w.journal.Landed()) - len(w.journal.Of(rolelease.WriteIndexKey))
+	object, _ := w.object.Read(w.ctx)
+	return lrWritten{landed: landed, stored: len(w.mailbox.Stored()) + len(w.notes.Stored()), token: object.Token}
+}
+
 func newLRWorld(states []decodedState, impl lrImpl) (*lrWorld, error) {
 	times, err := lrTimes(states)
 	if err != nil {
@@ -235,18 +300,34 @@ func newLRWorld(states []decodedState, impl lrImpl) (*lrWorld, error) {
 	}
 	journal := leasetest.NewJournal()
 	w := &lrWorld{
-		impl: impl, ctx: context.Background(), states: states, times: times,
+		impl: impl, ctx: context.Background(), states: states, times: times, journal: journal,
 		leases:   leasetest.NewBucket(rolelease.LeaseBucket, journal),
 		mailbox:  leasetest.NewMailbox("ENVOY_MAILBOXES", lrStream(states[0].Mailbox.History), journal),
 		notes:    leasetest.NewMailbox("ENVOY_NOTIFICATIONS", lrNotesStream, journal),
 		object:   leasetest.NewGenerationObject(),
 		presence: leasetest.NewPresence(),
-		nonces:   newLRBijection[int64](), ranges: newLRBijection[retentionRange](), stamps: map[string]stamp{},
+		nonces:   newLRBijection[int64](), placed: map[lrPlace]time.Time{}, stamps: map[string]stamp{},
 		bodies: map[genObject]rolelease.GenerationBody{}, records: map[int64]string{}, host: map[string]int64{},
-		faulty: map[*rolelease.Batch]bool{}, cuts: map[uint64]leasetest.MailboxCut{}, indexWrites: map[int64]rolelease.Batch{},
-		digests: map[native.PublicationDigest]int64{},
+		faulty: map[*rolelease.Batch]bool{}, cuts: map[uint64]leasetest.MailboxCut{},
+		digests: map[native.PublicationDigest]int64{}, facts: newLRFacts(),
 	}
+	s := states[0]
+	w.gen = uint64(s.World.Object.Generation)
+	if s.Lease.State == "active" {
+		w.gen = uint64(s.Lease.Pair.Generation)
+	}
+	if s.Lease.Holder != "" {
+		for g := range s.Bucket.Generations {
+			w.facts.held[uint64(g)] = lrHeld{push: lrContext(s.Lease.Holder), at: times.claimed}
+		}
+	}
+	w.snapshotted = w.facts.clone()
+	w.snapshotted.follow(s.World.Snapshot.Bucket.Records, w.fixtureAnswer)
 	return w, w.materialize()
+}
+
+func (w *lrWorld) fixtureAnswer(pub int64, r record) time.Time {
+	return w.times.answeredAt(0, r.Original, pub)
 }
 
 func (w *lrWorld) materialize() error {
@@ -256,10 +337,6 @@ func (w *lrWorld) materialize() error {
 		return err
 	}
 	w.leases.Put(rolelease.AccountsMovedKey, moved)
-	w.gen = uint64(s.World.Object.Generation)
-	if s.Lease.State == "active" {
-		w.gen = uint64(s.Lease.Pair.Generation)
-	}
 	for _, o := range s.World.Objects {
 		w.bodies[o] = w.fixtureBody(o)
 	}
@@ -341,13 +418,12 @@ func (w *lrWorld) materialize() error {
 	if err := w.materializeSnapshot(s.World.Snapshot); err != nil {
 		return err
 	}
-	return w.settleFixture(w.gen, s.Lease, s.Bucket.Records)
+	return w.settleFixture(w.gen, s.Bucket.Records)
 }
 
-func (w *lrWorld) settleFixture(generation uint64, l lease, records map[int64]record) error {
+func (w *lrWorld) settleFixture(generation uint64, records map[int64]record) error {
 	for _, pub := range slices.Sorted(maps.Keys(records)) {
-		r := records[pub]
-		if r.State == "open" || l.Projects[r.Project].Slot.Pub == pub {
+		if !records[pub].Ended {
 			continue
 		}
 		key := lrAdmissionKey(generation, pub)
@@ -363,7 +439,7 @@ func (w *lrWorld) settleFixture(generation uint64, l lease, records map[int64]re
 			settled.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeReason(d.Kind), Nonce: w.fixtureNonce(d.Nonce), ReadState: rolelease.ReadState(d.ReadState)}
 			if d.Kind == "refused" {
 				settled.Decision.Reason = rolelease.NoticeRefused
-				settled.Decision.Refusal = &rolelease.RefusalFacts{Reason: lrRefusalReason(pub), Holder: lrSession(l.Holder), Pair: lrPair(l.Pair)}
+				settled.Decision.Refusal = &rolelease.RefusalFacts{Reason: lrRefusalReason(pub), Holder: lrSession(d.By.Holder), Pair: lrPair(d.By.Pair)}
 			}
 		}
 		value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &settled})
@@ -381,7 +457,7 @@ func (w *lrWorld) materializeSnapshot(back snapshot) error {
 	if back.Lease.State == "active" {
 		w.snapshotGen = uint64(back.Lease.Pair.Generation)
 	}
-	if back.Lease.State != "absent" {
+	if back.Lease.State != "absent" && !reflect.DeepEqual(back.Lease, w.state().Lease) {
 		if err := w.putLease(w.snapshotGen, back.Lease); err != nil {
 			return err
 		}
@@ -393,7 +469,7 @@ func (w *lrWorld) materializeSnapshot(back snapshot) error {
 			}
 		}
 	}
-	if err := w.settleFixture(w.snapshotGen, back.Lease, back.Bucket.Records); err != nil {
+	if err := w.settleFixture(w.snapshotGen, back.Bucket.Records); err != nil {
 		return err
 	}
 	w.snapshot = w.leases.Cut()
@@ -407,7 +483,7 @@ func (w *lrWorld) fixtureDeadLetters() error {
 		project := lrProject(s.Bucket.Records[x.Pub].Project)
 		refusal := rolelease.PendingRefusal{
 			PublicationID: lrPub(x.Pub), Digest: lrDigest(x.Pub), IDHash: lrIDHash(x.Pub), StreamID: lrStream(x.History), Subject: lrSubject(project), Sequence: uint64(x.Seq),
-			Reason: lrRefusalReason(x.Pub), Holder: lrSession(s.Lease.Holder), Pair: lrPair(s.Lease.Pair),
+			Reason: lrRefusalReason(x.Pub), Holder: lrSession(x.By.Holder), Pair: lrPair(x.By.Pair),
 		}
 		p, err := rolelease.RefusalDeadLetter(w.deadLetterInput(project, refusal), w.lastOn(w.notes, lrDeadLetterSubject(project)))
 		if err != nil {
@@ -421,6 +497,9 @@ func (w *lrWorld) fixtureDeadLetters() error {
 }
 
 func (w *lrWorld) fixtureNonce(n int64) string {
+	if code, ok := w.nonces.to[n]; ok {
+		return code
+	}
 	code := fmt.Sprintf("%032x", n)
 	w.nonces.match(n, code)
 	return code
@@ -452,21 +531,27 @@ func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
 	s := w.state()
 	at := w.times.storedAt(0, lrCopyKey{seq, e.Pub})
 	if e.Kind == "data" {
-		c, err := w.store(e.Pub, lrProject(e.Project), at)
+		key, copy, stored, err := w.storeCopy(e.Pub, lrProject(e.Project), at)
+		if err == nil && !stored {
+			err = rolelease.ErrCopyUnverified
+		}
 		if err != nil {
 			return err
 		}
-		if c.Sequence != uint64(seq) {
-			return fmt.Errorf("the copy of publication %d is stored at %d", e.Pub, c.Sequence)
+		if err := w.complete(key, copy, at); err != nil {
+			return err
+		}
+		if copy.Sequence != uint64(seq) {
+			return fmt.Errorf("the copy of publication %d is stored at %d", e.Pub, copy.Sequence)
 		}
 		if _, recorded := s.Bucket.Records[e.Pub]; !recorded {
 			return w.removeFixtureRecord(e.Pub)
 		}
 		if s.Bucket.Records[e.Pub].Answered {
-			_, err = w.answerSend(lrAdmissionKey(w.gen, e.Pub), lrProject(e.Project))
+			_, err = w.answerSend(lrAdmissionKey(w.gen, e.Pub), lrProject(e.Project), at)
 		}
 		if err == nil && !e.Present {
-			err = w.mailbox.Delete(c.Sequence)
+			err = w.mailbox.Delete(copy.Sequence)
 		}
 		return err
 	}
@@ -497,6 +582,7 @@ func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
 	}
 	w.mailbox.NextStoredAt(w.times.at[0])
 	published, err := w.mailbox.Publish(w.ctx, p)
+	w.place(published.Sequence, w.times.at[0])
 	w.cut()
 	if err == nil && published.Sequence != uint64(seq) {
 		err = fmt.Errorf("the marker of publication %d is stored at %d", e.Pub, published.Sequence)
@@ -525,24 +611,29 @@ func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error)
 	code := rolelease.Lease{Generation: generation, Role: lrRole}
 	if l.State == "activating" {
 		code.Activating = &rolelease.Activating{
-			ActivationID: lrActivationID(l.Activation.ID), Deadline: rolelease.RecordTime(w.times.at[0].Add(rolelease.ActivationWindow)),
+			ActivationID: lrActivationID(l.Activation.ID), Deadline: rolelease.RecordTime(w.facts.deadline),
 			Mover: rolelease.MoverOperator, Phase: rolelease.ActivationPhase(l.Activation.Phase),
+		}
+		if l.Activation.Phase == "quiesced" {
+			code.Activating.Quiesced = w.facts.quiesced
 		}
 		return code, nil
 	}
-	pair := rolelease.Pair{Generation: uint64(l.Pair.Generation), Count: uint64(l.Pair.Count)}
-	a := &rolelease.Active{Pair: pair, Side: lrSide(l.Side), SideSeq: uint64(l.SideSeq), LegacyConservative: l.Conservative, Projects: map[string]rolelease.ProjectState{}}
-	if l.Holder != "" {
+	pair := lrPair(l.Pair)
+	a := &rolelease.Active{
+		Pair: pair, Side: lrSide(l.Side), SideSeq: uint64(l.SideSeq), LegacyConservative: l.Conservative,
+		PendingImport: w.facts.imported, Projects: map[string]rolelease.ProjectState{},
+	}
+	if held := w.facts.held[generation]; l.Holder != "" {
 		a.Holder = &rolelease.Holder{
-			Session: lrSession(l.Holder), ClientInstanceID: lrProcess(l.Process), LivePushContext: lrContext(l.Holder),
-			ClaimedAt: rolelease.RecordTime(w.times.claimed),
+			Session: lrSession(l.Holder), ClientInstanceID: lrProcess(l.Process), LivePushContext: held.push, ClaimedAt: rolelease.RecordTime(held.at),
 		}
 		if l.Marked {
 			a.Holder.HandBack = &rolelease.HandBack{AgeBase: a.Holder.ClaimedAt}
 		}
 	}
 	if a.SideSeq > 0 {
-		a.AdapterCut = &rolelease.AdapterCut{Barrier: rolelease.StreamPosition{StreamID: w.streamID()}}
+		a.AdapterCut = &rolelease.AdapterCut{Barrier: w.facts.barrier}
 	}
 	for _, p := range slices.Sorted(maps.Keys(l.Projects)) {
 		pr := l.Projects[p]
@@ -566,30 +657,44 @@ func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error)
 				Nonce: w.fixtureNonce(sl.Nonce), EvidenceStreamID: w.streamID(), Digest: lrDigest(sl.Pub), IDHash: lrIDHash(sl.Pub),
 			}}
 		case "refused":
-			state.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: lrPub(sl.Pub), Sequence: uint64(sl.Seq), Reason: lrRefusalReason(sl.Pub), Nonce: w.fixtureNonce(sl.Nonce),
-				Holder: lrSession(l.Holder), Pair: pair, StreamID: w.streamID(), Subject: lrSubject(lrProject(p)), Digest: lrDigest(sl.Pub), IDHash: lrIDHash(sl.Pub),
-			}}
+			at, original := w.recordPlace(sl)
+			refusal := rolelease.PendingRefusal{
+				PublicationID: lrPub(sl.Pub), Sequence: uint64(original.Seq), Reason: lrRefusalReason(sl.Pub), Nonce: w.fixtureNonce(sl.Nonce),
+				Holder: lrSession(sl.By.Holder), Pair: lrPair(sl.By.Pair), StreamID: lrStream(original.History), Subject: lrSubject(lrProject(p)), Digest: lrDigest(sl.Pub), IDHash: lrIDHash(sl.Pub),
+			}
+			if at != original {
+				refusal.Evidence = rolelease.StreamPosition{StreamID: lrStream(at.History), Sequence: uint64(at.Seq)}
+			}
+			state.Pending = &rolelease.PendingSlot{Refusal: &refusal}
 		}
 		if d := pr.Range; d.Through > 0 {
-			subject := lrSubject(lrProject(p))
-			rangeID, err := native.GapRangeDigest(subject, lrStream(d.Identity.History), uint64(d.From), uint64(d.Through))
+			i := d.Identity
+			rangeID, err := native.GapRangeDigest(lrSubject(lrProject(p)), lrStream(i.History), uint64(i.From), uint64(i.Through))
 			if err != nil {
 				return rolelease.Lease{}, err
 			}
-			w.ranges.match(d.Identity, rangeID)
-			state.Retention = &rolelease.RetentionDescriptor{From: uint64(d.From), Through: uint64(d.Through), StreamID: lrStream(d.Identity.History), RangeID: rangeID}
+			state.Retention = &rolelease.RetentionDescriptor{From: uint64(d.From), Through: uint64(d.Through), StreamID: lrStream(i.History), RangeID: rangeID}
 		}
 		a.Projects[lrProject(p)] = state
 	}
-	if l.Boundary > 0 {
-		a.PendingBoundary = &rolelease.PendingBoundary{
-			ID: lrActivationID(int64(l.Boundary)), Phase: rolelease.BoundaryCaptured,
-			Captured: &rolelease.StreamPosition{StreamID: w.streamID(), Sequence: uint64(l.Boundary)},
+	if w.facts.boundary != "" {
+		a.PendingBoundary = &rolelease.PendingBoundary{ID: w.facts.boundary, Phase: rolelease.BoundaryDrained}
+		if l.Boundary > 0 {
+			a.PendingBoundary.Phase = rolelease.BoundaryCaptured
+			a.PendingBoundary.Captured = &rolelease.StreamPosition{StreamID: w.streamID(), Sequence: uint64(l.Boundary)}
 		}
 	}
 	code.Active = a
 	return code, nil
+}
+
+func (w *lrWorld) recordPlace(sl slot) (at, original position) {
+	r, ok := w.state().Bucket.Records[sl.Pub]
+	if !ok {
+		own := position{Seq: sl.Seq, History: w.state().Mailbox.History}
+		return own, own
+	}
+	return position{Seq: r.Seq, History: r.History}, r.Original
 }
 
 func lrSide(side string) rolelease.Side {
@@ -677,6 +782,7 @@ func (w *lrWorld) publish(m *leasetest.Mailbox, p rolelease.Publish) (rolelease.
 		return rolelease.MailboxCopy{}, err
 	}
 	if m == w.mailbox {
+		w.place(published.Sequence, published.StoredAt)
 		w.cut()
 	}
 	return m.Get(w.ctx, published.Sequence)
@@ -720,30 +826,33 @@ func (w *lrWorld) send(pub int64, project string, at time.Time) (rolelease.SendR
 	return record, key, err
 }
 
-func (w *lrWorld) store(pub int64, project string, at time.Time) (rolelease.MailboxCopy, error) {
+func (w *lrWorld) storeCopy(pub int64, project string, at time.Time) (key string, copy rolelease.StoredCopy, stored bool, err error) {
 	record, key, err := w.send(pub, project, at)
 	if err != nil {
-		return rolelease.MailboxCopy{}, err
+		return key, copy, false, err
 	}
 	p, err := rolelease.SendCopy(record, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
 	if err != nil {
-		return rolelease.MailboxCopy{}, err
+		return key, copy, false, err
 	}
 	w.mailbox.NextStoredAt(at)
 	published, err := w.mailbox.Publish(w.ctx, p)
+	if err != nil {
+		return key, copy, false, err
+	}
 	w.cut()
-	if err != nil {
-		return rolelease.MailboxCopy{}, err
+	read, err := w.mailbox.Get(w.ctx, published.Sequence)
+	if errors.Is(err, rolelease.ErrNotFound) {
+		return key, copy, false, nil
+	} else if err != nil {
+		return key, copy, false, err
 	}
-	stored, err := w.mailbox.Get(w.ctx, published.Sequence)
-	if err != nil {
-		return rolelease.MailboxCopy{}, err
+	copy, err = rolelease.VerifyRoleCopy(record, published, read)
+	if errors.Is(err, rolelease.ErrCopyUnverified) {
+		return key, copy, false, nil
 	}
-	copy, err := rolelease.VerifyRoleCopy(record, published, stored)
-	if err != nil {
-		return rolelease.MailboxCopy{}, err
-	}
-	return stored, w.complete(key, copy, at)
+	w.place(published.Sequence, published.StoredAt)
+	return key, copy, err == nil, err
 }
 
 func (w *lrWorld) complete(key string, copy rolelease.StoredCopy, at time.Time) error {
@@ -758,7 +867,6 @@ func (w *lrWorld) complete(key string, copy rolelease.StoredCopy, at time.Time) 
 	if err := w.apply(&index); err != nil {
 		return err
 	}
-	w.indexWrites[w.modelPub(record.PublicationID)] = index
 	landed, _ := w.leases.Peek(index.Ops[0].Key)
 	_, mark, err := rolelease.MarkStored(key, read, copy, landed, fmt.Sprintf("%032x", copy.Sequence+0x7000))
 	if err != nil {

@@ -14,6 +14,7 @@ type lrAttempt struct {
 	started rolelease.GenerationBody
 	gen     uint64
 	ack     uint64
+	held    lrHeld
 }
 
 type lrHelper struct {
@@ -215,7 +216,8 @@ func (w *lrWorld) completeMove(copy rolelease.GenerationCopy) (string, error) {
 	if err := w.apply(complete); err != nil {
 		return "", err
 	}
-	w.gen = copy.Body.Generation
+	w.facts.carry(*copy.Body.From, copy.Body.Generation)
+	w.switchTo(copy.Body.Generation)
 	w.helpers = map[int64]lrHelper{}
 	for h, m := range w.state().Replicas.Helpers {
 		w.helpers[h] = lrHelper{copy: copy, rev: w.stampRevision(), nonce: w.fixtureNonce(m.Stamp.Nonce)}
@@ -275,21 +277,15 @@ func (w *lrWorld) moveResumeStep(outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := w.completeMove(copy); err != nil {
+	if _, err := w.completeMove(copy); errors.Is(err, rolelease.ErrNotMoving) {
+		return "not moving", nil
+	} else if err != nil {
 		return "", err
 	}
 	return "resumed", nil
 }
 
-func (w *lrWorld) helper() (lrHelper, error) {
-	v, err := w.pick("helper")
-	if err != nil {
-		return lrHelper{}, err
-	}
-	h, ok := v.(int64)
-	if !ok {
-		return lrHelper{}, fmt.Errorf("the pick helper is %v", v)
-	}
+func (w *lrWorld) takeHelper(h int64) (lrHelper, error) {
 	a, ok := w.helpers[h]
 	if !ok {
 		return lrHelper{}, fmt.Errorf("helper %d holds no copy of a move", h)
@@ -312,8 +308,8 @@ func (w *lrWorld) servingStamp(a lrHelper) (rolelease.Stamp, bool, error) {
 	return stamp, true, nil
 }
 
-func (w *lrWorld) moveServeStep(outcome) (string, error) {
-	a, err := w.helper()
+func (w *lrWorld) moveServeStep(o outcome) (string, error) {
+	a, err := w.takeHelper(o.Helper)
 	if err != nil {
 		return "", err
 	}
@@ -331,8 +327,8 @@ func (w *lrWorld) moveServeStep(outcome) (string, error) {
 	return "serving", nil
 }
 
-func (w *lrWorld) lateStampStep(outcome) (string, error) {
-	a, err := w.helper()
+func (w *lrWorld) lateStampStep(o outcome) (string, error) {
+	a, err := w.takeHelper(o.Helper)
 	if err != nil {
 		return "", err
 	}
@@ -342,33 +338,28 @@ func (w *lrWorld) lateStampStep(outcome) (string, error) {
 	return "stamped", nil
 }
 
-func (w *lrWorld) rollbackObjectStep(outcome) (string, error) {
-	var o genObject
-	if err := w.pickInto("copy", &o); err != nil {
-		return "", err
-	}
-	body, ok := w.bodies[o]
+func (w *lrWorld) rollbackObjectStep(o outcome) (string, error) {
+	body, ok := w.bodies[o.Copy]
 	if !ok {
-		return "", fmt.Errorf("the object never held the model's value %+v", o)
+		return "", fmt.Errorf("the object never held the model's value %+v", o.Copy)
 	}
 	w.object.Rollback(body)
 	return "rolled back", nil
 }
 
 func (w *lrWorld) recreateBucketStep(outcome) (string, error) {
-	w.leases.Recreate()
+	w.recreateLeases()
 	w.lossy = true
 	return "recreated", nil
 }
 
 func (w *lrWorld) copyBucketStep(outcome) (string, error) {
-	w.snapshot, w.snapshotGen = w.leases.Cut(), w.gen
+	w.snapshot, w.snapshotGen, w.snapshotted = w.leases.Cut(), w.gen, w.facts.clone()
 	return "copied", nil
 }
 
 func (w *lrWorld) restoreBucketStep(outcome) (string, error) {
-	w.leases.Restore(w.snapshot)
-	w.switchTo(w.snapshotGen)
+	w.restoreLeases()
 	w.lossy = true
 	return "restored", w.advance(fmt.Sprintf("restore:%d", w.k))
 }
@@ -390,8 +381,9 @@ func (w *lrWorld) attemptStartStep(outcome) (string, error) {
 	}
 	a := &lrAttempt{started: w.started, gen: gen}
 	if h := r.Lease.Active.Holder; h != nil {
+		a.held = lrHeld{push: fmt.Sprintf("%064x", 0xa77e0000+w.k), at: w.now()}
 		d, err := rolelease.DecideClaim(w.ctx, read, rolelease.ClaimRequest{
-			Session: h.Session, ClientInstanceID: h.ClientInstanceID, Context: fmt.Sprintf("%064x", 0xa77e0000+w.k),
+			Session: h.Session, ClientInstanceID: h.ClientInstanceID, Context: a.held.push,
 			Projects: []string{lrProject("a"), lrProject("b")}, Mode: rolelease.ClaimHard, NativeSession: true, Coordinator: true,
 		}, w.presence, rolelease.MarkEvidence{}, w.now(), false)
 		if err != nil {
@@ -417,7 +409,7 @@ func (w *lrWorld) attemptWriteStep(outcome) (string, error) {
 	case err != nil:
 		return "", err
 	}
-	a.ack = w.leases.LastSequence()
+	a.ack, w.facts.held[a.gen] = w.leases.LastSequence(), a.held
 	read, err := w.object.Read(w.ctx)
 	if err != nil {
 		return "", err

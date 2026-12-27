@@ -7,19 +7,22 @@ module lease_refusal {
   import lease_replica.* from "./lease_replica"
   import lease_receipts.* from "./lease_receipts"
 
+  // The refusal decision of the holder for the copy at s: a handled receipt's checks, then the copy
+  // that an input owner binds, which refuses it, and a free slot.
   pure def refusalAnswer(l: Lease, m: Mailbox, b: Bucket, s: int, nonce: int): ReceiptAnswer = {
     val p = copyProject(m, b, s)
     val pr = if (p == "") FRESH_PROJECT else l.projects.get(p)
-    if (l.state != "active" or l.holder == "") answerOf("refused", "no_lease", l)
-    else if (p == "" or not(SEES.get(l.holder).contains(p))) answerOf("refused", "other_holder", l)
-    else if (s <= pr.handled or expiryCovers(pr, s)) answerOf("success", "current", l)
+    if (l.state != "active" or l.holder == "") answerOf("other_holder", "other_holder", l)
+    else if (p == "" or not(SEES.get(l.holder).contains(p))) answerOf("not_owed", "unseen_project", l)
+    else if (s <= pr.handled or expiryCovers(pr, s)) settledAt(pr, s, "current", l)
     else if (owedKind(b, m, s) != "") answerOf("retry", "decision_owed", l)
-    else if (pr.owner.attempt != "" and pr.owner.seq == s) answerOf("refused", "input_claimed", l)
+    else if (pr.owner.attempt != "" and pr.owner.seq == s) answerOf("input_claimed", "input_claimed", l)
     else if (pr.slot.kind != "") answerOf("retry", "slot_busy", l)
+    else if (accepting(b, copyPub(m, b, s))) answerOf("retry", "incomplete", l)
     else if (prefixBlocked(m, pr, p, s)) answerOf("retry", "prefix", l)
-    else answerOf("success", "installed", setProject(l, p, {
+    else answerOf("installed", "installed", setProject(l, p, {
       ...pr,
-      slot: { kind: "refused", seq: s, pub: m.entries.get(s).pub, readState: "", nonce: nonce, marker: false, notice: false },
+      slot: { ...EMPTY_SLOT, kind: "refused", seq: s, pub: m.entries.get(s).pub, nonce: nonce, by: { holder: l.holder, pair: l.pair } },
     }))
   }
 
@@ -36,8 +39,10 @@ module lease_refusal {
         ...now,
         lease: a.lease,
         bucket: if (installed) recordDecided({ ...bucket, nonce: nonce }, pub, "refused") else bucket,
-        ledger: if (installed) decide(ledger, pub, copyProject(mailbox, bucket, s), "refused", "", nonce) else ledger,
-        outcome: { ...outcomeOf("refuse", a.result, lease), who: lease.holder, pair: lease.pair, project: copyProject(mailbox, bucket, s), seq: s, pub: pub },
+        ledger: if (installed) decidedAs(ledger, { ...decision(pub, copyProject(mailbox, bucket, s), "refused", "", nonce), by: { holder: lease.holder, pair: lease.pair } }) else ledger,
+        outcome: {
+          ...outcomeOf("refuse", a.result, lease), who: lease.holder, pair: lease.pair, project: copyProject(mailbox, bucket, s), seq: s, pub: pub, position: a.position,
+        },
       }),
     }
   }

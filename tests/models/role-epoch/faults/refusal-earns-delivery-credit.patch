@@ -1,11 +1,11 @@
 # refusal-earns-delivery-credit: a handled receipt that credits a copy whose recipient refusal is pending violates refusalEarnsNoCredit.
 --- a/tests/models/role-epoch/lease_receipts.qnt
 +++ b/tests/models/role-epoch/lease_receipts.qnt
-@@ -101,7 +101,6 @@
-     else if (who != l.holder or pair != l.pair) answerOf("refused", "other_pair", l)
-     else if (p == "") answerOf("refused", "other_holder", l)
-     else if (not(SEES.get(who).contains(p))) answerOf("refused", "other_holder", l)
--    else if (pr.slot.kind == "refused" and pr.slot.seq == s) answerOf("retry", "refusal_pending", l)
-     else if (s <= pr.handled) answerOf("success", "current", l)
-     else if (expiryCovers(pr, s)) answerOf("success", "covered", l)
+@@ -136,7 +136,6 @@
+     else if (pair != l.pair) answerOf("other_pair", "other_pair", l)
+     else if (p == "") answerOf("not_owed", "no_copy", l)
+     else if (not(SEES.get(who).contains(p))) answerOf("not_owed", "unseen_project", l)
+-    else if (pr.slot.kind == "refused" and pr.slot.seq <= s) answerOf("retry", "refusal_pending", l)
+     else if (s <= pr.handled) settledAt(pr, s, "current", l)
+     else if (expiryCovers(pr, s)) settledAt(pr, s, "covered", l)
      else if (owedKind(b, m, s) != "") answerOf("retry", "decision_owed", l)

@@ -26,12 +26,15 @@ module lease_inputs {
   pure def authorized(l: Lease, who: str, pair: Pair, p: str): bool =
     l.state == "active" and who == l.holder and pair == l.pair and SEES.get(who).contains(p)
 
-  // The input-claim decision of attempt, bound to session who, its pair and sequence s.
+  // The input-claim decision of attempt, bound to session who, its pair and sequence s. A claim that
+  // is not the holder's at its pair, and one for a project that its token does not see, name that
+  // cause: "refused" is the pending or owed refusal of the copy.
   pure def claimAnswer(l: Lease, m: Mailbox, b: Bucket, w: World, who: str, pair: Pair, attempt: str, s: int): ClaimAnswer = {
     val p = m.entries.get(s).project
     val pr = l.projects.get(p)
     val o = pr.owner
-    if (not(authorized(l, who, pair, p))) { result: "refused", lease: l }
+    if (l.state != "active" or who != l.holder or pair != l.pair) { result: "not_holder", lease: l }
+    else if (not(authorized(l, who, pair, p))) { result: "forbidden", lease: l }
     else if (s <= pr.handled) { result: "handled", lease: l }
     else if (expiryCovers(pr, s)) { result: "expired", lease: l }
     else if (pr.slot.kind == "refused" and pr.slot.seq == s) { result: "refused", lease: l }
@@ -66,7 +69,7 @@ module lease_inputs {
       world: if (a.result == "authorized" and not(world.attempts.keys().contains(attempt))) { ...world, attempts: world.attempts.put(attempt, bound) } else world,
       outcome: {
         ...outcomeOf(name, a.result, lease),
-        who: who, pair: pair, project: e.project, seq: s, pub: e.pub,
+        who: who, pair: pair, project: e.project, seq: s, pub: e.pub, attempt: attempt,
         covered: expiryCovers(lease.projects.get(e.project), s) or owedKind(bucket, mailbox, s) == "expired",
         valid: validClaim(lease, mailbox, bucket, who, pair, attempt, s),
       },
@@ -99,7 +102,7 @@ module lease_inputs {
     commit({
       ...now,
       world: { ...world, attempts: world.attempts.setBy(attempt, x => { ...x, state: after }) },
-      outcome: { ...outcomeOf(name, after, lease), who: world.attempts.get(attempt).session, seq: world.attempts.get(attempt).seq, pub: world.attempts.get(attempt).pub },
+      outcome: { ...outcomeOf(name, after, lease), who: world.attempts.get(attempt).session, seq: world.attempts.get(attempt).seq, pub: world.attempts.get(attempt).pub, attempt: attempt },
     }),
   }
 
@@ -127,20 +130,18 @@ module lease_inputs {
   pure def proofOf(x: Attempt): str = if (x.state == "ended") "join" else if (x.state == "admitted") "admitted" else "timeout"
 
   // An owner clear of attempt: the exact current O and a join proof, then E falls to the greater
-  // of the handled position, the floor and K, and O is removed.
+  // of the handled position, the floor and K, and O is removed. A clear that writes nothing names
+  // why: another O, an admitted input, or no proof.
   action clearOwner(attempt: str): bool = {
     val x = world.attempts.get(attempt)
     val pr = lease.projects.get(x.project)
     val proof = proofOf(x)
-    val cleared = all {
-      authorized(lease, x.session, x.pair, x.project),
-      pr.owner.attempt == attempt,
-      proof == "join",
-    }
+    val current = authorized(lease, x.session, x.pair, x.project) and pr.owner.attempt == attempt
+    val result = if (not(current)) "stale" else if (proof == "admitted") "admitted" else if (proof != "join") "unproved" else "cleared"
     commit({
       ...now,
-      lease: if (cleared) setProject(lease, x.project, { ...pr, exposed: max2(max2(pr.handled, pr.floor), pr.uncertain), owner: NO_OWNER }) else lease,
-      outcome: { ...outcomeOf("clearOwner", if (cleared) "cleared" else "refused", lease), who: x.session, pair: x.pair, project: x.project, seq: x.seq, pub: x.pub },
+      lease: if (result == "cleared") setProject(lease, x.project, { ...pr, exposed: max2(max2(pr.handled, pr.floor), pr.uncertain), owner: NO_OWNER }) else lease,
+      outcome: { ...outcomeOf("clearOwner", result, lease), who: x.session, pair: x.pair, project: x.project, seq: x.seq, pub: x.pub, attempt: attempt },
     })
   }
 
@@ -164,8 +165,8 @@ module lease_inputs {
     all {
       isData(mailbox, s),
       proofsFor(world, lease.projects.get(p), s).contains(proof),
-      if (cancellationProved(proof)) receiptOf("cancelReceipt", lease.holder, lease.pair, s, "cancelled")
-      else commit({ ...now, outcome: { ...outcomeOf("cancelReceipt", "refused", lease), who: lease.holder, pair: lease.pair, project: p, seq: s } }),
+      if (cancellationProved(proof)) receiptOf({ ...receiptBy("cancelReceipt", lease.holder, lease.pair, s), proof: proof }, "cancelled")
+      else commit({ ...now, outcome: { ...receiptBy("cancelReceipt", lease.holder, lease.pair, s), result: "refused", project: p, proof: proof } }),
     }
   }
 
@@ -174,7 +175,7 @@ module lease_inputs {
     val x = world.attempts.get(attempt)
     all {
       x.state == "admitted",
-      receiptOf("completeAttempt", x.session, x.pair, x.seq, "handled"),
+      receiptOf({ ...receiptBy("completeAttempt", x.session, x.pair, x.seq), attempt: attempt }, "handled"),
     }
   }
 
@@ -224,7 +225,7 @@ module lease_inputs {
     val b = { ...bucket, records: bucket.records.keys().mapBy(pub => {
       val r = bucket.records.get(pub)
       val pr = back.projects.get(r.project)
-      if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true, owed: false }
+      if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true, owed: false, ended: false }
     }) }
     val g = { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(world.snapshot.decisions) }
     val named = b.records.keys().filter(pub => b.records.get(pub).state == "open" and decisionOf(l, mailbox, b, pub) != "")

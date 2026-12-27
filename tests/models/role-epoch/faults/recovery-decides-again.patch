@@ -1,12 +1,12 @@
 # recovery-decides-again: a recovery that decides again what a stored marker, dead letter or sender notice shows decided violates toldDecisionNeverMadeAgain.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -101,7 +101,7 @@
+@@ -104,7 +104,7 @@
    pure def decisionOf(l: Lease, m: Mailbox, b: Bucket, pub: int): str = {
      val r = b.records.get(pub)
      val sl = l.projects.get(r.project).slot
 -    val named = namedElsewhere(m, b, pub)
 +    val named = ""
-     if ((sl.kind != "" and sl.pub == pub) or r.state == "handled" or r.state == "cancelled") ""
+     if ((sl.kind != "" and sl.pub == pub) or Set("accepting", "handled", "cancelled").contains(r.state)) ""
      else if (r.state != "open") r.state
      else if (named != "") named

@@ -13,7 +13,7 @@ module lease_generation {
   import lease_replica.* from "./lease_replica"
 
   pure val HELPERS = Set(1, 2)
-  pure val NO_HELPER: Helper = { stamp: NO_STAMP, token: 0 }
+  pure val NO_HELPER: Helper = { stamp: NO_STAMP, token: 0, rev: 0 }
 
   pure def keyGenerations(b: Bucket): Set[int] = b.generations.keys()
   // The generations that the bucket names: those of its keys and that of its stamp value.
@@ -26,9 +26,14 @@ module lease_generation {
   pure def movingStamp(g: int): Stamp = { kind: "moving", gen: g, nonce: 0 }
   // The serving stamp of generation g under an attempt's nonce.
   pure def servingStamp(g: int, nonce: int): Stamp = { kind: "serving", gen: g, nonce: nonce }
-  // The helpers that acknowledge generation g's complete key after reading the object's token t:
-  // each draws its own attempt's nonce above the bucket's last one.
-  pure def acknowledged(b: Bucket, g: int, t: int): int -> Helper = HELPERS.mapBy(h => { stamp: servingStamp(g, b.nonce + h), token: t })
+  // The helpers that acknowledge generation g's complete key after reading the object's token t and
+  // the moving stamp: each draws its own attempt's nonce above the bucket's last one.
+  pure def acknowledged(b: Bucket, g: int, t: int): int -> Helper = HELPERS.mapBy(h => { stamp: servingStamp(g, b.nonce + h), token: t, rev: b.stampRev })
+  // The bucket once stamp s is put.
+  pure def withStamp(b: Bucket, s: Stamp): Bucket = { ...b, stamp: s, stampRev: b.seq + 1, seq: b.seq + 1 }
+  // Helper a's compare-and-set still holds: the moving stamp that it acknowledged under is the last
+  // one put. The same value put again by a later move is another revision.
+  pure def putsStamp(b: Bucket, a: Helper): bool = b.stamp == movingStamp(a.stamp.gen) and b.stampRev == a.rev
   pure def drawn(b: Bucket): Bucket = { ...b, nonce: b.nonce + HELPERS.size() }
   pure def helperOf(r: Replicas, h: int): Helper = if (r.helpers.keys().contains(h)) r.helpers.get(h) else NO_HELPER
   pure def without(r: Replicas, h: int): int -> Helper = r.helpers.keys().exclude(Set(h)).mapBy(k => r.helpers.get(k))
@@ -73,7 +78,7 @@ module lease_generation {
       commit({
         ...now,
         world: if (o2 != o) withObject(world, o2) else world,
-        bucket: { ...bucket, stamp: movingStamp(g), seq: bucket.seq + 1 },
+        bucket: withStamp(bucket, movingStamp(g)),
         replicas: { ...replicas, serving: false },
         outcome: { ...outcomeOf("moveBegin", "moving", lease), generation: g },
       }),
@@ -104,8 +109,8 @@ module lease_generation {
 
   // The move copies the source's writes and lease key into the new generation and both helpers
   // acknowledge its complete key. With no complete source, after a recreation, the move is a
-  // recovery: it rebuilds the vacant lease when the mailbox retains a copy of the role, and writes
-  // no lease otherwise, so the role reads absent.
+  // recovery: when the mailbox retains a copy of the role it rebuilds the vacant lease and the record
+  // of each retained copy, and writes no lease otherwise, so the role reads absent.
   action moveCopy: bool = {
     val o = world.object
     val g = o.generation
@@ -116,10 +121,15 @@ module lease_generation {
       else if (source.lease) { ...lease, pair: { generation: g, count: lease.pair.count }, rev: 1 }
       else ABSENT_LEASE
     val frozen = if (o.from > 0 and bucket.generations.keys().contains(o.from)) bucket.generations.setBy(o.from, k => { ...k, rev: lease.rev }) else bucket.generations
+    val orphans = PROJECTS.map(p => presentData(mailbox, p)).flatten()
+    val records = if (not(rebuilt)) bucket.records else orphans.map(s => mailbox.entries.get(s).pub).mapBy(pub => {
+      val s = seqOf(mailbox, pub)
+      { ...openRecord(mailbox.entries.get(s).project, s, mailbox.entries.get(s).history), generation: g, uncertain: true }
+    })
     val n = {
       ...now,
       lease: l,
-      bucket: { ...drawn(bucket), seq: bucket.seq + 1, generations: frozen.put(g, { lease: carried, complete: true, writes: keysOf(bucket, g).writes.union(source.writes), rev: 0 }) },
+      bucket: { ...drawn(bucket), seq: bucket.seq + 1, records: records, generations: frozen.put(g, { lease: carried, complete: true, writes: keysOf(bucket, g).writes.union(source.writes), rev: 0 }) },
       replicas: { ...replicas, helpers: acknowledged(bucket, g, world.token) },
       outcome: { ...outcomeOf("moveCopy", if (carried) "copied" else "empty", lease), generation: g },
     }
@@ -133,14 +143,15 @@ module lease_generation {
   }
 
   // A helper that resumes a move whose generation's complete key the bucket holds copies nothing
-  // and acknowledges that key again. The service then reads that generation's lease key, which
-  // holds the last pair granted at that generation.
+  // and acknowledges that key again, once the move's first steps chose its source. The service then
+  // reads that generation's lease key, which holds the last pair granted at that generation.
   action moveResume: bool = {
     val g = world.object.generation
     val held = ledger.pairs.select(p => p.generation == g)
     all {
       world.object.state == "moving",
       bucket.stamp == movingStamp(g),
+      world.object.from > 0 or moveSource(bucket, g) == 0,
       keysOf(bucket, g).complete,
       commit({
         ...now,
@@ -152,14 +163,14 @@ module lease_generation {
     }
   }
 
-  // Helper h puts its serving stamp by a compare-and-set on the moving stamp it acknowledged under,
-  // then writes the object serving by a Replace of the copy it read; only then does the replica
-  // serve. A changed stamp refuses the put and a changed object token refuses the Replace: either
-  // ends the attempt.
+  // Helper h puts its serving stamp by a compare-and-set on the revision of the moving stamp it
+  // acknowledged under, then writes the object serving by a Replace of the copy it read; only then
+  // does the replica serve. A changed stamp refuses the put and a changed object token refuses the
+  // Replace: either ends the attempt.
   action moveServe(h: int): bool = {
     val a = helperOf(replicas, h)
     val g = a.stamp.gen
-    val stamped = bucket.stamp == movingStamp(g)
+    val stamped = putsStamp(bucket, a)
     val won = stamped and world.token == a.token
     all {
       world.object.state == "moving",
@@ -167,27 +178,27 @@ module lease_generation {
       keysOf(bucket, g).complete,
       commit({
         ...now,
-        bucket: if (stamped) { ...bucket, stamp: a.stamp, seq: bucket.seq + 1 } else bucket,
+        bucket: if (stamped) withStamp(bucket, a.stamp) else bucket,
         world: if (won) withObject(world, { ...world.object, state: "serving", stamp: a.stamp }) else world,
         replicas: { ...replicas, serving: won, helpers: without(replicas, h) },
-        outcome: { ...outcomeOf("moveServe", if (won) "serving" else if (stamped) "object_conflict" else "refused", lease), generation: g },
+        outcome: { ...outcomeOf("moveServe", if (won) "serving" else if (stamped) "object_conflict" else "refused", lease), generation: g, helper: h },
       }),
     }
   }
 
-  // A helper whose object write lost puts its serving stamp late, by the same compare-and-set on
-  // the moving stamp it acknowledged under, which every later write of the stamp refuses.
+  // A helper whose object write lost puts its serving stamp late, by the same compare-and-set on the
+  // revision of the moving stamp it acknowledged under, which every later write of the stamp refuses.
   action lateStamp(h: int): bool = {
     val a = helperOf(replicas, h)
-    val stamped = bucket.stamp == movingStamp(a.stamp.gen)
+    val stamped = putsStamp(bucket, a)
     all {
       replicas.helpers.keys().contains(h),
       world.object.state == "serving",
       commit({
         ...now,
-        bucket: if (stamped) { ...bucket, stamp: a.stamp, seq: bucket.seq + 1 } else bucket,
+        bucket: if (stamped) withStamp(bucket, a.stamp) else bucket,
         replicas: { ...replicas, helpers: without(replicas, h) },
-        outcome: { ...outcomeOf("lateStamp", if (stamped) "stamped" else "refused", lease), generation: a.stamp.gen },
+        outcome: { ...outcomeOf("lateStamp", if (stamped) "stamped" else "refused", lease), generation: a.stamp.gen, helper: h },
       }),
     }
   }
@@ -202,7 +213,7 @@ module lease_generation {
       ...now,
       world: { ...withObject(world, o), outside: "rollback" },
       replicas: { ...replicas, serving: false },
-      outcome: { ...outcomeOf("rollbackObject", "rolled back", lease), generation: o.generation },
+      outcome: { ...outcomeOf("rollbackObject", "rolled back", lease), generation: o.generation, copy: o },
     }),
   }
 

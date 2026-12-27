@@ -21,19 +21,23 @@ import (
 
 const TraceCacheEnv = "LEGION_TEST_MODEL_TRACE_CACHE"
 
-func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace {
+func (q QuintRunner) cached(t testing.TB, cache string, e traceExport) []Trace {
 	t.Helper()
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		t.Fatalf("model replay unavailable: trace cache: %v", err)
 	}
-	key, err := q.traceKey(t, cache, opts)
+	key, err := q.traceKey(t, cache, e)
 	if err != nil {
-		t.Fatalf("model replay unavailable: key the cached traces of %s: %v", opts.Main, err)
+		t.Fatalf("model replay unavailable: key the cached traces of %s: %v", e.main(), err)
 	}
 	dir := filepath.Join(cache, key)
+	reused := func() []Trace {
+		t.Helper()
+		t.Logf("Quint traces of %+v reused from %s", e, dir)
+		return e.load(t, dir)
+	}
 	if hasTraces(dir) {
-		t.Logf("Quint traces of %s %s (seed %s) reused from %s", opts.Main, opts.Module, opts.Seed, dir)
-		return loadTraces(t, opts.Main, dir)
+		return reused()
 	}
 	lock, err := os.OpenFile(filepath.Join(cache, key+".lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
@@ -45,15 +49,14 @@ func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	if hasTraces(dir) {
-		t.Logf("Quint traces of %s %s (seed %s) reused from %s", opts.Main, opts.Module, opts.Seed, dir)
-		return loadTraces(t, opts.Main, dir)
+		return reused()
 	}
 	scratch, err := os.MkdirTemp(cache, key+".tmp-")
 	if err != nil {
 		t.Fatalf("model replay unavailable: trace cache: %v", err)
 	}
 	defer os.RemoveAll(scratch)
-	traces := q.generate(t, opts, scratch)
+	traces := e.export(t, q, scratch)
 	if err := os.Rename(scratch, dir); err != nil {
 		t.Fatalf("model replay unavailable: publish the cached traces: %v", err)
 	}
@@ -112,19 +115,18 @@ func hasTraces(dir string) bool {
 	return err == nil && len(files) > 0
 }
 
-func (q QuintRunner) traceKey(t testing.TB, cache string, opts RunOptions) (string, error) {
+func (q QuintRunner) traceKey(t testing.TB, cache string, e traceExport) (string, error) {
 	t.Helper()
 	q, err := q.withToolDigests()
 	if err != nil {
 		return "", err
 	}
-	sources, err := q.resolvedSources(t, cache, opts.Main)
+	sources, err := q.resolvedSources(t, cache, e.main())
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "quint %s\nevaluator %s\nmain %s\nmodule %s\nseed %s\ntraces %d\nsamples %d\nsteps %d\ninvariant %s\n",
-		q.version, q.evaluator, opts.Main, opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps, opts.Invariant)
+	fmt.Fprintf(h, "quint %s\nevaluator %s\n%s", q.version, q.evaluator, e.inputs())
 	fmt.Fprintf(h, "quint executable %s\nevaluator executable %s\n", q.binaryDigest, q.evaluatorDigest)
 	var quintEnv []string
 	for _, value := range q.environment() {

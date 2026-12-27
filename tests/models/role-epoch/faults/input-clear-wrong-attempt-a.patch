@@ -1,11 +1,12 @@
 # input-clear-wrong-attempt-a: an owner clear that does not match the current O's attempt violates exposureCoversLiveAttempts.
 --- a/tests/models/role-epoch/lease_inputs.qnt
 +++ b/tests/models/role-epoch/lease_inputs.qnt
-@@ -131,7 +131,6 @@
+@@ -136,7 +136,7 @@
+     val x = world.attempts.get(attempt)
+     val pr = lease.projects.get(x.project)
      val proof = proofOf(x)
-     val cleared = all {
-       authorized(lease, x.session, x.pair, x.project),
--      pr.owner.attempt == attempt,
-       proof == "join",
-     }
+-    val current = authorized(lease, x.session, x.pair, x.project) and pr.owner.attempt == attempt
++    val current = authorized(lease, x.session, x.pair, x.project)
+     val result = if (not(current)) "stale" else if (proof == "admitted") "admitted" else if (proof != "join") "unproved" else "cleared"
      commit({
+       ...now,
