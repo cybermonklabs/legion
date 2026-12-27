@@ -1052,7 +1052,15 @@ func (r *personHandoverRig) mustLinkAcross(child, parent string) {
 
 func (r *personHandoverRig) controllerTick(ticks chan<- time.Time) {
 	r.t.Helper()
-	controllerTick(r.t, r.pool, ticks)
+	before := controllerTicks(r.t, r.pool)
+	select {
+	case ticks <- time.Now():
+	case <-testwait.Context(r.t).Done():
+		r.t.Fatal("the daemon took no controller tick before testwait.Context ended")
+	}
+	testwait.Eventually(r.t, "the daemon to apply the controller tick", func() bool {
+		return controllerTicks(r.t, r.pool) > before
+	})
 }
 
 func (r *personHandoverRig) architectCall(path string, body map[string]any) (int, api.Failure) {

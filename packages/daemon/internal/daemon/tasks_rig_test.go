@@ -51,7 +51,6 @@ type tasksRig struct {
 	git         fixturegit.Runner
 	pod         *tasksPod
 	conflicting bool
-	ticks       <-chan time.Time
 
 	githubMu                  sync.Mutex
 	merged                    map[int]string
@@ -117,14 +116,8 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
-	return newTasksRigTicked(t, conflicting, nil)
-}
-
-func newTasksRigTicked(t *testing.T, conflicting bool, ticks <-chan time.Time) *tasksRig {
-	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	r := newTasksPodRig(t, &proof, conflicting)
-	r.ticks = ticks
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
 	r.boot()
 	r.registerArchitects()
@@ -176,7 +169,6 @@ func (r *tasksRig) boot() {
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
-	o.controllerTicks = r.ticks
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }

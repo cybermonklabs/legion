@@ -58,19 +58,6 @@ func controllerTicks(t *testing.T, pool *store.Pool) int {
 	return ticks
 }
 
-func controllerTick(t *testing.T, pool *store.Pool, ticks chan<- time.Time) {
-	t.Helper()
-	before := controllerTicks(t, pool)
-	select {
-	case ticks <- time.Now():
-	case <-testwait.Context(t).Done():
-		t.Fatal("the daemon took no controller tick before testwait.Context ended")
-	}
-	testwait.Eventually(t, "the daemon to apply the controller tick", func() bool {
-		return controllerTicks(t, pool) > before
-	})
-}
-
 func passed(t *testing.T, pool *store.Pool, what string) {
 	t.Helper()
 	ticks := controllerTicks(t, pool)
