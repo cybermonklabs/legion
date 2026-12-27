@@ -149,17 +149,18 @@ function recipientSubject(): string {
       expect(stored.filter((message) => message.data.length === 0)).toEqual([]);
     });
 
-    test("a send on a subject no notification has fails to its sender before anything is charged or published: one nats.js refuses, one that is no literal subject, one of another service such as a role send's, and one past the subject bound", async () => {
+    test("a send on a subject no notification has fails to its sender before anything is charged or published: one nats.js refuses, one that is no literal subject, one of another service such as a role send's, and one a byte past the subject bound", async () => {
       const { gate, current } = await heldCharges();
+      const family = `notifications.agent.${PROJECT}.`;
       const subjects = {
         "no subject": "",
-        "white space": `notifications.agent.${PROJECT}.a b`,
+        "white space": `${family}a b`,
         "an empty token": `notifications.agent..${SENDER.sid}`,
         "a wildcard token": `notifications.agent.*.${SENDER.sid}`,
         "every subject below": "notifications.agent.>",
         "the family alone": "notifications",
         "a role send's": `${ENVOY_ROLE_SERVICE_PREFIX}send.session.${SENDER.sid}.${SENDER.ctx}`,
-        "past the bound": `notifications.agent.${PROJECT}.${"a".repeat(SUBJECT_MAX_BYTES)}`,
+        "a byte past the bound": family.padEnd(SUBJECT_MAX_BYTES + 1, "a"),
       };
       const refused = Object.fromEntries(
         Object.entries(subjects).map(([name, subject]) => {
