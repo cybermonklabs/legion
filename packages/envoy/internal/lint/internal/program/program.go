@@ -18,7 +18,7 @@ var Analyzer = &analysis.Analyzer{
 	Doc:        "summarises the server program's functions, calls and effects for the code rules about the program as a whole; it holds no rule and reports nothing",
 	Requires:   []*analysis.Analyzer{sqltext.Analyzer, routes.Analyzer},
 	Run:        run,
-	FactTypes:  []analysis.Fact{new(Summary)},
+	FactTypes:  []analysis.Fact{new(packageFact)},
 	ResultType: reflect.TypeFor[*Result](),
 }
 
@@ -69,12 +69,9 @@ type Summary struct {
 	Packages []*Package
 }
 
-func (*Summary) AFact() {}
-
-func (s *Summary) String() string {
-	return newProgram(s.Packages).String()
-}
-
+// Package is the complete summary shared by the program's rule consumers.
+// Its ordinary gob types are initialized before analyzers run, because gob assigns type
+// numbers process-wide on first encoding and concurrent first use must not change fact bytes.
 type Package struct {
 	Path           string
 	Name           string
@@ -171,7 +168,6 @@ type Function struct {
 	Shape          Shape
 	Unwraps        int
 	Within         int
-	Goes           bool
 	Outside        []OutsideCall
 	Rewrites       []Rewrite
 	Derives        []Selector
@@ -505,7 +501,10 @@ func run(pass *analysis.Pass) (any, error) {
 	if !report.InModule(pass.Pkg.Path()) {
 		return result, nil
 	}
-	closure := carried(pass)
+	closure, fact, err := carried(pass)
+	if err != nil {
+		return nil, err
+	}
 	own := summarise(pass, closure)
 	packages := make([]*Package, 0, len(closure)+1)
 	for _, carried := range closure {
@@ -515,25 +514,12 @@ func run(pass *analysis.Pass) (any, error) {
 		packages = append(packages, own)
 	}
 	sortPackages(packages)
-	result.Summary = &Summary{Packages: packages}
+	result.Summary.Packages = packages
 	if own != nil {
-		pass.ExportPackageFact(result.Summary)
+		if err := fact.add(own); err != nil {
+			return nil, err
+		}
+		pass.ExportPackageFact(fact)
 	}
 	return result, nil
-}
-
-func carried(pass *analysis.Pass) map[string]*Package {
-	closure := map[string]*Package{}
-	for _, imported := range pass.Pkg.Imports() {
-		var summary Summary
-		if !pass.ImportPackageFact(imported, &summary) {
-			continue
-		}
-		for _, pkg := range summary.Packages {
-			if _, held := closure[pkg.Path]; !held {
-				closure[pkg.Path] = pkg
-			}
-		}
-	}
-	return closure
 }

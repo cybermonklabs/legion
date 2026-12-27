@@ -58,7 +58,6 @@ func (b *builder) record() {
 		if n.within != nil {
 			fn.Within = n.within.index + 1
 		}
-		fn.Goes = n.goes
 		if n.sig != nil {
 			fn.Signed, fn.CarriesOut = true, CarriesOut(n.sig, b.pass.Pkg)
 			if n.sig.Variadic() {

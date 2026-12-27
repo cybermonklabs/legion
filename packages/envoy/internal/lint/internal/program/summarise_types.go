@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"go/ast"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -118,32 +119,32 @@ func (b *builder) recordConversions() {
 	info := b.pass.TypesInfo
 	finder := satisfy.Finder{Result: map[satisfy.Constraint]bool{}}
 	finder.Find(info, b.sources)
-	held := map[Conversion]bool{}
+	type namedConversion struct {
+		iface, from            string
+		via, outside, promoted bool
+	}
+	held := map[namedConversion]bool{}
 	add := func(to, from types.Type) {
-		key := ModuleInterface(to)
-		if key == "" {
+		conversion := namedConversion{iface: ModuleInterface(to)}
+		if conversion.iface == "" {
 			return
 		}
-		conversion := Conversion{Interface: b.str(key)}
 		switch {
 		case types.IsInterface(from):
 			if via := ModuleInterface(from); via != "" {
-				conversion.From, conversion.Via = b.str(via), true
+				conversion.from, conversion.via = via, true
 			} else {
-				conversion.From, conversion.Outside = b.str(types.TypeString(from, nil)), true
+				conversion.from, conversion.outside = types.TypeString(from, nil), true
 			}
 		case moduleImplementation(to.Underlying().(*types.Interface), from):
-			conversion.From = b.str(types.TypeString(from, nil))
+			conversion.from = types.TypeString(from, nil)
 		default:
-			conversion.From, conversion.Outside = b.str(types.TypeString(from, nil)), true
+			conversion.from, conversion.outside = types.TypeString(from, nil), true
 		}
 		if !types.IsInterface(from) {
-			conversion.Promoted = promotesInterface(to.Underlying().(*types.Interface), from)
+			conversion.promoted = promotesInterface(to.Underlying().(*types.Interface), from)
 		}
-		if !held[conversion] {
-			held[conversion] = true
-			b.pkg.Conversions = append(b.pkg.Conversions, conversion)
-		}
+		held[conversion] = true
 	}
 	for constraint := range finder.Result {
 		add(constraint.LHS, constraint.RHS)
@@ -178,9 +179,14 @@ func (b *builder) recordConversions() {
 			return true
 		})
 	}
-	slices.SortFunc(b.pkg.Conversions, func(x, y Conversion) int {
-		return cmp.Or(strings.Compare(b.pkg.Strings[x.Interface], b.pkg.Strings[y.Interface]), strings.Compare(b.pkg.Strings[x.From], b.pkg.Strings[y.From]))
+	ordered := slices.SortedFunc(maps.Keys(held), func(x, y namedConversion) int {
+		return cmp.Or(strings.Compare(x.iface, y.iface), strings.Compare(x.from, y.from), boolOrder(x.via, y.via), boolOrder(x.outside, y.outside),
+			boolOrder(x.promoted, y.promoted))
 	})
+	for _, each := range ordered {
+		b.pkg.Conversions = append(b.pkg.Conversions, Conversion{Interface: b.str(each.iface), From: b.str(each.from), Via: each.via, Outside: each.outside,
+			Promoted: each.promoted})
+	}
 }
 
 func promotesInterface(iface *types.Interface, t types.Type) bool {
@@ -198,6 +204,7 @@ func promotesInterface(iface *types.Interface, t types.Type) bool {
 func (b *builder) recordConverted() {
 	info := b.pass.TypesInfo
 	held := map[Converted]bool{}
+	var keys []string
 	for _, file := range b.sources {
 		for _, decl := range file.Decls {
 			fn := 0
@@ -208,13 +215,10 @@ func (b *builder) recordConverted() {
 					}
 				}
 			}
+			keys = keys[:0]
 			add := func(t types.Type) {
 				if key := moduleTypeKey(t); key != "" {
-					converted := Converted{Type: b.str(key), Func: fn}
-					if !held[converted] {
-						held[converted] = true
-						b.pkg.Converted = append(b.pkg.Converted, converted)
-					}
+					keys = append(keys, key)
 				}
 			}
 			finder := satisfy.Finder{Result: map[satisfy.Constraint]bool{}}
@@ -235,6 +239,14 @@ func (b *builder) recordConverted() {
 				}
 				return true
 			})
+			slices.Sort(keys)
+			for _, key := range keys {
+				converted := Converted{Type: b.str(key), Func: fn}
+				if !held[converted] {
+					held[converted] = true
+					b.pkg.Converted = append(b.pkg.Converted, converted)
+				}
+			}
 		}
 	}
 	slices.SortFunc(b.pkg.Converted, func(x, y Converted) int {

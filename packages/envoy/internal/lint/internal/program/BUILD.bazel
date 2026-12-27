@@ -8,6 +8,7 @@ go_library(
         "carries_out.go",
         "census.go",
         "constants.go",
+        "fact.go",
         "fields.go",
         "kept.go",
         "kept_bound.go",
@@ -61,6 +62,7 @@ go_analysis_test(
     srcs = [
         "capability_program_test.go",
         "captured_error_test.go",
+        "fact_transport_test.go",
         "kept_test.go",
         "statement_test.go",
         "texts_declared_test.go",
@@ -70,6 +72,7 @@ go_analysis_test(
     embed = [":program"],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/sqltext",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],

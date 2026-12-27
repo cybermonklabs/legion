@@ -1,6 +1,8 @@
 package program
 
 import (
+	"bytes"
+	"encoding/gob"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -176,4 +178,45 @@ func useEquivalent() { options := []func(int){func(int) {}}; NewUnnamedReader(op
 			analysistest.Run(t, dir, inspect, path)
 		})
 	}
+}
+
+func TestASummaryOfOnePackageKeepsOneByteOrder(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/conversions"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/conversions.go": `package conversions
+type runner interface { run() }
+type base struct{}
+func (base) run() {}
+func (base) stop() {}
+type (r1 struct{ base }; r2 struct{ base }; r3 struct{ base }; r4 struct{ base }; r5 struct{ base }; r6 struct{ base }; r7 struct{ base }; r8 struct{ base })
+type (s1 struct{ base }; s2 struct{ base }; s3 struct{ base }; s4 struct{ base }; s5 struct{ base }; s6 struct{ base }; s7 struct{ base }; s8 struct{ base })
+func runners() []runner { return []runner{r1{}, r2{}, r3{}, r4{}, r5{}, r6{}, r7{}, r8{}} }
+func stoppers() []interface{ stop() } { return []interface{ stop() }{s1{}, s2{}, s3{}, s4{}, s5{}, s6{}, s7{}, s8{}} }
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	encode := &analysis.Analyzer{
+		Name:     "encodedsummary",
+		Doc:      "encodes one package's summary repeatedly",
+		Requires: Analyzer.Requires,
+		Run: func(pass *analysis.Pass) (any, error) {
+			var first []byte
+			for run := range 16 {
+				var encoded bytes.Buffer
+				if err := gob.NewEncoder(&encoded).Encode(summarise(pass, nil)); err != nil {
+					return nil, err
+				}
+				if run == 0 {
+					first = encoded.Bytes()
+				} else if !bytes.Equal(encoded.Bytes(), first) {
+					t.Errorf("run %d of one package's summary encodes to other bytes than the first", run)
+					break
+				}
+			}
+			return nil, nil
+		},
+	}
+	analysistest.Run(t, dir, encode, path)
 }

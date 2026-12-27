@@ -15,8 +15,8 @@ import (
 // arguments quoted>)>): <function>; …", then each type of Types as "type <name>
 // {<the names of the methods a call runs something through>}" and each store as "store <variable
 // or field> {<what it holds>}". A function is "<name> {<effects, parameters and calls>}", a
-// literal named "<declaring name>.func@<line>", and "in <holder>" and "goes" first where its holder
-// is another literal and where a go statement holds it; a statement sent through an interface is
+// literal named "<declaring name>.func@<line>", and "in <holder>" first where its holder is another
+// literal; a statement sent through an interface is
 // "iface <interface>.<method>", "recv <parameter>" where it is sent on one, and its SQL; "assigns
 // <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>",
 // "unfollowed" and "answers" are its parameters (Function.Assigned, Function.Uses); "renders", "takes writer",
@@ -132,9 +132,6 @@ func (p *Program) render(fn *Func) string {
 	var items []string
 	if fn.Within != nil && fn.Within != fn.Declaring {
 		items = append(items, "in "+short(fn.Within))
-	}
-	if f.Goes {
-		items = append(items, "goes")
 	}
 	for _, statement := range f.Statements {
 		for _, kind := range []struct {

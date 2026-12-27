@@ -95,7 +95,6 @@ type node struct {
 	declaring                               *node
 	ordinal                                 int
 	within                                  *node
-	goes                                    bool
 	sig                                     *types.Signature
 	calls                                   []*call
 	parents                                 map[ast.Node]ast.Node
@@ -343,34 +342,22 @@ func (b *builder) declareInit() {
 }
 
 func (b *builder) addLiterals(root ast.Node, declaring *node) {
-	var visit func(root ast.Node, within *node, goes bool)
-	visit = func(root ast.Node, within *node, goes bool) {
+	var visit func(root ast.Node, within *node)
+	visit = func(root ast.Node, within *node) {
 		ast.Inspect(root, func(visited ast.Node) bool {
-			switch x := visited.(type) {
-			case *ast.FuncLit:
-				n := &node{lit: x, body: x.Body, at: x.Pos(), declaring: declaring, within: within, goes: goes}
-				n.sig, _ = b.pass.TypesInfo.TypeOf(x).(*types.Signature)
-				b.nodes = append(b.nodes, n)
-				b.literals[x] = n
-				visit(x.Body, n, false)
-				return false
-			case *ast.GoStmt:
-				visit(x.Call, within, true)
-				return false
-			case *ast.CallExpr:
-				if Runner(calledFunc(b.pass.TypesInfo, x)) != GoRunner {
-					break
-				}
-				visit(x.Fun, within, goes)
-				for _, argument := range x.Args {
-					visit(argument, within, true)
-				}
-				return false
+			x, ok := visited.(*ast.FuncLit)
+			if !ok {
+				return true
 			}
-			return true
+			n := &node{lit: x, body: x.Body, at: x.Pos(), declaring: declaring, within: within}
+			n.sig, _ = b.pass.TypesInfo.TypeOf(x).(*types.Signature)
+			b.nodes = append(b.nodes, n)
+			b.literals[x] = n
+			visit(x.Body, n)
+			return false
 		})
 	}
-	visit(root, declaring, false)
+	visit(root, declaring)
 }
 
 func functionName(fn *types.Func) string {
