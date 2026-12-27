@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	_ "github.com/sjawhar/envoy/internal/dispatch/duty"
 	"cmp"
 	"crypto/rand"
 	"fmt"
