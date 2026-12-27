@@ -16,7 +16,7 @@ const herePath = "github.com/sjawhar/legion/tools/reusego/rechook"
 func here(t *testing.T) *Pkg {
 	t.Helper()
 	decls := []string{
-		"TestMain", "(worker).loop", "entered", "runs", "genericLoop", "literal", "dropLabel", "startWorker",
+		"(worker).loop", "entered", "runs", "genericLoop", "literal", "dropLabel", "startWorker",
 		"TestWhatAWorkerStillRunsAsItsTestEndsCountsForEveryTest",
 		"TestAWorkerThatLeftBeforeItsTestEndedCountsForThatTestAlone",
 		"TestAGoroutineOnItsWayOutCountsForItsTestAlone",
@@ -52,9 +52,7 @@ func shared(t *testing.T, p *Pkg, lines []map[string]any) []string {
 			continue
 		}
 		for _, id := range decodeIDs(t, line["ids"].(string)) {
-			if name := strings.TrimPrefix(p.decls[id-p.base], herePath+"."); name != "TestMain" {
-				names = append(names, name)
-			}
+			names = append(names, strings.TrimPrefix(p.decls[id-p.base], herePath+"."))
 		}
 	}
 	slices.Sort(names)
