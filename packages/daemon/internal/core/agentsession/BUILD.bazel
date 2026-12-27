@@ -18,6 +18,7 @@ go_test(
     size = "small",
     srcs = [
         "codec_test.go",
+        "step_stop_test.go",
         "step_test.go",
     ],
     embed = [":agentsession"],
