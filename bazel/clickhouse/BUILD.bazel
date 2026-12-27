@@ -188,7 +188,7 @@ clickhouse_state(
     for name, memory, replica, state in [
         ("server", "858993459", "", ""),
         ("server_volume", "1717986918", "", ""),
-        ("server_claims", "3435973836", "", ""),
+        ("server_claims", "3435973836", "", ":state_migrated"),
         ("server_migrated", "858993459", "", ":state_migrated"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated"),
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume"),
