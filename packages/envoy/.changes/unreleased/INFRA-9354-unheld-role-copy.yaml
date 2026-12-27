@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch sends an issue's claimant, a thread's authors and an ask's followers their copy of a comment that mentions a role nobody holds, also when the mention was kept for the role's next holder before the copy was decided.
+time: 2026-12-27T00:00:00Z
+custom:
+  Issue: INFRA-9354

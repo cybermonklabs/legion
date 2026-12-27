@@ -25,8 +25,9 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // other of the comment, so an edit that adds one decides on that one alone - and sessionID the
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
 // intent(s) on this chain have settled:
-//   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
-//     (the session already got the comment through the mention);
+//   - if any attempt of one of them ended sent or queued naming sessionID, or queued with no
+//     session for a role that sessionID holds now (attemptGivesTheComment), returns skip = true
+//     (the session got the comment through the mention, or is handed the role's kept one);
 //   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
 //     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
 //     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
@@ -74,14 +75,14 @@ func decidePostIntentCopy(
 	}); err != nil {
 		return false, "", err
 	}
-	// The role reads below are made with no statement lane and no cursor held, and only for a
-	// role whose newest attempt is pending: a settled one decides the copy on its own.
+	// The role reads below are made with no statement lane and no cursor held, and only for an
+	// attempt of a role that names no session: any other decides the copy on its own.
 	seenNewest := map[string]bool{}
 	taken, pending := false, false
 	var failedTarget, failedMode string
 	for _, read := range attempts {
-		if model.DeliveryTaken(read.state) {
-			taken = true
+		if !taken && model.DeliveryTaken(read.state) {
+			taken = attemptGivesTheComment(ctx, deps, read, sessionID)
 		}
 		if seenNewest[read.target] {
 			continue
@@ -135,6 +136,21 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 		}
 	}
 	return named
+}
+
+// attemptGivesTheComment is whether the taken attempt read gives sessionID the comment. One of a
+// role target that names no session is a mention the listener keeps for whoever holds the role
+// next, so it gives the comment to that role's holder alone. A holder that cannot be read counts as
+// another session: the copy then goes out, and at worst sessionID is shown the comment twice, where
+// a skipped copy would leave it without the comment.
+func attemptGivesTheComment(
+	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
+) bool {
+	if !read.unpinnedRole {
+		return true
+	}
+	resolved, err := resolveRole(ctx, deps, strings.TrimPrefix(read.target, "role:"))
+	return err == nil && resolved.Holder == sessionID
 }
 
 // copyWaitsForIntentAttempt is whether a copy bound for sessionID waits for the pending attempt

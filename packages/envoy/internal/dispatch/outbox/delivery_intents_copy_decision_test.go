@@ -3,12 +3,14 @@ package outbox
 import (
 	"context"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -192,6 +194,66 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 	if session := commentAttemptSession(t, rig.database, comment, "role:"+role, 1); session != nil {
 		t.Fatalf("the role mention's attempt names the session %q, want none: this test reads the copy decision made "+
 			"while an attempt of a role names no session", *session)
+	}
+}
+
+// A mention of a role nobody holds is kept for the role's next holder, and its attempt settles
+// queued and names no session. That gave the comment to nobody yet, so a copy decided after the keep
+// still goes to the issue's claimant and to an ask's follower. A session that has claimed the role
+// by then is handed the kept mention, and gets no copy beside it.
+//
+// The first try of an event decides these copies while the mention is still pending. NATS refuses
+// that try here until the mention is kept, so the next try decides them after it.
+func TestAMentionKeptForAnUnheldRoleTakesNoOtherSessionsCopy(t *testing.T) {
+	t.Parallel()
+	const claimant = "s-unheld-claimant"
+	const follower = "s-unheld-follower"
+	for _, row := range []struct {
+		name   string
+		holder string
+		want   map[string]int
+	}{
+		{name: "nobody claims the role", want: map[string]int{claimant: 1, follower: 1}},
+		{name: "the claimant claims the role after the keep", holder: claimant, want: map[string]int{claimant: 0, follower: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			role := legionclaim.RoleToken("t", relayIssue, "reviewer")
+			listener := newStandInListener(t, map[string]string{claimant: answersStored, follower: answersStored}, nil)
+			rig := newRelayRig(t, listener)
+			claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
+			ask := seedAsk(t, rig.database, relayIssue, model.Actor{Kind: "user", ID: "alice"}, "Who reads the order?")
+			seedFollower(t, rig.database, ask, follower)
+			comment := rig.mention(t, "the reviewer, please read the order.", map[string]any{"ask_id": ask}, "role:"+role)
+			intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+			created := eventOfPost(t, rig.database, "comment.created", comment)
+
+			rig.published.setRefuse(func(item contracts.Envelope) error {
+				if strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) {
+					return bus.ErrNotAcknowledged
+				}
+				return nil
+			})
+			rig.runRelay(t, nil)
+			awaitIntentSettled(t, rig.database, intent.ID)
+			if session := commentAttemptSession(t, rig.database, comment, "role:"+role, 1); session != nil {
+				t.Fatalf("the kept mention's attempt names the session %q, want none", *session)
+			}
+			if row.holder != "" {
+				listener.moveRole(role, row.holder)
+			}
+			rig.published.setRefuse(nil)
+			waitFor(t, "the comment's event published", func() bool {
+				return publishedAt(t, rig.database, created) != nil
+			})
+
+			for session, want := range row.want {
+				if copies := countOfCopies(listener.lanes.of(session), envelopeKey(created)); copies != want {
+					t.Errorf("%s's subject holds %d copies of the comment's event, want %d (%+v)",
+						session, copies, want, listener.lanes.of(session))
+				}
+			}
+		})
 	}
 }
 
