@@ -560,6 +560,32 @@ test("the bare project path opens on Issues with the filter parameters forwarded
   }
 });
 
+test("an old Delivery or Pipeline tab address opens on Issues, even with an architecture source, and neither tab is offered", async () => {
+  for (const tab of ["delivery", "pipeline"]) {
+    const page = renderPage(
+      `/projects/CORE/${tab}?from=2026-12-01T00%3A00%3A00Z`,
+      undefined,
+      "alice",
+      0,
+      [coreSource]
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/issues")
+      );
+      expect(await screen.findByRole("tab", { name: "Issues" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: "Delivery" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: "Pipeline" })).not.toBeInTheDocument();
+    } finally {
+      page.restore();
+    }
+  }
+});
+
 test("any other failure of the source lookup is shown, never silently turned into Issues", async () => {
   const page = renderPage("/projects/CORE", undefined, "alice", 0, new ApiError(500, {}));
   try {
