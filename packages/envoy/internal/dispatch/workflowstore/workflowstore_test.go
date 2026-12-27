@@ -756,18 +756,31 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
+// workflow_nodes also carries plan_cancellation_answers, which migration 20261225092611 adds: images
+// built with that text keep accepted plan cancellations there, and 20261227072855 keeps it in step
+// with workflow_plan_cancellation_answers, so it stays while such an image can run.
 func TestTheTablesAreThePriorityShape(t *testing.T) {
 	pool := storetest.Open(t).Pool
-	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {
-		priority, workflow := tableShape(t, pool, pair[0]), tableShape(t, pool, pair[1])
+	for _, pair := range []struct{ priority, workflow, extra string }{
+		{"priority_nodes", "workflow_nodes", "plan_cancellation_answers jsonb NO '{}'::jsonb"},
+		{"priority_tuples", "workflow_tuples", ""},
+	} {
+		priority, workflow := tableShape(t, pool, pair.priority), tableShape(t, pool, pair.workflow)
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
-			t.Fatalf("the schema holds no table %s to compare with", pair[0])
+			t.Fatalf("the schema holds no table %s to compare with", pair.priority)
 		}
-		if !slices.Equal(workflow.columns, priority.columns) {
-			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
+		columns := workflow.columns
+		if pair.extra != "" {
+			if !slices.Contains(columns, pair.extra) {
+				t.Errorf("%s carries no %q among\n%v", pair.workflow, pair.extra, columns)
+			}
+			columns = slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return column == pair.extra })
+		}
+		if !slices.Equal(columns, priority.columns) {
+			t.Errorf("%s carries, beside %q, the columns\n%v\nwant %s's\n%v", pair.workflow, pair.extra, columns, pair.priority, priority.columns)
 		}
 		if !slices.Equal(workflow.indexes, priority.indexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
+			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair.workflow, workflow.indexes, pair.priority, priority.indexes)
 		}
 	}
 }

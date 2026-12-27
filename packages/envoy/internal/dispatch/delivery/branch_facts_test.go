@@ -65,8 +65,14 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := githubapp.RepositoryAnswer{DefaultBranch: "main", FullName: "acme/widgets", Fork: true}
-	if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil || repository != want {
-		t.Fatalf("Repository(acme/widgets) = %+v, %v; want %+v", repository, err, want)
+	// A report confirms a launch's repository by this ID, so the read keeps it; an answer without
+	// one reads as ID 0, which the report treats as unknown.
+	for repo, want := range map[string]githubapp.RepositoryAnswer{
+		"widgets": {ID: 7, DefaultBranch: "main", FullName: "acme/widgets", Fork: true},
+		"plain":   {DefaultBranch: "main", FullName: "Acme/Plain"},
+	} {
+		if repository, err := client.Repository(ctx, token, "acme", repo); err != nil || repository != want {
+			t.Fatalf("Repository(acme/%s) = %+v, %v; want %+v", repo, repository, err, want)
+		}
 	}
 }
