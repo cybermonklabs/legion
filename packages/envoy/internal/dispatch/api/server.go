@@ -2875,11 +2875,12 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		if !deploysScope && !introspection && deploysOnlyRequest(r) {
 			return apicode.DeploysOnlyToken, s.deploysRefusal, true
 		}
-		if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
+		if isDispatchJudge(r) && (!hasDispatchJudgeShape(resolvedCredential(r.Context())) ||
+			(!introspection && !servesDispatchJudge(r, name))) {
 			return apicode.Unauthorized, "invalid bearer token", true
 		}
 		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
-			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
+			(!introspection && (r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging"))) {
 			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
 		}
 		if introspection {

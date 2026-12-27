@@ -45,10 +45,13 @@ func isDispatchJudge(r *http.Request) bool {
 		caller.actor.Service != nil && *caller.actor.Service == oauthwire.DispatchJudge
 }
 
+func hasDispatchJudgeShape(credential *model.Credential) bool {
+	return credential != nil && credential.ReadOnly &&
+		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
+}
+
 func servesDispatchJudge(r *http.Request, name string) bool {
-	credential := resolvedCredential(r.Context())
-	if r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
-		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
+	if r.Method != http.MethodGet {
 		return false
 	}
 	switch name {
