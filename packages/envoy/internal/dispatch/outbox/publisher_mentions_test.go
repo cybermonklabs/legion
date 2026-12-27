@@ -1091,6 +1091,47 @@ func TestFallbackPassSettlesAnInvalidStoredSubjectWithoutSending(t *testing.T) {
 	}
 }
 
+func TestFallbackPassSettlesAMalformedControllerSessionWithoutRetry(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	database := storetest.Open(t)
+	publisher := &recordingPublisher{}
+	broker := events.NewBroker()
+	var logged lockedBuffer
+	const sessionID = "old..controller"
+	claim := liveClaim(sessionID)
+	deps := Deps{
+		Store: database, Publisher: publisher, Broker: broker, RoleClaims: claim, Sessions: claim,
+		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	}
+	seedIssue(t, database, "T-1", nil)
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	commentID := seedComment(t, database, "T-1", actor, "For the controller", nil)
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: actor,
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: "For the controller"}},
+	})
+	seedMentionDelivery(t, database, commentID, sessionID, "abandoned")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+		values ($1, $2, $3, $4)
+	`, commentID, feedTopic, event.ID, sessionID); err != nil {
+		t.Fatalf("seed the held role copy: %v", err)
+	}
+
+	bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
+
+	if row := readHeldCopy(t, database, commentID, feedTopic); !row.settled || row.published || row.attempts != 0 || row.due != nil {
+		t.Errorf("malformed controller fallback: %+v, want settled without publishing or retry", row)
+	}
+	if got := publisher.all(); len(got) != 0 {
+		t.Errorf("published %v, want no copy", topicsOf(got))
+	}
+	if count := strings.Count(logged.String(), `msg="dispatch outbox: invalid direct session fallback"`); count != 1 {
+		t.Errorf("logged %d invalid fallback refusals, want one", count)
+	}
+}
+
 type failingPublisher struct {
 	publishOnly
 	mu       sync.Mutex
