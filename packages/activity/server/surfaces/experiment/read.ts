@@ -331,6 +331,10 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     notes.push(
       "No grade from before the window is kept, so the graded change runs from the window's first grade and the work and cost per graded function are not shown."
     );
+  if ((totalParts?.outsideClassifier ?? 0) > 0)
+    notes.push(
+      "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
+    );
   if (!toolsRead) notes.push("Tool time and model cost have not been read for this window yet.");
   else {
     if (!wholeWindow)

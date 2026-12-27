@@ -23,7 +23,7 @@ const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = 
   { key: "waiting", label: "Waiting", fill: "bg-line-strong" },
   { key: "stalled", label: "Stalled", fill: "bg-dot-warning" },
   { key: "interrupted", label: "Interrupted", fill: "bg-badge-danger" },
-  { key: "outsideClassifier", label: "Not classified", fill: "bg-line" },
+  { key: "outsideClassifier", label: "Outside its records", fill: "bg-line" },
   { key: "residualGap", label: "Gaps", fill: "bg-surface-muted" },
   { key: "unknown", label: "Unknown", fill: "bg-dot-unknown" },
 ];
