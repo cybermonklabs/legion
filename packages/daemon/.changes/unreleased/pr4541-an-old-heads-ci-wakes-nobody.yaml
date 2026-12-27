@@ -1,5 +1,4 @@
 kind: Fixed
 body: |-
-  A CI settlement now wakes a released worker only when the settlement applies to the head that
-  the pull request's record holds. A settlement of an old head, a settlement of a head whose
-  synchronize has not arrived, and a settlement delivered again wake nobody.
+  An earlier release woke a released worker for a CI settlement only when the settlement applied
+  to the recorded pull-request head. The current daemon no longer wakes idle-released workers.

@@ -8,12 +8,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const ciWait = "CI on head-42"
@@ -32,7 +36,7 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	seedStarted(t, pool, waiter, phase.Implementing, nil)
 	seedMirror(t, pool, waiter, "in_progress")
 	pwPullRequest(t, pool, waiter, record.PullRequestOpen)
-	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle)
 	session := pnSession(t, pool, implementer)
 	seedWaiting(t, pool, root, "B")
 	seedMirror(t, pool, root, "todo")
@@ -87,6 +91,103 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	}
 }
 
+func TestTheSlotADeclaredWaitReleasedComesBackHoweverTheWaitEnds(t *testing.T) {
+	t.Parallel()
+	const (
+		waiter = "LEGION-61"
+		filler = "LEGION-62"
+		wait   = "first-wait"
+	)
+	type rig struct {
+		pool        *pgxpool.Pool
+		admission   *Admission
+		implementer claim.Token
+		session     string
+	}
+	openRun := func(t *testing.T, r rig) record.Run {
+		t.Helper()
+		var run record.Run
+		inTx(t, r.pool, func(tx pgx.Tx) {
+			var found bool
+			var err error
+			run, found, err = record.NewStore().RunOfClaim(context.Background(), tx, waiter, 1, r.implementer)
+			if err != nil || !found || run.Mark != record.RunOpen {
+				t.Fatalf("the run %s works = %+v (found %t, %v), want its open implementing run", r.implementer, run, found, err)
+			}
+		})
+		return run
+	}
+	declare := func(t *testing.T, r rig, id string) {
+		t.Helper()
+		run := openRun(t, r)
+		pwApplied(t, r.pool, r.admission, "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref, Claim: r.implementer, Session: r.session,
+			ID: id, WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
+		assertRowHolders(t, r.pool, filler)
+	}
+	news := func(t *testing.T, r rig, id string) {
+		t.Helper()
+		pwApplied(t, r.pool, r.admission, "api", "wait-news:"+id, intake.WaitNews{Issue: waiter, Claim: r.implementer, Session: r.session, ID: id})
+	}
+	for _, tc := range []struct {
+		name string
+		ends func(*testing.T, rig)
+	}{
+		{"another declared wait replaces it, and news ends that one", func(t *testing.T, r rig) {
+			declare(t, r, "second-wait")
+			news(t, r, "second-wait")
+		}},
+		{"new work is delivered to the waiting run", func(t *testing.T, r rig) {
+			if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+				return r.admission.engine.EndWaitAtSend(ctx, tx, supervise.Claim{Issue: waiter, Token: r.implementer},
+					supervise.Delivery{ID: "outbox:7"}, wait)
+			}); err != nil {
+				t.Fatalf("end the wait at the send of new work: %v", err)
+			}
+			tick(t, r.pool, r.admission, "after-the-delivery")
+		}},
+		{"new work starts another run of the step", func(t *testing.T, r rig) {
+			startRoleStep(t, r.pool, waiter, claim.RoleImplementer, r.implementer, 2)
+			tick(t, r.pool, r.admission, "after-the-new-run")
+		}},
+		{"new work starts another run of the step, and news ends that run's own wait", func(t *testing.T, r rig) {
+			startRoleStep(t, r.pool, waiter, claim.RoleImplementer, r.implementer, 2)
+			declare(t, r, "second-wait")
+			news(t, r, "second-wait")
+		}},
+		{"a followed topic wakes its session", func(t *testing.T, r rig) {
+			run := openRun(t, r)
+			inTx(t, r.pool, func(tx pgx.Tx) {
+				if ended, err := record.NewStore().EndRunWait(context.Background(), tx, run.Ref, wait, "wake: followed_topic",
+					"wake:followed_topic", fixedNow); err != nil || !ended {
+					t.Fatalf("end the wait at the wake: ended %t, %v", ended, err)
+				}
+			})
+			tick(t, r.pool, r.admission, "after-the-wake")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := rig{pool: migratedPool(t), admission: quiet(t, 1)}
+			seedStarted(t, r.pool, waiter, phase.Implementing, nil)
+			seedMirror(t, r.pool, waiter, "in_progress")
+			r.implementer = putWorkerClaim(t, r.pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle)
+			r.session = pnSession(t, r.pool, r.implementer)
+			seedWaiting(t, r.pool, filler, "B")
+			seedMirror(t, r.pool, filler, "todo")
+			tick(t, r.pool, r.admission, "before-the-wait")
+			assertRowHolders(t, r.pool, waiter)
+			declare(t, r, wait)
+
+			tc.ends(t, r)
+
+			assertRowHolders(t, r.pool, filler, waiter)
+			if back := issue(t, r.pool, waiter); back.ReleasedForWaitAt != nil {
+				t.Fatalf("%s holds a slot and still carries the release mark %v", waiter, back.ReleasedForWaitAt)
+			}
+		})
+	}
+}
+
 func TestAnIssueGivesItsSlotBackForDeclaredWaitsOnlyWhileNoTaskHasWork(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-52"
@@ -117,7 +218,7 @@ func TestAnIssueGivesItsSlotBackForDeclaredWaitsOnlyWhileNoTaskHasWork(t *testin
 	})
 	sessions := make([]string, len(tokens))
 	for i, token := range tokens {
-		seedStoredClaim(t, pool, key, key, token, claim.RoleImplementer, "idle", "")
+		seedStoredClaim(t, pool, key, key, token, claim.RoleImplementer, "idle")
 		sessions[i] = pnSession(t, pool, token)
 		markGivenEntry(t, pool, token, 1)
 	}
@@ -227,7 +328,7 @@ func TestALinkWaitReturnNeedsASpareSlotBesideATasksDeclaredWait(t *testing.T) {
 				}
 			})
 			for _, token := range tokens {
-				seedStoredClaim(t, pool, key, key, token, claim.RoleImplementer, "idle", "")
+				seedStoredClaim(t, pool, key, key, token, claim.RoleImplementer, "idle")
 				markGivenEntry(t, pool, token, 1)
 			}
 			session := pnSession(t, pool, tokens[0])
@@ -289,7 +390,7 @@ func TestADeclaredWaitReleaseWithoutItsCauseNeedsASpareSlot(t *testing.T) {
 	admission := quiet(t, 1)
 	seedStarted(t, pool, waiter, phase.Implementing, nil)
 	seedMirror(t, pool, waiter, "in_progress")
-	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle)
 	session := pnSession(t, pool, implementer)
 	seedWaiting(t, pool, filler, "B")
 	seedMirror(t, pool, filler, "todo")

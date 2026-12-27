@@ -62,20 +62,9 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 			released = append(released, issue.Key)
 		}
 	}
-	latest, err := store.Runs(ctx, tx, released)
+	returns, err := store.DeclaredWaitReleases(ctx, tx, released)
 	if err != nil {
 		return nil, nil, err
-	}
-	returns := make(map[string]struct{})
-	for _, run := range latest {
-		issue := byKey[run.Ref.Issue()]
-		if run.Wait == nil || run.Ref.Generation() != issue.Generation {
-			continue
-		}
-		if run.Wait.SlotReleasedAt != nil && run.Wait.SlotReleasedAt.Equal(*issue.ReleasedForWaitAt) &&
-			(run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt)) {
-			returns[issue.Key] = struct{}{}
-		}
 	}
 	return standing, returns, nil
 }
