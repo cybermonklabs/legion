@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -33,8 +34,8 @@ type ConnectOption interface{ apply(*connectOpts) }
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
 // and WithRedialWait. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
-// (WithReplicas, WithPublishAcknowledgementClock).
+// WithEnvironment are not DialOptions, and neither are WithoutReconnect or the options of a
+// client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -89,6 +90,8 @@ type connectOpts struct {
 	maxPayloadCap               int64
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
+	withoutReconnect            bool
+	oneConnectTry               bool
 	logger                      *slog.Logger
 	keeperStepGuard             time.Duration
 	startGuard                  time.Duration
@@ -102,6 +105,7 @@ type connectOpts struct {
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	credential                  nats.Option
+	keeper                      natscred.Keeper
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
@@ -112,6 +116,9 @@ type connectOpts struct {
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
+	if o.withoutReconnect {
+		settings = append(settings, nats.NoReconnect())
+	}
 	if o.silentCutDetection {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
@@ -446,6 +453,7 @@ type Client struct {
 	streamMessageReads      bool
 	maxPayloadCap           int64
 	lossAtOnce              bool
+	withoutReconnect        bool
 	keeperStepGuard         time.Duration
 	startGuard              time.Duration
 	bucketReadTimeout       time.Duration
@@ -499,7 +507,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 			return nil, err
 		}
 	}
-	credential, err := opts.connectCredential(environment)
+	credential, err := opts.presentedCredential(environment)
 	if err != nil {
 		return nil, err
 	}
@@ -527,6 +535,9 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 }
 
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
+	if opts.withoutReconnect && opts.background {
+		return nil, errors.New("bus: WithoutReconnect cannot be combined with WithConnectInBackground")
+	}
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
 		return nil, err
@@ -534,7 +545,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := opts.connectCredential(opts.environment)
+	credential, err := opts.presentedCredential(opts.environment)
 	if err != nil {
 		return nil, err
 	}
@@ -556,7 +567,11 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 
 func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		tries, wait := connectTries, connectRetryWait
+		if opts.oneConnectTry {
+			tries, wait = 1, 0
+		}
+		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, tries, wait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -625,6 +640,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
 		lossAtOnce:                  opts.lossAtOnce,
+		withoutReconnect:            opts.withoutReconnect,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
@@ -1747,6 +1763,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		if conn != nil && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS) {
 			return nil
 		}
+		if c.withoutReconnect {
+			return ErrConnectionEnded
+		}
 		if c.stopped() {
 			return errStopped
 		}
@@ -2263,7 +2282,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	resend := false
 	switch {
 	case err == nil:
-	case replaced, !once && errors.Is(err, nats.ErrConnectionClosed):
+	case !c.withoutReconnect && (replaced || !once && errors.Is(err, nats.ErrConnectionClosed)):
 		if c.beforeStoredSend != nil {
 			c.beforeStoredSend(true)
 		}
@@ -2271,7 +2290,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}
 		resend = true
-	case !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
+	case !c.withoutReconnect && !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
 		resend = true
 	}
 	if resend {
@@ -2287,6 +2306,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	if err != nil {
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
+		}
+		if c.withoutReconnect && mayHold && errors.Is(err, ErrConnectionEnded) {
+			err = nats.ErrConnectionClosed
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}

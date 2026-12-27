@@ -184,7 +184,12 @@ func (s *SessionConsumers) SetUpdateFault(fault func(consumer string) error) {
 	s.updateFault = fault
 }
 
-func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
+func (s *SessionConsumers) ForceReconnect() error {
+	if s.client.withoutReconnect {
+		return errors.New("bus: a client made with WithoutReconnect cannot force a reconnect")
+	}
+	return s.client.Conn.ForceReconnect()
+}
 
 func (s *SessionConsumers) CloseConnection() { s.client.Connection().Close() }
 
