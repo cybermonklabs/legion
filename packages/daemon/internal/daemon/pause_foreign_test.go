@@ -64,7 +64,11 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	if rows := r.count(`select count(*) from claims where issue = 'OTHERPROJECT-6'`); rows != 0 {
 		t.Fatalf("%d claims of OTHERPROJECT-6 after the refused spawn, want none while the project is paused", rows)
 	}
-	if got := r.rt.launches()[launches:]; len(got) != 0 {
+	var got []waveLaunch
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		got = r.rt.launches()[launches:]
+		return len(got) != 0
+	}) {
 		t.Fatalf("%d launches after the refused spawn (%+v), want none while the project is paused", len(got), got)
 	}
 
