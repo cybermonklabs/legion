@@ -531,6 +531,25 @@ _E2E_UNREAD = [
     "legacy-web-dist.tgz",
 ]
 
+tool_harness_test(
+    name = "browser_cover_operator_test",
+    size = "small",
+    src = "e2e/tools/browser-cover/run.test.sh",
+    data = [
+        "e2e/tools/browser-cover/all.sh",
+        "e2e/tools/browser-cover/job.template.yaml",
+        "e2e/tools/browser-cover/plant/assemble.py",
+        "e2e/tools/browser-cover/pod.sh",
+        "e2e/tools/browser-cover/render.sh",
+        "e2e/tools/browser-cover/run.sh",
+    ] + glob(["e2e/tools/browser-cover/plant/*.plant"]),
+    tools = [
+        "jq",
+        "tar",
+        "yq",
+    ],
+)
+
 filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(
@@ -620,6 +639,17 @@ filegroup(
 )
 
 filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "e2e/harness-processes.ts",
+        "e2e/tools/retention-pair.ts",
+        "e2e/two-builds-pair.ts",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+filegroup(
     name = "e2e_harness_data",
     testonly = True,
     srcs = [
@@ -631,7 +661,6 @@ filegroup(
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/scripts:build-dispatch-archive.sh",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",

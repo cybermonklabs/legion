@@ -648,7 +648,6 @@ all_files()
 # keep
 exports_files(
     [
-        "build-dispatch-archive.sh",
         "build-dispatch-build.sh",
         "lib/pg-url.sh",
     ],
@@ -667,10 +666,10 @@ exports_files(
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
-        "build-dispatch-archive.sh",
         "build-dispatch-build.sh",
         "dispatch-build-pins.txt",
         "dispatch-build-prepare.sh",
+        "newest-public-release.sh",
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
@@ -805,16 +804,46 @@ harness_test(
     ],
 )
 
-tool_harness_test(
-    name = "build_dispatch_build_test",
-    size = "small",
-    src = "build-dispatch-build.test.sh",
-    data = [
-        "build-dispatch-archive.sh",
-        "build-dispatch-build.sh",
-        "//bazel/sh:test-lib.sh",
+exports_files(
+    ["newest-public-release.sh"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
     ],
-    tools = ["tar"],
+)
+
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "build-dispatch-build.sh",
+        "build-released-scalar-client.sh",
+        "lib/await.sh",
+        "lib/check-stack.sh",
+        "lib/exec-env.sh",
+        "lib/rig-banner.sh",
+        "newest-public-release.sh",
+        "proxy-chain-check.sh",
+    ],
+)
+
+tool_harness_test(
+    name = "newest_public_release_test",
+    size = "small",
+    src = "newest-public-release.test.sh",
+    data = [
+        ":release_readers",
+        "//packages/dispatch:release_readers",
+        "//scripts:e2e/dispatch-live-stop.sh",
+        "//scripts/e2e/lib:release_readers",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "git",
+        "jq",
+        "tar",
+    ],
 )
 
 harness_test(

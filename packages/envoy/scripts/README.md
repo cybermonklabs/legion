@@ -571,7 +571,7 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
   verifies against the root alone; its control, the same intermediate with no chain, is
   refused at start.
 - `compat`: `agent-secrets` built from a release before the chain (`--old-client-ref`, the
-  newest `legion-envoy-v*` tag by default), given a release that carries two roots
+  newest public `legion-envoy-v*` release by default), given a release that carries two roots
   (`BROKER_PROXY_RELEASE_ROOTS_FILE`), writes both into its bundle and reaches S through a broker
   signing under either; its control, a release carrying one root, cannot verify a broker
   signing under the other.
@@ -2236,29 +2236,12 @@ lets a later reader check a fact.
 
 ## build-dispatch-build.sh
 
-`//packages/envoy/scripts:build_dispatch_build_test` declares its `tar` tool and runs the archive checks under CI's restricted tool path.
-
-`build-dispatch-archive.sh` holds the shared archive extraction, install, compilation, output-layout and receipt operations.
-`build-dispatch-build.sh` sources it and supplies the archive of a validated Git commit.
-The shared output check reuses a complete build before reading an input archive or creating the isolated Git repository.
-Git ref resolution, ancestry and floor checks, and isolated archiving belong only to `build-dispatch-build.sh`.
-
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch. The archive is read from an empty bare repository, made with no template, that
-borrows the checkout's objects and, where the checkout is a partial clone, each remote it fetches
-missing objects from (`remote.<name>.promisor`, or `extensions.partialClone`). Its
-`git init`, `git config` and `git archive` run under `env -i` with `PATH` alone, no `HOME`, and
-`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1` and
-`GIT_NO_REPLACE_OBJECTS=1`, so git reads no configuration, attributes or replace ref but the bare
-repository's own, and no `GIT_DIR`, `GIT_COMMON_DIR` or other git variable of the caller reaches it:
-no filter, attribute, replace ref, graft, template or setting such as `core.autocrlf` or `tar.umask`
-of the checkout, the system or the caller changes a file of `<commit>`. Both scripts unset
-`TAR_OPTIONS`, so no option such as `--exclude` drops a file. The shared archive core then runs
-`bun install --frozen-lockfile --ignore-scripts`, the contracts'
+worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
@@ -2271,25 +2254,21 @@ The install runs no lifecycle hook; the later commands generate and build their 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
+packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
 ```
 
-`build-dispatch-archive.sh` also runs directly, to build from a source archive:
-
-```bash
-packages/envoy/scripts/build-dispatch-archive.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
-```
-
-It requires a full 40-hex commit supplied by the caller and performs no Git resolution or history checks.
-It needs `tar`, `bun` and `sha256sum`, plus `go` for a full build, and never invokes Git.
-`build-dispatch-build.sh` always needs `git`, and the core's commands too unless `--resolve` is given.
-
-`--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of the merge base
-of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
-of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or to its own
-private main ref. `--commit HEAD` builds the current branch the same way.
-Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
+`--previous-release` builds the newest public `legion-envoy-v*` release whose tag is an ancestor of the merge base of `HEAD` and `origin/main`.
+`newest-public-release.sh` reads each tag's GitHub release with `gh`, newest first, and skips absent releases, drafts and prereleases.
+Any other failed read ends the script rather than selecting an older release.
+Bare reservation tags therefore never become comparison builds.
+`GITHUB_REPOSITORY` names the repository to read, or `cybermonklabs/legion` when unset.
+`--commit` reads no release.
+`DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or its private main ref.
+`--commit HEAD` builds the current branch the same way.
+Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
@@ -2309,20 +2288,18 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
 floor release), for a caller that pins the commit and fetches it alone into a scratch repository
 first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from `--repo` would skip the floor-release
-check, so the script refuses it as a usage error. `--repo` or `--web-only` with `--resolve` is a usage error.
-
-`build-dispatch-archive.sh --archive <tar>` reads the commit's tree from
+check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
-`--commit` then gives the sha `COMMIT` records, and no history check runs.
+`--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
 The [Dispatch release repository](../../../bazel/dispatch_release_sources.bzl) makes the tar
 and checks the pin before installing dependencies: the pin must be a commit of main, and `FLOOR_COMMIT` of
 `dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
-itself. Its `--node-modules <tar>`
+itself. `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
-(`node_modules.tar` from the same repository).
-
-In both scripts, `go build` takes `GOTOOLCHAIN` from the caller, `auto` where it sets none.
+(`node_modules.tar` from the same repository). `go build` takes `GOTOOLCHAIN` from the caller,
+`auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with `--resolve` is
+a usage error.
 
 The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
 The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
@@ -2339,6 +2316,7 @@ Without `--receipt` it writes neither a receipt file nor a snapshot, since calle
 
 `--resolve` in place of `--out <dir>` builds nothing.
 It applies the same validation and prints the full commit that it would build.
+`--resolve-tag`, with `--previous-release` alone, prints the selected public release tag instead.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
@@ -2354,7 +2332,7 @@ packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
 ```
 
-`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
+`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest public `legion-envoy-v*`
 release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
 first-rollout tag must still name it). `resolve` prints the full commit with
 `build-dispatch-build.sh --resolve`'s checks.
@@ -2387,12 +2365,9 @@ from.
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
 repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
 without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
-pins. `dispatch_release_build` takes the two archives, the files in the Go proxy, the archive core,
-and the Bun and Go toolchains as declared inputs. It runs `build-dispatch-archive.sh` directly
-with no registry or Git access; `build-dispatch-build.sh` is neither executed nor an input of that
-action. Scripts run from the extracted release, including the CLI builder, are inputs through
-the source archive. The action cache holds the compiled results. Within a CI runner, Bazel's
-`--repo_contents_cache` reuses the fetched
+pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
+inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
+the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
@@ -2403,9 +2378,11 @@ N+1, this tree with shipped migrations edited, offline in one action from `dispa
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
 `.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
 release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
-When checkout lacks the release tag, the helper fetches its exact remote object and verifies its
-commit before creating the pin-push key; INFRA's controller opens or updates the one pull request
-from that branch.
+When checkout lacks the release tag, the helper fetches its exact remote object and verifies its commit before creating the pin-push key.
+A rerun of an older release leaves the branch at a later release's pin.
+The helper checks that pin against the release tags on origin, so the checkout needs no tags of its own.
+If it cannot read a tag or a pins file it needs for that check, or the checkout holds one of those tags at another object, the command fails and the branch stays where it is.
+INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
@@ -2454,14 +2431,14 @@ cache settings `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOPROXY` and `GOTOOLCHAIN`, a
 reads no Go environment file, and `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null` in the command's scope, so no git that the
 script, `dispatch-build-prepare.sh`'s fetch or a build runs reads the system's or the caller's
-configuration or attributes; `build-dispatch-build.sh` archives `<commit>` with a git of its own,
-under `env -i`.
+configuration or attributes. The checkout's own `.git/config` and `.git/info/attributes` still apply
+to the archive of `<commit>` that `build-dispatch-build.sh` makes, so run the script in a fresh checkout.
 No other variable of the caller (`GOFLAGS`, `GOWORK`, `GOEXPERIMENT`,
 `GOENV`, a `DISPATCH_`, `ENVOY_TEST_` or `TEST_` variable, `LEGION_TEST_CHECKOUT`) reaches a build or
 `go test` but `DISPATCH_BUILD_CACHE`, a cache of builds that the caller is trusted to keep: the caller
 can neither skip the read-back's restore or a control nor put another build, binary, CLI bundle or
-source in place of this checkout's and `<commit>`'s, save through that cache. It checks that `bun` is on
-`PATH`, and that a `pg_dump` and a `pg_restore` of the test server's major version or later run:
+source in place of this checkout's and `<commit>`'s, save through that cache or the checkout's own git
+settings. It checks that `bun` is on `PATH`, and that a `pg_dump` and a `pg_restore` of the test server's major version or later run:
 `PATH`'s, else those of `@postgresql//:psql`, which it builds and puts first on `PATH`. `--tools` makes
 those checks alone and stops. `dispatch-build-prepare.sh` takes `TWO_BUILDS_PREVIOUS` and the caller's
 `DISPATCH_BUILD_CACHE`, and `go test` takes `DISPATCH_TEST_DATABASE_URL` and `DISPATCH_PREVIOUS_BUILD`. It
@@ -2510,9 +2487,8 @@ They never use a session-store database.
 
 The script takes one of two selections:
 
-- `--previous-release` takes the newest `legion-envoy-v*` tag in the history of
-  `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve`
-  and its ancestry rule.
+- `--previous-release` takes the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve-tag` and its ancestry rule.
+  `RELEASE` records that exact tag even when a newer bare tag points at the same commit.
 
 - `--commit <release-tag-or-sha>` takes an explicit release: a commit that at least one
   `legion-envoy-v*` tag points at.
