@@ -107,6 +107,7 @@ func (s *Service) startSending(ctx context.Context) {
 				old.retired.Store(true)
 			}
 			s.senders.current = next
+			sendTrace("INSTALL", next.connection, "")
 			s.sendingChangedLocked()
 			s.setServing(servingSendConn, true, "")
 			s.senders.mu.Unlock()
@@ -149,6 +150,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 	}
 	dialed := time.Now()
 	connection := id.New()
+	sendTrace("DIAL", connection, "")
 	urls := s.settings.NATSURLs
 	if s.hooks.sendingURLs != nil {
 		urls = s.hooks.sendingURLs
@@ -247,6 +249,7 @@ func (c *sendingConn) readExpiry(ctx context.Context, life time.Duration) error 
 		return bus.ErrConnectionEnded
 	}
 	c.end.Reset(time.Until(end))
+	sendTrace("EXPIRY", c.connection, fmt.Sprintf("remaining=%s ends_in=%s", remaining, time.Until(end)))
 	return nil
 }
 
@@ -259,6 +262,7 @@ func (c *sendingConn) close() {
 	if !c.closed.CompareAndSwap(false, true) {
 		return
 	}
+	sendTrace("CLOSE", c.connection, sendCallers())
 	close(c.done)
 	c.retired.Store(true)
 	c.client.Sever()

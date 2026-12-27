@@ -114,7 +114,9 @@ func startSightingsWith(t *testing.T, r *rig, drop time.Duration, config replica
 	config.configure = func(c *catchup.Config) {
 		catchup.SetKeySightingTimes(c, sightingWindow, drop)
 		catchup.SetKeySightingReads(c, func(sid string, outcome catchup.KeySightingOutcome) {
-			reads.add(sightingRead{sid: sid, outcome: outcome, at: time.Now()})
+			at := time.Now()
+			t.Logf("SIGHTING %v %d", outcome, at.UnixMicro())
+			reads.add(sightingRead{sid: sid, outcome: outcome, at: at})
 		})
 		if configure != nil {
 			configure(c)

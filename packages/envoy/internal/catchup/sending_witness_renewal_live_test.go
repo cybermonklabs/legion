@@ -89,7 +89,9 @@ func renewalDecidesTheHeldSendAgain(t *testing.T, path closingPath) {
 	testwait.Receive(t, "one of N's sends of P to be held under the public pass record", held)
 	renewing.Store(true)
 	testwait.Receive(t, "the renewed connection's witness to reach its store", witnessing)
+	t.Logf("WITNESSHELD %d", time.Now().UnixMilli())
 	c.pass(native.ProjectVisibilityPrivate, 11)
+	t.Logf("PASSED %d", time.Now().UnixMilli())
 	witnessOnce.Do(func() { close(witnessGo) })
 	testwait.Until(t, "the renewed connection to become current after its witness", func() (int64, bool) {
 		n := counter(t, c.a.service, catchup.LeaseEventsSeries+`{event="renewal"}`)
