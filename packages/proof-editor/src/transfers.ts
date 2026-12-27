@@ -158,6 +158,7 @@ interface Open {
 
 interface Channel {
   arriving(): Arrival | null;
+  cutting(): boolean;
   defer(event: Event): void;
   later<T>(event: Event, data: PasteData, run: () => T): T;
   handleDrop(): Arrival;
@@ -168,6 +169,12 @@ const channels = new WeakMap<EditorView, Channel>();
 /** The paste or drop being parsed or applied in `view`, or null where none is. */
 export function arrivingIn(view: EditorView): Arrival | null {
   return channels.get(view)?.arriving() ?? null;
+}
+
+/** Whether `view` is serializing the copy of a cut: from the `cut` event to the cut's own
+ *  transaction, or to the end of the event's task where prosemirror-view makes no cut. */
+export function cuttingIn(view: EditorView): boolean {
+  return channels.get(view)?.cutting() ?? false;
 }
 
 /**
@@ -203,7 +210,9 @@ export function handleDrop(view: EditorView): Arrival {
  * with no event is classified at its parse, and stays open until its insert, or until the
  * synchronous run that parsed it ends where it inserts nothing. The editor's copy writes a fresh
  * token on each top-level element of its clipboard HTML, a cut makes that copy the open cut, and
- * the next paste or drop of any kind spends it.
+ * the next paste or drop of any kind spends it. The open cut holds the copy as this plugin's
+ * `transformCopied` sees it, before the block-id plugin, which `src/lib.ts` installs after this
+ * one, marks the block ids a cut's clipboard carries (`cuttingIn`).
  */
 export function createTransfersPlugin(): Plugin<OpenCut | null> {
   let editorView: EditorView | null = null;
@@ -213,6 +222,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
   let open: Open | null = null;
   let handling = false;
   let held: { spent: OpenCut | null; event: Event } | null = null;
+  let cutting = false;
 
   const spend = (state: EditorState): OpenCut | null => {
     const cut = transferKey.getState(state) ?? null;
@@ -265,6 +275,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
 
   const channel = (view: EditorView): Channel => ({
     arriving: () => open?.arrival ?? null,
+    cutting: () => cutting,
     defer(event) {
       if (open !== null && open.event === event) open.deferred = true;
     },
@@ -325,6 +336,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       }
       if (isTheDocumentsOwn(tr)) return true;
       if (tr.getMeta("uiEvent") === "cut") {
+        cutting = false;
         if (copied !== null) withTransfer(tr, { kind: "cut", cut: copied });
       } else if (open !== null && tr.docChanged) {
         withTransfer(tr, open.arrival);
@@ -339,6 +351,13 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
         return slice;
       },
       handleDOMEvents: {
+        cut: () => {
+          cutting = true;
+          queueMicrotask(() => {
+            cutting = false;
+          });
+          return false;
+        },
         paste: (view, event) =>
           classify(view, event, (spent) => {
             const data: DataTransfer | null | undefined = event.clipboardData;

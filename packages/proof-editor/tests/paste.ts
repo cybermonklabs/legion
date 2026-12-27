@@ -214,9 +214,7 @@ export function serializedSelection(view: EditorView): Required<Clipboard> {
 }
 
 export function cutSelection(view: EditorView): Required<Clipboard> {
-  const clipboard = serializedSelection(view);
-  view.dispatch(view.state.tr.deleteSelection().setMeta("uiEvent", "cut"));
-  return clipboard;
+  return clipboardEventOf(view, "cut");
 }
 
 export function placeCaret(view: EditorView, pos: number): void {
@@ -376,10 +374,14 @@ export function cellHolding(doc: ProseMirrorNode, text: string): number {
 }
 
 export function copySelection(view: EditorView): Required<Clipboard> {
+  return clipboardEventOf(view, "copy");
+}
+
+function clipboardEventOf(view: EditorView, type: "copy" | "cut"): Required<Clipboard> {
   const clipboardData = new window.DataTransfer();
   withDomGlobals(DOM_GLOBALS, () =>
     view.dom.dispatchEvent(
-      new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
+      new window.ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData })
     )
   );
   return { html: clipboardData.getData("text/html"), text: clipboardData.getData("text/plain") };

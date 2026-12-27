@@ -183,7 +183,7 @@ function tsvCells(text: string, schema: Schema): __Area | null {
   );
 }
 
-function gridCells(rows: ProseMirrorNode[]): __Area | null {
+function gridCells(rows: Fragment | readonly ProseMirrorNode[]): __Area | null {
   return __pastedCells(new Slice(Fragment.from(rows), 0, 0));
 }
 
@@ -253,24 +253,18 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
 }
 
 function copiedCells(html: string, schema: Schema, keeps: (id: string) => boolean): __Area | null {
-  const copied = htmlTableCells(html, schema, (nodes) => withPastedIds(nodes, keeps));
+  const copied = htmlTableCells(html, schema);
   if (copied === null) return null;
   const { cell, row } = tableNodeTypes(schema);
-  return gridCells(
-    copied.map((cells) =>
-      row.create(
-        null,
-        cells.map(({ alignment, blockId, content }) =>
-          fitCell(
-            cell,
-            inlineSlice(content, schema),
-            { alignment, [BLOCK_ID_ATTR]: blockId },
-            firstParagraphId(content)
-          )
-        )
-      )
-    )
-  );
+  const rows: ProseMirrorNode[] = [];
+  copied.forEach((copiedRow) => {
+    const cells: ProseMirrorNode[] = [];
+    copiedRow.forEach(({ attrs, content }) => {
+      cells.push(fitCell(cell, inlineSlice(content, schema), attrs, firstParagraphId(content)));
+    });
+    rows.push(row.create(null, cells));
+  });
+  return gridCells(withPastedIds(Fragment.from(rows), keeps));
 }
 
 function htmlLineCells(slice: Slice, schema: Schema): __Area | null {

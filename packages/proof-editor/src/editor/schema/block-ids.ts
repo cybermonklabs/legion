@@ -15,13 +15,15 @@ import { uuidV4 } from "./uuid";
  * held the id, the first holder in document order keeps it, which is what a load of a whole tree
  * does here and what the server's settlement does there.
  *
- * A cut and the next paste or drop in the same editor is a move: that paste keeps a block's id
- * where its clipboard names that cut, the cut removed the id - its copy holds it, and fewer blocks
- * hold it after the cut than before - and no block of the document holds it at the paste. The next
- * paste or drop of any kind, a block's handle's included, spends the cut, and an undo or a redo
- * between them does not; a later paste of the same cut, and a block copied from another document
- * or another editor, get new ids. A paste of plain text keeps an id its Markdown writes unless a
- * block of the document held that id before the paste.
+ * A cut and the next paste or drop in the same editor is a move: that paste keeps the id a block
+ * carries where its clipboard names that cut, the cut moved the id - it deleted a block it copied
+ * that held the id, and fewer blocks hold it after the cut than before - no block of the document
+ * holds it at the paste, and no block before it in the paste carries it. Each block of the cut's
+ * clipboard carries its id only where the cut deleted that block. The next paste or drop of any
+ * kind, a block's handle's included, spends the cut, and an undo or a redo between them does not;
+ * a later paste of the same cut, and a block copied from another document or another editor, get
+ * new ids. A paste of plain text keeps an id its Markdown writes unless a block of the document
+ * held that id before the paste.
  */
 export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";

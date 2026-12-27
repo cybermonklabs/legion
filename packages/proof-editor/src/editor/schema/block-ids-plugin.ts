@@ -1,5 +1,5 @@
 import type { Ctx } from "@milkdown/kit/ctx";
-import type { Fragment, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { type Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import {
   AttrStep,
@@ -31,13 +31,14 @@ import {
 import {
   createBlockIdTransfers,
   heldBeforeArrival,
+  markedCopy,
   pastedIdKeeps,
   recordCut,
 } from "../../block-id-transfers";
 import { fragmentDiff } from "../../fragment-diff";
 import { codeBlockSchemaExt, frontmatterSchema } from "../../milkdown-plugins";
 import { isTheDocumentsOwn } from "../../progressive-build";
-import { type Arrival, transferOf } from "../../transfers";
+import { type Arrival, cuttingIn, transferOf } from "../../transfers";
 import { undrawnBlockIds } from "../../undrawn-blocks";
 import {
   BLOCK_ID_ATTR,
@@ -304,9 +305,11 @@ function restamped(
  * changed keeps it, else the block that the old holder's position maps to (`holderAfter`), else
  * the first holder in document order, and every other holder gets a new id. An id that a block
  * the progressive build has not drawn yet holds is held outside the edit (../../undrawn-blocks.ts),
- * and a paste, a drop and a cut add their own rules (../../block-id-transfers.ts). A remote
- * (y-prosemirror) transaction is left alone, since the peer that made its blocks stamped them,
- * and so is a load of a whole document, which carries the ids it was given.
+ * and a paste, a drop and a cut add their own rules (../../block-id-transfers.ts): the copy a cut
+ * writes to the clipboard carries only the ids of the blocks that cut deletes, marked against the
+ * transaction prosemirror-view dispatches for the cut (`markedCopy`). A remote (y-prosemirror)
+ * transaction is left alone, since the peer that made its blocks stamped them, and so is a load of
+ * a whole document, which carries the ids it was given.
  */
 export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
   let editorView: EditorView | null = null;
@@ -355,6 +358,19 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
     props: {
       transformPasted: (slice, view, plain) =>
         transfers.transformPasted(slice, view, plain, pastedBlockIdKeeps(view)),
+      transformCopied: (slice, view) => {
+        if (!cuttingIn(view)) return slice;
+        const cut = view.state.tr.deleteSelection();
+        const spans = changedSpans(cut.before, cut.doc, [cut]);
+        const content = markedCopy(
+          slice.content,
+          (f) => forEachInSpans(cut.before, spans.before, { read: 0 }, f),
+          cut.mapping
+        );
+        return content === slice.content
+          ? slice
+          : new Slice(content, slice.openStart, slice.openEnd);
+      },
     },
     appendTransaction(transactions, oldState, newState) {
       if (!transactions.some((tr) => tr.docChanged)) return null;
