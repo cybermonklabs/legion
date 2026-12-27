@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
@@ -1328,30 +1329,96 @@ e2e_import_closure(
     stack = "real",
 )
 
+_CROSS_BUILD_TITLE = r"(?:^| )cross-build\.multiprocess\.e2e\.ts "
+
+_CROSS_BUILD_PATTERNS = [
+    (
+        "exchange",
+        _CROSS_BUILD_TITLE + r"(?:a page of .+ works against the server of .+|an already-loaded page of .+ lazy-loads from .+)$",
+    ),
+    (
+        "write_recovery",
+        _CROSS_BUILD_TITLE + r"(?:a page of .+ syncs writable on the server of .+ while a writer holds the document's lock, and its saved rows are applied|a kept write a page of [AB] kept while Dispatch was unreachable lands once from a page of [AB] after a reload in the same tab|a tab of a retired build keeps its refused write and its drafts through the reload Dispatch asks for, into build A)$",
+    ),
+    (
+        "comments",
+        _CROSS_BUILD_TITLE + r"(?:a document holding newer content shows that state and no replace drop zone|a comment edit \([a-e]\): .+|a page of .+ sends a comment naming a session and a role against the server of .+)$",
+    ),
+    (
+        "saved_edits",
+        _CROSS_BUILD_TITLE + r"(?:saved edits \([^)]+\): .+|residual R-[12]: .+|a page of .+ against the server of .+ reads its references as their targets' names|a rollback: .+)$",
+    ),
+    (
+        "held_store",
+        _CROSS_BUILD_TITLE + r"safe delete: store across processes: (?:held append: .+|receipt on B: .+)$",
+    ),
+    (
+        "capability",
+        _CROSS_BUILD_TITLE + r"safe delete: (?:flag and capability: .+|unknown event type: .+)$",
+    ),
+]
+
+_CROSS_BUILD_UNION_OF_FIRST = [
+    "|".join(["(?:%s)" % pattern for _, pattern in _CROSS_BUILD_PATTERNS[:count]])
+    for count in range(len(_CROSS_BUILD_PATTERNS) + 1)
+]
+
+_CROSS_BUILD_PARTS = [
+    (
+        part,
+        [
+            "--grep",
+            pattern,
+            "--grep-invert",
+            _CROSS_BUILD_UNION_OF_FIRST[index],
+        ] if index else [
+            "--grep",
+            pattern,
+        ],
+    )
+    for index, (part, pattern) in enumerate(_CROSS_BUILD_PATTERNS)
+] + [
+    (
+        "typing_lifetime",
+        [
+            "--grep-invert",
+            _CROSS_BUILD_UNION_OF_FIRST[-1],
+        ],
+    ),
+]
+
+[
+    bun_script_test(
+        name = "e2e_cross_build_previous_" + part,
+        size = "small",
+        command = _BUILT + ["e2e/cross-build-run.sh"] + [shell.quote(arg.replace("$", "$$")) for arg in selection],
+        data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+            "e2e/cross-build-run.sh",
+            ":e2e_group_inputs",
+            _MULTIPROCESS_RELEASE,
+            "//packages/contracts:dist",
+        ],
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+        },
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = ":e2e_cross_build_closure",
+        tags = [
+            "cpu:2",
+            "release-comparison",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["cc"],
+    )
+    for part, selection in _CROSS_BUILD_PARTS
+]
+
 # If this test fails because it is brittle, delete it.
-bun_script_test(
+test_suite(
     name = "e2e_cross_build_previous",
-    size = "small",
-    command = _BUILT + ["e2e/cross-build-run.sh"],
-    data = _BUILT_DATA + _REAL_BROWSER_DATA + [
-        "e2e/cross-build-run.sh",
-        ":e2e_group_inputs",
-        _MULTIPROCESS_RELEASE,
-        "//packages/contracts:dist",
-    ],
-    directory = "packages/dispatch",
-    env = _BUILT_RUNFILES | {
-        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-    },
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = ":e2e_cross_build_closure",
-    tags = [
-        "cpu:2",
-        "release-comparison",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["cc"],
+    tests = [":e2e_cross_build_previous_" + part for part, _ in _CROSS_BUILD_PARTS],
 )
 
 bun_script_test(
