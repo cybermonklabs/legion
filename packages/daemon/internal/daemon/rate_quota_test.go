@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // run sets the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	allowSecondary := make(chan struct{})
 	var startupReads atomic.Int32
@@ -178,6 +179,7 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // run sets the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsDoesNotListenUnlessConfigured(t *testing.T) {
 	github := rateStandInFor(t, quotaFixtureInstallations())
 	cfg, o, _ := quotaWorkflowFixture(t, github)
@@ -191,6 +193,7 @@ func TestGitHubQuotaMetricsDoesNotListenUnlessConfigured(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // a run past the bind error could set the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsRefusesStartupOnOccupiedPort(t *testing.T) {
 	holding, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -206,6 +209,7 @@ func TestGitHubQuotaMetricsRefusesStartupOnOccupiedPort(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // run sets the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails(t *testing.T) {
 	holding, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -232,6 +236,7 @@ func TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails(t *testing.T) {
 	listener.Close()
 }
 
+//nolint:paralleltest // a run past the configuration error could set the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsRefusesWithoutOwnedCountingTransport(t *testing.T) {
 	t.Run("no workflow", func(t *testing.T) {
 		cfg := testConfig(t)
