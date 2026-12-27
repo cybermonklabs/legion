@@ -12,9 +12,8 @@ sign-in. Its source is `packages/envoy/cmd/dispatch`, and the web app it serves 
 
 Pin the image by digest. Each `ghcr.io/cybermonklabs/legion/envoy:<commit>` image that
 `.github/workflows/release-envoy-listener.yaml` publishes carries a GitHub artifact attestation
-from that workflow (images published before attestation began carry none), and a tag does not say
-which run pushed it (a branch's run gets one too, pushed by `.github/workflows/image-candidate.yaml`
-with no attestation), so accept a digest only when a run on `main` built it:
+from that workflow (images published before attestation began carry none).
+A tag alone does not identify the run that pushed it, so verify the digest against a run on `main`:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
@@ -355,10 +354,10 @@ with Docker, Bun, and Go installed:
    It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
    PostgreSQL 18 is the version Dispatch's tests and dev databases run.
    It starts or reuses that container when it is already there.
-   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
-   A migration creates each of the three extensions.
-   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
+   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
    The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
    So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch` or reports `max_prepared_transactions` below 10, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
@@ -421,13 +420,10 @@ Sign in, then open **Settings**:
   together. Saving checks that the GitHub App can read the repository.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
-  Three job names are optional and feed `GET /api/v2/delivery/pipeline`
-  ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)):
-  the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the
-  pipeline has no such step, and the route then answers no timing for it), and the PR-checks
-  workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
-  list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
-  [Delivery](/legion/dispatch/delivery/) page shows the same form.
+  Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
+  (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job,
+  which only reports the other jobs' result. Saving checks that the GitHub App can read the
+  repository. [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.
   Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
   Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
   Saving keeps the stored rows and resets the freshness line until the next five-minute pass.
@@ -513,10 +509,11 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
-  this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
-  build's receipt is missing), `pass parent-status-repair` (with a project in
+  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill` and
+  `pass version-counts-fill` (these two while this build's receipt is missing),
+  `pass issue-sessions-fill` (while its progress row remains or its table is missing, with or
+  without a dashboard build), `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -814,8 +811,9 @@ reading lists the App's installations, reads first the ones in a counter's last 
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
 suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
-text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
-one REST core call, and one more when the server lists the installation's repositories again: at
+text, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
+one REST core request; an unchanged answer returned as `304` costs no rate-limit point.
+It sends one more request when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
@@ -1000,9 +998,13 @@ REST resource, so an installation's REST-only limit is three holds, of `core`, `
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
 an earlier message carried it comes again under the same id with the later end. Every time is RFC
-3339 in UTC. Each message stays in an in-memory buffer until the stream acknowledges it. Each pass
-first reads ClickHouse's durable `clickhouse-notifications`, and buffers each minute's message
-while none of its filters covers `notifications.envoy.github_rate.>`. Once the durable reads the
+3339 in UTC. A message takes at most 65,536 bytes in the stream, its subject, headers and checksum
+included: a minute whose one message would take more goes as parts, each a message of its own under
+the next `seq`, the first with the windows, then whole callers, then whole holds, every part with
+the minute's `read_at` and `leaving`. Each message stays in an in-memory buffer until the stream
+acknowledges it. Each pass first reads ClickHouse's durable `clickhouse-notifications`, and buffers
+each minute's messages while none of its filters covers `notifications.envoy.github_rate.>`. Once
+the durable reads the
 lane, the buffered messages are published in order with their original read times and sequence
 numbers. A message the stream does not take stays buffered with every message after it, and the
 next pass sends it again under the same message id, so the stream keeps one copy even where it
@@ -1389,7 +1391,8 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
+   `issue_last_event` fill, the `artifact_version_counts` fill, the `issue_sessions` fill, the
+   decisions step's first phase, the
    parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1434,6 +1437,12 @@ What the release passes leave, and how each one fails:
 - The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
   run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
   outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
+- The `issue_last_event` fill writes the row of each issue whose events were stored before the
+  table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
+  log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
+  rows. A later run finds no such issue and stops, but telling that looks at every issue, so the
+  pass records a receipt in `release_pass_receipts` for this build, as the
+  `artifact_version_counts` fill does.
 - The `artifact_version_counts` fill stores the version count of each document that has none, in
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made
@@ -1701,9 +1710,7 @@ Dispatch serves two versions of its API side by side. `/api/v2`, from the first 
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET /api/v2/delivery/measures`,
-`GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
-`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`

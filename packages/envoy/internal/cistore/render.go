@@ -75,6 +75,8 @@ type FailingCheck struct {
 type Summary struct {
 	Kind                 string            `json:"kind"`
 	Repo                 string            `json:"repo"`
+	RepositoryID         string            `json:"repository_id,omitempty"`
+	RepositoryNodeID     string            `json:"repository_node_id,omitempty"`
 	Number               string            `json:"number"`
 	SHA                  string            `json:"sha"`
 	CheckRuns            []CheckRunRef     `json:"check_runs"`
@@ -161,22 +163,24 @@ func SummaryOf(s State) Summary {
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
 	sum := Summary{
-		Kind:           "checks",
-		Repo:           s.Owner + "/" + s.Repo,
-		Number:         s.Number,
-		SHA:            s.SHA,
-		CheckRuns:      checkRuns,
-		CheckRunsByApp: s.summaryAppRuns(checkRuns),
-		Generation:     s.Generation,
-		Snapshot:       s.Hash(),
-		Failed:         failed,
-		Running:        group(groups[catRunning]),
-		Passed:         group(groups[catPassed]),
-		Queued:         group(groups[catQueued]),
-		Cancelled:      group(groups[catCancelled]),
-		Skipped:        group(groups[catSkipped]),
-		FailingChecks:  failingChecks,
-		ConcludedRuns:  concludedRuns,
+		Kind:             "checks",
+		Repo:             s.Owner + "/" + s.Repo,
+		RepositoryID:     s.RepositoryID,
+		RepositoryNodeID: s.RepositoryNodeID,
+		Number:           s.Number,
+		SHA:              s.SHA,
+		CheckRuns:        checkRuns,
+		CheckRunsByApp:   s.summaryAppRuns(checkRuns),
+		Generation:       s.Generation,
+		Snapshot:         s.Hash(),
+		Failed:           failed,
+		Running:          group(groups[catRunning]),
+		Passed:           group(groups[catPassed]),
+		Queued:           group(groups[catQueued]),
+		Cancelled:        group(groups[catCancelled]),
+		Skipped:          group(groups[catSkipped]),
+		FailingChecks:    failingChecks,
+		ConcludedRuns:    concludedRuns,
 	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))

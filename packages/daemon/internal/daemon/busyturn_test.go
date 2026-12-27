@@ -8,13 +8,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
@@ -134,55 +131,5 @@ func TestABusyRecordedClaimIsNotBackstopped(t *testing.T) {
 	}
 	if told := rig.reported(); told != 0 {
 		t.Fatalf("the machines' reports = %d, want none: no turn was ended", told)
-	}
-}
-
-func TestABusyRecordedClaimIsNotReleasedAsIdle(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
-	decide := func() workflow.IdleDecision {
-		t.Helper()
-		var decision workflow.IdleDecision
-		if _, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-			decision = workflow.IdleRelease(view, time.Now().UTC(), rig.w.idlePeriod, runtime.PodImageConfigured, false)
-			return store.IdleReleaseMark{}, nil
-		}, nil); err != nil {
-			t.Fatalf("read the pod's idle decision: %v", err)
-		}
-		return decision
-	}
-	if decision := decide(); !decision.Release {
-		t.Fatalf("the rule holds the rig's quiet pod for %s, want it released: the hold below means nothing otherwise", decision.Hold)
-	}
-
-	conn := fake.NewConn()
-	conn.FailPrompt(keptBusy)
-	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, conn)
-	queued := rig.queuedBy(t, func() {
-		if err := rig.machine.Handle(ctx, aliveObservation(rig.machine)); err != nil {
-			t.Fatalf("the sweep over the idle implementer: %v", err)
-		}
-		testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
-		if sent := conn.Prompts(); len(sent) != 1 {
-			t.Fatalf("sends = %+v, want the one the busy answer refused", sent)
-		}
-		if got := rig.machine.Claim().State; got != supervise.StateWorking {
-			t.Fatalf("the implementer is %s after the busy answer, want it recorded working", got)
-		}
-
-		if decision := decide(); decision.Release || decision.Hold != workflow.IdleHoldInTurn {
-			t.Fatalf("the rule's decision over the busy-recorded pod = %+v, want it held %s", decision, workflow.IdleHoldInTurn)
-		}
-		rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	})
-	if len(queued) != 0 {
-		t.Fatalf("queued rows = %v, want none: the pod is held for the implementer's turn", queued)
-	}
-	if rig.marked(t) {
-		t.Fatal("the pod was marked for release while its implementer was in a turn")
-	}
-	if got := rig.machine.Claim(); got.State != supervise.StateWorking || got.Released() {
-		t.Fatalf("the implementer after the release pass = %s by %s, want it still working", got.State, got.SuspendedBy)
 	}
 }

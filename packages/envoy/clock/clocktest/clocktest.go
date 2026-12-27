@@ -500,17 +500,7 @@ func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time
 	if ctx.settle(); ctx.relay.Err() != nil {
 		return ctx, cancel
 	}
-	shared := valueAncestor != nil && valueAncestor.timer.fake == c && parentDone == valueAncestor.relay.Done()
-	c.mu.Lock()
-	ctx.due = due(c.nowLocked())
-	fire := func() {}
-	if shared && !valueAncestor.due.After(ctx.due) {
-		ctx.due = valueAncestor.due
-	} else {
-		fire = c.placeLocked(&ctx.timer, ctx.due)
-	}
-	c.mu.Unlock()
-	fire()
+	c.arm(&ctx.timer, due)
 	context.AfterFunc(watch, ctx.settle)
 	return ctx, cancel
 }
@@ -560,7 +550,6 @@ type deadlineContext struct {
 	valueAncestor *deadlineContext
 	signal        deadlineSignal
 	timer         timer
-	due           time.Time
 	finish        sync.Once
 }
 

@@ -34,6 +34,8 @@ const OMITTED: Record<string, string> = {
     "Grants one person sight of the project; access control, not a setting.",
   "DELETE /api/v1/projects/{key}/access/persons/{email}":
     "Removes one person's sight of the project; access control, not a setting.",
+  "PUT /api/v1/projects/{key}/privacy-state/acks/{store}":
+    "A listed store's acknowledgement of the project's open privacy revision, an operational publication rather than a setting.",
 };
 
 const OMITTED_V2: Record<string, string> = {
@@ -60,6 +62,8 @@ const OMITTED_V2: Record<string, string> = {
     "Grants one person sight of the project; access control, not a setting.",
   "DELETE /api/v2/projects/{key}/access/persons/{email}":
     "Removes one person's sight of the project; access control, not a setting.",
+  "PUT /api/v2/projects/{key}/privacy-state/acks/{store}":
+    "A listed store's acknowledgement of the project's open privacy revision, an operational publication rather than a setting.",
 };
 
 const V2_TWINS: Record<string, string> = {

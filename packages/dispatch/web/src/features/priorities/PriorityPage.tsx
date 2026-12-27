@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, useMemo, useState } from "react";
+import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
@@ -10,14 +10,18 @@ import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { IssuesTable } from "../project/IssuesTable";
-import { type AdvancesListing, useListingRead } from "../project/issues-table-data";
+import {
+  type AdvancesListing,
+  type ListingRead,
+  useListingRead,
+} from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
+import { PriorityIssuesTable } from "./PriorityIssuesTable";
 import { PriorityMargin } from "./PriorityMargin";
 import {
   buildPriorityItems,
@@ -110,6 +114,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
       listing={listing}
       owners={owners}
       titles={titles}
+      work={work}
     />
   );
 }
@@ -120,12 +125,14 @@ const PriorityShown = memo(function PriorityShown({
   listing,
   owners,
   titles,
+  work,
 }: {
   byProject: ReadonlyMap<string, readonly string[]> | undefined;
   item: PriorityItem;
   listing: AdvancesListing;
   owners: readonly string[];
   titles: ReadonlyMap<string, string>;
+  work: ListingRead;
 }): ReactNode {
   const {
     description,
@@ -246,12 +253,15 @@ const PriorityShown = memo(function PriorityShown({
                 ))
             )}
           </p>
-          <IssuesTable
-            layout={WORK_LAYOUT}
-            listing={listing}
-            priorityTitles={titles}
-            stateKey={WORK_PREFIX}
-          />
+          <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
+            <PriorityIssuesTable
+              layout={WORK_LAYOUT}
+              listing={listing}
+              openRead={work}
+              priorityTitles={titles}
+              stateKey={WORK_PREFIX}
+            />
+          </Suspense>
         </section>
       </div>
       <PriorityMargin id={id} />
