@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +33,8 @@ const (
 const intentSweep = 2 * time.Second
 
 const intentRelayWait = 120 * time.Second
+
+var line441TwobuildForce = flag.Bool("line441-twobuild-force", false, "control only")
 
 type intentSend struct {
 	key       string
@@ -394,6 +397,24 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 
 	listener.holdSends()
 	commentID := previous.mention(t, issue.Key, "The mention the release before left.", "session:"+intentSessionOne)
+	if *line441TwobuildForce {
+		var early []heldSend
+		for mentions := 0; mentions < 2; {
+			select {
+			case send := <-listener.arrived:
+				early = append(early, send)
+				if (intentSend{key: send.key}).post() == commentID {
+					mentions++
+				}
+			case <-time.After(60 * time.Second):
+				t.Fatalf("LINE441_FORCING twobuild: the mention's retry did not reach the listener within 60 s (arrived: %+v)", early)
+			}
+		}
+		for _, send := range early {
+			listener.arrived <- send
+		}
+		fmt.Printf("LINE441_FORCING twobuild: the mention's retry reached the listener before the message's post (%d early arrivals)\n", len(early))
+	}
 	messageSent := make(chan httpAnswer, 1)
 	go func() {
 		answer, _ := previous.trySend(http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
