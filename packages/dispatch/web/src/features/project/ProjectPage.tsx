@@ -29,7 +29,12 @@ import {
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildProjectPath, type ProjectTab, parseProjectPath } from "../refs/page-routes";
+import {
+  buildProjectPath,
+  type ProjectTab,
+  parseProjectPath,
+  retiredProjectTabRedirect,
+} from "../refs/page-routes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -39,8 +44,6 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
-import { ProjectDeliveryTab } from "./ProjectDeliveryTab";
-import { ProjectPipelineTab } from "./ProjectPipelineTab";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -52,8 +55,6 @@ const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: 
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
-  { id: "delivery", label: "Delivery" },
-  { id: "pipeline", label: "Pipeline" },
   { id: "access", label: "Access" },
 ];
 
@@ -122,6 +123,10 @@ export function ProjectPage(): ReactNode {
       : `${route.project} · ${project.name} · Dispatch`,
     !standaloneAccess
   );
+  const retiredTab = retiredProjectTabRedirect(address.pathname);
+  if (retiredTab !== undefined) {
+    return <AddressRedirect to={retiredTab} />;
+  }
   if (route === undefined || route.kind === "document") {
     return <NotFoundPage />;
   }
@@ -331,28 +336,6 @@ export function ProjectPage(): ReactNode {
         {activeTab === "access" ? (
           <ProjectAccessPanel key={route.project} project={route.project} />
         ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "delivery"}
-        aria-labelledby="project-delivery-tab"
-        className="mt-3"
-        hidden={activeTab !== "delivery"}
-        id="project-delivery-panel"
-        role="tabpanel"
-      >
-        {activeTab === "delivery" ? (
-          <ProjectDeliveryTab key={route.project} project={route.project} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "pipeline"}
-        aria-labelledby="project-pipeline-tab"
-        className="mt-3"
-        hidden={activeTab !== "pipeline"}
-        id="project-pipeline-panel"
-        role="tabpanel"
-      >
-        {activeTab === "pipeline" ? <ProjectPipelineTab project={route.project} /> : null}
       </div>
     </section>
   );

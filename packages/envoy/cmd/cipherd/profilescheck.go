@@ -680,8 +680,8 @@ func servingOf(file policy.Profiles, name string, tags *storeTags) serving {
 		}
 		return serving{state: notBehind, how: fmt.Sprintf("the profile names no kind, and its source %s carries no %s tag", p.Source, policy.TagProxy)}
 	}
-	if of := file.Of(name); len(of) > 0 {
-		return serving{state: notBehind, how: "no profile holds the name, and its stored secret is served only as the profiles " + strings.Join(of, ", ")}
+	if file.ReplacesSource(name) {
+		return serving{state: notBehind, how: "no profile holds the name, and its stored secret is served only as the profiles " + strings.Join(file.Of(name), ", ")}
 	}
 	switch {
 	case !declares:
