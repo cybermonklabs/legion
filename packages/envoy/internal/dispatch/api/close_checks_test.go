@@ -1053,8 +1053,9 @@ func TestACloseRevalidatesTheHeadProofItsComparisonUsed(t *testing.T) {
 					from pull_request_heads where repo = $1 and number = 62`, closeCheckRepo).Scan(&after, &afterRule); err != nil {
 					t.Fatal(err)
 				}
-				if !before.Equal(after) || beforeRule != afterRule {
-					t.Fatalf("incomplete copy changed read time/rule: %s/%d -> %s/%d", before, beforeRule, after, afterRule)
+				if !before.Equal(after) || beforeRule != delivery.AttributionRuleVersion || afterRule != ruleOfAnIncompleteCopyOverAProvenRow {
+					t.Fatalf("incomplete copy changed read time/rule: %s/%d -> %s/%d; want the read time kept and rule %d -> %d, the whole-read trigger's cap",
+						before, beforeRule, after, afterRule, delivery.AttributionRuleVersion, ruleOfAnIncompleteCopyOverAProvenRow)
 				}
 				if credit, proven := storedCredit(t, database, 62); credit != issue || proven {
 					t.Fatalf("incomplete copy left credit %q, proven %t; want %q, false", credit, proven, issue)

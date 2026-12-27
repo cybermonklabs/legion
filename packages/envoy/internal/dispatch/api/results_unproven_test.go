@@ -78,6 +78,8 @@ func storedCredit(t *testing.T, database *store.Store, number int) (issue string
 	return issue, proven
 }
 
+const ruleOfAnIncompleteCopyOverAProvenRow = 18
+
 func seedCutListMerge(t *testing.T, database *store.Store, number int, head, merge, issue string) {
 	t.Helper()
 	seedBeforeTheMigration(t, database, `
@@ -209,7 +211,17 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 			rig, other := newRow(t, "UPLIMIT")
 			tooLong := discoveryAnswered(`{"status":"ahead","total_commits":20000,"commits":[]}`)
 			rig.answersLongHistory(cutListHistory(rig.issue, other), &tooLong)
+			fact := delivery.MissingFact{Kind: delivery.FactPullRequest, Repo: parityRepo, Number: 62}
+			if err := delivery.StoreUnread(t.Context(), rig.stack.rig.database.Pool, fact, delivery.UnreadReadBound, "the earlier writer", nil); err != nil {
+				t.Fatalf("store the merge state of #62 unread: %v", err)
+			}
 			refresh(t, rig, 1)
+			if unread, err := delivery.ListUnreadResultsFacts(t.Context(), rig.stack.rig.database.Pool, 50); err != nil || len(unread) != 0 {
+				t.Fatalf("the unread results facts after the writer read #62 = %v, %v; want none, so no reconcile pass reads its history again", unread, err)
+			}
+			before := rig.github.snapshot()
+			rig.record(t, "a pass the history limit cannot refuse", "k1", "pass", unheadedCommit)
+			wantAsked(t, rig.github.since(before), parityCompare+" of "+parityRepo, 0)
 			for _, delay := range []time.Duration{0, time.Minute} {
 				rig.clock.advance(delay)
 				read := readStored(t, rig, caller)
@@ -912,8 +924,9 @@ func refreshStoredHead(t *testing.T, rig *diagnosticsRig, repo string, number in
 	return err
 }
 
-// A cut copy of the same event keeps the checked time and rule. It makes the credit incomplete.
-// A results read names the copy's stamp without refreshing it.
+// A cut copy of the same event keeps the checked time and makes the credit incomplete. Its write
+// keeps the stamp of the proven row it replaces, so the whole-read trigger caps its rule at 18 and
+// the reconcile offers the row again. A results read names the copy's stamp without refreshing it.
 func TestACutBodyCopyOfTheRowsOwnSecondLeavesItsStoredAttributionUnproven(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -951,9 +964,9 @@ func TestACutBodyCopyOfTheRowsOwnSecondLeavesItsStoredAttributionUnproven(t *tes
 			parityRepo).Scan(&checkedAt, &rule, &complete); err != nil {
 			t.Fatalf("read #62 after the copy: %v", err)
 		}
-		if checkedAt == nil || !checkedAt.Equal(readAt) || rule != delivery.AttributionRuleVersion || complete {
+		if checkedAt == nil || !checkedAt.Equal(readAt) || rule != ruleOfAnIncompleteCopyOverAProvenRow || complete {
 			t.Fatalf("#62 after the copy is read at %v under rule %d, complete %t; want read at %v under rule %d, incomplete",
-				checkedAt, rule, complete, readAt, delivery.AttributionRuleVersion)
+				checkedAt, rule, complete, readAt, ruleOfAnIncompleteCopyOverAProvenRow)
 		}
 		read, id, lines := readLoggedWithoutGitHub(t, rig, caller, "the read after the cut copy")
 		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
@@ -1070,6 +1083,56 @@ func TestAStoredHistoryFailureStaysUnprovenUntilAWriterRecoversIt(t *testing.T) 
 			})
 		})
 	}
+}
+
+// TestARefusedHistoryAfterAnAnsweredPullRequestRefusesNoWrite: a result write's settle reads an
+// unproven pull request that GitHub answers and whose history read GitHub then refuses (403). The
+// read answered the merge state, so the write is recorded and leaves no fact unread. The refusal
+// stays on the stored head, which a results read names as the writer's failed history read, read
+// failed and not not recorded.
+func TestARefusedHistoryAfterAnAnsweredPullRequestRefusesNoWrite(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "UPHISTREF", nil)
+		rig.upload(t, parityBeforeMergeCheck)
+		database := rig.stack.rig.database
+		storeUnprovenHead(t, database, parityRepo, 62, "open", unheadedCommit, rig.issue)
+		pull := parityPull + " of " + parityRepo
+		history := messagesKey(parityRepo, 62)
+		at := rig.clock.now()
+		rig.github.answer(pull, discoveryAnsweredJSON(map[string]any{
+			"number": 62, "title": "Tidy the build", "body": "", "html_url": "https://github.com/" + parityRepo + "/pull/62",
+			"state": "open", "merged": false, "updated_at": at.UTC().Format(time.RFC3339), "commits": 1,
+			"head": map[string]any{"ref": "legion/x", "sha": unheadedCommit, "repo": map[string]any{"full_name": parityRepo}},
+			"base": map[string]any{"ref": "main", "sha": longHistoryBase, "repo": map[string]any{"full_name": parityRepo}},
+		}))
+		rig.github.answer(history, discoveryAnswer{status: http.StatusForbidden, body: `{"message":"Forbidden"}`})
+		before := rig.github.snapshot()
+		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		asked := rig.github.since(before)
+		wantAsked(t, asked, pull, 1)
+		if asked[history] == 0 {
+			t.Fatalf("the result write's settle did not ask for %s, so it read no history GitHub could refuse: %v", history, asked)
+		}
+		if unread, err := delivery.ListUnreadResultsFacts(t.Context(), database.Pool, 50); err != nil || len(unread) != 0 {
+			t.Fatalf("the unread results facts after the write = %v, %v; want none: the pull request's read answered its merge state", unread, err)
+		}
+		var by *string
+		if err := database.Pool.QueryRow(t.Context(), `select attribution_incomplete_by from pull_request_heads
+			where repo = $1 and number = 62`, parityRepo).Scan(&by); err != nil {
+			t.Fatalf("read the writer that stamped #62: %v", err)
+		}
+		if by == nil || *by == "" {
+			t.Fatalf("#62 holds no writer's stamp after the refused history read, so no read can name it")
+		}
+		wrote := rig.clock.now()
+		rig.clock.advance(time.Minute)
+		read, id, lines := readLoggedWithoutGitHub(t, rig, caller, "the read after the refused history")
+		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+		wantEarlier(t, lines, id, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, errStillUnproven.Error()},
+			earlierWant{id: *by, from: at, to: wrote, errorPart: "403"})
+	})
 }
 
 // The newest merge determines the check subject. An unproven result remains unknown even
