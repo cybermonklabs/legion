@@ -10,13 +10,15 @@ import (
 )
 
 const (
-	RelayHeaderSubject   = "Envoy-Subject"
-	RelayHeaderStreamSeq = "Envoy-Stream-Seq"
-	RelayHeaderStreamID  = "Envoy-Stream-Id"
-	RelayHeaderDelivered = "Envoy-Delivered"
-	RelayHeaderStoredAt  = "Envoy-Stored-At"
-	RelayHeaderGap       = "Envoy-Gap"
-	RelayHeaderGapReason = "Envoy-Gap-Reason"
+	RelayHeaderSubject      = "Envoy-Subject"
+	RelayHeaderStreamSeq    = "Envoy-Stream-Seq"
+	RelayHeaderStreamID     = "Envoy-Stream-Id"
+	RelayHeaderDelivered    = "Envoy-Delivered"
+	RelayHeaderStoredAt     = "Envoy-Stored-At"
+	RelayHeaderGap          = "Envoy-Gap"
+	RelayHeaderGapReason    = "Envoy-Gap-Reason"
+	RelayHeaderGapStreamID  = "Envoy-Gap-Stream-Id"
+	RelayHeaderGapStreamSeq = "Envoy-Gap-Stream-Seq"
 )
 
 type RelayGapReason uint8
@@ -57,8 +59,7 @@ func largestRelayFrameHeader() int {
 		}
 	}
 	latest := time.Date(9999, time.December, 31, 23, 59, 59, 999_999_999, time.UTC)
-	header := RelayFrameHeader("", math.MaxUint64, strings.Repeat("f", StreamIDBytes), math.MaxUint64, latest, true, longest)
-	return MessageBytes(&nats.Msg{Header: header})
+	return MessageBytes(&nats.Msg{Header: RelayFrameHeader("", math.MaxUint64, strings.Repeat("f", StreamIDBytes), math.MaxUint64, latest, true, longest)})
 }
 
 const StreamIDBytes = 32
