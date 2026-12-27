@@ -570,10 +570,18 @@ func (r *Runtime) stopPodRoles(ctx context.Context, s *sandbox, pod *corev1.Pod)
 }
 
 func (r *Runtime) boundRolesWithNoLauncher(ctx context.Context, s *sandbox, podUID string) ([]claim.Role, error) {
+	pod := r.storedPod(s.Name)
+	if !ownedBy(pod, s.UID) || string(pod.UID) != podUID || terminal(pod) ||
+		runtime.PodEnd(pod.Status.Reason, pod.Status.Message) != "" {
+		return nil, nil
+	}
 	connected := r.launchers.connectedRoles(podUID)
 	var silent []claim.Role
 	for _, role := range templateRoles(s) {
 		if connected[role] {
+			continue
+		}
+		if status := containerStatus(pod, podContainer(role)); status == nil || status.State.Running == nil {
 			continue
 		}
 		name := roleSecretName(s.Name, role)

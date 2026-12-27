@@ -1566,6 +1566,17 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	for _, token := range reconnect {
 		g.connect(token)
+		issue, _, ok := token.Cut()
+		if !ok {
+			continue
+		}
+		for _, role := range templateRoles(s) {
+			sibling := claim.Token(issue + "-" + string(role))
+			if sibling == token || launcherSessionOf(g, sibling) != nil || g.r.sandboxOf(sibling) != s.Name {
+				continue
+			}
+			g.connect(sibling)
+		}
 	}
 }
 
