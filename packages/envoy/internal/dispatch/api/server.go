@@ -496,11 +496,10 @@ type Deps struct {
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
-	// Telemetry reads the event store's views: the Legion board's numbers and each project's
-	// Delivery and Pipeline numbers (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside
-	// DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a deployment with no ClickHouse or no read
-	// user, shows current state alone and says "telemetry not configured" where the numbers would be
-	// (telemetryStatusOf).
+	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatch:
+	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
+	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
+	// not configured" where the numbers would be (telemetryStatusOf).
 	Telemetry *telemetry.Reader
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
@@ -1039,15 +1038,6 @@ type server struct {
 	serverAuthState
 	serverIssueMapsState
 	serverSessionsState
-}
-
-// warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
-// production job names and optional apply step.
-type warnedProductionRun struct {
-	repo      string
-	runID     int64
-	jobNames  string
-	applyStep string
 }
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
@@ -3150,7 +3140,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		query, undecodable := url.ParseQuery(r.URL.RawQuery)
 		values, sent := query[asOfParameter]
 		if undecodable != nil && !sent {
-			sent = queryNamesAsOf(r.URL.RawQuery)
+			sent = queryNames(r.URL.RawQuery, asOfParameter)
 		}
 		if !sent {
 			next(w, r)
@@ -3198,18 +3188,18 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 // asOfParameter is the query parameter that asks a read for what existed at a past time.
 const asOfParameter = "as_of"
 
-// queryNamesAsOf reports whether a pair of the raw query raw names as_of: its key, as sent or
-// decoded, is as_of. It reads the pairs that url.ParseQuery drops too. url.ParseQuery splits the
-// pairs at & and drops each pair that holds a semicolon, so each part of such a pair between its
-// semicolons is read as a pair here.
-func queryNamesAsOf(raw string) bool {
+// queryNames reports whether a pair of the raw query raw names key: its key, as sent or decoded, is
+// key. It reads the pairs that url.ParseQuery drops too. url.ParseQuery splits the pairs at & and
+// drops each pair that holds a semicolon, so each part of such a pair between its semicolons is
+// read as a pair here.
+func queryNames(raw, key string) bool {
 	for pair := range strings.SplitSeq(raw, "&") {
 		for part := range strings.SplitSeq(pair, ";") {
-			key, _, _ := strings.Cut(part, "=")
-			if key == asOfParameter {
+			sent, _, _ := strings.Cut(part, "=")
+			if sent == key {
 				return true
 			}
-			if decoded, err := url.QueryUnescape(key); err == nil && decoded == asOfParameter {
+			if decoded, err := url.QueryUnescape(sent); err == nil && decoded == key {
 				return true
 			}
 		}

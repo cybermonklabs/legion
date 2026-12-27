@@ -53,7 +53,7 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 		if listed.Status == recorded.Status && recorded.ClosedOnChecksAt == nil {
 			return nil, nil
 		}
-		if !record.ClosedByItsRecord(recorded) {
+		if !record.ClosedByItsRecord(recorded) && !record.VerificationParked(recorded) {
 			return nil, nil
 		}
 	}
