@@ -3,7 +3,8 @@
 //
 //	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-isolated] [-marks <dir>] [<package>...]
 //
-// It asks nothing of the project but that go test works in it.
+// It asks nothing of the project but that go test works in it. gotests action (action.go) is the other way
+// round: something else decides when tests run, and calls the engine.
 //
 // -isolated says that somebody has shown that no test of these packages changes the result of another
 // one. Without it, a test that another one can have handed a value, or with which it can share a
@@ -51,6 +52,20 @@ type plugin struct {
 const takes = 4
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "action" {
+		code, err := action(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gotests:", err)
+		}
+		os.Exit(code)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "prepare" {
+		if err := prepare(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "gotests:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests:", err)
 		os.Exit(1)
@@ -137,11 +152,7 @@ func (p *plugin) binary(ctx context.Context, path string) (*analysis.Binary, err
 	if b := p.today[path]; b != nil {
 		return b, nil
 	}
-	o := analysis.Options{Store: p.keep, Race: p.flags.race}
-	if p.flags.tags != "" {
-		o.Tags = strings.Split(p.flags.tags, ",")
-	}
-	b, err := analysis.Load(ctx, p.root, path, o)
+	b, err := analysis.Load(ctx, p.root, path, p.flags.options(p.keep))
 	if err == nil {
 		p.today[path] = b
 	}
@@ -150,6 +161,14 @@ func (p *plugin) binary(ctx context.Context, path string) (*analysis.Binary, err
 
 // unit names are "<import path> <test>". An import path holds no space.
 func unitName(path, test string) string { return path + " " + test }
+
+// knownBefore is what is known to matter to a test of this package before it runs.
+func knownBefore(path string) asks {
+	return asks{
+		Asks:     []question{own("build", path), own("order", path)},
+		Complete: "what a test uses shows only as it runs",
+	}
+}
 
 func (p *plugin) paths(ctx context.Context) ([]string, error) {
 	args := append([]string{"list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, p.flags.args()...)
@@ -173,10 +192,7 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 			answers[i] = full{Value: units}
 		case q.kind == "asks":
 			path, _, _ := strings.Cut(q.of, " ")
-			answers[i] = full{Value: asks{
-				Asks:     []question{own("build", path), own("order", path)},
-				Complete: "what a test uses shows only as it runs",
-			}}
+			answers[i] = full{Value: knownBefore(path)}
 		case q.kind == "may_keep":
 			path, test, _ := strings.Cut(q.of, " ")
 			b, err := p.binary(ctx, path)

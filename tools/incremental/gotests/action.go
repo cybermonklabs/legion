@@ -1,0 +1,268 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/testkeys/analysis"
+)
+
+// action runs the tests of one recorded binary that do not hold, inside something else that decides when
+// tests run, such as a Bazel test action:
+//
+//	gotests action -engine <program> -binary <file> -analysis <file> -store <dir> [-kept <dir>] [-dir <dir>] [-root <dir>] [-isolated] [-only-list] [<test>...]
+//
+// Everything comes in as a file: the binary, built with the recorder; the analysis of the sources that it
+// was built from; and the store of an earlier run, in -kept, which may be empty. The store with the new
+// records goes to -store. It needs no source, no go command, no network and no home directory. Without
+// a test's name it takes all tests of the binary, and a shard names its own.
+//
+// It prints one line for each test, "keep" or "run" with the reason, and then what the tests print. Its
+// exit status is 1 where a test fails, as a test binary's is.
+func action(args []string) (int, error) {
+	fs := flag.NewFlagSet("gotests action", flag.ContinueOnError)
+	engine := fs.String("engine", "", "the engine's program")
+	binary := fs.String("binary", "", "the test binary, built with the recorder")
+	file := fs.String("analysis", "", "the analysis of the sources that the binary was built from")
+	store := fs.String("store", "", "the directory that gets the store with the new records")
+	kept := fs.String("kept", "", "the store of an earlier run")
+	dir := fs.String("dir", ".", "the directory in which the tests run")
+	root := fs.String("root", ".", "the directory that the paths in a record start from")
+	isolated := fs.Bool("isolated", false, "no test of the binary changes the result of another")
+	onlyList := fs.Bool("only-list", false, "say what holds, and run nothing")
+	limit := fs.Duration("timeout", 0, "how long one process may take (default 10m)")
+	if err := fs.Parse(args); err != nil {
+		return 2, err
+	}
+	for _, needed := range [][2]string{{"engine", *engine}, {"binary", *binary}, {"analysis", *file}, {"store", *store}} {
+		if needed[1] == "" {
+			return 2, fmt.Errorf("-%s is missing", needed[0])
+		}
+	}
+	for _, path := range []*string{engine, binary, dir, root} {
+		var err error
+		if *path, err = filepath.Abs(*path); err != nil {
+			return 2, err
+		}
+	}
+	b, err := analysis.Read(*file)
+	if err != nil {
+		return 2, err
+	}
+	if *kept != "" {
+		if err := os.CopyFS(*store, os.DirFS(*kept)); err != nil {
+			return 2, err
+		}
+	}
+	tests := fs.Args()
+	if len(tests) == 0 {
+		tests = b.Tests
+	}
+	h, err := hire(*engine, *store, *root)
+	if err != nil {
+		return 2, err
+	}
+	stale, err := h.hold(b, tests)
+	if err != nil {
+		return 2, errors.Join(err, h.end())
+	}
+	if *onlyList || len(stale) == 0 {
+		return 0, h.end()
+	}
+	work, err := os.MkdirTemp("", "gotests-")
+	if err != nil {
+		return 2, err
+	}
+	defer os.RemoveAll(work)
+	code, err := h.run(b, *binary, *dir, work, *root, stale, *isolated, limitOr(*limit))
+	return code, errors.Join(err, h.end())
+}
+
+// hired is the engine as a program that this one drives.
+type hired struct {
+	cmd *exec.Cmd
+	in  io.WriteCloser
+	to  *speaker
+	out *json.Decoder
+}
+
+func hire(engine, store, root string) (*hired, error) {
+	cmd := exec.Command(engine, "host", "--store", store, "--root", root, "--maker", "gotests="+version())
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	return &hired{cmd: cmd, in: in, to: &speaker{to: bufio.NewWriter(in)}, out: json.NewDecoder(bufio.NewReader(out))}, cmd.Start()
+}
+
+func (h *hired) end() error {
+	return errors.Join(h.in.Close(), h.cmd.Wait())
+}
+
+// hold hands the engine every answer that the analysis gives, asks which of the tests hold, and gives
+// those that do not.
+func (h *hired) hold(b *analysis.Binary, tests []string) ([]string, error) {
+	known := []any{
+		fact{own("build", b.Path), b.Build},
+		fact{own("order", b.Path), b.Order},
+	}
+	for _, u := range b.Uses {
+		known = append(known, fact{own("code", u.ID), u.Code})
+	}
+	units := make([]unit, len(tests))
+	var general []any
+	for i, test := range tests {
+		units[i] = unit{Unit: unitName(b.Path, test), Asker: b.Path}
+		may := [2]any{question{kind: "may_keep", of: units[i].Unit}, nil}
+		if b.Unknown == "" && slices.Contains(b.Tests, test) {
+			may[1] = "yes"
+		}
+		general = append(general, may, [2]any{question{kind: "asks", of: units[i].Unit}, full{Value: knownBefore(b.Path)}})
+	}
+	for _, one := range []map[string]any{
+		{"found": map[string]any{"asker": nil, "facts": general}},
+		{"found": map[string]any{"asker": b.Path, "facts": known}},
+		{"hold": map[string]any{"units": units}},
+	} {
+		if err := h.to.say(one); err != nil {
+			return nil, err
+		}
+	}
+	var stale, holds []string
+	err := h.each(func(name string, verdict json.RawMessage) {
+		_, test, _ := strings.Cut(name, " ")
+		var word map[string]json.RawMessage
+		_ = json.Unmarshal(verdict, &word)
+		if word["keep"] != nil {
+			holds = append(holds, name)
+			fmt.Printf("keep %s\n", test)
+			return
+		}
+		stale = append(stale, test)
+		fmt.Printf("run  %s: %s\n", test, verdict)
+	})
+	if err != nil || len(holds) == 0 {
+		return stale, err
+	}
+	if err := h.to.say(map[string]any{"give": map[string]any{"units": holds}}); err != nil {
+		return nil, err
+	}
+	return stale, h.each(func(name string, verdict json.RawMessage) {
+		if !strings.HasPrefix(string(verdict), `{"keep"`) {
+			_, test, _ := strings.Cut(name, " ")
+			stale = append(stale, test)
+			fmt.Printf("run  %s after all: %s\n", test, verdict)
+		}
+	})
+}
+
+// each reads the engine's verdicts up to its done.
+func (h *hired) each(say func(unit string, verdict json.RawMessage)) error {
+	for {
+		var raw json.RawMessage
+		if err := h.out.Decode(&raw); err != nil {
+			return fmt.Errorf("the engine said no more: %w", err)
+		}
+		if string(raw) == `"done"` {
+			return nil
+		}
+		var told struct {
+			Verdict *struct {
+				Unit    string
+				Verdict json.RawMessage
+			}
+			Failed string
+		}
+		if err := json.Unmarshal(raw, &told); err != nil {
+			return err
+		}
+		if told.Verdict == nil {
+			return fmt.Errorf("the engine: %s", raw)
+		}
+		say(told.Verdict.Unit, told.Verdict.Verdict)
+	}
+}
+
+// run runs these tests, prints what they print, and hands the engine their records.
+func (h *hired) run(b *analysis.Binary, binary, dir, work, root string, tests []string, isolated bool, limit time.Duration) (int, error) {
+	f := &facts{at: map[fact]int{}}
+	code := 0
+	for i, batch := range batches(tests) {
+		one, err := start(context.Background(), binary, dir, work, batch, limit, os.Stdout)
+		if err != nil {
+			return 2, err
+		}
+		if one.exit != 0 {
+			code = 1
+		}
+		if err := one.say(h.to, f, b, root, fmt.Sprintf("process %d", i), isolated, func(test string) string { return unitName(b.Path, test) }); err != nil {
+			return 2, err
+		}
+	}
+	if err := h.to.say("done"); err != nil {
+		return 2, err
+	}
+	return code, h.each(func(string, json.RawMessage) {})
+}
+
+// prepare makes what action takes, where the sources and the go command are:
+//
+//	gotests prepare -rewrite <program> [-tags <list>] [-race] [-keep <dir>] -binary <file> -analysis <file> <package>
+func prepare(args []string) error {
+	fs := flag.NewFlagSet("gotests prepare", flag.ContinueOnError)
+	var f flags
+	rewriter := fs.String("rewrite", "", "the program of tools/reusego/rewrite")
+	fs.StringVar(&f.tags, "tags", "", "comma-separated build tags")
+	fs.BoolVar(&f.race, "race", false, "build with the race detector")
+	keep := fs.String("keep", "", "a directory that keeps the analysis of each package")
+	binary := fs.String("binary", "", "the file that gets the test binary")
+	file := fs.String("analysis", "", "the file that gets the analysis")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *rewriter == "" || *binary == "" || *file == "" || fs.NArg() != 1 {
+		return errors.New("usage: gotests prepare -rewrite <program> -binary <file> -analysis <file> <package>")
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	program, err := filepath.Abs(*rewriter)
+	if err != nil {
+		return err
+	}
+	b, err := analysis.Load(context.Background(), root, fs.Arg(0), f.options(*keep))
+	if err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp("", "gotests-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	built, err := build(context.Background(), b, program, root, work, f)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(built)
+	if err != nil {
+		return err
+	}
+	return errors.Join(b.Write(*file), os.WriteFile(*binary, data, 0o755))
+}

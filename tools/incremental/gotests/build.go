@@ -45,6 +45,14 @@ func (f flags) args() []string {
 	return out
 }
 
+func (f flags) options(keep string) analysis.Options {
+	o := analysis.Options{Store: keep, Race: f.race}
+	if f.tags != "" {
+		o.Tags = strings.Split(f.tags, ",")
+	}
+	return o
+}
+
 // build compiles the recorded test binary of b into work, from a rewritten copy of each package of our
 // own. It writes nothing outside work and the go command's cache.
 func build(ctx context.Context, b *analysis.Binary, rewriter, root, work string, f flags) (string, error) {
