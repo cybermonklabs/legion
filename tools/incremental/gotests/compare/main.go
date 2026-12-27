@@ -81,7 +81,19 @@ func verdicts(args []string) {
 		}
 		verdicts, why := uses.Verdicts(p, was, now)
 		whole = why
+		tops := map[string]bool{}
 		for _, t := range verdicts {
+			if top, _, below := strings.Cut(t.Name, "/"); below {
+				count["subtests"]++
+				if tops[top] && !t.Runs {
+					count["subtests that hold while their test runs"]++
+				}
+				if r := results[t.Name]; r != "" && r != "pass" && !t.Runs {
+					count["WRONG KEEP of a subtest"]++
+				}
+				continue
+			}
+			tops[t.Name] = t.Runs
 			count["tests"]++
 			switch {
 			case len(t.OwnMoved) > 0:
@@ -108,7 +120,6 @@ func verdicts(args []string) {
 			if !runs {
 				count["kept if the sharing is cleared"]++
 			}
-			count[fmt.Sprintf("engine %s, testkeys %s", verdict(runs), verdict(static))]++
 			_, exists := now.Keys[t.Name]
 			count[fmt.Sprintf("engine %s, testkeys %s", verdict(runs), verdict(static))]++
 			if !exists {

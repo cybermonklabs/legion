@@ -119,11 +119,11 @@ func (h *hired) end() error {
 // those that do not.
 func (h *hired) hold(b *analysis.Binary, tests []string) ([]string, error) {
 	known := []any{
-		fact{own("build", b.Path), b.Build},
-		fact{own("order", b.Path), b.Order},
+		fact{own(kindBuild, b.Path), b.Build},
+		fact{own(kindOrder, b.Path), b.Order},
 	}
 	for _, u := range b.Uses {
-		known = append(known, fact{own("code", u.ID), u.Code})
+		known = append(known, fact{own(kindCode, u.ID), u.Code})
 	}
 	units := make([]unit, len(tests))
 	var general []any

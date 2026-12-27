@@ -1,0 +1,82 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// engine runs the plug-in under the engine's own program, which INCREMENTAL_ENGINE names. It gives the
+// tests that ran, and how many times the plug-in analysed the binary.
+func (h *host) engine(program, store string) (ran []string, analysed int) {
+	h.t.Helper()
+	cmd := exec.Command(program, "run", "--store", store, "--root", h.root, "--", os.Args[0])
+	cmd.Env = append(append(os.Environ(), h.env...), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		h.t.Fatalf("the engine: %v\n%s%s", err, out, stderr.String())
+	}
+	for line := range strings.Lines(string(out)) {
+		word, rest, _ := strings.Cut(line, " ")
+		_, rest, _ = strings.Cut(rest, "example.com/project ")
+		test, _, _ := strings.Cut(rest, " ")
+		if word != "kept" {
+			ran = append(ran, test)
+		}
+	}
+	slices.Sort(ran)
+	return ran, strings.Count(stderr.String(), "gotests: analysed ")
+}
+
+// The engine keeps the analysis of a binary while what the plug-in says it rests on has not changed. So a
+// file or a variable that is missing from that list keeps a test wrongly, and nothing else shows it.
+func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
+	program := os.Getenv("INCREMENTAL_ENGINE")
+	if program == "" {
+		t.Skip("INCREMENTAL_ENGINE names no program")
+	}
+	h := newHost(t)
+	h.args = append(h.args, "-isolated")
+	store := t.TempDir()
+	h.engine(program, store)
+	expect := func(what string, analysed int, tests ...string) {
+		t.Helper()
+		ran, times := h.engine(program, store)
+		if len(tests) == 0 {
+			tests = []string{"TestSkips"}
+		} else if tests[0] == "all" && len(ran) == 12 {
+			tests = ran
+		}
+		slices.Sort(tests)
+		if !slices.Equal(ran, tests) {
+			t.Errorf("after %s these ran: %v, want %v", what, ran, tests)
+		}
+		if times != analysed {
+			t.Errorf("after %s the plug-in analysed the binary %d times, want %d", what, times, analysed)
+		}
+	}
+	// A test that skips itself runs each time, and a run needs the analysis.
+	expect("no edit", 1)
+	h.write("shape/aaa.go", "package shape\n\nfunc init() {}\n")
+	expect("a new first file with an empty init", 1, "all")
+	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
+	expect("a new file that the build tags leave out", 1)
+	h.edit("shape/special.go", "//go:build special\n", "")
+	expect("an edit that brings a left-out file in", 1, "all")
+	h.write("shape/named_windows.go", "package shape\n\nvar Named = make([]int, len(\"x\"))\n")
+	h.env = []string{"GOFLAGS=-tags=special"}
+	expect("a variable that changes how the go command builds", 1, "all")
+	h.edit("go.mod", "go 1.24", "go 1.25")
+	expect("the language version of the module", 1, "all")
+
+	h.edit("project_test.go", `func TestSkips(t *testing.T) { t.Skip("not today") }`, "")
+	h.engine(program, store)
+	ran, analysed := h.engine(program, store)
+	if len(ran) != 0 || analysed != 0 {
+		t.Errorf("with nothing to run, %v ran and the plug-in analysed the binary %d times", ran, analysed)
+	}
+}

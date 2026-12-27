@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -110,7 +109,7 @@ func run() error {
 	return requests(os.Stdin, func(r request) error {
 		switch {
 		case r.Answer != nil:
-			if err := p.answer(context.Background(), r.Answer.Questions, r.Answer.Asker); err != nil {
+			if err := p.answer(context.Background(), r.Answer.Questions, r.Answer.Asker, r.Answer.Values); err != nil {
 				return p.say.tell("failed", err.Error())
 			}
 		case r.Run != nil:
@@ -153,107 +152,12 @@ func (p *plugin) binary(ctx context.Context, path string) (*analysis.Binary, err
 		return b, nil
 	}
 	b, err := analysis.Load(ctx, p.root, path, p.flags.options(p.keep))
-	if err == nil {
-		p.today[path] = b
-	}
-	return b, err
-}
-
-// unit names are "<import path> <test>". An import path holds no space.
-func unitName(path, test string) string { return path + " " + test }
-
-// knownBefore is what is known to matter to a test of this package before it runs.
-func knownBefore(path string) asks {
-	return asks{
-		Asks:     []question{own("build", path), own("order", path)},
-		Complete: "what a test uses shows only as it runs",
-	}
-}
-
-func (p *plugin) paths(ctx context.Context) ([]string, error) {
-	args := append([]string{"list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, p.flags.args()...)
-	out, err := command(ctx, p.root, "go", append(args, p.patterns...)...)
 	if err != nil {
 		return nil, err
 	}
-	return strings.Fields(out), nil
-}
-
-func (p *plugin) answer(ctx context.Context, questions []question, asker *string) error {
-	answers := make([]any, len(questions))
-	code := map[string]map[string]string{}
-	for i, q := range questions {
-		switch {
-		case q.kind == "units":
-			units, err := p.units(ctx)
-			if err != nil {
-				return err
-			}
-			answers[i] = full{Value: units}
-		case q.kind == "asks":
-			path, _, _ := strings.Cut(q.of, " ")
-			answers[i] = full{Value: knownBefore(path)}
-		case q.kind == "may_keep":
-			path, test, _ := strings.Cut(q.of, " ")
-			b, err := p.binary(ctx, path)
-			if err != nil {
-				return err
-			}
-			if b.Unknown == "" && slices.Contains(b.Tests, test) {
-				answers[i] = "yes"
-			} else {
-				fmt.Fprintf(os.Stderr, "gotests: %s may not be kept: %s\n", q.of, b.Unknown)
-			}
-		case q.kind == "own" && q.of == "code":
-			if asker == nil {
-				answers[i] = map[string]bool{"by_asker": true}
-				continue
-			}
-			b, err := p.binary(ctx, *asker)
-			if err != nil {
-				return err
-			}
-			held := code[*asker]
-			if held == nil {
-				held = make(map[string]string, len(b.Uses))
-				for _, u := range b.Uses {
-					held[u.ID] = u.Code
-				}
-				code[*asker] = held
-			}
-			answers[i] = false
-			if c, ok := held[q.name]; ok {
-				answers[i] = c
-			}
-		case q.kind == "own" && (q.of == "build" || q.of == "order"):
-			b, err := p.binary(ctx, q.name)
-			if err != nil {
-				return err
-			}
-			if answers[i] = b.Build; q.of == "order" {
-				answers[i] = b.Order
-			}
-		}
-	}
-	return p.say.tell("answers", answers)
-}
-
-func (p *plugin) units(ctx context.Context) ([]unit, error) {
-	paths, err := p.paths(ctx)
-	if err != nil {
-		return nil, err
-	}
-	units := []unit{}
-	for _, path := range paths {
-		b, err := p.binary(ctx, path)
-		if err != nil {
-			return nil, err
-		}
-		for _, test := range b.Tests {
-			units = append(units, unit{Unit: unitName(path, test), Asker: path})
-		}
-	}
-	return units, nil
+	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", path, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
+	p.today[path] = b
+	return b, nil
 }
 
 // run does the work of these units, which are tests of one package.

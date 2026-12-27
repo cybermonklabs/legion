@@ -198,6 +198,7 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 	var kept, stale []string
 	for _, v := range verdicts {
 		switch {
+		case strings.Contains(v.Name, "/"):
 		case v.Runs:
 			stale = append(stale, v.Name)
 		default:

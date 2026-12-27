@@ -11,13 +11,15 @@ import (
 )
 
 // Process is one process of a recorded run. Shared are the declarations that every test of it depends
-// on, by their place in the analysis.
+// on, by their place in the analysis. Tests are its top-level tests, and Subtests those below them, each
+// with what the tests above it ran themselves.
 type Process struct {
-	Shared []int32
-	Tests  []Test
+	Shared   []int32
+	Tests    []Test
+	Subtests []Test
 }
 
-// Test is one top-level test of a process.
+// Test is one test of a process.
 //
 // Own are the declarations that ran while it held the record, and Left those that it depends on because
 // of what another test left in a variable; Left holds nothing that Own or Shared holds. Shares says, where
@@ -32,7 +34,7 @@ type Test struct {
 	Unknown string
 }
 
-// Of says what each top-level test of one process depends on.
+// Of says what each test of one process depends on.
 //
 // A test depends on what ran while it held the record, on what ran while no test did, and on what
 // every process runs before its first test. It depends on more: a variable that its code reads can
@@ -114,9 +116,7 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 	}
 	out := Process{Shared: unique(shared)}
 	for k, t := range p.Tests {
-		if strings.Contains(t.Name, "/") {
-			continue
-		}
+		top, _, below := strings.Cut(t.Name, "/")
 		held := map[int32]bool{}
 		shares := ""
 		queue := slices.Concat(out.Shared, own[k])
@@ -133,7 +133,7 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 					}
 					queue = append(queue, behind(w)...)
 					others := writtenIn[w]
-					if byTest[t.Name][w] {
+					if byTest[top][w] {
 						others--
 					}
 					if shares == "" && b.Uses[w].Takes && others > 0 {
@@ -145,7 +145,12 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 		for _, i := range slices.Concat(out.Shared, own[k]) {
 			delete(held, i)
 		}
-		out.Tests = append(out.Tests, Test{Name: t.Name, Own: unique(own[k]), Left: slices.Sorted(maps.Keys(held)), Shares: shares, Unknown: unknown[k]})
+		test := Test{Name: t.Name, Own: unique(own[k]), Left: slices.Sorted(maps.Keys(held)), Shares: shares, Unknown: unknown[k]}
+		if below {
+			out.Subtests = append(out.Subtests, test)
+		} else {
+			out.Tests = append(out.Tests, test)
+		}
 	}
 	return out
 }

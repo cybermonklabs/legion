@@ -2,6 +2,7 @@ package uses
 
 import (
 	"cmp"
+	"slices"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
@@ -20,7 +21,8 @@ type Verdict struct {
 	Static      bool
 }
 
-// Verdicts compares a process recorded at was with the tree of now. Whole says why every test runs, where
+// Verdicts compares a process recorded at was with the tree of now, the top-level tests before those below
+// them. Whole says why every test runs, where
 // something moved on which every test depends.
 func Verdicts(p marks.Process, was, now *analysis.Binary) (verdicts []Verdict, whole string) {
 	switch {
@@ -45,7 +47,7 @@ func Verdicts(p marks.Process, was, now *analysis.Binary) (verdicts []Verdict, w
 	}
 	run := Of(p, was)
 	shared := moved(run.Shared)
-	for _, t := range run.Tests {
+	for _, t := range slices.Concat(run.Tests, run.Subtests) {
 		v := Verdict{Test: t, OwnMoved: moved(t.Own), LeftMoved: moved(t.Left), SharedMoved: shared}
 		v.Runs = whole != "" || t.Unknown != "" || len(v.OwnMoved)+len(v.LeftMoved)+len(shared) > 0
 		v.Static = was.Keys[t.Name] == "" || was.Keys[t.Name] != now.Keys[t.Name]

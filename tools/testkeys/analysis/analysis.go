@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
@@ -95,6 +96,16 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	b.Order = store.Key(append([]string{"go-order/v1"}, b.Inits...)...)
 	b.Uses, b.Closed = res.Graph.Uses(), res.Graph.DeclKeys()
 	return b, nil
+}
+
+// RepositoryNames hashes the names of the files that the repository around dir tracks. The analysis looks
+// through them for a file that an include of C or assembly code could find.
+func RepositoryNames(ctx context.Context, dir string) (string, error) {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "--full-name", "-z", "--", ":/").Output()
+	if err != nil {
+		return "", err
+	}
+	return store.Key(string(out)), nil
 }
 
 // Closure lists the declarations that one reaches by mention, by their place in uses.

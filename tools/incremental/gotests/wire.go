@@ -67,6 +67,7 @@ func (q *question) UnmarshalJSON(data []byte) error {
 type full struct {
 	Answer   any        `json:"answer,omitempty"`
 	Value    any        `json:"value,omitempty"`
+	ByAsker  bool       `json:"by_asker,omitempty"`
 	RestsOn  []question `json:"rests_on,omitempty"`
 	Complete any        `json:"complete,omitempty"`
 }
@@ -105,11 +106,17 @@ type sharedLine struct {
 	Asked []any  `json:"asked"`
 }
 
+// handed is a value that an earlier answer gave and that is still good.
+type handed struct {
+	Question question        `json:"question"`
+	Value    json.RawMessage `json:"value"`
+}
+
 type request struct {
 	Answer *struct {
-		Asker     *string              `json:"asker"`
-		Questions []question           `json:"questions"`
-		Values    [][2]json.RawMessage `json:"values"`
+		Asker     *string    `json:"asker"`
+		Questions []question `json:"questions"`
+		Values    []handed   `json:"values"`
 	} `json:"answer"`
 	Run *struct {
 		ID    uint64 `json:"id"`
