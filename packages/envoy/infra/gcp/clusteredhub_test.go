@@ -323,7 +323,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 		}
 		return []string{
 			at("ENVOY_NOTIFICATIONS", counted, "INFRA-7049, INFRA-8632, INFRA-8633"),
-			at("ENVOY_MAILBOXES", mailboxes, "INFRA-7049, INFRA-8633, INFRA-9913"),
+			at("ENVOY_MAILBOXES", mailboxes, "INFRA-7049, INFRA-8633"),
 			at("ENVOY_CONTROL", control, "INFRA-8632, INFRA-8633"),
 			at("KV_envoy_fanout", fanout, "INFRA-7049, INFRA-8633"),
 			at("KV_envoy_session_consumers", 64<<20, "INFRA-7052"),

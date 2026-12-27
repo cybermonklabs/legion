@@ -209,17 +209,11 @@ func controlSizing() *Sizing {
 }
 
 func mailboxSizing() *Sizing {
-	roleCopies := "INFRA-9913: the role service's retained copies on ENVOY_MAILBOXES, protected role copies and gap markers kept with Nats-TTL never, at ten times"
 	return &Sizing{
 		Terms: append(fanoutRowTerms(MailboxStream),
-			Term{
-				What:  "the role service's retained copies `notifications.envoy.mailbox.role.<project>.<role>`",
-				Size:  Number{Owed: roleCopies + ": the largest stored record of each, header and body"},
-				Count: &Number{Owed: roleCopies + ": their count"},
-			},
 			streamHoldBarriers(MailboxStream, "notifications.envoy.mailbox.hold.barrier", []string{"Nats-TTL: " + (72 * time.Hour).String()}),
 		),
-		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): fan-out's sourced upper bound, its marker part 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap) × (6,843 + 65 × cap) bytes over 72 hours beside its session-copy part, at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), the role service's retained copies and the hold barriers; the row declares no byte limit while a count of it is owed, so no apply makes the stream",
+		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): fan-out's sourced upper bound, its marker part 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap) × (6,843 + 65 × cap) bytes over 72 hours beside its session-copy part, at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), and the hold barriers; the role service's copies are no input of this stream; the row declares no byte limit while a count of it is owed, so no apply makes the stream",
 	}
 }
 
@@ -249,10 +243,9 @@ func mailboxMaxMsgSize(notifications Store) *OwedLimit {
 	return &OwedLimit{
 		Floor: sourceLimit + fanoutCopyGrowth + int32(RequestInfoHeaderMaxBytes),
 		Owed: append(slices.Clone(owed),
-			"INFRA-8535: the encoded upper bound of the role service's store-only recovery wrapper with its `Nats-TTL: never` header, from each field's maximum, the role service's per-copy growth ("+messageSizesSource+")",
-			"INFRA-9913: whether the mailbox limit covers the largest direct-send wrapper or the role service refuses an oversize send before it creates the accepting admission, with INFRA-8535's bound ("+messageSizesSource+")"),
+			"INFRA-8535: the encoded upper bound of the role copy's wrapper, from each field's maximum, the role service's per-copy growth ("+messageSizesSource+")"),
 		Source: fmt.Sprintf("ENVOY_NOTIFICATIONS' source limit plus the largest per-copy growth of any copy writer: fan-out's rebuilt copy header with `Nats-TTL: 72h`, 4,803 + 65 × %d = %d B at %s, "+
-			"or the role service's recovery wrapper growth where that is larger, and the header the copy's import adds (RequestInfoHeaderMaxBytes), which a three-copy stream counts before it removes it (INFRA-7052's architect, Envoy 2026-12-24: 78fab55a; %s)", fanoutContextCap, fanoutCopyGrowth, fanoutContextCapSource, messageSizesSource),
+			"or the role copy's wrapper growth where that is larger, and the header the copy's import adds (RequestInfoHeaderMaxBytes), which a three-copy stream counts before it removes it (INFRA-7052's architect, Envoy 2026-12-24: 78fab55a; %s)", fanoutContextCap, fanoutCopyGrowth, fanoutContextCapSource, messageSizesSource),
 	}
 }
 

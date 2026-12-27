@@ -34,7 +34,7 @@ is owed and is never for production.
 `ENVOY_MAILBOXES` captures `notifications.envoy.mailbox.>` for 72 hours of duplicates, with
 per-message TTL, purges denied and the republish of
 `notifications.envoy.mailbox.session.>` to `envoy.live.session.>`. Its byte limit waits for counts
-that INFRA-8633 and INFRA-9913 owe, so the row is unresolved: `apply` makes no such store, under
+that INFRA-7049 and INFRA-8633 owe, so the row is unresolved: `apply` makes no such store, under
 the hold too, and prints it as `left stream ENVOY_MAILBOXES unmade: ...`; `check` prints it missing
 as owed.
 
