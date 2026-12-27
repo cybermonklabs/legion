@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -404,21 +405,18 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatal(err)
 	}
-	sniffer := testnats.Connect(t, cluster.URLs()[0])
-	creates, err := sniffer.SubscribeSync(jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
+	creates := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
 	logs := captureLogs()
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))...)
-	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatal(err)
+	started := runCall(func() (*Client, error) {
+		return ConnectOwningStream([]string{creates.URL()}, answered(t, withRetentionDurable(), WithInterestRetention(true), WithClock(clocktest.New(time.Now())), WithLogger(logs.logger))...)
+	})
+	client, err := started.await(t, "the start beside the differing durable to end")
+	if err != nil {
+		t.Fatalf("start beside the differing durable: %v", err)
 	}
-	if sent, _, err := creates.Pending(); err != nil || sent > 2 {
-		t.Fatalf("creates sent = %d (%v), want at most 2: one in each of the start's two steps, and none after the refusal", sent, err)
+	t.Cleanup(client.Close)
+	if sent := creates.Sent(); sent != 2 {
+		t.Fatalf("creates sent = %d, want 2: one in each of the start's two steps, and none after a refusal", sent)
 	}
 	info, err := js.ConsumerInfo(Stream, durable.Durable)
 	if err != nil {

@@ -33,13 +33,8 @@ func (js *scriptedCopies) StreamInfo(_ string, opts ...natsgo.JSOpt) (*natsgo.St
 	defer js.open.Add(-1)
 	ended := context.Background()
 	for _, opt := range opts {
-		switch bound := opt.(type) {
-		case natsgo.ContextOpt:
+		if bound, ok := opt.(natsgo.ContextOpt); ok {
 			ended = bound.Context
-		case natsgo.MaxWait:
-			var cancel context.CancelFunc
-			ended, cancel = context.WithTimeout(context.Background(), time.Duration(bound))
-			defer cancel()
 		}
 	}
 	scripted := js.answer(int(js.sent.Add(1)), time.Since(js.began))

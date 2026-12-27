@@ -143,9 +143,11 @@ The three share one module, which pins their dependency versions, and one image;
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
 - For a moment after a durable's create is sent, and again as its leader is elected, no NATS server answers a request about that durable.
-  So a listener that starts beside another sends an unanswered read of the ClickHouse or retention durable again, within the start's own limits.
+  So a listener sends an unanswered read of the ClickHouse or retention durable again, within the limit of the step that asks.
   It also sends an unanswered create of the retention durable again, because with `action=create` the server changes no durable that exists.
-  A server can answer that second create before the durable has a leader, so the start then waits for the leader.
+  A server can answer that second create before the durable has a leader, so the listener then waits for the leader.
+  It asks about the retention durables at a start, after a reconnect and at each keeper pass, and about the ClickHouse durable at a start alone.
+  It sends the create of the ClickHouse durable once.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
