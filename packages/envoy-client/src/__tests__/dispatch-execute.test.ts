@@ -1690,91 +1690,93 @@ describe("executeDispatchTool", () => {
 
   function commentAt(
     id: string,
-    owner: { readonly issue_key: string | null; readonly direct_session_id: string | null },
+    owner: { readonly issue_key?: string; readonly artifact_id?: string },
     fields: Record<string, unknown> = {}
   ) {
     return {
       id,
-      ...owner,
+      issue_key: null,
       artifact_id: null,
-      broadcast_id: null,
+      ...owner,
       author: { kind: "user", id: "sami" },
       body: "Is the dashboard still down?",
       anchor: null,
       reply_to: null,
       answers: null,
       ask_id: null,
-      turn: null,
-      resolved: false,
-      resolved_by: null,
-      resolved_at: null,
+      created_at: "2026-12-21T00:00:00Z",
       edited_at: null,
       deleted_at: null,
-      deleted_by: null,
-      suggestion: null,
-      created_at: "2026-12-21T00:00:00Z",
-      mentions: [],
       deliveries: [],
       reply_block: null,
       ...fields,
     };
   }
 
-  const SESSION_CREDENTIAL = {
-    kind: "agent",
-    owner: "sami@example.com",
-    service: null,
-    session: "ses_reader",
-    project: null,
-    scopes: ["person"],
-    cut: null,
-    sign_in_required: false,
-  };
-  const PERSON_TOKEN = { ...SESSION_CREDENTIAL, session: null };
-  const SHARED_TOKEN = { ...SESSION_CREDENTIAL, owner: null, session: null, scopes: [] };
+  const NAMED_COMMENT = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
 
-  function recordingDispatch(
-    answer: (method: string, path: string, body: unknown) => Response,
-    { layer, whoami = SESSION_CREDENTIAL }: { layer?: KeyedLayerOptions; whoami?: object } = {}
-  ) {
+  function recordingDispatch(answer: (method: string, path: string) => Response) {
     const calls: Array<{ method: string; path: string; body?: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/whoami") return response(whoami);
       const method = init?.method ?? "GET";
       const path = `${target.pathname}${target.search}`;
       const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
       calls.push({ method, path, ...(body === undefined ? {} : { body }) });
-      return answer(method, path, body);
+      return answer(method, path);
     };
-    return { calls, fetchImpl: keyedLayer(fetchImpl, layer) as typeof fetch };
+    return { calls, fetchImpl: fetchImpl as typeof fetch };
   }
 
-  const commentCall = (args: Record<string, unknown>, fetchImpl: typeof fetch) =>
-    executeTool({
-      tool: "dispatch_comment",
+  function sessionCall(
+    tool: "dispatch_comment" | "dispatch_read",
+    args: Record<string, unknown>,
+    fetchImpl: typeof fetch,
+    sessionId = "ses_reader"
+  ): Promise<DispatchToolResult> {
+    return executeDispatchTool({
+      tool,
       args,
       cwd: "/workspace",
       host: "omp",
-      sessionId: "ses_reader",
+      sessionId,
       config,
       env: { LEGION_ISSUE: "LEGION-3" },
       exec: repoExec("owner/repo"),
       fetchImpl,
+      layer: {
+        judged: (given) => (given.headers.get("Content-Type") ?? "").includes("application/json"),
+      },
     });
+  }
 
-  const dispatchRefusal = (status: number, code: string, error: string) =>
-    response({ code, error }, status);
-  const refusalsJudged: KeyedLayerOptions = {
-    judged: (given) => (given.headers.get("Content-Type") ?? "").includes("application/json"),
-  };
+  const bareReply = (body: string) => ({ reply_to: NAMED_COMMENT, body });
+  const directAnswer = (body: string, fields: Record<string, unknown> = {}) =>
+    commentAt(
+      "reply-1",
+      {},
+      {
+        author: { kind: "session", id: "ses_reader" },
+        body,
+        reply_to: NAMED_COMMENT,
+        answers: NAMED_COMMENT,
+        ...fields,
+      }
+    );
+  const directPostAnswering = (answered: () => Response) =>
+    recordingDispatch((method) =>
+      method === "GET"
+        ? response({ comment: commentAt(NAMED_COMMENT, {}), replies: [] })
+        : answered()
+    );
 
   test("dispatch comment sends the delivery it was given", async () => {
     const dispatch = recordingDispatch(() =>
       response({ id: "comment-2", issue_key: "DSP-42", ask_id: null, reply_to: null }, 201)
     );
 
-    await commentCall(
+    await sessionCall(
+      "dispatch_comment",
       {
         issue: "DSP-42",
         body: "Over to you.",
@@ -1793,31 +1795,23 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  test("dispatch comment --session posts a direct post with no issue", async () => {
-    const post = commentAt(
-      "comment-9",
-      { issue_key: null, direct_session_id: "ses-b" },
-      {
-        deliveries: [
+  test("dispatch comment --session posts a direct post with no issue though LEGION_ISSUE names one", async () => {
+    const dispatch = recordingDispatch(() =>
+      response(
+        commentAt(
+          "comment-9",
+          {},
           {
-            comment_id: "comment-9",
-            target: "session:ses-b",
-            attempt: 1,
-            delivery: "aside",
-            session_id: "ses-b",
-            envelope_id: "envelope-1",
-            state: "sent",
-            error: null,
-            resolve_error: null,
-            reply_id: null,
-            created_at: "2026-12-21T00:00:00Z",
-          },
-        ],
-      }
+            direct_session_id: "ses-b",
+            deliveries: [{ attempt: 1, delivery: "aside", session_id: "ses-b", state: "sent" }],
+          }
+        ),
+        201
+      )
     );
-    const dispatch = recordingDispatch(() => response(post, 201));
 
-    const result = await commentCall(
+    const result = await sessionCall(
+      "dispatch_comment",
       { session: "ses-b", body: "Is the dashboard still down?", delivery: "aside" },
       dispatch.fetchImpl
     );
@@ -1829,22 +1823,50 @@ describe("executeDispatchTool", () => {
         body: { body: "Is the dashboard still down?", delivery: "aside" },
       },
     ]);
-    expect(result.details).toMatchObject({
+    expect(result.details).toEqual({ session: "ses-b", comment: "comment-9", delivery: "sent" });
+    expect(result.text).toStartWith(
+      "Posted comment comment-9 to session ses-b; it reached that session as aside. dispatch read --comment comment-9 reads the conversation back."
+    );
+  });
+
+  test("dispatch comment --session with --reply-to posts the next post of that conversation", async () => {
+    const dispatch = recordingDispatch(() =>
+      response(
+        commentAt("comment-10", {}, { direct_session_id: "ses-b", reply_to: NAMED_COMMENT }),
+        201
+      )
+    );
+
+    const result = await sessionCall(
+      "dispatch_comment",
+      { session: "ses-b", ...bareReply("And the deploy after it.") },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/v1/agents/ses-b/comments",
+        body: { body: "And the deploy after it.", reply_to: NAMED_COMMENT },
+      },
+    ]);
+    expect(result.details).toEqual({
       session: "ses-b",
-      comment: "comment-9",
-      delivery: "sent",
+      comment: "comment-10",
+      reply_to: NAMED_COMMENT,
     });
-    expect(result.text).toContain("dispatch read --comment comment-9");
+    expect(result.text).toContain(`dispatch read --comment ${NAMED_COMMENT} reads`);
   });
 
   test("dispatch comment --session with a mention sends it and prints the server's 400", async () => {
     const words =
       "a direct post mentions its session alone (session:ses-b), and this one names session:ses-c: post on an issue to reach another party";
-    const dispatch = recordingDispatch(() => dispatchRefusal(400, "MENTION_INPUT", words), {
-      layer: refusalsJudged,
-    });
+    const dispatch = recordingDispatch(() =>
+      response({ code: "MENTION_INPUT", error: words }, 400)
+    );
 
-    const failure = await commentCall(
+    const failure = await sessionCall(
+      "dispatch_comment",
       { session: "ses-b", body: "Ask C too.", mentions: ["session:ses-c"] },
       dispatch.fetchImpl
     ).catch((error: unknown) => error);
@@ -1861,205 +1883,346 @@ describe("executeDispatchTool", () => {
   });
 
   test("a bare --reply-to to a direct post answers at the direct-reply route though LEGION_ISSUE names an issue", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const dispatch = recordingDispatch((method) =>
-      method === "GET"
-        ? response({
-            comment: commentAt(parent, { issue_key: null, direct_session_id: "ses_reader" }),
-            replies: [],
-          })
-        : response(
-            commentAt(
-              "reply-1",
-              { issue_key: null, direct_session_id: "ses_reader" },
-              {
-                author: { kind: "session", id: "ses_reader" },
-                body: "On it.",
-                reply_to: parent,
-                answers: parent,
-              }
-            ),
-            201
-          )
-    );
+    const dispatch = directPostAnswering(() => response(directAnswer("On it."), 201));
 
-    const result = await commentCall({ reply_to: parent, body: "On it." }, dispatch.fetchImpl);
+    const result = await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
 
     expect(dispatch.calls).toMatchObject([
-      { method: "GET", path: `/api/v1/comments/${parent}?session=ses_reader` },
+      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
       {
         method: "POST",
-        path: `/api/v1/comments/${parent}/direct-replies?follow_up=true`,
+        path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
         body: { body: "On it.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
       },
     ]);
-    expect(result.details).toMatchObject({ comment: "reply-1", reply_to: parent, posted: true });
-    expect(result.text).toContain(`dispatch read --comment ${parent}`);
+    expect(result.details).toEqual({ comment: "reply-1", reply_to: NAMED_COMMENT, posted: true });
+    expect(result.text).toBe(
+      `Replied to comment ${NAMED_COMMENT} with comment reply-1. dispatch read --comment ${NAMED_COMMENT} reads the conversation back.`
+    );
   });
 
-  test("a bare --reply-to to a direct post under a person's token posts the person's next post in its conversation", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const dispatch = recordingDispatch(
-      (method) =>
+  test("a bare --reply-to to a direct post answers its newest attempt that went to the calling session", async () => {
+    const attempts = (...sessions: readonly (string | null)[]) => ({
+      deliveries: sessions.map((session, index) => ({ attempt: index + 1, session_id: session })),
+    });
+    const root = commentAt("root-1", {}, attempts("ses_reader", "ses_reader", "ses_reader"));
+    for (const [read, attempt] of [
+      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader")) }, 2],
+      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader", "ses_other")) }, 2],
+      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_other")) }, 1],
+      [{ comment: root, replies: [commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader"))] }, 2],
+    ] as const) {
+      const dispatch = recordingDispatch((method) =>
         method === "GET"
-          ? response({
-              comment: commentAt(parent, { issue_key: null, direct_session_id: "ses-b" }),
-              replies: [],
-            })
-          : response(
-              commentAt(
-                "comment-10",
-                { issue_key: null, direct_session_id: "ses-b" },
-                { body: "And the deploy after it.", reply_to: parent, answers: parent }
-              ),
-              201
-            ),
-      { whoami: PERSON_TOKEN }
-    );
+          ? response({ replies: [], ...read })
+          : response(directAnswer("On it."), 201)
+      );
 
-    const result = await commentCall(
-      { reply_to: parent, body: "And the deploy after it." },
+      await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
+
+      expect(dispatch.calls.at(-1)).toMatchObject({
+        path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
+        body: { attempt },
+      });
+    }
+  });
+
+  test("a bare --reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
+    const dispatch = directPostAnswering(() => response(directAnswer("Checked.\nAll fine."), 201));
+
+    const result = await sessionCall(
+      "dispatch_comment",
+      bareReply("Checked.\r\nAll fine."),
       dispatch.fetchImpl
     );
 
-    expect(dispatch.calls).toEqual([
-      { method: "GET", path: `/api/v1/comments/${parent}?session=ses_reader` },
-      {
-        method: "POST",
-        path: "/api/v1/agents/ses-b/comments",
-        body: { body: "And the deploy after it.", reply_to: parent },
-      },
-    ]);
-    expect(result.details).toMatchObject({ session: "ses-b", comment: "comment-10" });
+    expect(result.details).toEqual({ comment: "reply-1", reply_to: NAMED_COMMENT, posted: true });
   });
 
-  test("a bare --reply-to to a direct post under the shared token decides by the post's session", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const routes = async (session: string) => {
-      const dispatch = recordingDispatch(
-        (method) =>
-          method === "GET"
-            ? response({
-                comment: commentAt(parent, { issue_key: null, direct_session_id: session }),
-                replies: [],
-              })
-            : response(
-                commentAt(
-                  "reply-1",
-                  { issue_key: null, direct_session_id: session },
-                  { body: "On it.", reply_to: parent, answers: parent }
-                ),
-                201
-              ),
-        { whoami: SHARED_TOKEN }
-      );
-      await commentCall({ reply_to: parent, body: "On it." }, dispatch.fetchImpl);
-      return dispatch.calls.map(({ method, path }) => `${method} ${path}`);
-    };
-
-    expect(await routes("ses_reader")).toEqual([
-      `GET /api/v1/comments/${parent}?session=ses_reader`,
-      `POST /api/v1/comments/${parent}/direct-replies?follow_up=true`,
-    ]);
-    expect(await routes("ses-b")).toEqual([
-      `GET /api/v1/comments/${parent}?session=ses_reader`,
-      "POST /api/v1/agents/ses-b/comments",
-    ]);
-  });
-
-  test("a bare --reply-to to an issue comment replies on its issue as before", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const dispatch = recordingDispatch((method) =>
-      method === "GET"
-        ? response({
-            comment: commentAt(parent, { issue_key: "DSP-42", direct_session_id: null }),
-            replies: [],
-          })
-        : response({ id: "comment-2", issue_key: "DSP-42", ask_id: null, reply_to: parent }, 201)
+  test("a bare --reply-to names the reply a follow-up is threaded under", async () => {
+    const dispatch = directPostAnswering(() =>
+      response(directAnswer("Done.", { id: "reply-2", answers: "reply-1" }), 201)
     );
 
-    const result = await commentCall({ reply_to: parent, body: "Agreed." }, dispatch.fetchImpl);
+    const result = await sessionCall("dispatch_comment", bareReply("Done."), dispatch.fetchImpl);
+
+    expect(result.details).toMatchObject({ comment: "reply-2", posted: true, follows: "reply-1" });
+    expect(result.text).toStartWith(
+      `Replied to comment ${NAMED_COMMENT} with comment reply-2, a follow-up threaded under your reply reply-1. `
+    );
+  });
+
+  test("a bare --reply-to says nothing was posted when Dispatch already has the exact text", async () => {
+    const dispatch = directPostAnswering(() =>
+      response(directAnswer("On it.", { duplicate: true }))
+    );
+
+    const result = await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
+
+    expect(result.details).toMatchObject({ comment: "reply-1", posted: false, duplicate: true });
+    expect(result.text).toBe(
+      "Dispatch already has this exact text in the conversation (comment reply-1); nothing new was posted. Send different text if you have more to say."
+    );
+  });
+
+  test("a bare --reply-to says nothing was posted when Dispatch kept an earlier answer", async () => {
+    const dispatch = directPostAnswering(() => response(directAnswer("The first answer.")));
+
+    const result = await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
+
+    expect(result.details).toEqual({ comment: "reply-1", reply_to: NAMED_COMMENT, posted: false });
+    expect(result.text).toBe(
+      `Comment ${NAMED_COMMENT} was already answered by comment reply-1; Dispatch kept that answer and posted nothing. Wait for their next post rather than answering this one again.`
+    );
+  });
+
+  test("a bare --reply-to to an issue's comment posts on that issue, not on LEGION_ISSUE", async () => {
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response({ comment: commentAt(NAMED_COMMENT, { issue_key: "DSP-42" }), replies: [] })
+        : response({ id: "comment-2", issue_key: "DSP-42", ask_id: null }, 201)
+    );
+
+    const result = await sessionCall("dispatch_comment", bareReply("Agreed."), dispatch.fetchImpl);
 
     expect(dispatch.calls).toMatchObject([
-      { method: "GET", path: `/api/v1/comments/${parent}?session=ses_reader` },
+      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
       {
         method: "POST",
         path: "/api/v1/issues/DSP-42/comments",
-        body: { body: "Agreed.", reply_to: parent, actor: { kind: "session", id: "ses_reader" } },
+        body: {
+          body: "Agreed.",
+          reply_to: NAMED_COMMENT,
+          actor: { kind: "session", id: "ses_reader" },
+        },
       },
     ]);
     expect(result.details).toMatchObject({ issue: "DSP-42", comment: "comment-2" });
   });
 
-  test("a bare --reply-to from a session outside a direct conversation prints the server's REPLY_FORBIDDEN", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const words = "session ses_reader may not answer this direct post";
-    const dispatch = recordingDispatch(
-      (method) =>
-        method === "GET"
-          ? dispatchRefusal(
-              403,
-              "THREAD_FORBIDDEN",
-              "session ses_reader is not in this direct conversation and did not replace its session"
-            )
-          : dispatchRefusal(403, "REPLY_FORBIDDEN", words),
-      { layer: refusalsJudged }
+  test("a bare --reply-to to a project document's comment posts on that document", async () => {
+    const document = {
+      id: "doc-1",
+      issue_key: null,
+      project: "CORE",
+      slug: "runbook",
+      name: "runbook.md",
+      kind: "doc",
+      versions: [],
+    };
+    const dispatch = recordingDispatch((method, path) =>
+      method === "POST"
+        ? response({ id: "comment-2", issue_key: null, ask_id: null }, 201)
+        : path.startsWith("/api/v1/comments/")
+          ? response({ comment: commentAt(NAMED_COMMENT, { artifact_id: "doc-1" }), replies: [] })
+          : response(document)
     );
 
-    const failure = await commentCall(
-      { reply_to: parent, body: "Me too." },
+    const result = await sessionCall("dispatch_comment", bareReply("Agreed."), dispatch.fetchImpl);
+
+    expect(dispatch.calls.filter(({ method }) => method === "POST")).toMatchObject([
+      {
+        path: "/api/v1/artifacts/doc-1/comments",
+        body: { body: "Agreed.", reply_to: NAMED_COMMENT },
+      },
+    ]);
+    expect(result.details).toMatchObject({ project: "CORE", comment: "comment-2" });
+  });
+
+  test("--reply-to beside a quote comments on the passage of LEGION_ISSUE's document", async () => {
+    const dispatch = recordingDispatch((method) =>
+      method === "POST"
+        ? response({ id: "comment-2", issue_key: "LEGION-3", ask_id: null }, 201)
+        : response({
+            key: "LEGION-3",
+            primary_artifact_id: "spec-1",
+            artifacts: [{ id: "spec-1", slug: "spec", name: "spec.md", primary: true }],
+          })
+    );
+
+    await sessionCall(
+      "dispatch_comment",
+      { ...bareReply("Agreed."), artifact: "spec", quote: "the dashboard" },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls.at(-1)).toMatchObject({
+      method: "POST",
+      path: "/api/v1/issues/LEGION-3/comments",
+      body: { reply_to: NAMED_COMMENT, anchor: { artifact: "spec-1", quote: "the dashboard" } },
+    });
+  });
+
+  test("a bare --reply-to refused as another session's direct post says whom the command answers for", async () => {
+    const words = "session ses_reader may not answer this direct post";
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response(
+            {
+              code: "THREAD_FORBIDDEN",
+              error: "session ses_reader is not in this direct conversation",
+            },
+            403
+          )
+        : response({ code: "REPLY_FORBIDDEN", error: words }, 403)
+    );
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      bareReply("Me too."),
       dispatch.fetchImpl
     ).catch((error: unknown) => error);
 
-    expect(dispatch.calls).toMatchObject([
-      { method: "GET", path: `/api/v1/comments/${parent}?session=ses_reader` },
-      {
-        method: "POST",
-        path: `/api/v1/comments/${parent}/direct-replies?follow_up=true`,
-        body: { body: "Me too.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
-      },
+    expect(dispatch.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET /api/v1/comments/${NAMED_COMMENT}?session=ses_reader`,
+      `POST /api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
     ]);
     expect(failure).toMatchObject({ code: "REPLY_FORBIDDEN", status: 403 });
     expect(messageFor(failure)).toContain(words);
+    expect(messageFor(failure)).toContain(
+      "dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call runs as session ses_reader"
+    );
   });
 
-  test("dispatch read --comment reads a direct conversation by its root", async () => {
-    const root = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const direct = { issue_key: null, direct_session_id: "ses_reader" };
+  test("a bare --reply-to to a direct post from a call with no session posts nothing and says whom it answers for", async () => {
+    const dispatch = recordingDispatch(() =>
+      response({ code: "SESSION_REQUIRED", error: "name yours in ?session=" }, 400)
+    );
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      bareReply("Me too."),
+      dispatch.fetchImpl,
+      ""
+    ).catch((error: unknown) => error);
+
+    expect(dispatch.calls).toEqual([{ method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}` }]);
+    expect(messageFor(failure)).toBe(
+      "dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call names no session"
+    );
+  });
+
+  test("a bare --reply-to to a direct post refuses mentions and posts nothing", async () => {
+    const dispatch = directPostAnswering(() => response(directAnswer("On it."), 201));
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      { ...bareReply("On it."), mentions: ["role:architect"] },
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ToolInputError);
+    expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
+  });
+
+  test("a bare --reply-to to an id no comment has says so and posts nothing", async () => {
+    const dispatch = recordingDispatch(() =>
+      response({ code: "NOT_FOUND", error: "comment not found" }, 404)
+    );
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      bareReply("Me too."),
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
+    expect(messageFor(failure)).toContain(`this Dispatch holds no comment ${NAMED_COMMENT}`);
+  });
+
+  test("dispatch read --comment reads a direct conversation by its root as this session", async () => {
     const dispatch = recordingDispatch(() =>
       response({
-        comment: commentAt(root, direct),
-        replies: [
-          commentAt("reply-1", direct, {
-            author: { kind: "session", id: "ses_reader" },
-            body: "Green since noon.",
-            reply_to: root,
-            answers: root,
-          }),
-        ],
+        comment: commentAt(NAMED_COMMENT, {}),
+        replies: [directAnswer("Green since noon.")],
       })
     );
 
-    const result = await executeTool({
-      tool: "dispatch_read",
-      args: { comment: root },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "ses_reader",
-      config,
-      env: { LEGION_ISSUE: "LEGION-3" },
-      exec: repoExec("owner/repo"),
-      fetchImpl: dispatch.fetchImpl,
-    });
+    const result = await sessionCall(
+      "dispatch_read",
+      { comment: NAMED_COMMENT },
+      dispatch.fetchImpl
+    );
 
     expect(dispatch.calls).toEqual([
-      { method: "GET", path: `/api/v1/comments/${root}?session=ses_reader` },
+      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
     ]);
-    expect(result.details).toMatchObject({ comment: root });
-    expect(result.text).toContain(`${root} · user sami`);
+    expect(result.details).toEqual({ comment: NAMED_COMMENT });
+    expect(result.text).toContain(`${NAMED_COMMENT} · user sami`);
     expect(result.text).toContain("Body: Is the dashboard still down?");
     expect(result.text).toContain("reply-1 · session ses_reader");
     expect(result.text).toContain("Body: Green since noon.");
+  });
+
+  test("dispatch read --comment names the issue of an issue's comment and its references", async () => {
+    const dispatch = recordingDispatch((_method, path) =>
+      path.startsWith("/api/v1/references")
+        ? response(emptyGraph("comment"))
+        : response({ comment: commentAt(NAMED_COMMENT, { issue_key: "DSP-42" }), replies: [] })
+    );
+
+    const result = await sessionCall(
+      "dispatch_read",
+      { comment: NAMED_COMMENT },
+      dispatch.fetchImpl
+    );
+
+    expect(result.details).toEqual({ comment: NAMED_COMMENT, issue: "DSP-42" });
+    expect(
+      dispatch.calls.some(({ path }) =>
+        decodeURIComponent(path).includes(`dispatch://DSP-42/comment/${NAMED_COMMENT}`)
+      )
+    ).toBe(true);
+  });
+
+  test("dispatch read --comment names the project of a project document's comment and its references", async () => {
+    const dispatch = recordingDispatch((_method, path) => {
+      if (path.startsWith("/api/v1/references")) return response(emptyGraph("comment"));
+      return path.startsWith("/api/v1/artifacts/")
+        ? response({ id: "doc-1", project: "DSP", slug: "plan", issue_key: null })
+        : response({ comment: commentAt(NAMED_COMMENT, { artifact_id: "doc-1" }), replies: [] });
+    });
+
+    const result = await sessionCall(
+      "dispatch_read",
+      { comment: NAMED_COMMENT },
+      dispatch.fetchImpl
+    );
+
+    expect(result.details).toEqual({ comment: NAMED_COMMENT, project: "DSP" });
+    expect(
+      dispatch.calls.some(({ path }) =>
+        decodeURIComponent(path).includes(`dispatch://DSP/artifact/plan/comment/${NAMED_COMMENT}`)
+      )
+    ).toBe(true);
+  });
+
+  test("dispatch read --comment of an id no comment has says so", async () => {
+    const dispatch = recordingDispatch(() =>
+      response({ code: "NOT_FOUND", error: "comment not found" }, 404)
+    );
+
+    const failure = await sessionCall(
+      "dispatch_read",
+      { comment: NAMED_COMMENT },
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(messageFor(failure)).toContain(`this Dispatch holds no comment ${NAMED_COMMENT}`);
+  });
+
+  test("dispatch read --comment refuses an events count", async () => {
+    const dispatch = recordingDispatch(() => response({}));
+
+    const failure = await sessionCall(
+      "dispatch_read",
+      { comment: NAMED_COMMENT, events: 5 },
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ToolInputError);
+    expect(messageFor(failure)).toContain("not for a comment's conversation: drop --events");
+    expect(dispatch.calls).toEqual([]);
   });
 
   // If this test fails because it is brittle, delete it.

@@ -1,9 +1,3 @@
-/**
- * A targeted `comment.created` frame as the listener publishes it to a session, for the tests of
- * the accept step and the answer route: by default a person's post to that session's direct
- * conversation, built as a direct post's sender builds it; `owner` makes it any other comment.
- */
-
 /** The members of a comment that name what owns it. */
 export interface CommentOwner {
   readonly direct_session_id: string | null;
@@ -12,23 +6,19 @@ export interface CommentOwner {
 }
 
 export interface CommentFrameOptions {
-  /** The session the frame is delivered to. */
   readonly session: string;
   readonly id: string;
   readonly body: string;
   readonly mode?: "aside" | "steer" | "btw";
   readonly attempt?: number;
   readonly author?: { readonly id: string; readonly kind: string };
-  /** The attempt's target; `session:<session>` by default. */
   readonly target?: string;
-  /** The comment's owner; a post of `session`'s direct conversation by default. */
   readonly owner?: CommentOwner;
-  /** The event header's issue key, where it differs from the owner's: a carried post's header is
-   *  built from its row and names none. */
-  readonly eventIssueKey?: string | null;
   readonly broadcastId?: string;
 }
 
+/** A targeted `comment.created` frame as the listener publishes it to `session`: a person's post
+ *  to that session's direct conversation, unless `owner` names another owner. */
 export function commentFrame(options: CommentFrameOptions): string {
   const mode = options.mode ?? "steer";
   const attempt = options.attempt ?? 1;
@@ -50,7 +40,7 @@ export function commentFrame(options: CommentFrameOptions): string {
         id: 0,
         seq: 0,
         type: "comment.created",
-        issue_key: options.eventIssueKey === undefined ? owner.issue_key : options.eventIssueKey,
+        issue_key: owner.issue_key,
         artifact_id: owner.artifact_id,
         project: "",
         actor: author,

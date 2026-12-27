@@ -1,11 +1,7 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import {
-  acceptUserTurn,
-  USER_TURN_ACCEPT_TIMEOUT_MS,
-  type UserTurnAcceptance,
-} from "@legion/pi-shared/accept-user-turn"
+import { acceptUserTurn, type UserTurnAcceptance } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
@@ -71,7 +67,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
         checkRecipient,
-        dispatch: () => options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS),
+        dispatch: options.dispatch,
         frame,
         handle: state.handle,
         handled: state.handled,
@@ -119,6 +115,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const item = {
         content: turn.body,
         dispatchMessageId: turn.messageId,
+        dispatchAttempt: delivery.attempt,
         take: { sessionId: acceptingSessionId, messageId: turn.messageId },
         ...(rendered.envelope?.event_id === undefined
           ? {}

@@ -65,6 +65,7 @@ export interface ModSession extends ModStopSession {
   deliver(input: {
     readonly text: string
     readonly messageId: string
+    readonly attempt?: number
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
@@ -339,10 +340,14 @@ export function modSession(options: ModSessionOptions): ModSession {
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
-    async deliver({ text, messageId, content, eventId, failed, recordRecovered }) {
+    async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered }) {
       let answer: ModCallResults["session.message"]
       try {
-        answer = await written({ kind: "person", messageId, text }, content, eventId)
+        answer = await written(
+          { kind: "person", messageId, ...(attempt === undefined ? {} : { attempt }), text },
+          content,
+          eventId,
+        )
       } catch (error) {
         warn(`a message from Dispatch did not enter this session — ${messageFor(error)}`)
         throw error

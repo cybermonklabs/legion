@@ -19,7 +19,6 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   isUserTurnCandidate,
-  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
@@ -360,7 +359,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     acceptUserTurn({
       actorId,
       checkRecipient,
-      dispatch: () => options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS),
+      dispatch: options.dispatch,
       frame,
       handle: state.handle,
       handled: state.handled,
@@ -419,6 +418,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             content: blocks,
             ...(eventId === undefined ? {} : { eventId }),
             messageId: turn.messageId,
+            attempt: delivery.attempt,
             text: turn.body,
             recordRecovered: async (uuid) => {
               forgetRow(expected)

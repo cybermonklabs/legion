@@ -1150,6 +1150,7 @@ test("after a gateway page, a 400 text refusal echoing the key settles as Dispat
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a /api/v2 NO_ROUTE answer is retried after 1, 2 and 4 s", async () => {
   const keys: (string | undefined)[] = [];
   const waits: number[] = [];

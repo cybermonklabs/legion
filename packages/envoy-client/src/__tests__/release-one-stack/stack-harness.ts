@@ -2,7 +2,6 @@ import { beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
-import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts";
 import { restartRowGuard, runnerFrom } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -30,7 +29,6 @@ import {
   useEnvoyStackDirectory,
 } from "../../../test/envoy-stack";
 import {
-  bodyReadHold,
   bringsAsOwnTurn,
   builtPiEnvoy,
   type ClaudeSession,
@@ -93,15 +91,6 @@ export const StopAnswer = z.object({
   withdrawn: z.array(z.string()).optional(),
 });
 export const stackEnabled = dispatchStackEnabled && envoyStackEnabled;
-
-/** A body that begins with `head` and is longer than an event carries whole
- *  (`DISPATCH_EVENT_BODY_MAX`): the post's frame carries only its head, and a session reads the
- *  rest before it shows the post. */
-export function longBody(head: string): string {
-  const line = "Read the canary's error rate and its latency before the next stage.";
-  const lines = Math.ceil(DISPATCH_EVENT_BODY_MAX / (line.length + 2)) + 1;
-  return [head, ...Array.from({ length: lines }, (_, at) => `Step ${at}: ${line}`)].join("\n\n");
-}
 
 export interface Gate<T> {
   readonly promise: Promise<T>;
@@ -304,7 +293,6 @@ export function createStackHarness(lane: Lane) {
   let role = "";
   const heldSends = new Map<string, Gate<void>>();
   const heldFrames = new Set<string>();
-  const bodyReads = bodyReadHold();
   const omp = new Map<string, OmpSession>();
   const claude = new Map<string, ClaudeSession>();
   const rows: { readonly title: string; readonly budget: number }[] = [];
@@ -1097,15 +1085,12 @@ export function createStackHarness(lane: Lane) {
       })
     );
     const dispatch = stack;
-    proxy = await phase("Dispatch recording proxy", () =>
-      startRecordingProxy(() => dispatch.url, bodyReads.holds)
-    );
+    proxy = await phase("Dispatch recording proxy", () => startRecordingProxy(() => dispatch.url));
   }
 
   async function stop(): Promise<void> {
     await phase("stop", async () => {
       for (const gate of heldSends.values()) gate.resolve();
-      bodyReads.release();
       for (const step of cleanup.splice(0).reverse()) await step();
       await frames?.stop();
       await proxy?.stop();
@@ -1169,7 +1154,6 @@ export function createStackHarness(lane: Lane) {
     cleanup,
     heldSends,
     heldFrames,
-    bodyReads,
     omp,
     claude,
     live,

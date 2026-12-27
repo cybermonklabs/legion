@@ -436,14 +436,6 @@ export const WRITE_ROWS = {
         .nullish(),
     })
   ),
-  messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
-    writeObject({
-      id: messageFields.id,
-      body: messageFields.body,
-      in_reply_to: messageFields.in_reply_to.optional(),
-      duplicate: z.boolean().optional(),
-    })
-  ),
   agentComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentComment", () =>
     writeObject({
       id: commentFields.id,
@@ -462,10 +454,25 @@ export const WRITE_ROWS = {
       duplicate: z.boolean().optional(),
     })
   ),
+  messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
+    writeObject({
+      id: messageFields.id,
+      body: messageFields.body,
+      in_reply_to: messageFields.in_reply_to.optional(),
+      duplicate: z.boolean().optional(),
+    })
+  ),
   deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () => writeObject({})),
   acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
     writeObject({
       message_id: z.string(),
+      body: z.string(),
+      delivery: z.string(),
+    })
+  ),
+  acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
+    writeObject({
+      comment_id: z.string(),
       body: z.string(),
       delivery: z.string(),
     })

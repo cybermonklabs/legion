@@ -43,7 +43,14 @@ import {
   throughPostCorrections,
 } from "./failures";
 import { planViewRead } from "./plan-view";
-import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import {
+  messageIdOf,
+  normalizeUUID,
+  refOwnerName,
+  refTarget,
+  refuseItemOffRef,
+  resolveIdPrefix,
+} from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -126,27 +133,33 @@ export async function readCommand(
   }
   const comment = optionalString(args, "comment");
   if (comment !== undefined) {
+    const id = normalizeUUID(comment) as string;
     const thread = await client
-      .getComment(comment, cut, undefined, sessionId || undefined)
+      .getComment(id, cut, undefined, sessionId || undefined)
       .catch((error: unknown) => {
-        throw refuseMissingPost(error, { kind: "comment", id: comment });
+        throw refuseMissingPost(error, { kind: "comment", id });
       });
-    const issueKey = thread.comment.issue_key;
+    const { issue_key: issueKey, artifact_id: documentId } = thread.comment;
+    const document =
+      issueKey !== null || documentId === null
+        ? undefined
+        : await client.getArtifact(documentId, cut);
+    const ownerRef =
+      issueKey !== null
+        ? dispatchIssueRef(issueKey)
+        : document && dispatchDocumentRef(document.project, document.slug);
     const [pictures, graph] = await Promise.all([
       picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
-      issueKey === null
+      ownerRef === undefined
         ? []
-        : graphSections(
-            client,
-            dispatchChildRef(dispatchIssueRef(issueKey), "comment", thread.comment.id),
-            cut
-          ),
+        : graphSections(client, dispatchChildRef(ownerRef, "comment", id), cut),
     ]);
     return {
       text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
       details: {
-        comment: thread.comment.id,
+        comment: id,
         ...(issueKey === null ? {} : { issue: issueKey }),
+        ...(document === undefined ? {} : { project: document.project }),
       },
       ...showImages(pictures),
     };

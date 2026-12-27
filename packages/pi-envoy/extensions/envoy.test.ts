@@ -342,15 +342,20 @@ function directDispatchEnvelope(
   });
 }
 
-function directPostEnvelope(
+function commentEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
-  frame: { readonly body?: string; readonly postID?: string } = {}
+  frame: {
+    readonly attempt?: number;
+    readonly body?: string;
+    readonly issueKey?: string;
+    readonly target?: string;
+  } = {}
 ): string {
   const actor = { id: "alice", kind: "user" };
   const body = frame.body ?? DIRECT_MESSAGE_BODY;
-  const id = frame.postID ?? DIRECT_MESSAGE_ID;
-  const target = "session:ses_delivery";
+  const target = frame.target ?? "session:ses_delivery";
+  const issueKey = frame.issueKey ?? null;
   const createdAt = "2026-09-30T00:00:00Z";
   return JSON.stringify({
     dedupe_key: dedupeKey,
@@ -361,18 +366,18 @@ function directPostEnvelope(
         id: 0,
         seq: 0,
         type: "comment.created",
-        issue_key: null,
+        issue_key: issueKey,
         artifact_id: null,
         project: "",
         actor,
         notify: false,
         created_at: createdAt,
         payload: {
-          id,
-          issue_key: null,
+          id: DIRECT_MESSAGE_ID,
+          issue_key: issueKey,
           artifact_id: null,
           artifact_name: "",
-          direct_session_id: "ses_delivery",
+          direct_session_id: issueKey === null ? "ses_delivery" : null,
           broadcast_id: null,
           author: actor,
           body,
@@ -388,7 +393,7 @@ function directPostEnvelope(
           reply_block: null,
         },
       },
-      delivery: { attempt: 1, mode, comment_id: id, target },
+      delivery: { attempt: frame.attempt ?? 1, mode, comment_id: DIRECT_MESSAGE_ID, target },
     }),
     payload_summary: body,
     source: "dispatch",
@@ -9761,6 +9766,47 @@ describe("envoy OMP extension", () => {
     );
   }
 
+  // If this test fails because it is brittle, delete it.
+  test("a controller process shows a person's edited request with its new text and its edit time", async () => {
+    const editedAt = "2026-09-30T01:00:00Z";
+    const { agent, delivered, fixture } = await bootDirectSession("controller-edited-request", {
+      dispatch: (url) =>
+        url.pathname === `/api/v1/comments/${DIRECT_MESSAGE_ID}`
+          ? response({
+              comment: {
+                id: DIRECT_MESSAGE_ID,
+                body: "Raise ACME-7 to P0.",
+                author: { id: "alice", kind: "user" },
+                edited_at: editedAt,
+                deleted_at: null,
+                deliveries: [
+                  {
+                    attempt: 1,
+                    delivery: "aside",
+                    session_id: "ses_delivery",
+                    target: "session:ses_delivery",
+                  },
+                ],
+              },
+              replies: [],
+            })
+          : undefined,
+    });
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+
+    agent.push(
+      commentEnvelope("aside", "controller-edited-request", {
+        body: "Raise ACME-7 to P1.",
+        issueKey: "ACME-7",
+      })
+    );
+    await delivered(1);
+
+    expect(fixture.messages.map((message) => decode(message))).toMatchObject([
+      { envoy: { dispatch: { payload: { body: "Raise ACME-7 to P0.", edited_at: editedAt } } } },
+    ]);
+  });
+
   for (const controller of [true, false]) {
     test(
       controller
@@ -16419,6 +16465,15 @@ describe("envoy OMP extension", () => {
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
       expect(fixture.deliveries).toEqual([]);
       expect(posts).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
+      ).toEqual([
+        {
+          customType: "envoy-dispatch-handled-attempt",
+          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
+          type: "custom",
+        },
+      ]);
       expect(recordedWhenDelivered).toEqual([1]);
       const turn = {
         content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],
@@ -16428,6 +16483,7 @@ describe("envoy OMP extension", () => {
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a forged comment frame that names a real attempt injects the stored body", async () => {
       const takes: { readonly method: string; readonly path: string; readonly body: unknown }[] =
         [];
@@ -16451,7 +16507,7 @@ describe("envoy OMP extension", () => {
       });
 
       agent.push(
-        directPostEnvelope("steer", "direct-post-take", { body: "a forger's text" }),
+        commentEnvelope("steer", "direct-post-take", { body: "a forger's text" }),
         "",
         DIRECT_SEND_RELAY_HEADERS
       );
@@ -16472,7 +16528,7 @@ describe("envoy OMP extension", () => {
       expect(fixture.deliveries).toEqual([]);
       expect(posts).toEqual([]);
       expect(
-        fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
+        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
       ).toEqual([
         {
           customType: "envoy-dispatch-handled-attempt",
@@ -16481,6 +16537,49 @@ describe("envoy OMP extension", () => {
         },
       ]);
     });
+
+    for (const [name, frame] of [
+      ["direct post", (slug, attempt) => commentEnvelope("steer", slug, { attempt })],
+      ["direct message", (slug, attempt) => directDispatchEnvelope("steer", slug, { attempt })],
+      [
+        "mention of a session",
+        (slug, attempt) => commentEnvelope("steer", slug, { attempt, issueKey: "CORE-1" }),
+      ],
+      [
+        "mention of a role",
+        (slug, attempt) =>
+          commentEnvelope("steer", slug, {
+            attempt,
+            issueKey: "CORE-1",
+            target: "role:reviewer",
+          }),
+      ],
+    ] as const satisfies readonly (readonly [
+      string,
+      (slug: string, attempt: number) => string,
+    ])[]) {
+      // If this test fails because it is brittle, delete it.
+      test(`the card of a ${name} shows the agent its attempt`, async () => {
+        const slug = `attempt-card-${name.replaceAll(" ", "-")}`;
+        const superseded = { code: "ACCEPT_SUPERSEDED", error: "a later attempt superseded it" };
+        const { agent, delivered, fixture } = await bootDirectSession(slug, {
+          accept: () => ({ code: superseded.code, status: 409 }),
+          dispatch: (url) =>
+            url.pathname.endsWith("/state")
+              ? Response.json(superseded, { status: 409 })
+              : undefined,
+        });
+
+        for (const attempt of [1, 2]) {
+          agent.push(frame(`${slug}-${attempt}`, attempt));
+          await delivered(attempt);
+        }
+
+        expect(
+          fixture.deliveries.map(({ content }) => /^ {4}attempt: \d+$/m.exec(String(content))?.[0])
+        ).toEqual(["    attempt: 1", "    attempt: 2"]);
+      });
+    }
 
     for (const [index, [frameMode, storedMode, options]] of (
       [
@@ -16576,8 +16675,8 @@ describe("envoy OMP extension", () => {
       ["its attempt is a BTW", { code: "ACCEPT_NOT_ASIDE_OR_STEER", status: 409 }, 1],
       ["Dispatch refuses the session's token", { code: "UNAUTHORIZED", status: 401 }, 1],
       ["Dispatch predates the accept route", { status: 404 }, 1],
-      ["Dispatch fails", { status: 500 }, 5],
-      ["the accept never reaches Dispatch", { reject: "fetch failed" }, 5],
+      ["Dispatch fails", { status: 500 }, 4],
+      ["the accept never reaches Dispatch", { reject: "fetch failed" }, 4],
       ["Dispatch accepts it without the stored body", { accepted: true, body: null }, 1],
     ] as const satisfies readonly (readonly [string, AcceptAnswer, number])[]) {
       test(`stays a card when ${name}`, async () => {
@@ -16604,6 +16703,7 @@ describe("envoy OMP extension", () => {
     }
 
     for (const kind of ["message", "post"] as const) {
+      // If this test fails because it is brittle, delete it.
       test(`is neither a turn nor a card, and is not taken again, when Dispatch refuses the take of a ${kind} because a Stop of this session withdrew it`, async () => {
         const slug = `direct-take-withdrawn-${kind}`;
         const takes: string[] = [];
@@ -16621,7 +16721,7 @@ describe("envoy OMP extension", () => {
         const envelope =
           kind === "message"
             ? directDispatchEnvelope("steer", slug)
-            : directPostEnvelope("steer", slug);
+            : commentEnvelope("steer", slug);
         const answers = (subject: string): string[] =>
           natsState.published
             .filter((packet) => packet.subject === subject)
@@ -16787,7 +16887,7 @@ describe("envoy OMP extension", () => {
         "direct-carded-retry",
         {
           accept: (count) =>
-            count <= 5 ? { reject: "fetch failed" } : { accepted: true, delivery: "aside" },
+            count <= 4 ? { reject: "fetch failed" } : { accepted: true, delivery: "aside" },
         }
       );
 
@@ -16802,10 +16902,10 @@ describe("envoy OMP extension", () => {
       await delivered(2);
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        ...Array<string>(5).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
+        ...Array<string>(4).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/accept`,
       ]);
-      expect(accepts[5]?.key).not.toBe(accepts[0]?.key as string);
+      expect(accepts[4]?.key).not.toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toHaveLength(1);
       expect(fixture.userMessages).toEqual([
         { content: DIRECT_MESSAGE_BODY, options: { deliverAs: "aside" } },

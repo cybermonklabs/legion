@@ -1,4 +1,4 @@
-import { beforeAll, expect } from "bun:test"
+import { expect } from "bun:test"
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
@@ -9,7 +9,7 @@ import { settled } from "@legion/test-fixtures/wait"
 import { shellWord } from "../src/send-arguments"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-export const packageRoot = resolve(import.meta.dir, "..")
+const packageRoot = resolve(import.meta.dir, "..")
 
 // The stand-in never answers, and exec leaves no grandchild. Even if the controller
 // loses its timeout, the stand-in exits at the hook's published limit, not the Bun guard.
@@ -63,27 +63,6 @@ export function noProcFixture() {
     chmodSync(path, 0o755)
     return path
   }
-
-  const answering = join(root, "ps-answers")
-  const hanging = join(root, "ps-hangs")
-  const slow = join(root, "ps-slow")
-  const own = join(root, "ps-own")
-
-  beforeAll(() => {
-    standInPs(
-      "ps-answers",
-      'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex app-server --listen x" ;; esac',
-    )
-    standInPs("ps-hangs", "exec sleep 60")
-    standInPs(
-      "ps-slow",
-      'sleep 0.7\ncase "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex app-server --listen x" ;; esac',
-    )
-    standInPs(
-      "ps-own",
-      'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex" ;; esac',
-    )
-  })
 
   function noProcPreload(ps: string, more = ""): string {
     const preload = join(moduleRoot, `no-proc-preload-${basename(ps)}.ts`)
@@ -235,18 +214,7 @@ psReads.spawnSync = (command, argv, options) => {
     }
   }
 
-  return {
-    root,
-    moduleRoot,
-    standInPs,
-    answering,
-    hanging,
-    slow,
-    own,
-    noProcPreload,
-    runCodexHook,
-    runTimedPsHook,
-  }
+  return { root, moduleRoot, standInPs, noProcPreload, runCodexHook, runTimedPsHook }
 }
 
 async function endUnansweredPs(pid: number): Promise<void> {

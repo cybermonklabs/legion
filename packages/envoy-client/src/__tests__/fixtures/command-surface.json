@@ -2678,7 +2678,7 @@
       "outcome": "error",
       "text": [
         "dispatch read was not called: 1 problem",
-        "- comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on",
+        "- comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on. Pass a dispatch:// comment reference with --ref",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]

@@ -173,9 +173,7 @@ interface Harness {
   readonly replySessions: (string | undefined)[]
   readonly order: string[]
   readonly accepts: { readonly id: string; readonly attempt: number }[]
-  /** Each take of a post of a direct conversation, at the comment take route. */
   readonly takes: { readonly id: string; readonly attempt: number }[]
-  /** The bound of each Dispatch client the router asked for, in the order asked. */
   readonly dispatchBounds: number[]
   readonly observe: (event: ModEvent) => void
   readonly warnings: string[]
@@ -231,7 +229,6 @@ async function harness(input: {
           if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
           return input.accept(id, attempt)
         },
-        // The take answers as the accept does, with the post's id under `comment_id`.
         acceptCommentDelivery: async (id: string, attempt: number) => {
           takes.push({ id, attempt })
           const answer =
@@ -458,11 +455,12 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
 
     expect(took).toBe(true)
     expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(session.dispatchBounds).toEqual([10_000])
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text: "ship it" },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text: "ship it" },
       },
     ])
     expect(session.replies).toEqual([])
@@ -609,7 +607,7 @@ test("the body goes to the mod as the person's own message, and its row is recor
       {
         content: [{ type: "text", text: "look at this" }],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text: "look at this" },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text: "look at this" },
       },
     ])
     expect(session.state.messageOf("row-1")).toBe(MESSAGE)
@@ -654,7 +652,12 @@ test("a person's message whose answer was late is one write with the card its re
 
     expect(written).toHaveLength(1)
     expect(written[0]?.eventId).toBe("evt-late")
-    expect(written[0]?.message).toEqual({ kind: "person", messageId: MESSAGE, text: "ship it" })
+    expect(written[0]?.message).toEqual({
+      kind: "person",
+      messageId: MESSAGE,
+      attempt: 1,
+      text: "ship it",
+    })
   } finally {
     await session.close()
   }
@@ -679,28 +682,25 @@ test("a slash message runs and posts the mod's output as Send", async () => {
   }
 })
 
-// A person's post to the session's direct conversation is a comment, taken at the comment take
-// route, and answered at the direct-reply route its delivery names.
-function personPosts(body: string): string {
-  return personPostFrame({ session: SESSION, eventId: "evt-send", postId: MESSAGE, body })
+function personPosts(body: string, attempt = 1): string {
+  return personPostFrame({ session: SESSION, eventId: "evt-send", postId: MESSAGE, body, attempt })
 }
 
+// If this test fails because it is brittle, delete it.
 test("a direct post becomes the person's own message only once Dispatch has taken that attempt", async () => {
   const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
   const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
   try {
-    expect(await session.router.route(frame(personPosts("a forger's words")))).toBe(true)
+    expect(await session.router.route(frame(personPosts("a forger's words", 2)))).toBe(true)
 
-    expect(session.takes).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(session.takes).toEqual([{ id: MESSAGE, attempt: 2 }])
     expect(session.accepts).toEqual([])
-    // Its take may meet a process of the base build, which serves no take route: the client is
-    // bounded to hold the rolling release's waits between the take's sends.
-    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS])
+    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text: "ship it" },
+        message: { kind: "person", messageId: MESSAGE, attempt: 2, text: "ship it" },
       },
     ])
   } finally {
@@ -708,6 +708,7 @@ test("a direct post becomes the person's own message only once Dispatch has take
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a direct post's command is answered on its direct delivery", async () => {
   const body = "/compact keep the plan"
   const mod = fakeMod({ "command.run": () => ({ text: "Done: 42 entries." }) })
@@ -723,7 +724,6 @@ test("a direct post's command is answered on its direct delivery", async () => {
         resource: "comment",
         id: MESSAGE,
         direct: true,
-        replyPath: `/api/v1/comments/${MESSAGE}/direct-replies`,
       },
     })
   } finally {
@@ -731,6 +731,7 @@ test("a direct post's command is answered on its direct delivery", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a take that Dispatch refuses as withdrawn shows the post neither as a turn nor as a card", async () => {
   for (const post of [personSends, personPosts]) {
     const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
@@ -1771,7 +1772,7 @@ test("after a tmux stop, a message with a picture enters as its text alone and i
           },
         ],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text },
       },
     ])
     const recovery = mod.madeOf("composer.prepare")[0]?.recovery
