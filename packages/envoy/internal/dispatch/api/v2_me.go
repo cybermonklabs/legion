@@ -290,7 +290,6 @@ func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query page
 	reader.resolve()
 	items := make([]myAnswerItemV2, len(answers.Rows))
 	for index, row := range answers.Rows {
-		items[index].Kind = row.Kind
 		switch myAnswerArms[row.Kind].(type) {
 		case myAnswerV2:
 			items[index].arm = myAnswerV2{

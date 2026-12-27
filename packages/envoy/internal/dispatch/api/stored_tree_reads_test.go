@@ -220,9 +220,10 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 
 // A read of /api/v2's answers under `Dispatch-Trees: 1` sends its page read and its marks read
 // inside one transaction (`begin` … `commit`), reads the trees of its page's texts from the table in
-// one statement after that commit, and stores each tree it had to build. A reader resolved while the
-// transaction holds its connection asks the table for nothing and stores nothing, so the read
-// resolves its trees after the transaction ends.
+// one statement after that commit, answers a reply's body with the tree the table holds for it, and
+// stores each tree it had to build. A reader resolved while the transaction holds its connection
+// asks the table for nothing and stores nothing, so the read resolves its trees after the
+// transaction ends.
 func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -235,8 +236,13 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 	})
 	question := unshownText("Which **queue** carries the answers read?")
 	answer := unshownText("The *first* queue, as the answer says.")
+	reply := unshownText("A *reply* to the queue question, before its answer.")
 	issue := createInteractionIssue(t, handler, "AVTR", "The answers read's trees", "A spec")
 	ask := openAskAs(t, handler, issue.Key, "session-asking", question)
+	if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]string{"ask_id": ask, "body": reply}, "alice"); replied.Code != http.StatusCreated {
+		t.Fatalf("alice replies on ask %s: status=%d body=%s", ask, replied.Code, replied.Body.String())
+	}
 	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
 		map[string]any{"selected": []string{"Yes"}, "text": answer}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("alice answers ask %s: status=%d body=%s", ask, answered.Code, answered.Body.String())
@@ -249,6 +255,21 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 		if _, held := pmdoc.HeldDisplayTree(pmdoc.TextSum(text), pmdoc.DisplayLatest); held {
 			t.Fatalf("UNKNOWN: the process already holds the tree of %q, so the read would ask the table for none", text)
 		}
+	}
+	storedReply := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The tree the table holds for the reply."}]}]}`)
+	if bytes.Equal(sameShape(t, storedReply), sameShape(t, pmdoc.DisplayTreeToStore(reply, pmdoc.DisplayBody))) {
+		t.Fatalf("UNKNOWN: the tree stored for %q is the one a read builds, so serving it shows no store read", reply)
+	}
+	if err := texttrees.New(database.Pool).StoreModeTrees(context.Background(), []texttrees.ModeTree{
+		{Key: texttrees.Key{Sum: pmdoc.TextSum(reply), Mode: pmdoc.DisplayBody}, Tree: storedReply},
+	}); err != nil {
+		t.Fatalf("store the reply's tree: %v", err)
+	}
+	if held, stored := tableTreeIn(t, database, pmdoc.DisplayBody, reply); !stored || !bytes.Equal(sameShape(t, held), sameShape(t, storedReply)) {
+		t.Fatalf("UNKNOWN: the table holds %s for the reply %q, not the tree this test stored", held, reply)
+	}
+	if _, held := pmdoc.HeldDisplayTree(pmdoc.TextSum(reply), pmdoc.DisplayBody); held {
+		t.Fatalf("UNKNOWN: the process already holds the body tree of %q, so the read would ask the table for none", reply)
 	}
 	awaitQuietDatabase(t, database, false)
 	counter.take()
@@ -288,6 +309,10 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 	}
 	requireAnsweredTree(t, response, "items.0.question_tree", question)
 	requireAnsweredTree(t, response, "items.0.answer.text_tree", answer)
+	requireAnsweredTree(t, response, "items.1.question_tree", question)
+	if got, held := valueAt(t, response, "items.1.reply.body_tree"); !held || !bytes.Equal(got, sameShape(t, storedReply)) {
+		t.Errorf("the reply carries body_tree %s, want the tree the table holds for it, %s:\n\t%s", got, storedReply, response.Body.String())
+	}
 }
 
 func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {

@@ -1,15 +1,22 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -62,21 +69,109 @@ func sameDoneToken(left, right *doneToken) bool {
 		(left.Scopes == nil) == (right.Scopes == nil) && slices.Equal(left.Scopes, right.Scopes)
 }
 
+type v2Change struct {
+	AnswerEventID int64       `json:"answer_event_id"`
+	At            time.Time   `json:"at"`
+	By            model.Actor `json:"by"`
+}
+
 type v2Agreement struct {
-	AgreedAt time.Time `json:"agreed_at"`
-	Change   *struct {
-		AnswerEventID int64       `json:"answer_event_id"`
-		At            time.Time   `json:"at"`
-		By            model.Actor `json:"by"`
-	} `json:"change"`
+	AgreedAt     time.Time  `json:"agreed_at"`
+	Change       *v2Change  `json:"change"`
 	ThroughToken *markToken `json:"through_token"`
 }
 
-// One page of /api/v2's answers holds both kinds of item and holds to the committed document, and
-// each answer carries alice's own mark as /api/v1's agreements read gives it, member by member: its
-// time, the first answer the ask took after it (the changed ask takes two), and the token the mark
-// was made through, which is the mark's and not the answer's (two answers are marked another way
-// than they were given). bob's mark on one of her answers is not hers. Every page of one item is
+func encodedMark(t *testing.T, mark *v2Agreement) string {
+	t.Helper()
+	if mark == nil {
+		return "null"
+	}
+	held := *mark
+	held.AgreedAt = held.AgreedAt.UTC()
+	if held.Change != nil {
+		change := *held.Change
+		change.At = change.At.UTC()
+		held.Change = &change
+	}
+	encoded, err := json.Marshal(held)
+	if err != nil {
+		t.Fatalf("encode the mark %+v: %v", held, err)
+	}
+	return string(encoded)
+}
+
+type recordedAnswer struct {
+	event int64
+	at    time.Time
+	by    model.Actor
+}
+
+func recordedAnswersOf(t *testing.T, database *store.Store, askID string) []recordedAnswer {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select id, (payload->'answer'->>'at')::timestamptz, actor
+		from events where type = 'ask.answered' and payload->>'id' = $1 order by id`, askID)
+	if err != nil {
+		t.Fatalf("read ask %s's answer events: %v", askID, err)
+	}
+	defer rows.Close()
+	var answers []recordedAnswer
+	for rows.Next() {
+		var answer recordedAnswer
+		var actor []byte
+		if err := rows.Scan(&answer.event, &answer.at, &actor); err != nil {
+			t.Fatalf("scan an answer event of ask %s: %v", askID, err)
+		}
+		if err := json.Unmarshal(actor, &answer.by); err != nil {
+			t.Fatalf("decode the actor of answer event %d: %v", answer.event, err)
+		}
+		answers = append(answers, answer)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read ask %s's answer events: %v", askID, err)
+	}
+	return answers
+}
+
+func requirePageRefused(t *testing.T, contract *tourContract, route apiRoute, response *httptest.ResponseRecorder, what string, index int, item map[string]json.RawMessage) {
+	t.Helper()
+	var page map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode a read of /api/v2's answers: %v", err)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(page["items"], &items); err != nil || index >= len(items) {
+		t.Fatalf("UNKNOWN: the page holds no item %d to replace with %s: %v", index, what, err)
+	}
+	edited, err := json.Marshal(item)
+	if err != nil {
+		t.Fatalf("encode %s: %v", what, err)
+	}
+	items[index] = edited
+	if page["items"], err = json.Marshal(items); err != nil {
+		t.Fatalf("encode the page's items: %v", err)
+	}
+	body, err := json.Marshal(page)
+	if err != nil {
+		t.Fatalf("encode the page: %v", err)
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("read the page back: %v", err)
+	}
+	schema := contract.schemaAt(t, "paths", route.Pattern, strings.ToLower(route.Method), "responses", "200", "content", "application/json", "schema")
+	if err := schema.Validate(value); err == nil {
+		t.Errorf("the committed document's schema of %s %s holds a page whose item %d is %s: %s", route.Method, route.Pattern, index, what, edited)
+	}
+}
+
+// One page of /api/v2's answers holds both kinds of item and holds to the committed document,
+// which refuses that page with its marked answer's agreement taken off or with that agreement on
+// its reply. Each answer carries alice's own mark as her writes made it, member by member: the
+// time and the token her mark's PUT answered, which is the mark's and not the answer's (two
+// answers are marked another way than they were given), and the first answer the ask took after
+// it as the database records that answer (the changed ask takes two); /api/v1's agreements read
+// gives each mark alike. bob's mark on one of her answers is not hers. Every page of one item is
 // the item the whole read holds at its offset, and the page past the last item holds none; each
 // carries the whole read's total.
 func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T) {
@@ -97,11 +192,12 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 		}
 		return ask, answerEventIDsOf(t, database, ask)[0]
 	}
+	written := map[int64]agreementWrite{}
 	markAnswer := func(ask string, event int64, throughToken bool) {
 		if throughToken {
-			tokenMarks(t, handler, proxy.Token, "session-owner-proxy", ask, event, true)
+			written[event] = tokenMarks(t, handler, proxy.Token, "session-owner-proxy", ask, event, true)
 		} else {
-			agreeWith(t, handler, "alice", ask, event, true)
+			written[event] = agreeWith(t, handler, "alice", ask, event, true)
 		}
 	}
 	crossed := 0
@@ -136,69 +232,90 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 		t.Fatalf("UNKNOWN: no answer of ask %s is current after its change: %+v", changed, answers)
 	}
 	browserAnswer(t, handler, changed, "alice", "Yes", &answers[current].Answer.At)
-	events := answerEventIDsOf(t, database, changed)
+	events := recordedAnswersOf(t, database, changed)
 	if len(events) != 3 {
 		t.Fatalf("UNKNOWN: ask %s took %d answers, want the marked one and two after it: "+
 			"with one later answer, the first and the newest are the same", changed, len(events))
 	}
-	changeEvent, lastEvent := events[1], events[2]
+	change, last := events[1], events[2]
+	if events[0].event != firstEvent || !change.at.After(events[0].at) || !last.at.After(change.at) {
+		t.Fatalf("UNKNOWN: ask %s's answers %+v are not the marked answer %d and two later ones, each after the one before", changed, events, firstEvent)
+	}
+	changes := map[int64]*v2Change{firstEvent: {AnswerEventID: change.event, At: change.at, By: change.by}}
 	if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]string{
 		"ask_id": bobMarked, "body": "Alice's reply.",
 	}, "alice"); replied.Code != http.StatusCreated {
 		t.Fatalf("alice replies: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 
-	if bobs := agreementsOf(t, handler, "bob", "").Rows; len(bobs) != 1 || bobs[0].AnswerEventID != bobEvent {
-		t.Fatalf("bob's agreements on /api/v1 = %+v, want his one mark on alice's answer %d", bobs, bobEvent)
-	}
-	marks := map[int64]agreementRow{}
-	for _, row := range agreementsOf(t, handler, "alice", "").Rows {
-		marks[row.AnswerEventID] = row
-	}
-	if len(marks) != 5 {
-		t.Fatalf("alice's agreements on /api/v1 = %+v, want her five marks", marks)
-	}
-	if change := marks[firstEvent].Change; change == nil || change.AnswerEventID != changeEvent {
-		t.Fatalf("alice's mark on answer event %d carries change %+v on /api/v1, want answer event %d, "+
-			"the first answer the ask took after it, not %d, the newest", firstEvent, change, changeEvent, lastEvent)
-	}
 	response := v2AnswersRead(t, handler, "alice", "?limit=200")
-	newTourContract(t).hold(t, route, response)
+	contract := newTourContract(t)
+	contract.hold(t, route, response)
 	full, total := v2AnswerPage(t, response)
 	kinds := map[string]int{}
 	agreements := map[int64]*v2Agreement{}
-	for _, item := range full {
+	markedAt, replyAt := -1, -1
+	for index, item := range full {
 		kind := itemMember[string](t, item, "kind")
 		kinds[kind]++
 		if kind == "reply" {
+			replyAt = index
 			continue
 		}
 		event := itemMember[int64](t, item, "event_id")
 		agreements[event] = itemMember[*v2Agreement](t, item, "agreement")
+		if agreements[event] != nil {
+			markedAt = index
+		}
 	}
 	if len(full) != 9 || total != len(full) || kinds["answer"] != 8 || kinds["reply"] != 1 || len(agreements) != 8 {
 		t.Fatalf("alice's page on /api/v2 holds %d items of kinds %v and total %d, want her eight answers and one reply on one page",
 			len(full), kinds, total)
 	}
-	if got := agreements[firstEvent]; got == nil || got.Change == nil || got.Change.AnswerEventID != changeEvent {
-		t.Fatalf("the mark on answer event %d carries agreement %+v on /api/v2, want its change to be answer event %d, "+
-			"the first answer the ask took after it, not %d, the newest", firstEvent, got, changeEvent, lastEvent)
-	}
-	for event := range marks {
+	for event := range written {
 		if _, listed := agreements[event]; !listed {
 			t.Fatalf("alice's mark on answer event %d is on no answer of her page on /api/v2", event)
 		}
 	}
 	for event, got := range agreements {
-		mark, marked := marks[event]
+		write, marked := written[event]
 		if !marked {
 			if got != nil {
-				t.Fatalf("answer event %d carries agreement %+v, want null: alice made no mark on it", event, *got)
+				t.Fatalf("answer event %d carries agreement %s, want null: alice made no mark on it", event, encodedMark(t, got))
 			}
 			continue
 		}
-		want, _ := json.Marshal(v2Agreement{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken})
-		if held, _ := json.Marshal(got); string(held) != string(want) {
+		if write.AgreedAt == nil {
+			t.Fatalf("UNKNOWN: alice's mark on answer event %d answered no agreed_at: %+v", event, write)
+		}
+		agreedAt, err := time.Parse(time.RFC3339Nano, *write.AgreedAt)
+		if err != nil {
+			t.Fatalf("alice's mark on answer event %d answered agreed_at %q, no RFC 3339 time: %v", event, *write.AgreedAt, err)
+		}
+		want := encodedMark(t, &v2Agreement{AgreedAt: agreedAt, Change: changes[event], ThroughToken: write.ThroughToken})
+		if held := encodedMark(t, got); held != want {
+			t.Fatalf("answer event %d carries agreement %s, want alice's mark as her write made it and the ask's first later answer: %s",
+				event, held, want)
+		}
+	}
+
+	withoutMark := maps.Clone(full[markedAt])
+	delete(withoutMark, "agreement")
+	requirePageRefused(t, contract, route, response, "an answer with no agreement", markedAt, withoutMark)
+	replyWithMark := maps.Clone(full[replyAt])
+	replyWithMark["agreement"] = full[markedAt]["agreement"]
+	requirePageRefused(t, contract, route, response, "a reply that carries an answer's agreement", replyAt, replyWithMark)
+
+	marks := map[int64]agreementRow{}
+	for _, row := range agreementsOf(t, handler, "alice", "").Rows {
+		marks[row.AnswerEventID] = row
+	}
+	if len(marks) != len(written) {
+		t.Fatalf("alice's agreements on /api/v1 = %+v, want her %d marks", marks, len(written))
+	}
+	for event, mark := range marks {
+		want := encodedMark(t, &v2Agreement{AgreedAt: mark.AgreedAt, Change: (*v2Change)(mark.Change), ThroughToken: mark.ThroughToken})
+		if held := encodedMark(t, agreements[event]); held != want {
 			t.Fatalf("answer event %d carries agreement %s, want alice's mark as /api/v1's agreements read gives it: %s", event, held, want)
 		}
 	}
@@ -244,5 +361,86 @@ func TestTheAnswersReadOnAPIV2ReadsItsPageAndItsMarksInOneSnapshot(t *testing.T)
 	items, _ = v2AnswerPage(t, v2AnswersRead(t, reader, "alice", ""))
 	if len(items) != 1 || itemMember[*v2Agreement](t, items[0], "agreement") == nil {
 		t.Fatalf("UNKNOWN: the next read carries no mark on answer event %d either, so the mark never landed: %v", event, items)
+	}
+}
+
+// An ask on a file an agent's conversation holds, opened before such an ask was refused, is on no
+// issue and in no project document. Both answers reads list alice's answer on it: its owner names
+// neither, its ref is the link to that conversation, as the session answers read links an item on
+// no issue or document, and it waits on nobody, which /api/v1 says by omitting waiting_on_person
+// and project, and /api/v2 by naming waiting_on_person null, as its committed document holds.
+func TestTheAnswersReadsListAnAnswerOnAnAskOfAConversationsFile(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	route, mounted := tourRouteIndex(served)[http.MethodGet+" /api/v2/me/answers"]
+	if !mounted {
+		t.Fatal("the server mounts no GET /api/v2/me/answers")
+	}
+	var ask string
+	if err := database.Pool.QueryRow(context.Background(), `
+		with file as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+			returning id
+		), asked as (
+			insert into asks (artifact_id, author, question)
+			select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
+			returning *
+		), opened as (
+			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
+			select artifact_id, 1, 'ask.opened', author, to_jsonb(asked), true, now() from asked
+		)
+		select id::text from asked`, conversationSession).Scan(&ask); err != nil {
+		t.Fatalf("store an ask on a conversation's file, opened before such an ask was refused: %v", err)
+	}
+	seedExec(t, database, "alice's answer on the ask of the conversation's file", `
+		with answered as (
+			update asks set state = 'answered', answer = jsonb_build_object('user', 'alice', 'text', 'The second one.', 'at', now())
+			where id = $1::uuid returning *
+		)
+		insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
+		select artifact_id, 2, 'ask.answered', '{"kind":"user","id":"alice"}', to_jsonb(answered), true, now() from answered`, ask)
+	ref := "/agents/" + conversationSession + "/live"
+	requireItem := func(read string, items []map[string]json.RawMessage, total int) map[string]json.RawMessage {
+		t.Helper()
+		if len(items) != 1 || total != 1 {
+			t.Fatalf("alice's answers on %s = %v with total %d, want her one answer", read, items, total)
+		}
+		item := items[0]
+		kind, askID, link := itemMember[string](t, item, "kind"), itemMember[string](t, item, "ask_id"), itemMember[string](t, item, "ref")
+		if owner := itemMember[map[string]json.RawMessage](t, item, "owner"); kind != "answer" || askID != ask || link != ref || len(owner) != 0 {
+			t.Fatalf("alice's answer on %s = %v, want her answer on ask %s, ref %s and an owner that names no issue or document", read, item, ask, ref)
+		}
+		return item
+	}
+
+	v1 := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
+	v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
+	for _, read := range []struct {
+		route    string
+		response *httptest.ResponseRecorder
+	}{{"/api/v1", v1}, {"/api/v2", v2}} {
+		if read.response.Code != http.StatusOK {
+			t.Errorf("read alice's answers on %s: status=%d body=%s", read.route, read.response.Code, read.response.Body.String())
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	v1Page := decodeBody[struct {
+		Rows  []map[string]json.RawMessage `json:"rows"`
+		Total int                          `json:"total"`
+	}](t, v1)
+	row := requireItem("/api/v1", v1Page.Rows, v1Page.Total)
+	for _, absent := range []string{"waiting_on_person", "project"} {
+		if value, present := row[absent]; present {
+			t.Errorf("alice's answer on /api/v1 carries %s %s, want none", absent, value)
+		}
+	}
+
+	newTourContract(t).hold(t, route, v2)
+	items, total := v2AnswerPage(t, v2)
+	if waiting, present := requireItem("/api/v2", items, total)["waiting_on_person"]; !present || string(waiting) != "null" {
+		t.Errorf("alice's answer on /api/v2 carries waiting_on_person %s (present %t), want null", waiting, present)
 	}
 }
