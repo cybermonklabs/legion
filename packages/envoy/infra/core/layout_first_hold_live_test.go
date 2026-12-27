@@ -93,7 +93,7 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	require.Equal(t, 1, pulled, "the listener's pull")
 
 	for _, bucket := range []struct{ name, writer, key string }{
-		{bus.ConsumerRepairsBucket, rigListener, "layout-key"},
+		{bus.LastSeenBucket, rigListener, bus.LastSeenPrefix + "layout-key"},
 		{bus.WebhookRedeliveryBucket, rigDispatch, "layout-key"},
 	} {
 		_, err := rigJetStream(t, side.Conn).CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket.name, Storage: jetstream.MemoryStorage})

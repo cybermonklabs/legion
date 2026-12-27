@@ -175,12 +175,6 @@
     "subject": "$KV.envoy_session_consumers.k1",
     "crosses": true
   },
-  {
-    "kind": "listener",
-    "operation": "kv-put",
-    "subject": "$KV.envoy_consumer_repairs.k1",
-    "crosses": true
-  },
   { "kind": "listener", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
   {
     "kind": "listener",
@@ -215,18 +209,6 @@
   {
     "kind": "listener",
     "operation": "request",
-    "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.s-s1",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.s-s1",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
     "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-s1",
     "crosses": true
   },
@@ -251,27 +233,8 @@
   {
     "kind": "listener",
     "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
     "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
-    "crosses": true,
-    "steps": ["first-hold"]
   },
   {
     "kind": "listener",

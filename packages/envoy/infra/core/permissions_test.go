@@ -130,8 +130,6 @@ var sessionConsumerPublish = []string{
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
-	"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
-	"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
@@ -145,14 +143,7 @@ var selectionBucketPublish = []string{
 
 var mergeStatePurge = []string{"$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
 
-var consumerRepairsPublish = []string{
-	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
-	"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
-	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
-	"$KV.envoy_consumer_repairs.>",
-}
-
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}

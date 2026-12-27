@@ -75,20 +75,8 @@ func sessionConsumerCalls() []string {
 		jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
 		jsAPI + "CONSUMER.DELETE." + bus.Stream + ".*",
 		jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".*",
-		jsAPI + "CONSUMER.PAUSE." + bus.Stream + ".*",
-		jsAPI + "CONSUMER.RESET." + bus.Stream + ".*",
 		jsAPI + "CONSUMER.LIST." + bus.Stream,
 		jsAck + bus.Stream + ".*.>",
-	}
-}
-
-func ConsumerRepairs() []string {
-	stream := kvStream + bus.ConsumerRepairsBucket
-	return []string{
-		jsAPI + "STREAM.INFO." + stream,
-		jsAPI + "STREAM.CREATE." + stream,
-		jsAPI + "STREAM.MSG.GET." + stream,
-		kvSubjects + bus.ConsumerRepairsBucket + ".>",
 	}
 }
 
@@ -102,9 +90,8 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
-// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
-// holds no repair-bucket create and takes out the read of the names.
+// creates. ListenerHost, WebhookListener and WebhookListenerHost hold these calls too. Edge narrows
+// the selection writes (edgeSelectionWrites) and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -119,7 +106,6 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
-	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	return built(grant)
 }
@@ -224,15 +210,13 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
 // stream's create, its update and its direct get, the purges of the interest bucket and of the
 // known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
-// consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
+// consumers' calls, and the session consumers' selection bucket's leader read (KVRecordStore of
 // consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
-// but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
-// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
-// (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
-// alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
-// durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
-// sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
+// fresh mode's selection records take, and which holds no direct get. Its writes to that bucket are
+// narrowed (edgeSelectionWrites): a session's record, under a key of one token, and its own
+// durable's record alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another
+// listener's durable record. A shared listener's sweep ends the bucket's replay mode, which
+// rewrites the sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
@@ -271,10 +255,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - The session consumers' calls name the consumer by *, since each session's consumer is named
 //     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
 //     consumer name is one token, so no permission can hold these calls to the edge's own
-//     consumers: the edge can create, update (a create with the update action), delete, read,
-//     pull, pause and reset any consumer of the stream, every other listener's durable,
-//     Dispatch's and every session's consumer among them, and so take another listener's push
-//     deliveries.
+//     consumers: the edge can create, update (a create with the update action), delete, read and
+//     pull any consumer of the stream, every other listener's durable, Dispatch's and every
+//     session's consumer among them, and so take another listener's push deliveries.
 //   - nats-server checks a push consumer's deliver subject against no permission: 2.15.4, which
 //     the clustered hub runs, checks only that it is not reserved, which refuses one under
 //     $JS.API. (consumer.go:840 at v2.15.4), and that the stream does not carry it, and it
@@ -314,9 +297,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
 //     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
 //     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
-//     consumer a session's messages come from in the fresh naming mode, and its repair claims'
-//     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
-//     above, which already create, update and delete any session's consumer.
+//     consumer a session's messages come from in the fresh naming mode: no reach past the consumer
+//     calls above, which already create, update and delete any session's consumer.
 func Edge(machineID string, projects []string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)

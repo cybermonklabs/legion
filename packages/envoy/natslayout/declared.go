@@ -83,7 +83,6 @@ func stores() []store {
 	bucket(bus.LastSeenBucket, StoreAccount, true)
 	bucket(bus.RefusalsBucket, StoreAccount, true)
 	bucket(consumernames.SessionBucket, StoreAccount, true)
-	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
 	bucket(native.MarksBucket, StoreAccount, false)
 	bucket(native.EndsBucket, StoreAccount, false)
@@ -472,12 +471,10 @@ type call struct {
 
 // clientsStreamCalls are the calls today's clients make on st's stream, each a crossing into
 // CLIENTS at the containment cut: its info, stored-message and direct gets, a named consumer's
-// create, info, delete and pull, its consumer list and names, its acknowledgements, on the
-// notification stream a session consumer's pause and reset, which a relay's hand-over of the
-// consumer sends, the purge of the two buckets whose delete markers the listeners collect, and the
-// purge of the merge-state bucket, which retires a record's earlier generations. No stream create
-// or update crosses: the stream-configuration cut, before the containment cut, takes them from
-// every client.
+// create, info, delete and pull, its consumer list and names, its acknowledgements, the purge of the
+// two buckets whose delete markers the listeners collect, and the purge of the merge-state bucket,
+// which retires a record's earlier generations. No stream create or update crosses: the
+// stream-configuration cut, before the containment cut, takes them from every client.
 // No consumer create crosses from STORE, where no ordinary principal creates a consumer: a push
 // consumer there could deliver onto any subject STORE's other streams capture, the context records'
 // keys among them.
@@ -499,12 +496,6 @@ func clientsStreamCalls(st store) []call {
 		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
 		call{jsAck + stream + ".>", Response{}},
 	)
-	if stream == bus.Stream {
-		calls = append(calls,
-			call{jsAPI + "CONSUMER.PAUSE." + stream + ".*", Response{}},
-			call{jsAPI + "CONSUMER.RESET." + stream + ".*", Response{}},
-		)
-	}
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
@@ -565,10 +556,10 @@ func writerFamilies() []writerFamily {
 
 // clientsKeyWrites are the buckets whose keys CLIENTS' grants write: the listener's buckets, the
 // listener state, last-seen and refusal-history buckets, Dispatch's redelivery and private-projects
-// buckets, the session consumers' records and the claims of a session consumer's repair. A key
-// write crosses as a service, so its stored acknowledgement answers it.
+// buckets and the session consumers' records. A key write crosses as a service, so its stored
+// acknowledgement answers it.
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket)
 }
 
 // flowControlPair is the listed disjoint pair of the context source's two flow-control forms in

@@ -3,10 +3,10 @@
 # must fail: TestNoCutWriterWritesAFamilyThroughTheContextAlias/listener-service
 --- a/packages/envoy/natslayout/reviewed/cut-writers.json
 +++ b/packages/envoy/natslayout/reviewed/cut-writers.json
-@@ -33,7 +33,8 @@
+@@ -31,7 +31,8 @@
+       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
        "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
-       "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
-       "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
 -      "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS"
 +      "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
 +      "$JS.envoyctx.API.>"

@@ -176,7 +176,7 @@ func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 	for _, want := range []struct{ creator, stream, subject string }{
 		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
 		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
-		{"listener/service", "KV_envoy_consumer_repairs", "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs"},
+		{"listener/service", "KV_envoy_refusals", "$JS.API.STREAM.CREATE.KV_envoy_refusals"},
 		{"webhook-listener/service", "ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS"},
 		{"webhook-listener/service", "ENVOY_CI_EVENTS", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"},
 	} {
@@ -877,9 +877,9 @@ func verifierRows() []verifierRow {
 		{"listener-bucket-update-kept", containment, func(t *testing.T, in *Input) {
 			listener := natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}
 			grant := in.CutWriters[listener]
-			grant.Publish = append(grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs")
+			grant.Publish = append(grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_refusals")
 			in.CutWriters[listener] = grant
-		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
+		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_refusals", false},
 		{"residual-grant", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, releasedOperator, natslayout.JetStreamAccount)
 			in.Grants[releasedOperator] = natsgrant.Permissions{Publish: []string{"notifications.envoy.kept.zz.>"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
@@ -1013,7 +1013,7 @@ var rowReaches = map[string]struct{ creator, stream, capture string }{
 	"durable-create":                 {"listener/service", "ENVOY_NOTIFICATIONS", ""},
 	"free-name-without-deny":         {"listener/service", "ENVOY_NOTIFICATIONS", ""},
 	"webhook-ci-creates-kept":        {"webhook-listener/service", "ENVOY_CI_EVENTS", ""},
-	"listener-bucket-update-kept":    {"listener/service", "KV_envoy_consumer_repairs", ""},
+	"listener-bucket-update-kept":    {"listener/service", "KV_envoy_refusals", ""},
 }
 
 func TestTheVerifierRefuses(t *testing.T) {

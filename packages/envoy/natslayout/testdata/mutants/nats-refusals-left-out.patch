@@ -9,5 +9,5 @@
  	bucket(bus.LastSeenBucket, StoreAccount, true)
 -	bucket(bus.RefusalsBucket, StoreAccount, true)
  	bucket(consumernames.SessionBucket, StoreAccount, true)
- 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
  	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
+ 	bucket(native.MarksBucket, StoreAccount, false)
