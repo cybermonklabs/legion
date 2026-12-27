@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -2460,8 +2461,11 @@ func TestAHeadHeldByItsOtherRecordsMissingCountSaysSoAndAsksForIt(t *testing.T) 
 	if _, asked := readRequestOf(t, r.store, h); !asked {
 		t.Fatal("at the held-head bound the head asked for no read of the missing count")
 	}
-	if logged := r.logs.String(); !strings.Contains(logged, "checks held a head") || !strings.Contains(logged, "501 "+string(heldSuiteUnknown)) {
-		t.Fatalf("the held head's log line does not name the suite that holds it: %s", logged)
+	line, logged := logtest.LineWhere(logtest.JSONLines(t, r.logs.String()), func(line map[string]any) bool {
+		return line["msg"] == "checks held a head" && line["owner"] == h.owner
+	})
+	if !logged || !reflect.DeepEqual(line["held"], []any{"501 " + string(heldSuiteUnknown)}) {
+		t.Fatalf("the held head's own log line is %+v (logged %t), want the suite of its other record that holds it", line, logged)
 	}
 	listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	build := actionsRun(h, "build", 101, "501", "", "2026-11-19T15:35:00Z")
@@ -2795,6 +2799,33 @@ func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAListingCarriesTheWorkflowFactsOfTheHeadsOtherRecords(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	listing := HeadListing{}
+	for i, conclusion := range []string{"failure", "success"} {
+		suite := strconv.Itoa(501 + i)
+		run := actionsRun(h, "test", uint64(101+i), suite, "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
+		run.Conclusion = conclusion
+		listing.Runs = append(listing.Runs, run)
+		listing.Suites = append(listing.Suites, completedSuite(h, suite, 1, "2026-11-19T15:37:00Z"))
+		r.record(run)
+		recordWorkflowDelivery(t, r, h, suite, "tests-"+suite, 701+i, 1)
+	}
+	own := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	other, _ := siblingOf(t, r, func(st *State) {
+		st.RunsWhole, st.Checks, st.Runs, st.Suites, st.SuiteFacts = false, map[string]Check{"test": own.Checks["test"]}, nil, map[string]Suite{}, nil
+	})
+	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, listing); err != nil {
+		t.Fatal(err)
+	}
+	r.loseRecord(own)
+	r.settle(head{other.Owner, other.Repo, other.Number, other.SHA})
+	if sum := latestSettlements(t, r.pub)[other.Owner+"/"+other.Repo]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+		t.Fatalf("the record the listing completed settled alone as %+v, want both workflows' runs current", sum.RunCounts)
 	}
 }
 
