@@ -576,16 +576,21 @@ func TestRunnerConsumerReadsNoWorkflowEnvelopeAndNoPublishedEvent(t *testing.T) 
 	}
 }
 
-// An event stored before a send held the readers' bounds is still applied: the consumer parks a
-// stored event it cannot decode.
 func TestRunnerConsumerAppliesAStoredEventThatASendNowRefuses(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
+	var applied listenerwire.Envelope
+	if err := c.Register("started", func(_ context.Context, _ pgx.Tx, event mergebot.RunnerConsumerEvent) error {
+		applied = event.Envelope
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	past := int64(1 << 53)
 	r.publishRunner(t, "started", "run-a", "acme/widgets", func(stored *listenerwire.Envelope) {
-		past := int64(1 << 53)
 		stored.ExpiresAt, stored.GithubBody = &past, "x"
 		if err := stored.ValidateSend(); err == nil {
 			t.Fatal("a send takes the event, so it is no event that a send refuses")
@@ -598,6 +603,9 @@ func TestRunnerConsumerAppliesAStoredEventThatASendNowRefuses(t *testing.T) {
 	}
 	if writes, identities := r.counts(t); writes != 1 || identities != 1 {
 		t.Fatalf("the stored event wrote %d times and %d identities, want one of each", writes, identities)
+	}
+	if applied.ExpiresAt == nil || *applied.ExpiresAt != past || applied.GithubBody != "x" {
+		t.Fatalf("the handler got expires_at %v and github_body %q, want %d and x", applied.ExpiresAt, applied.GithubBody, past)
 	}
 }
 

@@ -3549,8 +3549,6 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
 }
 
-// A message stored before a send held the readers' bounds still goes to its recipient: the listener
-// ends a stored message it cannot decode with no retry and no notice.
 func TestDecodeStoredEnvelopeTakesWhatASendNowRefuses(t *testing.T) {
 	t.Parallel()
 	const past = 1 << 53

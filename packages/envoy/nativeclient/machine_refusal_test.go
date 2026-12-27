@@ -945,8 +945,8 @@ func TestEnvelopeFormatsDeliverRefuseOrWaitInOrder(t *testing.T) {
 				if c := one[nativeclient.Count](t, effects); c.Reason != dl.Request.Reason || c.Detail != dl.Request.Detail {
 					t.Fatalf("count %+v, want the reason and detail of dead letter %+v", c, dl.Request)
 				}
-				if dl.Request.MailboxStreamID != streamA || dl.Request.MailboxSeq != 4 || dl.Request.Reason != nativeclient.CountEnvelopeRefused {
-					t.Fatalf("dead letter %+v, want copy 4 of %s for %s", dl.Request, streamA, nativeclient.CountEnvelopeRefused)
+				if dl.Request.MailboxStreamID != streamA || dl.Request.MailboxSeq != 4 || dl.Request.StoredAt != storedAt(4) || dl.Request.Reason != nativeclient.CountEnvelopeRefused {
+					t.Fatalf("dead letter %+v, want copy 4 of %s, stored at %s, for %s", dl.Request, streamA, storedAt(4), nativeclient.CountEnvelopeRefused)
 				}
 				w := one[nativeclient.WritePosition](t, r.deadLettered(dl))
 				if w.Position.MailboxSeq != 4 || w.Position.ReadSeq != 4 || w.Position.Outcome != native.OutcomeRefused || w.Position.SourceSeq != 3 {

@@ -266,10 +266,10 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 			}
 			own.Release()
 			v = r.awaitView(s, "own read complete", func(v nativeclient.ContextView) bool { return !v.Reading })
-			if late && (v.ReadSeq != ownTail || v.MailboxSeq != r.marker || v.SourceSeq != 1 || v.SourceStreamID != "source-stream" || !v.Activated) {
-				t.Fatalf("own term marker %d changed more than read_seq: %+v", ownTail, v)
-			}
 			if late {
+				if v.ReadSeq != ownTail || v.MailboxSeq != r.marker || v.SourceSeq != 1 || v.SourceStreamID != "source-stream" || !v.Activated {
+					t.Fatalf("own term marker %d changed more than read_seq: %+v", ownTail, v)
+				}
 				r.positionOf(r.ctx, "the own term marker's accounted read", func(p native.NativePosition) bool { return p == wantOwn })
 			}
 			inheritedTailReports(t, r, tap, inheritedP0, seqs[2])

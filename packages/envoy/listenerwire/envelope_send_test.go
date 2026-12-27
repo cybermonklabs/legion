@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// ValidateSend and DecodeEnvelope agree on each bounded field at and past its bounds. Validate takes
-// each value, since the live listener drops a stored message that fails it.
 func TestASendPassesNoEnvelopeThatAReaderRefuses(t *testing.T) {
 	t.Parallel()
 	const most = 1<<53 - 1

@@ -527,9 +527,6 @@ func TestMessageHandlersRejectInvalidEnums(t *testing.T) {
 	}
 }
 
-// DecodeEnvelope and the TypeScript readers refuse an expires_at past 2^53 - 1 and a blank sender for
-// good, so a route that takes one stores a message they never deliver. A refusal charges the caller
-// nothing and publishes nothing.
 func TestMessageHandlersRefuseAFieldNoReaderTakes(t *testing.T) {
 	t.Parallel()
 	const caller = "ses_caller"
