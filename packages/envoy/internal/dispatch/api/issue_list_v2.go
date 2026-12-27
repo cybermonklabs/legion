@@ -652,7 +652,10 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		for _, order := range v2Orders {
 			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, index: true}] = issuePlainIndexContinuedV2Query(plain.ProjectScan, order)
 			for _, drops := range []bool{false, true} {
-				texts[v2IssueListTextKey{filters: plain, order: order, continued: true, stored: true, drops: drops}] = issueStoredContinuedV2Query(plain.ProjectScan, order, drops)
+				for _, routes := range []bool{false, true} {
+					key := v2IssueListTextKey{filters: plain, order: order, routes: routes, continued: true, stored: true, drops: drops}
+					texts[key] = issueStoredContinuedV2Query(plain.ProjectScan, order, drops, routes)
+				}
 			}
 			for _, pinned := range []bool{false, true} {
 				for _, routes := range []bool{false, true} {

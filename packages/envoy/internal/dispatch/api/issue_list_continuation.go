@@ -296,13 +296,20 @@ func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 		issueContinuedKeyWrite(param, limit, order, false)
 }
 
-func issueStoredContinuedV2Query(oneProject bool, order v2Order, drops bool) string {
+func issueStoredContinuedV2Query(oneProject bool, order v2Order, drops, routes bool) string {
+	columns := issueContinuedColumns
+	if routes {
+		columns = issueFilteredRouteColumns
+	}
+	with := issueChainFilterTermsV2Stored(drops) + `, ` +
+		issueContinuedFiltered("issues i", "", columns, `where `+issuePlainProjectFilterV2(oneProject)+`
+		  and `+issuePlainStoredFilterArmsOver(drops, issueListArmsOverSets))
+	if routes {
+		return issueFilteredRoutesText(with, order)
+	}
 	param := nextParameters(issueListFiltersV2WithAccessParameters)
 	limit := param()
-	return `with recursive ` + issueChainFilterTermsV2Stored(drops) + `, ` +
-		issueContinuedFiltered("issues i", "", issueContinuedColumns, `where `+issuePlainProjectFilterV2(oneProject)+`
-		  and `+issuePlainStoredFilterArmsOver(drops, issueListArmsOverSets)) + `, ` +
-		issueContinuedKeyWrite(param, limit, order, true)
+	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
 }
 
 func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {

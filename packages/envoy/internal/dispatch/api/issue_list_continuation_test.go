@@ -672,7 +672,9 @@ func requireKeyStatementReads(t testing.TB, name string, reads map[string]bool) 
 func requireStoredPrioritySide(t testing.TB, database *store.Store, name string, statement speedStatement, level int16, drops bool) {
 	t.Helper()
 	arguments := slices.Clone(statement.arguments)
-	arguments[len(arguments)-issueContinuationRowArguments] = uuid.NewString()
+	if !strings.Contains(name, "_routes_") {
+		arguments[len(arguments)-issueContinuationRowArguments] = uuid.NewString()
+	}
 	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.sql, nil, arguments...)
 	read := 0.0
 	for _, scan := range explaintest.Scans(t, plan) {
@@ -897,29 +899,38 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		{"/api/v2/projects/" + corpus.PublicProject + "/issues", "GET /api/v2/projects/{key}/issues", corpus.PublicProject, "plain_project_stored_continued"},
 	} {
 		for _, form := range forms[1:] {
-			query := url.Values{"limit": {strconv.Itoa(limit)}}
-			if form.priority {
-				query.Set("priority", strconv.Itoa(int(corpus.level)))
-			}
-			if form.advances {
-				query.Set("advances", corpus.advanced)
-			}
-			if form.own {
-				query.Set("own", "true")
-			}
-			keep := func(m storedIssueMeta) bool {
-				return (on.project == "" || m.Project == on.project) &&
-					(!form.priority || oracleResolvesTo(corpus.issues, m.Key, corpus.level)) &&
-					(!form.advances || oracleAdvances(corpus.issues, corpus.stated, m.Key, advanced, form.own))
-			}
-			rows = append(rows, row{
-				name: on.name, label: " " + query.Encode(), path: on.path, route: on.route, query: query, limit: limit, stored: true, keep: keep,
-			})
-			if form.priority {
+			for _, routes := range []bool{false, true} {
+				name := on.name
+				query := url.Values{"limit": {strconv.Itoa(limit)}}
+				if form.priority {
+					query.Set("priority", strconv.Itoa(int(corpus.level)))
+				}
+				if form.advances {
+					query.Set("advances", corpus.advanced)
+				}
+				if form.own {
+					query.Set("own", "true")
+				}
+				if routes {
+					name = strings.Replace(name, "_continued", "_routes_continued", 1)
+					query.Set("route_status", model.RouteLive)
+				}
+				keep := func(m storedIssueMeta) bool {
+					return (on.project == "" || m.Project == on.project) && (!routes || corpus.live(m)) &&
+						(!form.priority || oracleResolvesTo(corpus.issues, m.Key, corpus.level)) &&
+						(!form.advances || oracleAdvances(corpus.issues, corpus.stated, m.Key, advanced, form.own))
+				}
 				rows = append(rows, row{
-					name: strings.Replace(on.name, "_stored_", "_stored_drops_", 1), label: " " + query.Encode(),
-					path: on.path, route: on.route, query: query, limit: limit, stored: true, drops: true, keep: keep,
+					name: name, label: " " + query.Encode(), path: on.path, route: on.route, query: query, limit: limit,
+					routeStatus: routes, stored: true, keep: keep,
 				})
+				if form.priority {
+					rows = append(rows, row{
+						name: strings.Replace(name, "_stored_", "_stored_drops_", 1), label: " " + query.Encode(),
+						path: on.path, route: on.route, query: query, limit: limit,
+						routeStatus: routes, stored: true, drops: true, keep: keep,
+					})
+				}
 			}
 		}
 	}

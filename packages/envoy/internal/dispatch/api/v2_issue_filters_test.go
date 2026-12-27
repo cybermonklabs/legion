@@ -2269,17 +2269,22 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		if stored.query != "" {
 			target = withQuery(target, stored.query)
 		}
-		row := textRow{
-			name: stored.name, target: target, continued: true, stored: true,
-			expected: func(c accessCred) []storedIssueMeta {
-				return filterOracle(c, func(m storedIssueMeta) bool {
-					return stored.keep(m) && keptPriority(c, m) && keptAdvances(c, m, false)
-				})
-			},
+		for _, routes := range []bool{false, true} {
+			row := textRow{
+				name: stored.name, target: target, continued: true, stored: true,
+				expected: func(c accessCred) []storedIssueMeta {
+					return filterOracle(c, func(m storedIssueMeta) bool {
+						return stored.keep(m) && (!routes || isLiveRoute(m)) && keptPriority(c, m) && keptAdvances(c, m, false)
+					})
+				},
+			}
+			if routes {
+				row.name, row.target = strings.Replace(row.name, "_continued", "_routes_continued", 1), withQuery(row.target, "route_status=live")
+			}
+			inventory = append(inventory, row)
+			row.name, row.drops = strings.Replace(row.name, "_stored", "_stored_drops", 1), true
+			inventory = append(inventory, row)
 		}
-		inventory = append(inventory, row)
-		row.name, row.drops = strings.Replace(row.name, "_stored", "_stored_drops", 1), true
-		inventory = append(inventory, row)
 	}
 	for _, row := range slices.Clone(inventory) {
 		if !isKeyStatementName(row.name) {
