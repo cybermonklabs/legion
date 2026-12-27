@@ -320,18 +320,24 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
     reported = set()
     skipped_run = set()
     subtests_run = []
+    writers, failed = set(), set()
     for report_path in paths:
         try:
             for name, result in evidence.read_go_report(report_path):
                 reported.add(name)
                 if result == "skip":
                     skipped_run.add(name)
+                elif result == "fail":
+                    failed.add(name)
                 if "/" in name and _top_level(name) in own_set:
                     subtests_run.append(name)
+            writers.add(evidence.report_writer(report_path))
         except evidence.Incomplete as error:
             unknown.append(str(error))
     if not paths:
         unknown.append(f"{label}: no uncached run report under {testlogs_dir}")
+    if writers == {"bazel"} and failed:
+        unknown.append(_ended_unreported(label))
 
     if census_names is None:
         unknown.append(f"{label}: no static census of its sources")
@@ -498,6 +504,14 @@ def _bazel_cases(executable, shards):
     return [f"{executable}_shard_{number}/{shards}" for number in range(1, shards + 1)]
 
 
+def _ended_unreported(label):
+    """Why the report of a failed test that wrote none says nothing of the target. Bazel writes
+    one failed case whether a test of many cases was killed before it reported them or a test of
+    one case failed, and the two reports have one shape."""
+    return (f"{label}: its test failed and wrote no report, so the report is Bazel's one failed "
+            "case and nothing says which tests the target holds until an evidence run passes")
+
+
 def _harness_target(target, *, testlogs_dir, skips, skips_path):
     """A public test whose runner enumerates no case of its own, read by the writer of its report.
 
@@ -505,6 +519,10 @@ def _harness_target(target, *, testlogs_dir, skips, skips_path):
     Bazel ran. That name comes from the plan, which has it from the configured graph, so it is
     derived from the rule and from no run's account of itself; a report that holds another name,
     and a target nothing names the file of, are UNKNOWN and named.
+
+    Bazel's one case stands for the target only where it passed. A test that ended before it wrote
+    its report leaves the same one case, failed, however many it holds, so a target whose case no
+    attempt passed expects nothing and is UNKNOWN.
 
     Where the test wrote its own report, nothing but a run that executed it names its cases, so
     they are those of this evidence run, which `compare` refuses where it is the run under test.
@@ -519,12 +537,14 @@ def _harness_target(target, *, testlogs_dir, skips, skips_path):
     paths = evidence.report_paths(testlogs_dir, label) if testlogs_dir else []
     if not paths:
         unknown.append(f"{label}: no uncached run report under {testlogs_dir}")
-    writers, reported, skipped_run = set(), set(), set()
+    writers, reported, passed, skipped_run = set(), set(), set(), set()
     for report_path in paths:
         try:
             for name, result in evidence.read_report(report_path):
                 reported.add(name)
-                if result == "skip":
+                if result == "pass":
+                    passed.add(name)
+                elif result == "skip":
                     skipped_run.add(name)
             writers.add(evidence.report_writer(report_path))
         except evidence.Incomplete as error:
@@ -532,6 +552,8 @@ def _harness_target(target, *, testlogs_dir, skips, skips_path):
     if len(writers) > 1:
         unknown.append(f"{label}: Bazel wrote some of its reports and the test wrote others, so "
                        "nothing says which names it is to report")
+    elif writers == {"bazel"} and reported - passed:
+        unknown.append(_ended_unreported(label))
     elif writers == {"bazel"}:
         out["writer"] = "bazel"
         if executable is None:

@@ -1049,6 +1049,35 @@ class ReportWriterTests(unittest.TestCase):
         self.assertEqual(document["verdict"], "incomplete")
         self.assertIn("observation-writer", kinds(document))
 
+    def failed_row(self, attempts):
+        """The target's row in a run of these attempts, each a result Bazel wrote."""
+        _, (row,) = self.documents("bazel", [["bazel"]])
+        row["tests"] = [{"name": "p/shell_test", "result": result, "attempt": attempt(number=number)}
+                        for number, result in enumerate(attempts, 1)]
+        return row
+
+    def judged(self, reference_attempts, observed_attempts):
+        held, _ = self.documents("bazel", [])
+        return compare.compare(
+            held, [observations([self.failed_row(observed_attempts)])],
+            references=[observations([self.failed_row(reference_attempts)], run="reference-run",
+                                     role="reference")])
+
+    def test_a_failure_bazel_wrote_is_no_complete_run(self):
+        document = self.judged(["pass"], ["fail"])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(kinds(document), {"test-unreported"})
+        self.assertEqual((document["summary"]["ran"], document["summary"]["failed"]), (0, 0))
+
+    def test_a_failure_bazel_wrote_is_no_baseline(self):
+        document = self.judged(["fail"], ["pass"])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(kinds(document), {"reference-empty", "reference-uncovered"})
+
+    def test_a_later_attempt_that_passed_stands_on_both_sides(self):
+        document = self.judged(["fail", "pass"], ["fail", "pass"])
+        self.assertEqual(document["verdict"], "pass", document["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

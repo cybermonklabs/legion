@@ -11,6 +11,7 @@ A check that reads the inventory has one of three results: pass, fail or incompl
 Only pass satisfies a check.
 
 A plan of the whole repository holds 4,314 public test targets: 2,618 whose runner enumerates no case of its own, 1,497 Go and 199 Bun, with 5 excluded (`bazel query //...` 16 s, the executables 842 s, `plan` 224 s; run `20261227T000737Z-b6aa358635ce-f7cb`).
+Of the 2,618, 2,575 have a real report saved; judged on its own report, 2,520 of them pass, 30 are incomplete, whose test failed and wrote no report, and 25 fail, each for a skip nothing declares.
 
 ## The commands
 
@@ -43,6 +44,7 @@ python3 tools/inventory/cli.py build --plan out/plan.json --root . --census out/
 ```
 
 It needs everything `collect.sh` gathers: the lists the test binaries declare, the reports of the run, the constant case names of the sources, the Bun rows, the configured skips the repository already declares and the hand-written list of computed names.
+A configured skip is one line of `EXPECTED_SKIPS`, a JSON array of an import path, a test name and a reason, so it can name any case exactly, such as a browser test whose name is a sentence; a line of any other form makes the inventory UNKNOWN and is named.
 
 Some of the expected tests exist only because a run reported them, so the inventory records in `evidence_run` the run whose events `--bep` names, with the options that run was given: an inventory made from the run under test expects of that run what it did, and `compare` refuses it for that.
 It carries over the `restricted` and `excluded` lists of the plan, and `--unreadable` brings in what the gatherer itself could not read, so a judgement over the saved files reads a gathering that reported UNKNOWN as one, not as a gathering that found everything.
@@ -51,6 +53,8 @@ A target whose runner enumerates no case of its own is read by the writer of its
 Bazel writes a report only where the test wrote none: it holds one case, named after the file Bazel ran, which the plan gives from the configured graph, and for a rule Bazel shards, one report for each shard, each case named after its shard.
 A report the test wrote names its own cases, which nothing but a run that executed them names, so they are those of the evidence run, which is a reference by design.
 A target with no report, with no file named, whose cases are not the ones the graph gives, or whose reports come from both writers, stays incomplete and named.
+So does a target whose test failed and wrote no report: a test of many cases killed at its deadline and a test of one case that failed leave the same report, Bazel's one failed case, so nothing says which tests the target holds until an evidence run passes.
+The same holds for a Go target, whose binary lists its tests and whose run alone names their subtests.
 
 Both routes to a Go target's declared tests are read: the unchanged binary's own `-test.list` and the lists the run left. Where the runner's lists are the only route, nothing confirms what the runner under test wrote, and the target is UNKNOWN.
 The inventory to judge a run by is the one a **reference** gather wrote, never the one gathered in the run under test: `collect.sh` builds both documents of a run from that run's own events, so an inventory from the run under test records it as its evidence run, and `compare` refuses it for that. A filtered evidence run is refused as well: the names only a run can give are in the list because that run reported them.
@@ -101,6 +105,7 @@ A filter is read on every run and not on the reference alone: a subtest whose na
 A run read a second time under another name is the same run, which the invocation its events carry says where its id does not.
 A target no reference ended a test of is held to nothing either, and is named: a reference of one target says nothing about the names of another.
 Every run is held to the writer the inventory names: Bazel writes a report only where the test wrote none, so a run whose report came from the other writer did not report the same thing, whatever names it holds.
+A failure Bazel wrote is no result of the target's tests: in the run under test it is `test-unreported` and the verdict is incomplete, and in a reference it ends no test. So a target of one case that fails without a report of its own is incomplete, never complete.
 Where two references ran the same target, a name one ended and the other did not is a disagreement: the comparison names it and is incomplete, rather than falling back to a count.
 
 The inventory is judged too. One that does not say whether it holds every public test target, which tests no full run selects, what of it or of its evidence could not be read, or which run that evidence came from, is UNKNOWN; one made from the run under test holds that run to its own names and is refused.

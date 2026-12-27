@@ -30,6 +30,26 @@ Generated test.log (if the file is not UTF-8, then this may be unreadable):
 </testsuites>
 """
 
+# Bazel's report of a test that failed and wrote none, cut from two that real runs left: one of
+# `//packages/dispatch:e2e_multiprocess_dashboard_12`, killed at its 60 seconds with 12 cases to
+# report, and one of `//bazel/go:check_go_work_sum`, which is one case and failed.
+BAZEL_FAILED = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="{name}" tests="1" failures="0" errors="1">
+    <testcase name="{name}" status="run" duration="{seconds}" time="{seconds}"><error message="exited with error code {code}"></error></testcase>
+      <system-out>
+Generated test.log (if the file is not UTF-8, then this may be unreadable):
+<![CDATA[Executing tests from //p:shell_test
+]]>
+      </system-out>
+    </testsuite>
+</testsuites>
+"""
+DASHBOARD = "packages/dispatch/e2e_multiprocess_dashboard_12"
+WORK_SUM = "bazel/go/check_go_work_sum"
+TIMED_OUT = BAZEL_FAILED.format(name=DASHBOARD, seconds=60, code=142)
+ONE_CASE_FAILED = BAZEL_FAILED.format(name=WORK_SUM, seconds=32, code=1)
+
 TEST_WROTE = """<testsuites>
 	<testsuite errors="0" failures="0" skipped="0" tests="2" time="12.782" name="github.com/sjawhar/legion/daemon/internal/daemon.TestComposedWorkflowsLive" timestamp="2026-12-26T21:01:03.281Z">
 		<testcase classname="daemon" name="TestComposedWorkflowsLive" time="12.780"></testcase>
@@ -544,6 +564,25 @@ class UnknownTests(unittest.TestCase):
         self.assertEqual(target["tests"], [])
         self.assertEqual(target["status"], "unknown")
         self.assertEqual(document["status"], "unknown")
+
+    def test_a_go_target_whose_run_ended_before_its_report_is_unknown(self):
+        """The binary's own listing names its tests, and only the run names their subtests."""
+        plan_doc = {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                                 "variant": variant(), "unknown": []}]}
+        for report, status in ((go_xml([(name, "pass") for name in DECLARED]), "complete"),
+                               (go_xml([(name, "fail") for name in DECLARED]), "complete"),
+                               (BAZEL_FAILED.format(name="p/api_test", seconds=60, code=142),
+                                "unknown")):
+            with self.subTest(status=status), TemporaryDirectory() as temp:
+                scene = Scene(temp)
+                scene.list_of("//p:api_test", DECLARED)
+                scene.report("//p:api_test", report)
+                document = scene.build(plan_doc, census=[census_answer("//p:api_test", DECLARED)],
+                                       cases=[cases_answer("//p:api_test")])
+            target = targets_by_label(document)["//p:api_test"]
+            self.assertEqual(target["status"], status, target["unknown"])
+            self.assertEqual([line for line in target["unknown"] if "wrote no report" in line],
+                             target["unknown"])
 
     def test_the_status_rule_needs_a_test_as_well_as_no_unknown_item(self):
         """Every runner's target takes its status from this one rule, the merged go+bun one
@@ -1190,6 +1229,57 @@ class HarnessTargetTests(unittest.TestCase):
         self.assertEqual(target["status"], "unknown")
         self.assertTrue(any("the test wrote others" in line for line in target["unknown"]),
                         target["unknown"])
+
+    def test_a_failure_bazel_wrote_says_nothing_of_the_target(self):
+        """The two reports have one shape, and only one of the two targets is one case."""
+        for executable, report in ((DASHBOARD, TIMED_OUT), (WORK_SUM, ONE_CASE_FAILED)):
+            with self.subTest(executable=executable), TemporaryDirectory() as temp:
+                scene = Scene(temp)
+                scene.report("//p:shell_test", report)
+                target = self.built(scene, executable=executable)
+            self.assertEqual(target["status"], "unknown")
+            self.assertEqual(target["tests"], [])
+            self.assertIsNone(target["writer"])
+            line, = target["unknown"]
+            self.assertIn("//p:shell_test: its test failed and wrote no report", line)
+
+    def test_a_shard_that_ended_before_its_report_leaves_the_target_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.shard_report("//p:shell_test", 1, 2, BAZEL_WROTE.format(
+                name="p/shell_test_shard_1/2"))
+            scene.shard_report("//p:shell_test", 2, 2, BAZEL_FAILED.format(
+                name="p/shell_test_shard_2/2", seconds=60, code=142))
+            target = self.built(scene, shards=2)
+        self.assertEqual(target["status"], "unknown")
+        self.assertTrue(any("wrote no report" in line for line in target["unknown"]),
+                        target["unknown"])
+
+    def test_a_later_attempt_that_passed_names_the_case(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.report("//p:shell_test", BAZEL_WROTE.format(name=WORK_SUM))
+            write(scene.testlogs / "p/shell_test/test_attempts/attempt_1.xml", ONE_CASE_FAILED)
+            target = self.built(scene, executable=WORK_SUM)
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual([test["name"] for test in target["tests"]], [WORK_SUM])
+
+    def test_a_declared_skip_whose_name_holds_spaces_gives_its_configuration(self):
+        name = "[chromium] a pause asks once"
+        report = TEST_WROTE.replace('name="TestComposedWorkflowsLive" time="12.780">',
+                                    f'name="{name}" time="12.780"><skipped/>')
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.report("//p:shell_test", report)
+            write(scene.root / "skips.sh", "EXPECTED_SKIPS='" + json.dumps(
+                ["p", name, "needs DISPATCH_X"]) + "'\n")
+            document = scene.build(
+                self.plan_doc(), census=[], cases=[],
+                skips=evidence.read_declared_skips(scene.root / "skips.sh"))
+        target = targets_by_label(document)["//p:shell_test"]
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(tests_by_name(target)[name]["conditional"]["configuration"],
+                         ["DISPATCH_X"])
 
     def test_a_harness_target_whose_report_cannot_be_read_expects_nothing(self):
         """The report is the only evidence the target ran, so one that cannot be read leaves no

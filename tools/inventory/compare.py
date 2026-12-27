@@ -78,10 +78,18 @@ def _observed(target):
     return found
 
 
+def _unreported(target, result):
+    """Whether this result is the failure Bazel wrote for a test that wrote no report. A test of
+    many cases killed before it reported them leaves the same one failed case as a test of one
+    case that failed, so the result says that the test ended and not which tests ran."""
+    return result == "fail" and target.get("writers") == ["bazel"]
+
+
 def _ended(document):
-    """The names each target of a run ended in a pass or a failure."""
+    """The names each target of a run ended in a pass, or in a failure the test itself reported."""
     return {target["label"]: {row["name"] for row in target.get("tests", ())
-                              if row.get("result") in TERMINAL}
+                              if row.get("result") in TERMINAL
+                              and not _unreported(target, row["result"])}
             for target in document.get("targets", ())}
 
 
@@ -433,6 +441,11 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
                         _finding(findings, "undeclared-skip",
                                  f"{name}: reported skipped and the inventory gives it no "
                                  "conditional entry", run=run, label=label)
+                elif _unreported(seen, result):
+                    _finding(findings, "test-unreported",
+                             f"{name}: the test failed and wrote no report, so its one result is "
+                             "Bazel's and nothing says which of its tests ran",
+                             run=run, label=label)
                 elif result == "fail":
                     counts["failed"] += 1
                     counts["ran"] += 1

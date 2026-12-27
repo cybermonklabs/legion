@@ -527,6 +527,19 @@ BAZEL_WROTE = """<?xml version="1.0" encoding="UTF-8"?>
   </testsuite>
 </testsuites>
 """
+# The first shape again where the test failed, cut from the reports of two real runs: a target of
+# 12 cases killed at its 60 seconds, and a target of one case that failed.
+BAZEL_FAILED = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="{name}" tests="1" failures="0" errors="1">
+    <testcase name="{name}" status="run" duration="{seconds}" time="{seconds}"><error message="exited with error code {code}"></error></testcase>
+  </testsuite>
+</testsuites>
+"""
+DASHBOARD = "packages/dispatch/e2e_multiprocess_dashboard_12"
+WORK_SUM = "bazel/go/check_go_work_sum"
+TIMED_OUT = BAZEL_FAILED.format(name=DASHBOARD, seconds=60, code=142)
+ONE_CASE_FAILED = BAZEL_FAILED.format(name=WORK_SUM, seconds=32, code=1)
 TEST_WROTE = """<testsuites>
 	<testsuite errors="0" failures="0" skipped="0" tests="{count}" time="12.782" name="d.TestLive">
 {cases}	</testsuite>
@@ -656,6 +669,41 @@ class HarnessRunTests(unittest.TestCase):
                                                          executable=None)
         self.assertEqual(built, 2)
         self.assertEqual(judged, 2)
+
+    def test_two_runs_that_ended_before_their_reports_do_not_pass(self):
+        for executable, report in ((DASHBOARD, TIMED_OUT), (WORK_SUM, ONE_CASE_FAILED)):
+            with self.subTest(executable=executable), TemporaryDirectory() as temp:
+                built, watched, judged, verdict = self.judge(
+                    Path(temp), report, report, executable=executable)
+            self.assertEqual((built, watched, judged), (2, [0, 0], 2))
+            self.assertEqual(verdict["verdict"], "incomplete")
+            self.assertTrue(any(row["kind"] == "inventory-unknown" and row["label"] == HARNESS
+                                and "wrote no report" in row["detail"]
+                                for row in verdict["findings"]), verdict["findings"])
+
+    def test_a_one_case_target_is_complete_only_where_its_run_passed(self):
+        passed = BAZEL_WROTE.format(name=WORK_SUM)
+        with TemporaryDirectory() as temp:
+            built, _, judged, verdict = self.judge(Path(temp), passed, passed, executable=WORK_SUM)
+        self.assertEqual((built, judged), (0, 0), verdict["findings"])
+        with TemporaryDirectory() as temp:
+            built, _, judged, verdict = self.judge(
+                Path(temp), passed, ONE_CASE_FAILED, executable=WORK_SUM)
+        self.assertEqual((built, judged), (0, 2))
+        finding, = verdict["findings"]
+        self.assertEqual((finding["kind"], finding["run"], finding["label"]),
+                         ("test-unreported", "under", HARNESS))
+        self.assertIn(WORK_SUM, finding["detail"])
+
+    def test_a_known_list_whose_run_ended_before_its_report_names_each_test(self):
+        names = [f"[chromium] case {number}" for number in range(1, 13)]
+        with TemporaryDirectory() as temp:
+            built, _, judged, verdict = self.judge(
+                Path(temp), test_wrote(names), TIMED_OUT, executable=DASHBOARD)
+        self.assertEqual((built, judged), (0, 2))
+        found = [row["detail"] for row in verdict["findings"] if row["kind"] == "test-not-observed"]
+        self.assertEqual(len(found), 12)
+        self.assertIn("observation-writer", {row["kind"] for row in verdict["findings"]})
 
 
 if __name__ == "__main__":
