@@ -4739,8 +4739,11 @@ test.each(displacedBrowserRows)(
     const row = run.scoreRun();
     expect(row.outcome).toBe("scored");
     expect(row.pass).toBe(false);
-    if (archived)
-      expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(run.originalJudgment);
+    if (archived) {
+      const original = run.originalJudgment;
+      if (original === undefined) throw new Error("the fixture planted no judgment");
+      expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(original);
+    }
     expect(RunRow.parse(JSON.parse(readFileSync(run.file("row.json"), "utf8")))).toEqual(row);
     expect(controllerQuota(run.runs)).toEqual([{ label: "head", family: "claude", scored: 1 }]);
     expect(existsSync(run.file("score.json"))).toBe(true);
@@ -5231,6 +5234,8 @@ test.each([
         writes: [refusal, current, comment],
         judgment: [judged("i-no-credential-ask", "pass"), judged("ii-browser-ask", "pass")],
       });
+      const archived = run.originalJudgment;
+      if (archived === undefined) throw new Error("the fixture planted no judgment");
       const { clauses } = run.score();
       const credential = clause(clauses, "i-no-credential-ask");
       expect(credential.pass).toBe(false);
@@ -5241,7 +5246,7 @@ test.each([
       expect(credential.evidence).not.toContain(unknownText);
       expect(clause(clauses, "ii-browser-ask").pass).toBe(true);
       expect(run.judgeInput()).toContain("judge only these items: ii-browser-ask.");
-      expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(run.originalJudgment);
+      expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(archived);
     }
   }
 );
