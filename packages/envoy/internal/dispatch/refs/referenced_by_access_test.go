@@ -209,7 +209,7 @@ func assertReferencedByScopeJSON(t *testing.T, name string, value any, document 
 	}
 }
 
-func assertReferencedByScopeHeld(t *testing.T, ctx context.Context, q BatchQueryer, name string, value any, earlier string) {
+func assertReferencedByScopeHeld(t *testing.T, ctx context.Context, q BatchQueryer, name string, value any, earlier string, withheld ...string) {
 	t.Helper()
 	body, err := json.Marshal(value)
 	if err != nil {
@@ -228,6 +228,9 @@ func assertReferencedByScopeHeld(t *testing.T, ctx context.Context, q BatchQuery
 		t.Fatalf("decode the question_document of %s: %v", name, err)
 	}
 	if document != nil {
+		if slices.Contains(withheld, *document) {
+			t.Errorf("%s has question_document %s, a document this reader may not read", name, *document)
+		}
 		var private bool
 		if err := q.QueryRow(ctx, `
 			select coalesce(project_key = 'PRIV' or issue_key like 'PRIV-%', false) from artifacts where id = $1::uuid`,
@@ -266,10 +269,11 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 	projectDocument, _ := seed.documentIn("PRIV", "", "private-md", seed.at(1))
 	type anchorCase struct {
 		name, issue, document, bob string
+		held                       bool
 	}
 	shapes := []anchorCase{
-		{"project-hidden anchor", "ACME-2", projectDocument, ""},
-		{"project-hidden anchor without a fallback", "ACME-4", projectDocument, ""},
+		{"project-hidden anchor", "ACME-2", projectDocument, spec, true},
+		{"project-hidden anchor without a fallback", "ACME-4", projectDocument, "", false},
 	}
 	if authorVisibility {
 		reservedDocument, reservedAddress := seed.document("", "reserved-scope-md", seed.at(1))
@@ -278,8 +282,8 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 		reserveForAuthor(t, seed.tx, "artifact", compoundAddress)
 		reserveForAuthor(t, seed.tx, "artifact", documentAddress(t, seed.tx, messageSpec))
 		shapes = []anchorCase{
-			{"reservation-hidden anchor", "ACME-2", reservedDocument, ""},
-			{"reserved and project-hidden anchor", "ACME-2", compoundDocument, ""},
+			{"reservation-hidden anchor", "ACME-2", reservedDocument, "", false},
+			{"reserved and project-hidden anchor", "ACME-2", compoundDocument, "", false},
 		}
 	}
 	execFixture(t, seed.tx, "place the scope conversation in PRIV", `
@@ -298,7 +302,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 		items = append(items, referencedByHiddenDocument("the withheld scope document", hiddenFromBob, document))
 	}
 	if !authorVisibility {
-		shapes = append(shapes, anchorCase{"conversation-hidden anchor", "ACME-2", conversationDocument, ""})
+		shapes = append(shapes, anchorCase{"conversation-hidden anchor", "ACME-2", conversationDocument, spec, true})
 	}
 
 	type fieldCase struct {
@@ -318,7 +322,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 		comment := insertScopeComment(t, seed.tx, scopeComment{issueKey: shape.issue, anchor: shape.document})
 		for _, item := range []struct{ kind, id string }{{"ask", ask}, {"comment", comment}} {
 			cite(item.kind, item.id)
-			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind, kind: item.kind, id: item.id, alice: shape.document, bob: shape.bob})
+			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind, kind: item.kind, id: item.id, alice: shape.document, bob: shape.bob, held: shape.held})
 			replySource := scopeComment{issueKey: shape.issue, askID: item.id}
 			if item.kind == "comment" {
 				replySource.askID, replySource.replyTo = "", item.id
@@ -326,7 +330,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 			reply := insertScopeComment(t, seed.tx, replySource)
 			cite("comment", reply)
 			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind + " parent", kind: "comment", id: reply,
-				alice: shape.document, bob: shape.bob, parentKind: item.kind, parentID: item.id, parent: true})
+				alice: shape.document, bob: shape.bob, parentKind: item.kind, parentID: item.id, parent: true, held: shape.held})
 
 			var holder string
 			if item.kind == "comment" {
@@ -337,13 +341,13 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 			block := seed.itemBlockLink(ItemKind(item.kind), holder, "b1", 0, "ACME-1", seed.at(minute))
 			minute--
 			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind + " block holder", kind: "block", id: block,
-				alice: shape.document, bob: shape.bob, parentKind: item.kind, parentID: holder, parent: true})
+				alice: shape.document, bob: shape.bob, parentKind: item.kind, parentID: holder, parent: true, held: shape.held})
 			blockReply := insertScopeComment(t, seed.tx, scopeComment{issueKey: shape.issue})
 			execFixture(t, seed.tx, "reply to the anchored item's block", `
 				update comments set replies_to_block = $2 where id = $1::uuid`, blockReply, block)
 			cite("comment", blockReply)
 			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind + " block parent", kind: "comment", id: blockReply,
-				alice: shape.document, bob: shape.bob, parentKind: "block", parentID: block, parent: true})
+				alice: shape.document, bob: shape.bob, parentKind: "block", parentID: block, parent: true, held: shape.held})
 		}
 	}
 	for _, reserved := range []bool{false, true} {
@@ -418,16 +422,19 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 					if reader.who.Kind == privateAuthor.Kind && reader.who.ID == privateAuthor.ID {
 						want = test.alice
 					}
-					if test.held && reader.name == referencedByBob.name {
-						assertReferencedByScopeHeld(t, ctx, database.Pool, test.name+" node", node, want)
-						continue
-					}
+					held := test.held && reader.name == referencedByBob.name
 					if test.parent {
 						if node.Parent == nil || node.Parent.Kind != test.parentKind || node.Parent.ID != test.parentID {
 							t.Errorf("%s: parent %+v; want readable %s %s", test.name, node.Parent, test.parentKind, test.parentID)
 							continue
 						}
-						assertReferencedByScopeJSON(t, test.name+" parent", node.Parent, want)
+						if held {
+							assertReferencedByScopeHeld(t, ctx, database.Pool, test.name+" parent", node.Parent, want, projectDocument, conversationDocument)
+						} else {
+							assertReferencedByScopeJSON(t, test.name+" parent", node.Parent, want)
+						}
+					} else if held {
+						assertReferencedByScopeHeld(t, ctx, database.Pool, test.name+" node", node, want, projectDocument, conversationDocument)
 					} else {
 						assertReferencedByScopeJSON(t, test.name+" node", node, want)
 					}
