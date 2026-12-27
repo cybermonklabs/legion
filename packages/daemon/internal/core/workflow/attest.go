@@ -887,18 +887,30 @@ func attestingAgent(tasks []Task, a Attestation) string {
 	return attester.Line[a.Position-1].Agent
 }
 
-// independentlyAttested reports whether every implementation this merge carries holds a current
-// pass from an agent that wrote none of it. An attestation by an author of the work covers that
-// work for everything else the gate asks, and only fails to answer this one: where another pass of
-// the same work stands from an agent that did not write it, this asks for nothing more.
+// attestedInPlan reports whether any step of the plan attests the task, which is what makes a pass
+// of it something the merge waits for at all.
+func attestedInPlan(tasks []Task, id string) bool {
+	for _, attester := range tasks {
+		for p := int64(1); p <= int64(len(attester.Line)); p++ {
+			if slices.Contains(plannedAttestedInputs(tasks, attester, p), id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// independentlyAttested reports whether every implementation this merge carries that the plan
+// attests holds a current pass from an agent that wrote none of it. It asks for no pass the plan
+// does not already ask for: a plan that attests nothing is unchanged. An attestation by an author
+// of the work still covers that work for everything else the gate asks, and only fails to answer
+// this one, so where another pass of the same work stands from an agent that did not write it,
+// this asks for nothing more.
 func independentlyAttested(s State, t Task) bool {
 	for _, id := range mergedImplementations(s.Tasks, t) {
 		input, ok := taskOf(s.Tasks, id)
-		if !ok {
-			return false
-		}
 		authors := taskAuthors(s.Tasks, id)
-		if len(authors) == 0 {
+		if !ok || len(authors) == 0 || !attestedInPlan(s.Tasks, id) {
 			continue
 		}
 		stands := slices.ContainsFunc(s.Evidence, func(a Attestation) bool {
