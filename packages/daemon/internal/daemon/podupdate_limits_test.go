@@ -469,6 +469,7 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	t.Helper()
 	posted := limitIssue(1, changed)
 	posted.roles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
+	posted.failed = []claim.Role{claim.RoleArchitect}
 	posted.unregistered = []claim.Role{claim.RoleImplementer}
 	rig := newFleetRig(t, posted, limitIssue(2, second))
 	for _, key := range []string{changed, second} {

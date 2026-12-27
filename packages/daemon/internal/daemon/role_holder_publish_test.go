@@ -241,13 +241,38 @@ func TestEveryFailureTheClaimsWriteRecordsReachesDispatchPastARefusedSend(t *tes
 		}
 		return failures
 	}
-	t.Run("two deaths before a send Dispatch takes, the first in the session the claim then left", func(t *testing.T) {
+	roomy := func(t *testing.T) *owedWriteRig {
+		t.Helper()
 		rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleTester, supervise.StateIdle})
+		rig.extend = func(deps *supervise.Deps) { deps.Limits.LaunchFailures = 5 }
+		rig.sup.stop()
+		rig.boot()
 		rig.st.PublishRoleHolders(nil)
+		rig.sup.deps.Conns.(*fake.Conns).Register(rig.token(claim.RoleTester), fake.NewConn())
+		return rig
+	}
+	connect := func(t *testing.T, rig *owedWriteRig, session string, ready bool) {
+		t.Helper()
+		token := rig.token(claim.RoleTester)
+		generation := rig.machine(claim.RoleTester).Claim().Generation
+		events := []supervise.Event{
+			supervise.StreamHello{Claim: token, Generation: generation},
+			supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/sessions/" + session + ".jsonl"},
+		}
+		if ready {
+			events = append(events, supervise.RequestReady{Claim: token, Generation: generation, Session: session})
+		}
+		for _, ev := range events {
+			if err := rig.handle(claim.RoleTester, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+	}
+	t.Run("two deaths before a send Dispatch takes, the first in the session the claim then left", func(t *testing.T) {
+		rig := roomy(t)
 		client := &roleHoldersDispatch{answers: []error{refused}}
 		drain := lane(t, rig, client)
 		token := rig.token(claim.RoleTester)
-		rig.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 		gone := func() {
 			t.Helper()
 			_ = rig.handle(claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
@@ -255,15 +280,10 @@ func TestEveryFailureTheClaimsWriteRecordsReachesDispatchPastARefusedSend(t *tes
 		}
 		gone()
 		drain()
-		generation := rig.machine(claim.RoleTester).Claim().Generation
-		for _, ev := range []supervise.Event{
-			supervise.StreamHello{Claim: token, Generation: generation},
-			supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-2", SessionFile: "/sessions/ses-2.jsonl"},
-		} {
-			if err := rig.handle(claim.RoleTester, ev); err != nil {
-				t.Fatalf("handle %T: %v", ev, err)
-			}
+		if err := rig.handle(claim.RoleTester, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+			t.Fatalf("a fresh session of the tester: %v", err)
 		}
+		connect(t, rig, "ses-2", false)
 		gone()
 		var deaths []dispatch.RoleFailure
 		for _, f := range sent(drain()) {
@@ -277,27 +297,22 @@ func TestEveryFailureTheClaimsWriteRecordsReachesDispatchPastARefusedSend(t *tes
 		}
 	})
 	t.Run("a failed start the claim's ready clears before a send Dispatch takes", func(t *testing.T) {
-		rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleTester, supervise.StateIdle})
-		rig.st.PublishRoleHolders(nil)
+		rig := roomy(t)
 		client := &roleHoldersDispatch{answers: []error{refused}}
 		drain := lane(t, rig, client)
 		token := rig.token(claim.RoleTester)
-		rig.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 		rig.sup.deps.Runtime.(*fake.Runtime).ScriptResume(fake.SpawnResult{Err: errors.New("the pod was never scheduled")})
 		_ = rig.handle(claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
 			Locator: *rig.machine(claim.RoleTester).Claim().Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the process exited"}})
-		drain()
-		generation := rig.machine(claim.RoleTester).Claim().Generation
-		for _, ev := range []supervise.Event{
-			supervise.StreamHello{Claim: token, Generation: generation},
-			supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"},
-			supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_tester"},
-		} {
-			if err := rig.handle(claim.RoleTester, ev); err != nil {
-				t.Fatalf("handle %T: %v", ev, err)
-			}
+		if c := rig.machine(claim.RoleTester).Claim(); c.State != supervise.StateLaunching || !strings.Contains(c.LastStartFailure, "never scheduled") {
+			t.Fatalf("premise: the tester is %s with start failure %q, want launching again after its refused start", c.State, c.LastStartFailure)
 		}
-		if c := rig.machine(claim.RoleTester).Claim(); c.State != supervise.StateReady || c.LastStartFailure != "" {
+		drain()
+		if err := rig.handle(claim.RoleTester, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+			t.Fatalf("a fresh session of the tester: %v", err)
+		}
+		connect(t, rig, "ses-3", true)
+		if c := rig.machine(claim.RoleTester).Claim(); (c.State != supervise.StateReady && c.State != supervise.StateIdle) || c.LastStartFailure != "" {
 			t.Fatalf("premise: the tester is %s with start failure %q, want ready with the start failure cleared", c.State, c.LastStartFailure)
 		}
 		started := slices.ContainsFunc(sent(drain()), func(f dispatch.RoleFailure) bool {
