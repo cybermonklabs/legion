@@ -242,6 +242,26 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 		}
 		refusedAs(t, got.err, c.reason)
 	}
+	for _, subject := range []string{
+		"envoy.roles.v1.send.session." + session + ".architect",
+		"envoy.roles.v1.",
+		"envoy.catchup.v1.tail.session." + session + ".x",
+		"$KV.envoy_session_positions.p.x",
+		"$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS",
+		"notifications",
+		"notifications.",
+		"notifications.*",
+		"notifications.>",
+		"notificationsx.agent.INFRA.s2",
+		"notifications..agent",
+		"notifications.agent.\x00",
+		"notifications.agent.\xff",
+	} {
+		env := sendEnvelope("agent", 1)
+		env.Topic = subject
+		got := r.sent(subject, sendTo(t, r.s, subject, good, env), 0)
+		refusedAs(t, got.err, publish.ReasonSubject)
+	}
 	if n := len(r.stores.all()); n != 0 {
 		t.Fatalf("the refused sends were stored %d times", n)
 	}

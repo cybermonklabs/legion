@@ -31,8 +31,16 @@ func mailboxStreamThrough(t *testing.T, r *liveRig, through uint64) {
 		t.Fatal(err)
 	}
 	ctx := testwait.Context(t)
+	until, bounded := ctx.Deadline()
 	for seq := r.writer.MailboxTail(); seq < through; seq++ {
-		if _, err := r.operator.PublishAsync(subject, nil); err != nil {
+		left := time.Duration(1<<63 - 1)
+		if bounded {
+			left = time.Until(until)
+			if left <= 0 {
+				t.Fatalf("publish mailbox stream through %d: test deadline reached", through)
+			}
+		}
+		if _, err := r.operator.PublishAsync(subject, nil, jetstream.WithStallWait(left)); err != nil {
 			t.Fatal(err)
 		}
 	}

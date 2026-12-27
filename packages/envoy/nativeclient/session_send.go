@@ -125,9 +125,10 @@ func (s *Session) drawID() (string, error) {
 // takes none. It answers the stream's acknowledgement and whether the send was counted (Sent), or
 // why nothing was stored: a *publish.Refused or *publish.Outage as package publish names each
 // answer of the stream; a *publish.Refused before the charge for an id that is not one
-// NewPublicationID draws (ReasonPublicationID), a subject that holds white space (ReasonSubject),
-// an envelope that does not validate, a blank payload_summary among its failures, or names another
-// topic (ReasonEnvelope), or a message past the source admission limit (ReasonTooLarge); an
+// NewPublicationID draws (ReasonPublicationID), a subject outside notifications. or with an
+// empty, wildcard or invalid token (ReasonSubject), an envelope that does not validate, a blank
+// payload_summary among its failures, or names another topic (ReasonEnvelope), or a message past
+// the source admission limit (ReasonTooLarge); an
 // *Unavailable or *ChargeRefused for its charge; and ErrClosed or ErrEnding for a session that
 // sends no more. A counted send whose publish fails still answers its charge in Sent. ctx bounds
 // the charge and the publish.
@@ -136,7 +137,7 @@ func (s *Session) Send(ctx context.Context, subject string, id native.Publicatio
 		return Sent{}, &publish.Refused{Reason: publish.ReasonPublicationID, Subject: subject,
 			Err: fmt.Errorf("%q is not a message id of 128 random bits as 32 lowercase hexadecimal characters", id.Text)}
 	}
-	if strings.ContainsAny(subject, " \t\r\n") {
+	if !notificationSubject(subject) {
 		return Sent{}, &publish.Refused{Reason: publish.ReasonSubject, Subject: subject, Err: nats.ErrBadSubject}
 	}
 	body, err := publish.EnvelopeBody(subject, env)
@@ -163,6 +164,18 @@ func (s *Session) Send(ctx context.Context, subject string, id native.Publicatio
 	}
 	sent.Stored, err = on.link.Store(ctx, subject, id.Text, body)
 	return sent, err
+}
+
+func notificationSubject(subject string) bool {
+	if !strings.HasPrefix(subject, "notifications.") {
+		return false
+	}
+	for token := range strings.SplitSeq(subject, ".") {
+		if !native.ValidSubjectToken(token) {
+			return false
+		}
+	}
+	return true
 }
 
 // agentSource is the one envelope source the sender budget counts.
