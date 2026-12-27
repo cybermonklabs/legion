@@ -59,16 +59,43 @@ func TestEveryKindIsTheOneThatWasRead(t *testing.T) {
 	}
 }
 
-// The runner of two kinds, which their definitions name, is built from its own package alone. Every key holds
-// that package, with all of bazel/go. Where this fails, read whether its BUILD.bazel takes a part of another
-// package, with a dependency or with what a load gives, add that to takes, and move the digest.
-func TestTheRunnerOfTheKindsIsBuiltFromItsPackageAlone(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(checkoutRoot, "bazel", "go", "internal", "actionrunner", "BUILD.bazel"))
-	if err != nil {
-		t.Fatal(err)
+// The programs that two kinds run, which their definitions name, are built from their own packages alone. Every
+// key holds those, with all of bazel/go. Where this fails, read whether the BUILD.bazel takes a part of another
+// package, with a dependency or with what a load gives, add that to takes, and move the digest. Who may see a
+// program and how it is tested are not in the digest.
+func TestTheProgramsOfTheKindsAreBuiltFromTheirPackagesAlone(t *testing.T) {
+	visible := regexp.MustCompile(`visibility = \[[^\[\]]*\],`)
+	for program, want := range map[string]string{"actionrunner": "393da069845c4dac", "seedcache": "112a7de3af9fb5d4"} {
+		file := "bazel/go/internal/" + program + "/BUILD.bazel"
+		raw, err := os.ReadFile(filepath.Join(checkoutRoot, filepath.FromSlash(file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements, err := statementsOf(file, string(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := ""
+		for _, s := range statements {
+			if s.parts[0] != "go_test" {
+				made += visible.ReplaceAllString(s.text, "") + "\n"
+			}
+		}
+		if digest := shortDigest(made); digest != want {
+			t.Errorf("%s is not the one that was read: the digest of what makes the program is %s", file, digest)
+		}
 	}
-	if digest := shortDigest(string(raw)); digest != "6bdc7171b58a4619" {
-		t.Errorf("the runner's BUILD.bazel is not the one that was read: its digest is %s", digest)
+}
+
+// A seed is a Go build cache that an action reads, made by a kind of rule that is not listed. So a test that
+// gets a binary built from one has no key, and the reason names the seed.
+func TestABinaryThatIsBuiltFromASeedLeavesNoKey(t *testing.T) {
+	c, dir := withRule(t, "go_coverage_test_binary")
+	c.add("//x:made", "//x:seed", "go_module_seed")
+	c.take("//x:made", "seed", "//x:seed")
+	const want = "the test runs what //x:seed makes, a go_module_seed, and testkeys does not know which files that kind of rule reads"
+	if _, why := c.held(dir); why != want {
+		t.Errorf("the test has no key because %q, want %q", why, want)
 	}
 }
 
@@ -162,6 +189,15 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 		"a default in a call of another kind":  {"extract_go_module_proxy", proxy, `attr.label(default = "@tar//:tar"`, `attr.implementation(TAR`, outside("TAR")},
 		"a default that a name chooses":        {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = {True: "@tar//:tar", False: "//x:y"}[(MODE == "x")]`, outside("MODE")},
 		"attributes that a call makes":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool("//x:y"),`, outside("tool")},
+		"a plain attribute from names":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string(default = _X, values = sorted(_MODES.keys())),`, "is not the one that was read"},
+		"a label after a plain attribute":      {"extract_go_module_proxy", proxy, tar, `"x": attr.string(values = [(_X)]), "_tar": attr.label(default = TAR),`, outside("TAR")},
+		"labels in a dictionary from a name":   {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string_keyed_label_dict(default = _TOOLS),`, outside("_TOOLS")},
+		"a plain attribute that is not called": {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr.string, _TAR][1],`, outside("_TAR")},
+		"a function beside attr":               {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr, int(_TAR)][1],`, outside("_TAR")},
+		"a plain call of another name":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool.string(default = "//x:y"),`, outside("tool")},
+		"a function of Starlark":               {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = sorted(["@tar//:tar"])[0]`, "is not the one that was read"},
+		"a function of Starlark over a name":   {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = sorted(_TARS)[0]`, outside("_TARS")},
+		"another function of that name":        {"extract_go_module_proxy", proxy, "extract_go_module_proxy = rule(", "def sorted(x):\n    return x\n\nextract_go_module_proxy = rule(\n    toolchains = sorted([]),", outside("sorted")},
 		"an aspect with another default":       {"go_srcs", archive, `    implementation = _inner_archive_impl,`, `    implementation = _inner_archive_impl,` + "\n" + `    attrs = {"_x": attr.label(default = "//x:y")},`, "the definition of inner_archive in " + archive + " is not the one that was read"},
 		"an aspect that nobody read":           {"go_srcs", srcs, `aspects = [inner_archive],`, `aspects = [inner_archive, other],`, outside("other")},
 		"a subrule that nobody read":           {"go_srcs", srcs, `    implementation = _go_srcs_impl,`, `    implementation = _go_srcs_impl,` + "\n    subrules = [_compile],", outside("_compile")},
@@ -297,7 +333,7 @@ func TestAFormThatIsNotReadLeavesNoKey(t *testing.T) {
 
 // Each statement of a file ends where Starlark ends it, whatever its strings, brackets and comments hold.
 func TestTheStatementsOfAFile(t *testing.T) {
-	const whole = "a = rule(\n    doc = \"\"\"one )\n)\n\"\"\",  # ) and (\n    attrs = {\"b\": attr.string(doc = 'it\\'s )', default = r\"\\d)\"), \"c\": attr.string(doc = \"a \\\")\", default = r'\\d)'), \"d\": attr.string(doc = '''it's )''', default = None)},\n)"
+	const whole = "a = rule(\n    doc = \"\"\"one )\n)\n\"\"\",  # ) and (\n    attrs = {\"b\": attr.label(doc = 'it\\'s )', default = r\"\\d)\"), \"c\": attr.label(doc = \"a \\\")\", default = r'\\d)'), \"d\": attr.label(doc = '''it's )''', default = None)},\n)"
 	want := []string{
 		"\"\"\"A def and an = in a string.\n\ndef no(x):\nx = 1\n\"\"\"",
 		"load(  # the \"shared\" part )\n    \"//x:y.bzl\",\n    \"z\",  # and (\n    y = \"w\",\n)",
@@ -338,6 +374,14 @@ func TestTheStatementsOfAFile(t *testing.T) {
 	}
 	if why := (kind{}).outside(given, given["a"].text); why != "" {
 		t.Errorf("the statement %s", why)
+	}
+	const plainOnly = "o = rule(attrs = {\"b\": attr.string(values = sorted(_X))})"
+	if why := (kind{}).outside(given, plainOnly); why != "" {
+		t.Errorf("a rule with a plain attribute alone %s", why)
+	}
+	given["attr"] = givenName{file: "x/y.bzl", name: "attr"}
+	if why := (kind{}).outside(given, plainOnly); !strings.HasPrefix(why, "takes a part of itself from attr,") {
+		t.Errorf("a rule with a plain attribute of another attr is refused because %q", why)
 	}
 	for text, line := range map[string]int{
 		"  a = 1\n":                             1,

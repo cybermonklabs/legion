@@ -43,9 +43,11 @@ var kinds = map[string]kind{
 	"go_sdk_command":    {defined: []definition{{"bazel/go/sdk_command.bzl", "go_sdk_command", "aa763bfeb60de30a"}}},
 	// Its tree of modules is @go_module_proxy, which MODULE.bazel makes from the modules of go.work and from
 	// those of a nats-server release. The go command takes only what the modules of go.work name, each checked
-	// by their go.sum, so the go.mod and go.sum of that release are not in the key.
+	// by their go.sum, so the go.mod and go.sum of that release are not in the key. Its two programs are of
+	// bazel/go. A seed that a BUILD file gives it is made by a go_module_seed, which is no kind of this list, so
+	// a test that gets such a binary has no key.
 	"go_coverage_test_binary": {
-		defined: []definition{{"bazel/go/coverage_binary.bzl", "go_coverage_test_binary", "cd00af99b2351172"}},
+		defined: []definition{{"bazel/go/coverage_binary.bzl", "go_coverage_test_binary", "99aa266d6d97b495"}},
 		takes:   []string{"bazel/tools/go-module-pinned.sh"},
 		modules: true,
 	},
@@ -110,27 +112,56 @@ func shortDigest(text string) string {
 // builtin are the names that a definition can use and that are Bazel's own.
 var builtin = []string{"rule", "aspect", "subrule", "attr", "Label", "True", "False", "None"}
 
+// pure are the functions that every Bazel file has (bazel.build/rules/lib/globals/all). What one gives is made
+// of its arguments, which the statement shows, so none brings in a file.
+var pure = []string{
+	"abs", "all", "any", "bool", "dict", "dir", "enumerate", "fail", "float", "getattr", "hasattr", "hash", "int", "len",
+	"list", "max", "min", "print", "range", "repr", "reversed", "set", "sorted", "str", "tuple", "type", "zip",
+}
+
+// plain are the attributes of attr that hold a number, a string or the name of a file that the rule makes
+// (bazel.build/rules/lib/toplevel/attr). Bazel makes no dependency of such a value, wherever it comes from.
+var plain = []string{"bool", "int", "int_list", "output", "output_list", "string", "string_dict", "string_list", "string_list_dict"}
+
 // outside says that a statement takes a part of itself from a name that is given elsewhere, as with
 // attrs = COMMON, whose value can change while the statement stays. A name before = is none, as that of the
 // statement and that of an argument, nor is that of the function that implements the rule, whose file is in
-// the key. A name of Bazel's own is none where the file does not give it, nor is that of an aspect or a
-// subrule that comes from its place in defined.
+// the key, nor any in a plain attribute. A name of Bazel's own is none where the file does not give it, nor is
+// that of an aspect or a subrule that comes from its place in defined.
 func (k kind) outside(given map[string]givenName, statement string) string {
 	parts := starlarkOf(statement)
-	for i, part := range parts {
+	for i := 0; i < len(parts); i++ {
+		part := parts[i]
 		from, isGiven := given[part]
 		switch {
 		case !identifier.MatchString(part):
 		case partAt(parts, i-1) == ".":
 		case partAt(parts, i+1) == "=" && partAt(parts, i+2) != "=":
 		case partAt(parts, i-1) == "=" && partAt(parts, i-2) == "implementation":
-		case !isGiven && slices.Contains(builtin, part):
+		case !isGiven && part == "attr" && partAt(parts, i+1) == "." && slices.Contains(plain, partAt(parts, i+2)) && partAt(parts, i+3) == "(":
+			i = closing(parts, i+3)
+		case !isGiven && (slices.Contains(builtin, part) || slices.Contains(pure, part)):
 		case slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == part && from.file == d.file && from.name == d.name }):
 		default:
 			return fmt.Sprintf("takes a part of itself from %s, which is given outside that statement", part)
 		}
 	}
 	return ""
+}
+
+// closing gives the place of the bracket that closes the one at i.
+func closing(parts []string, i int) int {
+	for depth := 0; i < len(parts); i++ {
+		switch parts[i] {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return i
 }
 
 var identifier = regexp.MustCompile(`^[A-Za-z_]\w*$`)

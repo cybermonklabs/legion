@@ -111,9 +111,9 @@ A file that is none of the three is a fault of `testkeys`, and leaves no key as 
 The graph shows what a BUILD file gives a rule, and leaves out what the rule takes by itself, such as the default of an attribute that starts with `_`.
 So `kinds.go` lists each kind of rule that can make a file for a test, with the files that it takes by itself, which are in every key by their content.
 For a rule of this repository it also holds a digest of the statement that defines it, `x = rule(...)`, and of each aspect or subrule that this names.
-Where the statement is another, or takes a part of itself from a name outside it, the test has no key and the reason names the rule. So does a name of Bazel's own, such as `attr`, that the file loads or gives itself, and an aspect that the file loads from another place than the one that was read.
+Where the statement is another, or takes a part of itself from a name outside it, the test has no key and the reason names the rule. So does a name of Bazel's own, such as `attr`, that the file loads or gives itself, and an aspect that the file loads from another place than the one that was read. A name in an attribute that holds no label, such as `attr.int(values = ...)`, is none, since no file comes in by it, nor is a function that every Bazel file has, such as `sorted`, which makes its value of its arguments alone.
 Then read which files the rule takes by itself, correct its `takes`, and write the digest that the reason gives. `kinds_test.go` fails in the change that edits the rule, so that this happens there.
-The program that two of these rules run, `bazel/go/internal/actionrunner`, is in every key with the rest of `bazel/go`, and is built from its own package alone. `kinds_test.go` also fails when its `BUILD.bazel` is another than the one that was read for that.
+The programs that these rules run, `actionrunner` and `seedcache` of `bazel/go/internal`, are in every key with the rest of `bazel/go`, and are built from their own packages alone. `kinds_test.go` also fails when what makes one of them in its `BUILD.bazel` is another than what was read for that.
 
 **A `.bzl` file is read in four forms, and refused in any other.**
 `starlark.go` reads which files a `.bzl` file loads and which names it gives, since a load of `attr`, or an `attr = ...`, changes what a definition means and leaves its text as it is.
