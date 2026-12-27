@@ -501,7 +501,6 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 	})
 }
 
-// inputsRig is a rig whose client sends its own content to sessions of agents it defines itself.
 type inputsRig struct {
 	*rig
 	client *client
@@ -873,14 +872,17 @@ func TestProviderRequestBytesAcrossTurns(t *testing.T) {
 
 func inputModelRequest(t *testing.T, r *rig, model, prompt string) json.RawMessage {
 	t.Helper()
-	return testwait.Until(t, "the model to record the prompt", func() (json.RawMessage, bool) {
+	var request json.RawMessage
+	testwait.WithinPolling(t, testwait.Bounded(t, testwait.DefaultSpan, rigTeardown), testwait.Poll, "the model to record the prompt", func() bool {
 		for _, req := range r.model.requests(t) {
 			if req.Model == model && strings.HasPrefix(req.Prompt, prompt) {
-				return req.Request, true
+				request = req.Request
+				return true
 			}
 		}
-		return nil, false
+		return false
 	})
+	return request
 }
 
 func pngFixture(t *testing.T, width, height int) []byte {
