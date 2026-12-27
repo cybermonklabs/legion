@@ -28,13 +28,35 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// TestMain removes the binaries the tests built (cmdtest) and runs the tests through
+// storetest.MainEager, which storetest.Open needs. Where DISPATCH_ISSUE_LIST_SCALE_TESTS=1 lets
+// the scale tests run, as the Job's scale-tests mode sets it, it makes the template of Production's
+// seeded corpus (productionTemplate) before the tests, so no test that reads it pays its seed inside
+// a case; CI never sets it, and those tests skip there (requireScaleTests).
+func TestMain(m *testing.M) {
+	var eager []storetest.Filled
+	if os.Getenv(scaleTestsEnv) == "1" {
+		eager = append(eager, productionTemplate)
+	}
+	os.Exit(cmdtest.Run(func() int { return storetest.MainEager(m, eager...) }))
+}
+
+const scaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
+
+func requireScaleTests(t *testing.T) {
+	t.Helper()
+	if os.Getenv(scaleTestsEnv) != "1" {
+		t.Skip(scaleTestsEnv + " is unset: this test reads Production's seeded corpus and runs in the Job's " +
+			"scale-tests mode (job/issue-list-run.sh), which sets it; CI never sets it")
+	}
+}
 
 const (
 	testDispatchSubject = "system:serviceaccount:loadtest:default"

@@ -62,9 +62,12 @@ Without that variable, its own-server helper keeps the host `pg_config`/`PATH` l
 The daemon's `internal/ompsessions` takes its owned servers from its runfiles alone: `LEGION_TEST_POSTGRES16`, `LEGION_TEST_POSTGRES18` and `LEGION_TEST_PGBOUNCER` are the runfiles paths of `//bazel/postgres:bin_postgres16`, `:bin_postgres` and `:bin_pgbouncer`, with `:postgres16`, `:postgres` and `:pgbouncer` in `data`.
 Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child processes, each on a unix socket in a directory of the test's own, so `ompsessions_test` and `ompsessions_left_settings_test` run in the sandbox and are cached; without those variables the tests fail under Bazel or `GITHUB_ACTIONS=true`, and skip elsewhere.
 
-The timeline history part (`telemetry_containers_8_test`) puts its own ClickHouse data in a private directory in `/dev/shm` when that memory filesystem has at least 256 MiB free and the launcher can write there.
-On other hosts it logs why it uses the test's disk directory instead.
+Two ClickHouse services keep their server's files in a private directory in `/dev/shm`, so that the ClickHouse server does not wait for the disk to take a write: `clickhouse_migrated_in_memory` for the listener's event-store parts (`event_store_containers_test_part_*`), and `clickhouse_volume_timeline` for the timeline history part (`telemetry_containers_8_test`).
+`clickhouse_migrated_in_memory` needs 24 MiB free in that memory filesystem and `clickhouse_volume_timeline` needs 256 MiB; the launcher must also be able to write there.
+Without that, the launcher logs why and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
 Both routes use the same replicated fixture and table settings; other ClickHouse parts keep their existing storage.
+The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
+Put a test on `clickhouse_migrated_in_memory` only where its server's directory stays under 12 MB, so that four such servers fit in those 64 MiB together; `telemetry_containers_versions_blockers_test` alone fills 37 MB.
 The health check follows the test directory's restore marker to the memory-backed data directory.
 An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.
 
@@ -81,12 +84,15 @@ Keep `one-collection.sh`'s checks before and after writes so a limit that forces
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
-`clickhouse_migrated` uses `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
-Both set `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
+`clickhouse_migrated` and `clickhouse_migrated_in_memory` use `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
+Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count`, clears the store.
 The `clickhouse` service starts empty and each test applies its migrations.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
 Production migrations keep the syncs that make acknowledged rows survive a crash.
+Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
+A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
+A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
 The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
 The seeded write times come from their fixed read times.
