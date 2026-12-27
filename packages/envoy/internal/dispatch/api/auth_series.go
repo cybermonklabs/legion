@@ -35,7 +35,7 @@ func registerAuthSeconds(registry *metrics.Registry) *metrics.Histogram {
 		return nil
 	}
 	return registry.NewHistogram(authSecondsMetric,
-		"Time each request, and each socket upgrade, spent resolving its credential and deciding what its caller may see. Work done side by side counts once, for the time it took together. Left out: the handler's other work, reads inside an agent's run, an open socket's later checks, a stream's polls, and access conditions inside a statement that reads content, as in POST /api/v2/me/push-subscriptions. By the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
+		"Time each request, and each socket upgrade, spent resolving its credential and deciding what its caller sees and what its credential covers. Work done side by side counts once, for the time it took together. Left out: the handler's other work, rules on who may make one change to a record, reads inside an agent's run, an open socket's later checks, a stream's polls, and access conditions inside a statement that reads content, as in POST /api/v2/me/push-subscriptions. By the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
 		authSecondsBuckets)
 }
 

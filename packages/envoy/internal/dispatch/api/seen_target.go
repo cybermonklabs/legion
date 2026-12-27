@@ -83,6 +83,7 @@ func seenIssue(ctx context.Context, q queryer, r *http.Request, viewer model.Vie
 }
 
 func readAskSeen(ctx context.Context, q queryer, id string, viewer model.Viewer) (bool, bool, error) {
+	defer authTimeOf(ctx).span()()
 	return scanSeen(q.QueryRow(ctx, seenAskStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }
 

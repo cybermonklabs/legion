@@ -149,7 +149,6 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	defer authTimeOf(ctx).span()()
 	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
 	if err != nil || project == "" {
 		return err == nil, err

@@ -777,10 +777,12 @@ No label holds a repository, a path or a token.
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
 each request and each socket upgrade spends resolving its credential and deciding what its caller
-may see. Reads that run side by side count once, for the time they took together. It leaves out the
-handler's other work, reads inside an agent's run, an open socket's later checks, a stream's polls,
-and access conditions inside a statement that reads content. `POST /api/v2/me/push-subscriptions`
-has such a statement when it enrolls a first device, so only its credential's time counts there.
+sees and what its credential covers. Reads that run side by side count once, for the time they took
+together. It leaves out the handler's other work, rules on who may make one change to a record (its
+assignee, a role that approves), reads inside an agent's run, an open socket's later checks, a
+stream's polls, and access conditions inside a statement that reads content.
+`POST /api/v2/me/push-subscriptions` has such a statement when it enrolls a first device, so only
+its credential's time counts there.
 The buckets are `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
 
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each

@@ -22,7 +22,7 @@ func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, is
 			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
 		canonical, err := s.allowedProjectLogin(ctx, login, func() (string, error) {
-			project, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
+			project, _, err := untimedIssueProject(ctx, s.deps.Store.Pool, issueKey)
 			return project, err
 		})
 		if err != nil {

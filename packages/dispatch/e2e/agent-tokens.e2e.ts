@@ -1173,6 +1173,30 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
   await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-1.png") });
 });
 
+test("in a 1,024 px window with a mouse alone a token's card keeps its space above its name and above its second line", async ({
+  page,
+}) => {
+  const minted = await mintSevenNames();
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto("/settings");
+  await expect(tokenCard(page, minted[0].name)).toHaveCount(1);
+  expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(false);
+  for (const token of minted) {
+    const card = tokenCard(page, token.name);
+    const outer = await card.boundingBox();
+    const first = await card.locator(":scope > div").first().boundingBox();
+    const second = await card.locator(":scope > div").nth(1).boundingBox();
+    if (outer === null || first === null || second === null) {
+      throw new Error(`${token.name}'s card is not drawn`);
+    }
+    expect(first.y - outer.y, `the space above ${token.name}'s name`).toBeCloseTo(12, 0);
+    expect(
+      second.y - (first.y + first.height),
+      `the space above ${token.name}'s second line`
+    ).toBeCloseTo(8, 0);
+  }
+});
+
 test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
   page,
 }, testInfo) => {

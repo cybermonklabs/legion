@@ -119,6 +119,11 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 }
 
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
+	defer authTimeOf(ctx).span()()
+	return untimedIssueProject(ctx, q, key)
+}
+
+func untimedIssueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from public.issues i

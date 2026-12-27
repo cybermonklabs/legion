@@ -427,6 +427,7 @@ func (b *planBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 }
 
 func (b *planBackend) project(ctx context.Context, ref string) (string, error) {
+	defer authTimeOf(ctx).span()()
 	var key string
 	err := b.q.QueryRow(ctx, `select p.key from projects p where p.key = $1 and `+access.ProjectClause("p.key", "$2"),
 		strings.ToUpper(strings.TrimSpace(ref)), b.visibility).Scan(&key)
@@ -437,6 +438,7 @@ func (b *planBackend) project(ctx context.Context, ref string) (string, error) {
 }
 
 func (b *planBackend) visibleIssues(ctx context.Context, keys []string) (map[string]bool, error) {
+	defer authTimeOf(ctx).span()()
 	rows, err := b.q.Query(ctx, `select candidate.key from unnest($1::text[]) as candidate(key) where `+
 		access.IssueProjectClause("candidate.key", "$2"), keys, b.visibility)
 	if err != nil {
@@ -515,6 +517,7 @@ func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 		}
 		id = candidate.ID
 	}
+	defer authTimeOf(ctx).span()()
 	var ask goingPlanAsk
 	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key from asks a where a.id = $1::uuid and `+
 		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey)

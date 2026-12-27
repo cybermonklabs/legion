@@ -1,0 +1,415 @@
+package api
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+var whatIsNoGate = map[string][]string{
+	"it reads content, which an access clause bounds": {
+		"api.(*planBackend).issue", "api.(*server).issueCoverage", "api.(*server).issueEventBasis", "api.(*server).loadAskFor", "api.(*server).readEventPage",
+		"api.(*server).readIssueDetails", "api.(*server).readIssueParts", "api.(*server).resolveCheck", "api.WaitingPairs",
+		"api.attachAskReadFields", "api.closureBudget.Query", "api.readIssueWriteRows", "api.sendAskDetails", "refs.IssueDescendants", "refs.loadArtifactNodes",
+	},
+	"it asks who may make one change to a record":                   {"api.readIssuePriorityStanding"},
+	"it reads the grant a run stored, not the request's credential": {"api.(*server).goingGrantCallerChecked"},
+	"it is a read that requests share":                              {"api.(*gitHubSnippetFiles).read"},
+}
+
+var accessMark = regexp.MustCompile(regexp.QuoteMeta(access.Marker) + `|/\* visibility predicate: |\bvisibility = 'private'`)
+
+var unmarkedGates = []string{
+	"select 1 from project_controllers where",
+	"select kind from asks where",
+	"select generation from user_sessions where",
+	"select refresh_token, now() - confirmed_at",
+	"select access_token from github_connections",
+	"coalesce(github_login, '')",
+	"left join github_reader_proofs",
+	"where token_hash = $1",
+	projectsNameRepositoryQuery,
+	ownedPodSessionsStatement,
+	documentProjectsByID,
+	documentProjectsByAddress,
+}
+
+func isGateRead(sql string) bool {
+	return accessMark.MatchString(sql) ||
+		slices.ContainsFunc(unmarkedGates, func(part string) bool { return strings.Contains(sql, part) })
+}
+
+type gateReads struct {
+	mu      sync.Mutex
+	timed   map[string]bool
+	untimed map[string]string
+}
+
+func (g *gateReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	g.read(ctx, data.SQL)
+	return ctx
+}
+
+func (g *gateReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (g *gateReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		g.read(ctx, query.SQL)
+	}
+	return ctx
+}
+
+func (g *gateReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (g *gateReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (g *gateReads) read(ctx context.Context, sql string) {
+	timed := authTimeOf(ctx)
+	if timed == nil || !isGateRead(sql) {
+		return
+	}
+	timed.mu.Lock()
+	open, observed := timed.open > 0, timed.observed
+	timed.mu.Unlock()
+	if observed {
+		return
+	}
+	sender := statementSender()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if open {
+		g.timed[sender] = true
+	} else {
+		g.untimed[sender] = strings.Join(strings.Fields(sql), " ")
+	}
+}
+
+func (g *gateReads) taken() (timed map[string]bool, untimed map[string]string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	timed, untimed = g.timed, g.untimed
+	g.timed, g.untimed = map[string]bool{}, map[string]string{}
+	return timed, untimed
+}
+
+var namedByTheirCaller = []string{
+	"api.untimedIssueProject", "api.queryProjectControllerMatch", "api.projectControllerMatches",
+	"api.(*server).goingSignInStands", "api.goingSignInCurrent", "api.(*server).goingMembershipStands",
+	"api.currentGoingMembership", "identity.(*Membership).ConfirmCurrent",
+}
+
+var closureSuffix = regexp.MustCompile(`(\.func\d+|-range\d+|\.\d+|\[\.\.\.\])+$`)
+
+func statementSender() string {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	for {
+		frame, more := frames.Next()
+		_, name, ours := strings.Cut(frame.Function, "/internal/dispatch/")
+		if ours && !strings.HasPrefix(name, "store.") && !strings.HasPrefix(name, "store/") && !strings.HasSuffix(frame.File, "/auth_gates_test.go") {
+			sender := closureSuffix.ReplaceAllString(name[strings.LastIndex(name, "/")+1:], "")
+			if !slices.Contains(namedByTheirCaller, sender) {
+				return sender
+			}
+		}
+		if !more {
+			return "an unknown sender"
+		}
+	}
+}
+
+type gateRow struct {
+	what, gate string
+	status     int
+	send       func() *httptest.ResponseRecorder
+}
+
+// Each read that answers whether a request's own caller sees something, or whether its credential
+// covers it, or that reads that credential again, is on the request's open timer. The rows send
+// about one request for each such gate, as a person and by a credential that a private project is
+// hidden from, so that each gate asks the store. Five rows run a gate inside the context a route
+// gives it, where the route needs more than these fixtures hold.
+//
+// A row fails where its request sends any access read on no open timer, unless whatIsNoGate says
+// what the read is instead, and where it no longer reaches its own gate. An access read is known by
+// the mark an access clause carries (accessMark), or by its words where it carries none
+// (unmarkedGates), and by the function that sent it. A function that reads for a gate and for a rule
+// alike, as a sign-in is read for the request's credential and for a run's stored grant, goes by its
+// caller (namedByTheirCaller).
+//
+// A gate that only another route reaches, or whose words are not here, can still be missed.
+//
+// Control: each timer of a gate removed alone fails this test or a row of auth_series_test.go here
+// or in the routes package.
+func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
+	t.Parallel()
+	gates := &gateReads{timed: map[string]bool{}, untimed: map[string]string{}}
+	unused := map[string]string{}
+	for reason, senders := range whatIsNoGate {
+		for _, sender := range senders {
+			unused[sender] = reason
+		}
+	}
+	excused := maps.Clone(unused)
+	for _, world := range []struct {
+		name string
+		rows func(*testing.T, *gateReads) []gateRow
+	}{
+		{"a private project beside a public one", twoProjectGateRows},
+		{"a command run's plan", planGateRows},
+		{"a GitHub snippet", snippetGateRows},
+	} {
+		t.Run(world.name, func(t *testing.T) {
+			rows := world.rows(t, gates)
+			gates.taken()
+			for _, row := range rows {
+				response := row.send()
+				timed, untimed := gates.taken()
+				if response.Code != row.status {
+					t.Errorf("%s: %d %.300s, want %d", row.what, response.Code, response.Body.String(), row.status)
+				}
+				if !timed[row.gate] {
+					t.Errorf("%s sent no read of %s on an open timer: it sent %v on one, and %v on none", row.what, row.gate,
+						slices.Sorted(maps.Keys(timed)), slices.Sorted(maps.Keys(untimed)))
+				}
+				for sender, sql := range untimed {
+					if _, known := excused[sender]; !known {
+						t.Errorf("%s: %s sent an access read on no open timer: time it (authTimeOf(ctx).span), or say in whatIsNoGate what it is instead\n\t%.300s",
+							row.what, sender, sql)
+					}
+					delete(unused, sender)
+				}
+			}
+		})
+	}
+	for sender, reason := range unused {
+		t.Errorf("whatIsNoGate excuses %s because %s, and no row sends an untimed access read of it: remove it", sender, reason)
+	}
+}
+
+func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
+	const (
+		person                          = "bob"
+		approver, delegated, controller = "an-approve-only-token", "a-delegated-token", "controller"
+	)
+	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		listed := `[]`
+		if r.URL.Path == "/v1/sessions" {
+			listed = `[{"session_id":"ses-of-a-pod","title":"In a pod","last_seen":100}]`
+		}
+		_, _ = w.Write([]byte(listed))
+	}))
+	testcleanup.Add(t, envoy.Close)
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		metrics: metrics.New(), tracer: gates, envoyURL: envoy.URL, pushPublicKey: pushTestPublicKey,
+		podView: &fakePodReader{bindings: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}},
+	}, serveDelegationForTest)
+	caller := newBrokerCaller(t)
+	scoped := liveNamedToken(caller.jkt)
+	scoped.Projects = []string{brokerTestProject}
+	rig.broker.Says(scopedToken, scoped)
+	rig.broker.Says(approver, approveOnlyAnswer(caller.jkt))
+	rig.broker.SaysRaw(delegated, strings.ReplaceAll(delegationWireAnswer(t, caller.jkt, "s1"), "ACME", brokerTestProject))
+
+	own := seedCheckResult(t, rig, seedProject(t, rig, brokerTestProject, "Open"))
+	hidden := seedProject(t, rig, privateTestProject, "Hidden")
+	seedExec(t, rig.database, "one project made private", `update projects set owner = 'alice', visibility = 'private' where key = $1`, hidden.key)
+	seedPeople(t, rig.database, person)
+	rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", map[string]any{"body": "It is in dispatch://" + own.key + "/artifact/notes-md."})
+	parent := createdIssue(t, "file a parent", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.key, "title": "The parent", "spec": "# The parent\n\n:::requirement{#r1}\nIt opens.\n:::\n", "force": true})).Key
+	asController := &controllerAPIRig{brokerTokenRig: rig, caller: caller}
+	daemon := liveDaemonToken(caller.jkt)
+	daemon.Session, daemon.Projects = "legion-daemon:"+own.key, []string{own.key}
+	rig.broker.Says("daemon-"+own.key, daemon)
+	asController.publishRevision(t, own.key, new(brokerTestSession), 1)
+	asController.saySession(controller, own.key, brokerTestSession)
+
+	issue := "/api/v1/issues/" + own.issue
+	gone := uploadDocument(t, rig.handler, issue, "gone.md", deletedDocumentText("gone.md", "gone_ask")).Artifact
+	awaitSettled(t, rig.database, gone.ID)
+	markDeleted(t, rig.database, gone.ID, 1)
+	goneBlock := refs.BlockRef("dispatch://"+own.issue+"/artifact/"+gone.Slug, "gone_ask")
+	seedExec(t, rig.database, "a comment's event of before events listed their reply's projects",
+		`update events set payload = payload || '{"reply_block":{"node":"comment/`+own.comment+`#p1","text":"A remark."}}'::jsonb
+			where type = 'comment.created' and issue_key = $1`, own.issue)
+	nameLegionDaemon(t, rig.handler, own.key, "https://legion.example")
+	seedLegionObservation(t, rig.database, own.key, own.issue, legion.FieldPhase, `"awaiting_person"`, time.Now())
+	seedLegionObservation(t, rig.database, own.key, own.issue, legion.FieldWaitingOn, `{"kind":"ask","ask":"`+own.ask+`"}`, time.Now())
+
+	asPerson := func(method, path string, body any) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder { return dispatchRequest(t, rig.handler, method, path, body, person) }
+	}
+	by := func(token, method, path string, body any) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder { return rig.serve(caller.presenting(t, method, path, token, body)) }
+	}
+	inside := func(asked *http.Request, gate func(context.Context) error) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			response := httptest.NewRecorder()
+			rig.served.timeAuth(func(w http.ResponseWriter, r *http.Request) {
+				caller, _, err := rig.served.optionalActor(r)
+				if err == nil {
+					r = requestWithViewer(r, caller)
+					_, err = rig.served.requestViewer(r.Context())
+				}
+				if err == nil {
+					err = gate(r.Context())
+				}
+				if err != nil {
+					rig.served.writeHandlerError(w, r, err)
+				}
+			})(response, asked)
+			return response
+		}
+	}
+	byToken := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
+	byToken.Header.Set("Authorization", "Bearer "+mintPersonalToken(t, rig.handler, person, "on the page", nil).Token)
+	child := func(title string) map[string]any {
+		return map[string]any{"project": own.key, "title": title, "parent": parent, "blocked_by": []string{own.issue}, "force": true}
+	}
+	return []gateRow{
+		{"a person's read of an issue", "api.(*server).sightOf", http.StatusOK, asPerson(http.MethodGet, issue, nil)},
+		{"a person's read of an issue's subscribers", "api.issueProject", http.StatusOK, asPerson(http.MethodGet, issue+"/subscribers", nil)},
+		{"a person's read of an issue's references", "api.seenReferences", http.StatusOK, asPerson(http.MethodGet, issue+"/references", nil)},
+		{"a person's read of an issue's events", "api.(*server).eventSeesUnknownReplySource", http.StatusOK, asPerson(http.MethodGet, issue+"/events", nil)},
+		{"a person's read of what an issue waits on", "api.askSeen", http.StatusOK, asPerson(http.MethodGet, issue+"/legion", nil)},
+		{"a person's read of an ask", "api.readAskSeen", http.StatusOK, asPerson(http.MethodGet, "/api/v1/asks/"+own.ask, nil)},
+		{"a person's read of a comment's followers", "api.commentProject", http.StatusOK, asPerson(http.MethodGet, "/api/v1/comments/"+own.comment+"/followers", nil)},
+		{"a person's read of their mark on a document", "api.artifactProject", http.StatusOK, asPerson(http.MethodGet, "/api/v1/me/documents/"+own.document+"/read", nil)},
+		{"a person's read of a deleted document's block", "api.hidesBlock", http.StatusGone, asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
+		{"a person's read of the search's coverage", "api.(*server).searchCoverage", http.StatusNotFound, asPerson(http.MethodGet, "/api/v1/search/coverage", nil)},
+		{"a person's read of the roster", "api.(*server).addOwnedPodSessions", http.StatusOK, asPerson(http.MethodGet, "/api/v1/agents", nil)},
+		{"a person's marks on a document", "api.(*server).hiddenFromCaller", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/marks",
+			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.document, "read_version": 1}}})},
+		{"a person's marks on an ask", "api.(*server).unseenAsks", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/marks",
+			map[string]any{"items": []map[string]any{{"kind": "ask", "id": own.ask, "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}})},
+		{"a person's first device", "api.(*server).postPushSubscription", http.StatusOK, func() *httptest.ResponseRecorder {
+			return pushTestRequest(t, rig.handler, http.MethodPost, pushSubscriptionsPath, person, testServerURL, pushTestBody(pushTestEndpoint, "Phone"))
+		}},
+		{"a person's create under a parent, behind a blocker", "api.seenIssueKeys", http.StatusCreated, asPerson(http.MethodPost, "/api/v1/issues", child("By a person"))},
+		{"a credential's create under a parent, behind a blocker", "api.readCreateParent", http.StatusCreated, by(scopedToken, http.MethodPost, "/api/v1/issues", child("By a credential"))},
+		{"a credential's create in its project", "api.projectVisibility", http.StatusCreated, by(scopedToken, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": own.key, "title": "Alone", "force": true})},
+		{"a person's read of the coverage of an issue with children", "api.seenDescendants", http.StatusOK, asPerson(http.MethodGet, "/api/v1/issues/"+parent+"/coverage", nil)},
+		{"a credential's change of a blocker", "api.readDependencyKeys", http.StatusOK, by(scopedToken, http.MethodPatch, issue, map[string]any{"parent": parent})},
+		{"a credential's comment on an issue", "api.issueProject", http.StatusCreated, by(scopedToken, http.MethodPost, issue+"/comments", map[string]any{"body": "Seen."})},
+		{"a credential's change of an issue's status", "api.issueProject", http.StatusOK, by(scopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "todo"})},
+		{"a credential's result of a check", "api.issueProject", http.StatusOK, by(scopedToken, http.MethodPost, issue+"/results/dry-run", resultBody("k1", "pass", headCommit, nil))},
+		{"a credential's retraction of a result", "api.issueProject", http.StatusCreated, by(scopedToken, http.MethodPost, "/api/v1/results/"+own.result+"/retract", map[string]any{"reason": "It read another commit."})},
+		{"a credential's read of a head's checks", "api.(*server).getCIVerification", http.StatusNotFound, by(scopedToken, http.MethodGet, ciVerificationPath("v1", own.issue, ciVerificationHead()), nil)},
+		{"an approve-only token's answer to an ask", "api.(*server).askKind", http.StatusForbidden, func() *httptest.ResponseRecorder {
+			answer := caller.presenting(t, http.MethodPost, "/api/v1/asks/"+own.ask+"/answer", approver, map[string]any{"text": "This way.", "expected_edited_at": nil})
+			answer.Header.Set(contracts.IdempotencyKeyHeader, "an-approve-only-answer")
+			return rig.serve(answer)
+		}},
+		{"a delegated token's reply to a comment", "api.commentProject", http.StatusCreated, by(delegated, http.MethodPost, issue+"/comments", map[string]any{"body": "Agreed.", "reply_to": own.comment})},
+		{"a controller's write of its project's assignee", "api.lockProjectP0ControllerMatch", http.StatusOK, by(controller, http.MethodPut, "/api/v1/projects/"+own.key+"/default-assignee", map[string]any{"assignee": brokerTestPerson})},
+		{"a controller's create of a P0 issue", "api.projectP0ControllerMatches", http.StatusCreated, by(controller, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": own.key, "title": "At once", "priority": 0, "force": true})},
+		{"a personal token's sign-in to the page", "api.(*server).lookUpPersonalToken", http.StatusOK, inside(byToken, func(context.Context) error { return nil })},
+		{"a definition of an ask's words", "api.readAskSeen", http.StatusOK, inside(newDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+			_, err := rig.served.defineSubject(ctx, defineInput{AskID: own.ask}, person, []string{"way"})
+			return err
+		})},
+		{"a pointer to another issue's block", "api.farEndUnseen", http.StatusOK, inside(newDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+			_, err := farEndUnseen(ctx, rig.served.deps.Store.Pool, refs.BlockNodeKind, own.issue+"/verification-md#k1")
+			return err
+		})},
+		{"a spec form's finding in another document", "api.specFormHeldFrom", http.StatusOK, inside(newDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+			_, _, _, err := specFormAnswerFor(ctx, rig.served.deps.Store.Pool, gone.ID, nil, []specFormFinding{{ArtifactID: own.document}}, specFormList{})
+			return err
+		})},
+	}
+}
+
+func planGateRows(t *testing.T, gates *gateReads) []gateRow {
+	w := newCookieCommandWitness(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), gates), metrics: metrics.New()})
+	createTestIssue(t, w.bob, "HIDE", "Out of alice's sight")
+	seedExec(t, w.db, "another person's project made private", `update projects set owner = $1, visibility = 'private' where key = 'HIDE'`, commandWitnessBob)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	ask := decodeBody[struct{ ID string }](t, dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+		map[string]any{"question": "Which chart is next?"}, "")).ID
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"),
+		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: commandJSON(t, map[string]any{"project": commandWitnessProject, "title": "Draw the next chart"})})
+	var plan goingplan.Plan
+	return []gateRow{
+		{"a person's read of a run's plan", "api.(*planBackend).project", http.StatusOK, func() *httptest.ResponseRecorder {
+			response := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
+			plan = decodeBody[goingplan.Plan](t, response)
+			return response
+		}},
+		{"a person's approval of a plan's rows", "api.(*server).ownGoingSignInStands", http.StatusOK, func() *httptest.ResponseRecorder {
+			response := w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: false})
+			applyCommandRows(t, client, plan.Run, []int{0})
+			return response
+		}},
+		{"a person's undo of a plan", "api.(*planBackend).visibleIssues", http.StatusOK, func() *httptest.ResponseRecorder {
+			response := httptest.NewRecorder()
+			w.alice.ServeHTTP(response, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
+			return response
+		}},
+		{"a plan's follow of an ask", "api.(*planBackend).ask", http.StatusOK, func() *httptest.ResponseRecorder {
+			response, asked := httptest.NewRecorder(), newDispatchRequest(t, http.MethodGet, "/", nil, "")
+			asked.AddCookie(w.aliceCookie)
+			w.server.timeAuth(func(rw http.ResponseWriter, r *http.Request) {
+				person, _, err := w.server.optionalActor(r)
+				if err != nil {
+					w.server.writeHandlerError(rw, r, err)
+					return
+				}
+				reader, err := w.server.goingPlanReader(r.Context(), w.server.deps.Store.Pool, person)
+				if err == nil {
+					_, err = reader.ask(r.Context(), ask)
+				}
+				if err != nil {
+					w.server.writeHandlerError(rw, r, err)
+				}
+			})(response, asked)
+			return response
+		}},
+	}
+}
+
+func snippetGateRows(t *testing.T, gates *gateReads) []gateRow {
+	database := storetest.Open(t)
+	rig := snippetRigOn(t, testServerOptions{
+		store: storetest.TracedStore(t, database, gates), metrics: metrics.New(),
+		identity: &onePrincipalIdentity{header: headerIdentity(database), login: "alice", principal: drivePrincipal},
+	})
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	linkGitHubAccount(t, database, "alice", drivePrincipal, "a-linked-token-not-a-secret", "a-refresh-token-not-a-secret")
+	seedPeople(t, database, "bob")
+	read := func(login string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 20), nil, login)
+		}
+	}
+	return []gateRow{
+		{"a person's snippet of a repository no project they see names", "api.(*server).getGitHubSnippet", http.StatusOK, read("bob")},
+		{"a person's snippet through their linked account", "api.(*server).linkedConnection", http.StatusOK, read("alice")},
+		{"their linked account's token", "api.(*server).snippetReader", http.StatusOK, read("alice")},
+		{"their linked account, read again", "api.(*server).currentSnippetReader", http.StatusOK, read("alice")},
+		{"what they may see of the repository", "api.snippetAuthority", http.StatusOK, read("alice")},
+	}
+}
