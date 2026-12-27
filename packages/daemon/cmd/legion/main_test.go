@@ -2825,15 +2825,14 @@ func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 			want:    "blocked on Dispatch links: 1 — LEGION-209 waits on LEGION-300\n",
 		},
 		{
-			name:    "a blocked_by cycle",
+			name:    "a wait on blockers Dispatch names no key of",
 			active:  `[]`,
 			waiting: `["LEGION-211"]`,
 			trees:   `["LEGION-211"]`,
-			blocked: `[{"issue":"LEGION-211","blockedBy":["LEGION-212"]},` +
-				`{"issue":"LEGION-212","blockedBy":["LEGION-211"],"cycle":"LEGION-211"}]`,
-			held:   `[]`,
-			issues: `{` + queuedRoot + `}`,
-			want:   "blocked on Dispatch links: 2 — LEGION-211 waits on LEGION-212; LEGION-212 waits on LEGION-211 cycle LEGION-211\n",
+			blocked: `[{"issue":"LEGION-211"}]`,
+			held:    `[]`,
+			issues:  `{` + queuedRoot + `}`,
+			want:    "blocked on Dispatch links: 1 — LEGION-211 waits on blockers Dispatch reports unfinished\n",
 		},
 		{name: "none", active: `[]`, waiting: `[]`, trees: `[]`, blocked: `[]`, held: `[]`, issues: `{}`, want: "blocked on Dispatch links: none\n"},
 	} {

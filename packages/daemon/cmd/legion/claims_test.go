@@ -681,13 +681,12 @@ func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
 	d := newOperatorDaemon(t)
 	d.succeed(d.spawnArgs()...)
 	d.ready(architectClaim)
-	refused := fake.SpawnResult{Err: errors.New("the session table holds no such session")}
-	d.runtime.ScriptResume(refused, refused)
+	d.runtime.ScriptResume(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: legionclaim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}})
 	machine, _ := d.claimSupervisor.Machine(architectClaim)
 	if err := machine.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone,
 	}}); err == nil {
-		t.Fatal("the missing-session relaunches answered no error")
+		t.Fatal("the relaunch the runtime refused for its prompt answered no error")
 	}
 
 	session := machine.Claim().Session
@@ -700,7 +699,7 @@ func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
 	if sent.Session != session {
 		t.Fatalf("forget-session sent %+v, want %s", sent, session)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 failed died 3 " + thisBinarysContract + " - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 failed died 2 " + thisBinarysContract + " - - - -\n"; out != want {
 		t.Fatalf("forget-session stdout = %q, want %q", out, want)
 	}
 }
@@ -726,10 +725,9 @@ func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
 func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
-	d.runtime.ScriptSpawn(refused, refused, refused)
+	d.runtime.ScriptSpawn(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: legionclaim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}})
 	if code, _, _ := d.claims(d.spawnArgs()...); code != 1 {
-		t.Fatalf("spawn whose every launch the runtime refused exited %d, want 1", code)
+		t.Fatalf("spawn whose launch the runtime refused for its prompt exited %d, want 1", code)
 	}
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
 		"--role", "implementer")
@@ -745,7 +743,7 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	if want := []string{"GET /legion/v1/operator/claims", "POST /legion/v1/operator/claims/" + string(architectClaim) + "/retry"}; !slices.Equal(asked, want) {
 		t.Fatalf("retry --failed asked %q, want %q", asked, want)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 4 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 2 0 - - - -\n"; out != want {
 		t.Fatalf("retry --failed stdout = %q, want %q", out, want)
 	}
 
