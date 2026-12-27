@@ -586,8 +586,7 @@ func (r *silentProofRow) settle(checkpoint string) api.OperatorClaim {
 	r.within(checkpoint, string(r.token)+" to hold no task and run no turn", func() bool {
 		held = r.claim()
 		switch {
-		case held.Pending != nil || !(claimHeldIn(held, supervise.StateReady, r.api.stored(r.token)) ||
-			claimHeldIn(held, supervise.StateIdle, r.api.stored(r.token))):
+		case held.Pending != nil || !claimHeldIn(held, supervise.StateIdle, nil):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
@@ -656,7 +655,7 @@ func (r *silentProofRow) await(checkpoint string) *silentProofPrompt {
 			return p
 		case <-tick.C:
 		}
-		if held := r.claim(); claimHeldIn(held, supervise.StateFailed, r.api.stored(r.token)) {
+		if held := r.claim(); claimHeldIn(held, supervise.StateFailed, nil) {
 			r.stop(checkpoint, "the claim failed (%s) before the prompt arrived", silentProofFailure(held))
 			return nil
 		}
@@ -714,7 +713,7 @@ func (r *silentProofRow) charged(checkpoint string, failures, retires int) {
 		case <-tick.C:
 		}
 		held := r.claim()
-		if claimHeldIn(held, supervise.StateFailed, r.api.stored(r.token)) {
+		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.stop(checkpoint, "the claim failed (%s) before the charge was read", silentProofFailure(held))
 			return
 		}
@@ -824,7 +823,7 @@ func (r *silentProofRow) awaitProcess(checkpoint string, old silentProofProcess)
 		if slices.ContainsFunc(processes, func(process silentProofProcess) bool { return process.At.After(old.At) && process.PID != old.PID }) {
 			return processes[len(processes)-1], true
 		}
-		if held := r.claim(); claimHeldIn(held, supervise.StateFailed, r.api.stored(r.token)) {
+		if held := r.claim(); claimHeldIn(held, supervise.StateFailed, nil) {
 			r.stop(checkpoint, "the claim failed (%s) instead of being relaunched", silentProofFailure(held))
 			return silentProofProcess{}, false
 		}
@@ -870,7 +869,7 @@ func (r *silentProofRow) failedAtBound(checkpoint string) {
 				next.PID, next.Session, next.Resumed)
 			return
 		}
-		if held = r.claim(); claimHeldIn(held, supervise.StateFailed, r.api.stored(r.token)) {
+		if held = r.claim(); claimHeldIn(held, supervise.StateFailed, nil) {
 			break
 		}
 		if ranOut := len(r.records(silentProofWaitRanOut)); ranOut > r.waits+1 {
@@ -915,7 +914,7 @@ func (r *silentProofRow) notFailed(checkpoint string, p *silentProofPrompt) {
 	if p == nil {
 		return
 	}
-	if held := p.read; held.State == string(api.ClaimWordOf(supervise.StateFailed)) || held.Failure != nil {
+	if held := p.read; claimHeldIn(held, supervise.StateFailed, nil) || held.Failure != nil {
 		r.mismatch(checkpoint, "the claim is %s, want it not failed", silentProofFailure(held))
 	}
 }
@@ -982,7 +981,7 @@ func (r *silentProofRow) turn(checkpoint string, mark int, delivery string) {
 		case <-tick.C:
 		}
 		if starts = r.turnStarts(); len(starts) > mark {
-			if held = r.claim(); claimHeldIn(held, supervise.StateWorking, r.api.stored(r.token)) {
+			if held = r.claim(); claimHeldIn(held, supervise.StateWorking, nil) {
 				break
 			}
 		}
