@@ -9,6 +9,7 @@ import {
   COMPLETE,
   expectOwedAnswers,
   expectRemindedOfNothing,
+  lastActivityReport,
   NEVER,
   OWES_NOTHING,
   PANE_ROW_GUARD_MS,
@@ -290,10 +291,9 @@ test.skipIf(skip)(
     expect(pane.completions()).toEqual([]);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
-    const reports = pane.requests
-      .filter((request) => request.path === ACTIVITY_ROUTE)
-      .map((request) => request.body);
-    expect(reports.at(-1)).toMatchObject({ activity: { phase: { nextReminderAt: null } } });
+    expect(lastActivityReport(pane)).toMatchObject({
+      activity: { phase: { nextReminderAt: null } },
+    });
   },
   COLD_PANE_GUARD_MS
 );
