@@ -117,8 +117,6 @@ type Input struct {
 	rows *reviewedRows
 }
 
-// reviewedRows are the reviewed rows the rules judge by, read once for an Input, so that a test
-// judges a mutated row without changing reviewed's.
 type reviewedRows struct {
 	families        []reviewed.Family
 	closed, lanes   []string
@@ -215,14 +213,10 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 	return in
 }
 
-// controlCaptures are the subjects the control store captures (topology.ControlSubjects).
 func controlCaptures() []string {
 	return slices.Clone(topology.ControlSubjects)
 }
 
-// intakeCaptures are the subjects each of the intake receiver's stores captures, by its stream, as
-// internal/intake/stores declares them: the delivery stream's subjects, and the body store's chunks
-// and metadata.
 func intakeCaptures() map[string][]string {
 	captures := map[string][]string{}
 	for _, s := range stores.Declared(stores.Copies) {
@@ -237,12 +231,12 @@ func intakeCaptures() map[string][]string {
 }
 
 const (
-	jsAPI       = "$JS.API." // the JetStream API
-	jsAck       = "$JS.ACK." // a consumer's acknowledgements
-	kvKeys      = "$KV."     // a bucket's keys, $KV.<bucket>.<key>
-	kvStream    = "KV_"      // a bucket's stream, KV_<bucket>
-	objStream   = "OBJ_"     // an object store's stream, OBJ_<bucket>
-	objSubjects = "$O."      // an object store's chunks and metadata, $O.<bucket>.C.> and $O.<bucket>.M.>
+	jsAPI       = "$JS.API."
+	jsAck       = "$JS.ACK."
+	kvKeys      = "$KV."
+	kvStream    = "KV_"
+	objStream   = "OBJ_"
+	objSubjects = "$O."
 )
 
 // Check is every refusal of in, each naming its rule, in the order of the rules; none for a step
@@ -258,8 +252,6 @@ func Check(in Input) []Refusal {
 	return j.refusals
 }
 
-// judge is one Check's state: its input, the walk of what arrives in each account, and the
-// refusals found so far.
 type judge struct {
 	in       Input
 	l        natslayout.Layout
@@ -278,7 +270,6 @@ func (j *judge) refuse(rule Rule, account, subject, format string, args ...any) 
 	j.add(Refusal{Rule: rule, Account: account, Subject: subject, Detail: fmt.Sprintf(format, args...)})
 }
 
-// refuseReach is refuse for a creator that creates on stream, or configures it, and reaches capture.
 func (j *judge) refuseReach(rule Rule, account, subject, creator, stream, capture, format string, args ...any) {
 	j.add(Refusal{Rule: rule, Account: account, Subject: subject, Detail: fmt.Sprintf(format, args...), Creator: creator, Stream: stream, Capture: capture})
 }
@@ -289,17 +280,12 @@ func (j *judge) add(r Refusal) {
 	}
 }
 
-// arrival is one subject that can arrive in Account from From's clients: a service import of From
-// of Account's service (Service), on its exported subject, or a stream import of Account from From
-// on its importing-side pattern, after its mapping or prefix (Stream).
 type arrival struct {
 	Account, From, Subject string
 	Service                *natslayout.ServiceImport
 	Stream                 *natslayout.StreamImport
 }
 
-// incoming is every arrival of the layout, the one walk every crossing rule reads. A stream import
-// whose mapping the server would refuse is refused under RuleImportMapping and arrives nowhere.
 func (j *judge) incoming() []arrival {
 	var arrivals []arrival
 	for ai := range j.l.Accounts {
@@ -321,8 +307,6 @@ func (j *judge) incoming() []arrival {
 	return arrivals
 }
 
-// wildcardFunction is a destination token of the server's wildcard mapping function,
-// {{wildcard(N)}}, which addMappedStreamImportWithClaim reads as a placeholder like $N.
 var wildcardFunction = regexp.MustCompile(`^{{\s*[wW]ildcard\s*\((.*)\)\s*}}$`)
 
 // EffectiveImportSubject is the pattern on which i's messages arrive in the importing account, as
@@ -353,7 +337,6 @@ func EffectiveImportSubject(i natslayout.StreamImport) (string, error) {
 	return transformUntokenize(numbered), nil
 }
 
-// transformTokenize numbers each * token of subject, $1 first, as the server's own does.
 func transformTokenize(subject string) string {
 	tokens := strings.Split(subject, ".")
 	n := 0
@@ -366,8 +349,6 @@ func transformTokenize(subject string) string {
 	return strings.Join(tokens, ".")
 }
 
-// transformUntokenize reads each placeholder token of subject, $N or {{wildcard(N)}}, as *, as the
-// server's own does.
 func transformUntokenize(subject string) string {
 	tokens := strings.Split(subject, ".")
 	for k, token := range tokens {
@@ -379,11 +360,8 @@ func transformUntokenize(subject string) string {
 	return strings.Join(tokens, ".")
 }
 
-// occupantName names o in a refusal: its kind and its user.
 func occupantName(o natslayout.Occupant) string { return o.Kind + "/" + o.User }
 
-// placeOf is the account l places o in: its own placement, else the placement of every user of its
-// kind, else the callout account.
 func placeOf(l natslayout.Layout, o natslayout.Occupant) string {
 	for _, want := range []natslayout.Occupant{o, {Kind: o.Kind}} {
 		if i := slices.IndexFunc(l.Placements, func(p natslayout.Placement) bool { return p.Occupant == want }); i >= 0 {
@@ -393,8 +371,6 @@ func placeOf(l natslayout.Layout, o natslayout.Occupant) string {
 	return l.CalloutAccount
 }
 
-// judged are the grants the rules read: Grants, with each occupant CutWriters names holding its
-// cut writer set in place of its grant at the containment step.
 func (j *judge) judged() Grants {
 	g := Grants{}
 	for o, p := range j.in.Grants {
@@ -408,7 +384,6 @@ func (j *judge) judged() Grants {
 	return g
 }
 
-// occupant is a placed identity, with the account it sits in and its judged grant.
 type occupant struct {
 	natslayout.Occupant
 	account  string
@@ -416,8 +391,6 @@ type occupant struct {
 	hasGrant bool
 }
 
-// occupants are every occupant the layout places and every one the judged grants name, in that
-// order, each once.
 func (j *judge) occupants() []occupant {
 	judged := j.judged()
 	var out []occupant
@@ -444,10 +417,6 @@ func (j *judge) occupants() []occupant {
 	return out
 }
 
-// identities are the reviewed writer identities o stands for: Dispatch's user runs both Dispatch's
-// listener and its outbox; an operator user of a store account is the held operator, admitted only
-// in the held phase; every other kind is the identity of its own name, so the role service's
-// fixture kinds name their reviewed identities.
 func identities(o natslayout.Occupant) []string {
 	switch {
 	case o.Kind == natsgrant.KindDispatch:
@@ -460,18 +429,14 @@ func identities(o natslayout.Occupant) []string {
 	return []string{o.Kind}
 }
 
-// heldOperator reports whether o is an operator user of a store account, which the auth service
-// admits only while the hold row is held.
 func heldOperator(o natslayout.Occupant) bool {
 	return o.Kind == natsgrant.KindOperator && strings.HasPrefix(o.User, natscred.OperatorUserPrefix)
 }
 
-// namedWriter reports whether o is one of f's writers.
 func namedWriter(o natslayout.Occupant, f reviewed.Family) bool {
 	return slices.ContainsFunc(identities(o), func(id string) bool { return slices.Contains(f.Writers, id) })
 }
 
-// account is the account l declares under name, nil for none.
 func (j *judge) account(name string) *natslayout.Account {
 	if i := slices.IndexFunc(j.l.Accounts, func(a natslayout.Account) bool { return a.Name == name }); i >= 0 {
 		return &j.l.Accounts[i]
@@ -479,7 +444,6 @@ func (j *judge) account(name string) *natslayout.Account {
 	return nil
 }
 
-// holder is the account that holds stream, "" for none.
 func (j *judge) holder(stream string) string {
 	for _, a := range j.l.Accounts {
 		if a.JetStream != nil && slices.Contains(a.JetStream.Streams, stream) {
@@ -489,13 +453,11 @@ func (j *judge) holder(stream string) string {
 	return ""
 }
 
-// jetStream reports whether account holds JetStream.
 func (j *judge) jetStream(account string) bool {
 	a := j.account(account)
 	return a != nil && a.JetStream != nil
 }
 
-// captures are the subjects the streams account holds capture, with the stream of each.
 func (j *judge) captures(account string) []capture {
 	a := j.account(account)
 	if a == nil || a.JetStream == nil {
@@ -512,7 +474,6 @@ func (j *judge) captures(account string) []capture {
 
 type capture struct{ stream, subject string }
 
-// placed are the occupants account holds.
 func (j *judge) placed(account string) []occupant {
 	var out []occupant
 	for _, o := range j.occupants() {
@@ -523,7 +484,6 @@ func (j *judge) placed(account string) []occupant {
 	return out
 }
 
-// readerAccounts are each declared reader account with its store account.
 func (j *judge) readerAccounts() map[string]string {
 	readers := map[string]string{}
 	for _, a := range j.l.Accounts {
@@ -534,26 +494,17 @@ func (j *judge) readerAccounts() map[string]string {
 	return readers
 }
 
-// firstHoldAPI reports whether i, a service import of account, is the first hold's import of the
-// whole JetStream API into CLIENTS from the account that holds the notification stream: every
-// client's JetStream call today, which the first hold keeps until the containment cut moves each
-// store's calls into its own account.
 func (j *judge) firstHoldAPI(account string, i natslayout.ServiceImport) bool {
 	return j.l.Step == natslayout.StepFirstHold && account == natslayout.ClientsAccount &&
 		i.Subject == jsAPI+">" && i.Alias == "" && i.From == j.holder(bus.Stream)
 }
 
-// subjectUnder reports whether every subject pattern matches, filter matches too: the server's
-// filter containment.
 func subjectUnder(pattern, filter string) bool { return server.SubjectMatchesFilter(pattern, filter) }
 
-// literal reports whether subject holds no wildcard token.
 func literal(subject string) bool {
 	return !slices.ContainsFunc(strings.Split(subject, "."), func(t string) bool { return t == "*" || t == ">" })
 }
 
-// publishes reports whether grant allows some subject of pattern that its deny does not refuse:
-// an allow entry overlaps pattern and no deny entry holds their meeting.
 func publishes(grant natsgrant.Permissions, pattern string) bool {
 	for _, allow := range grant.Publish {
 		meet, ok := natsgrant.SubjectsMeet(allow, pattern)

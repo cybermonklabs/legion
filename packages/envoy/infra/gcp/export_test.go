@@ -54,6 +54,8 @@ func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error
 // AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
 var AuthorizationRefusal = authorizationRefusal
 
+// ClusteredNatsHubSettings are a clustered hub's resolved settings. PodAnnotations are the
+// pod-template annotations the hub's authorization calls for.
 type ClusteredNatsHubSettings struct {
 	Name, Namespace, ServiceName, ServiceURL    string
 	NatsImage, ReloaderImage, ExporterImage     string

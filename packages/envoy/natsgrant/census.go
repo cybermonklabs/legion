@@ -6,7 +6,6 @@ import "slices"
 // subscribe of its grant (HoldCensus). It sits under ReplyRoot.
 const HoldCensusInbox = ReplyRoot + "._hold_census"
 
-// serverRequests begins every request nats-server answers about itself.
 const serverRequests = systemAccountPrefix + ".REQ.SERVER."
 
 // The requests of the hold's census: every server's connections (CONNZ) and accounts (ACCOUNTZ),

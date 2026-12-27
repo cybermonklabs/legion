@@ -3,8 +3,8 @@
 # must fail: TestTheVerifierRefuses/catchup-live-pattern-export
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1082,7 +1082,7 @@
- // sessions, and the session export keeps its response threshold.
+@@ -975,7 +975,7 @@
+ 
  func catchupLiveExport(j *judge) {
  	sessions := placeOf(j.l, natslayout.Occupant{Kind: natslayout.KindSession})
 -	catchup := append([]string{native.CatchupPrefix + ">"}, j.l.CatchupLiveSubjects...)

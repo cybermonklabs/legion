@@ -42,9 +42,7 @@ func TestTheReadPassesOnADeniedStack(t *testing.T) {
 	for _, row := range []struct {
 		name            string
 		render, earlier func(*testing.T) string
-		// denies is whether render holds denies earlier does not, so the read refuses until the pods
-		// roll onto it.
-		denies bool
+		denies          bool
 	}{
 		{"release-render", func(t *testing.T) string { return releaseRender(t) }, mainRender, true},
 		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string { return releaseRender(t) }, false},
@@ -106,8 +104,6 @@ func TestTheReadRefusesAStaticUserThatCanPublishABarrier(t *testing.T) {
 		Users: []AdmittingUser{{Name: "example-writer", Subjects: []string{holdBarrier, mailboxBarrier}}}})
 }
 
-// handWritten is an auth.conf written by hand, as nats-server reads it, with no callout: one user
-// whose publish permission is the text given.
 func handWritten(publish string) string {
 	return "authorization {\n  users = [\n    # example-hand\n    { nkey: " + handKey + ", permissions: { publish: " + publish +
 		", subscribe: \"_INBOX.>\" } }\n  ]\n}\n"
@@ -396,7 +392,6 @@ func TestTheReadRefusesWhenAReadFails(t *testing.T) {
 	})
 }
 
-// noCalloutStack is a stack whose hub has no auth service, and no auth Deployment to read.
 func noCalloutStack(t *testing.T, users ...core.User) *stack {
 	t.Helper()
 	s := newStack(t, noCalloutRender(t, users...), mainRender(t))
@@ -555,7 +550,6 @@ func TestTheReadsRefuseAnOldReplicaSetsPod(t *testing.T) {
 	}
 }
 
-// authOf is what checkFloor reads of the stack's auth service, through the stack's own Source.
 func authOf(t *testing.T, s *stack) authService {
 	t.Helper()
 	auth, err := readAuth(context.Background(), jsonSource{reader: s.cluster}, s.in.AuthDeployment)
@@ -762,8 +756,6 @@ func TestTheStepReadRefusesAnUnusableRenderRelease(t *testing.T) {
 	}
 }
 
-// calloutOnly is an auth.conf, as nats-server reads it, whose authorization block holds an
-// auth_callout and no user.
 const calloutOnly = "authorization {\n  auth_callout {\n    issuer: AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\n    auth_users: [ example-auth ]\n  }\n}\n"
 
 // The step's read checks the render its apply writes, from the file --expected-render names, by
@@ -832,8 +824,6 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 	})
 }
 
-// rolloutEndOf is the fixture's rollout end: the Progressing condition's lastUpdateTime plus the
-// old template's grace period, which the fixture's hub pods start after.
 var rolloutEndOf = time.Date(2026, 11, 2, 10, 1, 30, 0, time.UTC)
 
 // checkFloor returns the end of the auth service's rollout, which the hub's pods must postdate.
