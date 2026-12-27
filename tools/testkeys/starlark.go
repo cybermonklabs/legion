@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // testkeys reads of a Starlark file which files it loads and which names it gives. It reads each in one form
@@ -56,11 +57,32 @@ func unreadable(file string, line int) error {
 	return fmt.Errorf(`testkeys cannot read line %d of %s: write %s from the start of a line, and no ; and no \ outside a string`, line, file, forms)
 }
 
-// statementsOf cuts a file into the statements of its top level. One begins at each line that has nothing
+// cut holds what cutStatements gave for each file and text.
+var cut sync.Map
+
+type cutFile struct {
+	statements []statement
+	err        error
+}
+
+// statementsOf gives the statements of the top level of a file, cut once for each text: ci reads MODULE.bazel
+// and the same .bzl files again for each test, and cutting them is the most of that work. What it gives is the
+// same for the same text, and no caller changes it.
+func statementsOf(file, text string) ([]statement, error) {
+	key := [2]string{file, text}
+	if c, ok := cut.Load(key); ok {
+		return c.(cutFile).statements, c.(cutFile).err
+	}
+	statements, err := cutStatements(file, text)
+	cut.Store(key, cutFile{statements, err})
+	return statements, err
+}
+
+// cutStatements cuts a file into the statements of its top level. One begins at each line that has nothing
 // before its first part and that no bracket or string of an earlier line holds. Any other line that none
 // holds is of a function's body, after spaces. A \ or a ; outside strings would make that untrue, and so
 // would a string or a bracket with no end.
-func statementsOf(file, text string) ([]statement, error) {
+func cutStatements(file, text string) ([]statement, error) {
 	var out []statement
 	line, begin, depth, last := 1, 0, 0, []int{0, 0}
 	for _, m := range starlark.FindAllStringIndex(text, -1) {
