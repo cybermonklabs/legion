@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-var plainCatchStops = flag.Duration("plain.catch-stops", 0, "how long a publish of a copy waits before the goroutines of all three servers are written to a file each, again every 250 ms while it waits, at most 80 times; 0 writes none. A dump halts a server for a moment, so a run that is judged leaves it at 0")
+var plainCatchStops = flag.Duration("plain.catch-stops", 0, "how long a publish of a copy waits before the goroutines of all three servers are written to a file each, again every 250 ms while it waits, at most 3 times for one stop and 300 in all; 0 writes none. A dump halts a server for a moment, so a run that is judged leaves it at 0")
 
 // plainOutstanding is every publish of a copy that has no answer yet, by when it was sent.
 type plainOutstanding struct {
@@ -81,12 +81,18 @@ func (r *plainRun) catchStops() {
 		_ = out.Flush()
 	}
 	go func() {
-		for n := 0; n < 80 && r.ctx.Err() == nil; {
+		inStop := 0
+		for n := 0; n < 300 && r.ctx.Err() == nil; {
 			time.Sleep(50 * time.Millisecond)
 			wait, count := r.outstanding.oldest()
 			if wait < *plainCatchStops {
+				inStop = 0
 				continue
 			}
+			if inStop == 3 {
+				continue
+			}
+			inStop++
 			n++
 			var dumps sync.WaitGroup
 			for i := range r.cluster.profile {
