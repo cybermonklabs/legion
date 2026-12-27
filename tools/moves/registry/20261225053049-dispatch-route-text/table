@@ -42,6 +42,7 @@
 - routeIndexDocs
 route_text_search.go searchRefusalDescription
 route_text_search.go searchOwnWindowBudgetDescription
+route_text_search.go searchKeywordRankDescription
 route_text_search.go searchDescription
 route_text_search.go searchDeclaresFour
 route_text_search.go searchDeclaresTen

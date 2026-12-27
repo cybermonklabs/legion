@@ -1179,7 +1179,7 @@ func (r *liveRig) networkPathFailure(pod *corev1.Pod) error {
 }
 
 func (r *liveRig) suspend(c *liveClaim) error {
-	if err := r.rt.Suspend(r.ctx, *c.loc); err != nil {
+	if err := r.rt.Stop(r.ctx, *c.loc); err != nil {
 		return err
 	}
 	c.loc, c.state = nil, stateSuspended

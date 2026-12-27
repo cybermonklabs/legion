@@ -96,7 +96,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
-	released, err := m.ReleaseUncertainLaunch(ctx)
+	released, err := m.ReleaseUnfinishedLaunch(ctx)
 	if err != nil {
 		if s.supervisor.decisionFailed(token, "release of an uncertain launch", err,
 			"supervise: release an uncertain launch; retrying at the next orphan sweep") {
@@ -130,7 +130,7 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 	}
 	v := m.View()
 	c := v.Claim
-	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || c.SuspensionHeld || v.WakeWaiting != nil {
+	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || v.WakeWaiting != nil {
 		return nil, false
 	}
 	return &bootRelaunch{token: token, m: m, release: releaseQueued, death: true, generation: c.Generation}, true
