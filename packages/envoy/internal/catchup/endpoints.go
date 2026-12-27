@@ -25,6 +25,8 @@ type endpoint struct {
 	handle  func(ctx context.Context, req *bus.ServiceRequest) error
 }
 
+type requestReceivedAtContext struct{}
+
 // answering is how an endpoint whose requests are Req answers with Ans: a request's request id,
 // the request's member that holds it where that is not request_id (idField), and the answer to a
 // request id that carries refusal in place of a result. undecoded, where set, is told of each request
@@ -269,6 +271,7 @@ func (s *Service) answerError(ctx context.Context, req *bus.ServiceRequest, code
 // answer is owed to it.
 func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
 	read := slices.ContainsFunc(storedReadSubjects, func(r struct{ name, subject string }) bool { return r.name == e.name })
+	queued := e.name == string(listenerwire.CatchupVerbCatchup) || e.name == string(listenerwire.CatchupVerbInherited)
 	run := func(ctx context.Context, req *bus.ServiceRequest) {
 		if read {
 			ctx = context.WithValue(ctx, storedReadCallerContext{}, ctx)
@@ -285,6 +288,9 @@ func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
 		}
 	}
 	return func(ctx context.Context, req *bus.ServiceRequest) {
+		if queued {
+			ctx = context.WithValue(ctx, requestReceivedAtContext{}, s.now())
+		}
 		if outsideReplyFamily(req.Subject(), req.Reply()) {
 			kind, _ := callerKind(req.Subject())
 			s.logger.Warn("catch-up drops a request whose reply is outside its caller kind's reply family", "endpoint", e.name, "subject", req.Subject(), "kind", kind, "reply", req.Reply())

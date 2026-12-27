@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Describes stored predecessor gap markers in inherited-read discovery and
+  progress alongside data copies and replacement gap items.
+time: 2026-12-26T23:48:00Z
+custom:
+    Issue: INFRA-8632

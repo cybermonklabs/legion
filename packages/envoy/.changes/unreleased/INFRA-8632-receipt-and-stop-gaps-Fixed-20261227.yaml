@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Catch-up counts the time a request waits for its hub check and endpoint registration
+  toward its queue age, so a request already past that bound is refused without reading mail.
+  Stopping a replica prevents an unfinished registration from installing new endpoint
+  subscriptions, even while admitted handlers are still draining.
+  A daemon read reports a retention gap found on a mailbox row older than its requested
+  `since`, including a page with no messages, rather than advancing past the gap in silence.
+time: 2026-12-27T05:00:00Z
+custom:
+    Issue: INFRA-8632

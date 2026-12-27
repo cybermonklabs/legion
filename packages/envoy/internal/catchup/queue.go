@@ -59,16 +59,7 @@ func unavailableAnswer(requestID string) listenerwire.CatchupCatchupAnswer {
 	return listenerwire.CatchupCatchupAnswer{RequestID: requestID, Refusal: unavailableRefusal()}
 }
 
-// serveCatchup is the catchup endpoint: it stamps the request with its receipt time on the
-// service's clock and stores it, with the caller's reply subject, on the context's own subject of
-// the work queue (storeRequest), and answers nothing once the stream confirms a fresh store, since
-// the replica that runs the request answers on that reply subject. It answers unavailable when the
-// stream refuses the store (a full stream, or a context whose subject holds a request already,
-// which heldSubject then reads), when it answers the store as a duplicate, and when no fresh store
-// is confirmed within storeConfirmWait: the endpoint cannot tell which request a duplicate stands
-// for, and a store it could not confirm may still land, run and answer too.
 func (s *Service) serveCatchup(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupCatchupRequest) (listenerwire.CatchupCatchupAnswer, bool) {
-	receivedAt := s.now()
 	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbCatchup)
 	if !ok {
 		return listenerwire.CatchupCatchupAnswer{RequestID: request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}}, true
@@ -78,11 +69,9 @@ func (s *Service) serveCatchup(ctx context.Context, req *bus.ServiceRequest, req
 		ContextID:    cid,
 		Request:      &request,
 		ReplySubject: req.Reply(),
-		ReceivedAt:   receivedAt,
+		ReceivedAt:   ctx.Value(requestReceivedAtContext{}).(time.Time),
 	})
 	if err != nil {
-		// The one part of the record the request body does not hold is the reply subject, which
-		// nats-server took from the caller.
 		s.logger.Warn("catch-up refused a request whose reply subject a queued request cannot hold", "subject", req.Subject(), "request_id", request.RequestID, "error", err)
 		return listenerwire.CatchupCatchupAnswer{RequestID: request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}}, true
 	}
@@ -245,11 +234,10 @@ func askingAgain(ctx context.Context) context.Context {
 // good (bus.Poison). A replica that serves nothing, or whose hub check refuses (mayWork), runs
 // nothing and hands the delivery back at once, so a serving replica runs it.
 func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
-	// The run ends as Stop begins, as every request's context does, not only at the stop of the
-	// consumption, which Stop makes once its endpoints are stopped.
 	ctx, cancel := serviceboot.FromStop(ctx, s.stop)
 	defer cancel()
 	if !s.mayWork(ctx) {
+		s.logger.Info("catch-up hands a request back unanswered", "subject", delivery.Message.Subject, "error", errNotServing)
 		return bus.Retry(0)
 	}
 	s.activeReaders.Add(1)
@@ -341,7 +329,10 @@ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest, reason erro
 	return bus.Retry(0)
 }
 
-var errAnswerGivenUp = errors.New("the minute for a request's answer ended")
+var (
+	errNotServing    = errors.New("catch-up serves nothing")
+	errAnswerGivenUp = errors.New("the minute for a request's answer ended")
+)
 
 // publishAnswer publishes answer on the stored reply subject of queued within answerMinute, or a
 // test's own minute (SetAnswerMinute), of readsEnded, after flushing the sending connections that

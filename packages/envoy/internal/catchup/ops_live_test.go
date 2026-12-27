@@ -325,35 +325,51 @@ func TestTheRefusedAndDeadLetteredSeriesMatchTheScriptedEvents(t *testing.T) {
 	expect("after a refusal whose record's acknowledgement was dropped", 4, 3)
 }
 
-// Before activation, the oldest-owed age of a context N follows its merged view after read_seq: an
-// older eligible data copy in an earlier context's mailbox counts, not N's own newer copy, and not
-// the older items the view passes over (a copy at that mailbox's floor, a topic copy after N's cut
-// stamped for its own context alone, a direct copy of a project N's scope does not see, and the
-// gap, registration and rebuild markers of either mailbox). The age is the check's time less the
-// eligible copy's stored time. Once N's read_seq passes that copy, the next check takes N's own
-// copy, the view's next eligible data item.
 func TestOldestOwedBeforeActivationUsesTheEligibleMergedItem(t *testing.T) {
-	clock := &fixedClock{}
-	v := newViewCase(t, replicaConfig{now: clock.now})
-	r := v.r
-	excluded := v.excludedSet()
-	r.apart(excluded[len(excluded)-1])
-	older := v.direct(v.x)
-	r.apart(older)
-	newer := v.own()
-	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream()})
-	at := r.storedAt(activation).Add(time.Hour)
-	clock.set(at)
-	v.c.tail()
-	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(older)); got != want {
-		t.Errorf("before activation the oldest-owed age is %d s, want %d s, that of the eligible copy %d of the earlier context's mailbox; N's own newer copy %d is %d s old, the oldest excluded item %d s",
-			got, want, older, newer, ageAt(at, r.storedAt(newer)), ageAt(at, r.storedAt(excluded[0])))
-	}
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: older})
-	v.c.tail()
-	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(newer)); got != want {
-		t.Errorf("with read_seq at the earlier copy %d the oldest-owed age is %d s, want %d s, that of N's own copy %d", older, got, want, newer)
+	for _, name := range []string{"direct", "undecided_github"} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fixedClock{}
+			v := newSiblingCase(t, replicaConfig{now: clock.now})
+			r := v.r
+			storeOlder := func() uint64 { return v.direct(v.x) }
+			if name == "undecided_github" {
+				subject := contracts.GithubSubject("acme", "waiting", "push.branch.main")
+				data := repositoryEvent(t, subject, "acme/waiting")
+				source := r.writer.Notification(subject, data)
+				v.n = must(native.ContextID(rigSession, native.ProjectScopePublic, false, []string{catchuptest.CopyProject}))
+				record := v.registration(v.n, subject)
+				record.Scope = native.ProjectScopePublic
+				v.cut = r.writer.ContextRecord(record)
+				v.c = r.client(1, v.n)
+				r.writer.AuthorityRecord("acme", "waiting", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "waiting", Projects: []string{waitW}}}})
+				r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{{Project: waitW, Outcome: listenerwire.CatchupPassFailed}}})
+				requireApplied(t, v.a, r.writer.ControlIdentity(), r.writer.LastCopy())
+				storeOlder = func() uint64 {
+					return v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: subject, SourceSeq: source, Data: data})
+				}
+			} else {
+				v.registerN()
+			}
+			excluded := v.excludedSet()
+			r.apart(excluded[len(excluded)-1])
+			older := storeOlder()
+			r.apart(older)
+			newer := v.own()
+			activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
+			r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream()})
+			at := r.storedAt(activation).Add(time.Hour)
+			clock.set(at)
+			v.c.tail()
+			if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(older)); got != want {
+				t.Errorf("before activation the oldest-owed age is %d s, want %d s, that of the eligible copy %d of the earlier context's mailbox; N's own newer copy %d is %d s old, the oldest excluded item %d s",
+					got, want, older, newer, ageAt(at, r.storedAt(newer)), ageAt(at, r.storedAt(excluded[0])))
+			}
+			r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: older})
+			v.c.tail()
+			if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(newer)); got != want {
+				t.Errorf("with read_seq at the earlier copy %d the oldest-owed age is %d s, want %d s, that of N's own copy %d", older, got, want, newer)
+			}
+		})
 	}
 }
 
@@ -537,10 +553,6 @@ func (r *rig) apart(seq uint64) {
 	})
 }
 
-// excludedSet stores, in this order, what N's merged view passes over: a direct copy of X at X's
-// floor, which X's position names under the current identity; a copy of a topic after N's cut
-// stamped for X alone; a direct copy of the session under a project N's scope does not see; a gap
-// and a registration marker of X's; and a rebuild marker of N's own. It returns their sequences.
 func (v *viewCase) excludedSet() []uint64 {
 	v.t.Helper()
 	floor := v.direct(v.x)

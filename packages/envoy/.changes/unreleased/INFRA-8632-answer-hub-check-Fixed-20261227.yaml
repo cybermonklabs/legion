@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
   Catch-up checks its hub connections and the confirmation record again after an answer's last read
-  and before its send. Where the check refuses, it sends nothing, and a queued request goes back to
-  the queue for another replica. Before, an answer read through a server that the hub rule refuses
+  and before its send. Where the check refuses, it sends nothing unless a later check passes.
+  A queued request goes back to the queue for another replica. Before, an answer read through a server that the hub rule refuses
   could still go out, and a queued answer went out after a confirmation record that the replica
   could not take.
   A pinned connection that closes during the hub check no longer stops the replica.

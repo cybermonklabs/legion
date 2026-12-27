@@ -956,6 +956,10 @@ func (s *Service) serveEndpoints(ctx context.Context, answer *bus.Client) error 
 		return fmt.Errorf("add the NATS Services service %s: %w", ServiceName, err)
 	}
 	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return errors.Join(errors.New("the catch-up service is stopping"), service.Stop())
+	}
 	s.service = service
 	s.mu.Unlock()
 	served := s.endpoints()

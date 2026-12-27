@@ -1683,6 +1683,10 @@ func TestARestoreDrainsEveryStoredReadSubscription(t *testing.T) {
 	if covering := holder.covering(); len(covering) > 0 {
 		t.Fatalf("after its turn on its new pinned connection the holder covers %v, want none", covering)
 	}
+	testwait.Until(t, "the holder to drain every stored-read subscription", func() (int, bool) {
+		n := len(storedReadsOf(t, l.cluster, 0))
+		return n, n == 0
+	})
 	requireStoredReadSubscriptions(t, l.cluster, 0, 0, "once the restore dropped every slot")
 	answered := answeredReads(t, holder.replica)
 	testwait.Span(t, time.Second, "a stored read must no longer reach the restored holder one second after its last drain; the cluster's routes run on real time")
