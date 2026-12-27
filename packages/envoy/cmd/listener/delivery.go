@@ -93,6 +93,8 @@ type listenerDeliveryHandlerConfig struct {
 	clock                      clock.Clock
 	keptScanMax                int
 	keptDrainMax               int
+	relayCopyNakDelayMax       time.Duration
+	missingStoreLog            time.Duration
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {

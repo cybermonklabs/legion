@@ -31,8 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WindowReconcileInterval is the period of the merge window's bounded repair pass. A pass takes
-// at most windowPassMost, which leaves windowPassMargin before the next tick.
+// WindowReconcileInterval is the period of the merge window's bounded repair pass, unless
+// WithPeriod sets another. A pass takes at most windowPassMost, which leaves windowPassMargin
+// before the next tick of this period.
 const WindowReconcileInterval = 5 * time.Minute
 
 const windowRulePages = 10
@@ -67,6 +68,7 @@ type WindowReconcile struct {
 	mergeableMore       bool
 	events              WindowEventFeed
 	verdictAppID        string
+	period              time.Duration
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -76,7 +78,7 @@ type WindowReconcile struct {
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci cievents.Reader, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real(),
-		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow}
+		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow, period: WindowReconcileInterval}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -91,6 +93,13 @@ func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broke
 // none of them.
 func (r *WindowReconcile) WithVerdictApp(appID string) *WindowReconcile {
 	r.verdictAppID = appID
+	return r
+}
+
+// WithPeriod sets the period of the bounded repair pass, a positive period
+// (WindowReconcileInterval by default). It changes no pass's own bounds.
+func (r *WindowReconcile) WithPeriod(period time.Duration) *WindowReconcile {
+	r.period = period
 	return r
 }
 
@@ -218,7 +227,7 @@ const (
 // woken loop (duty.RunWoken) and one lease; attempts on that loop start at least windowWakeGap
 // apart. The schedule and retries use the reconcile's clock.
 //
-//   - A Repair at start and every WindowReconcileInterval after, under duty.Exclusive with that
+//   - A Repair at start and every period after (WithPeriod), under duty.Exclusive with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
 //     otherwise its bounded repair (window_repair.go). A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
@@ -296,18 +305,18 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(WindowReconcileInterval)
+					due = due.Add(r.period)
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, r.period, pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return next()
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, r.period); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}

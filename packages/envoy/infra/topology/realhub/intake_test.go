@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -63,8 +64,8 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	services, err := config.ParseNATSServices("topology/-/*=google:"+googleWriter+" intake-receiver/-/*=google:"+googleReceiver, boot.Settings{})
 	require.NoError(t, err)
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{
-		URLs: h.urls[:1], SeedFile: filepath.Join(h.keys, "service.seed"),
-		IssuerSeedFile: filepath.Join(h.keys, "issuer.seed"), XKeySeedFile: filepath.Join(h.keys, "xkey.seed"), Services: services,
+		URLs: h.URLs[:1], SeedFile: filepath.Join(h.Keys, "service.seed"),
+		IssuerSeedFile: filepath.Join(h.Keys, "issuer.seed"), XKeySeedFile: filepath.Join(h.Keys, "xkey.seed"), Services: services,
 	}, natscallout.Deps{ServiceToken: tokens.Verify, Log: slog.Default()})
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
@@ -79,8 +80,8 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	writerToken := mint(googleWriter, intakeAudience, signing)
 	receiverToken := mint(googleReceiver, intakeAudience, signing)
 	apply := func(token string) result {
-		env := append(cleanEnvironment(), googleMetadataSetting(t, token))
-		return runCommand(t, h.bin.infra, []string{"topology", "apply", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}, env, nil)
+		env := append(processhub.CleanEnvironment(), googleMetadataSetting(t, token))
+		return runCommand(t, h.infra, []string{"topology", "apply", "--servers", h.URLs[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}, env, nil)
 	}
 	admin := h.open(t, user("admin")).conn
 	js, err := admin.JetStream(testnats.MaxWait(t))
@@ -140,7 +141,7 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	testnats.AwaitSettledStream(t, js, bodyStream)
 
 	t.Run("receiver sees clean topology and stores a large body", func(t *testing.T) {
-		public, obs := startIntakeReceiver(t, receiver, h.urls[0], receiverToken)
+		public, obs := startIntakeReceiver(t, receiver, h.URLs[0], receiverToken)
 		require.NotContains(t, scrapeMetrics(t, obs), "envoy_intake_store_differences_total{")
 		large := bytes.Repeat([]byte("x"), 600<<10)
 		request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "topology-body", large, nil)
@@ -152,7 +153,7 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.StatusCode, "%s", answer)
 		messages := intaketest.Take(t, js, delivery.GitHub, 1)
 		require.Len(t, messages, 1)
-		conn, err := nats.Connect(h.urls[0], nats.UserInfo(natscred.ServiceUser, receiverToken), nats.CustomInboxPrefix("_INBOX_envoy._intake_receiver"))
+		conn, err := nats.Connect(h.URLs[0], nats.UserInfo(natscred.ServiceUser, receiverToken), nats.CustomInboxPrefix("_INBOX_envoy._intake_receiver"))
 		require.NoError(t, err)
 		defer conn.Close()
 		receiverJS, err := conn.JetStream(testnats.MaxWait(t))
@@ -192,14 +193,14 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 			return held.Config.MaxAckPending, held.Config.MaxAckPending == changed.MaxAckPending
 		})
 		t.Run("changed", func(t *testing.T) {
-			_, obs := startIntakeReceiver(t, receiver, h.urls[0], receiverToken)
+			_, obs := startIntakeReceiver(t, receiver, h.URLs[0], receiverToken)
 			require.Contains(t, scrapeMetrics(t, obs), `envoy_intake_store_differences_total{store="envoy-intake-slack",setting="max_ack_pending"} 1`)
 		})
 		require.NoError(t, js.DeleteConsumer(intakeStream, slackDurable))
 		host, ports, err := testport.LoopbackPorts(2)
 		require.NoError(t, err)
 		public, obs := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))
-		got := runCommand(t, receiver, nil, receiverEnvironment(t, h.urls[0], receiverToken, public, obs), nil)
+		got := runCommand(t, receiver, nil, receiverEnvironment(t, h.URLs[0], receiverToken, public, obs), nil)
 		got.want(t, 1)
 		require.Contains(t, got.stderr, "envoy-intake-slack is absent")
 		_, err = js.ConsumerInfo(intakeStream, slackDurable)

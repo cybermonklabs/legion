@@ -1,0 +1,23 @@
+# gazelle:ignore
+load("//bazel/go:defs.bzl", "go_library")
+load("//packages/envoy/internal/storeaudit:fixtures.bzl", "fixture_program")
+
+go_library(
+    name = "rootcompositiona_lib",
+    testonly = True,
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/storesites/testdata/rootcompositiona",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/lint/storesites/testdata/storeauditfixture/rootcomposition",
+        "//packages/envoy/internal/siterecord",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+fixture_program(
+    name = "rootcompositiona",
+    generation = "//packages/envoy/internal/storeaudit:fixture_generation",
+    library = ":rootcompositiona_lib",
+)

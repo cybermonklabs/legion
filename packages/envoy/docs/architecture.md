@@ -88,7 +88,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
   A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
   Three consecutive unrepaired terminal faults still terminate it for restart.
-  At each `defaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
+  At each `DefaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
   Edge listeners and Dispatch do not create or reconcile the notification stream.

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -77,10 +76,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		startup.exitBoot()
 	}
-	redeliveryInterval := redeliver.Interval
-	if boot.RedeliveryInterval > 0 {
-		redeliveryInterval = boot.RedeliveryInterval
-	}
+	periods := startup.periods
+	redeliveryInterval := periods.redelivery
 	if sweeper != nil {
 		sweeper.GitHubReads = recordGitHubRead
 		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
@@ -105,7 +102,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			}
 		}
 	}
-	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional)
+	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional, periods.mergeStateReader)
 	if err != nil {
 		slog.Error("dispatch: open the merge-state reader", "error", err)
 		startup.exitBoot()
@@ -126,7 +123,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos)
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos).WithPeriod(periods.windowReconcile)
 		if natsClient != nil {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
@@ -153,7 +150,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
 		if startup.natsClient != nil {
-			view.Records = startCIRecordRevisions(ctx, startup.natsClient)
+			view.Records = startCIRecordRevisions(ctx, startup.natsClient, periods.revisionWatchLastRetry)
 		}
 		evaluator.Bot = view
 		evaluator.Labels = labels
@@ -203,7 +200,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	rates, stopRates := context.WithCancel(context.WithoutCancel(ctx))
 	if natsClient != nil {
 		identity := githubrateevents.NewIdentity(githubrateevents.ProgramDispatch, "", processStarted)
-		period := cmp.Or(boot.GitHubRatePublishPeriod, githubrateevents.Interval)
+		period := periods.gitHubRatePublish
 		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
 		go func() {
 			defer close(gitHubRateStopped)

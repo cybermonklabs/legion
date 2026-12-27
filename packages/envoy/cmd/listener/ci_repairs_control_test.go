@@ -37,7 +37,7 @@ func TestALaneControlIsAcknowledgedWithNothingWrittenOrLoggedUnread(t *testing.T
 	}
 	logs := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startCIRepairs(ctx, client, store, "77", slog.New(slog.NewJSONHandler(logs, nil)))
+	done := startCIRepairs(ctx, client, store, "77", slog.New(slog.NewJSONHandler(logs, nil)), ciRepairsRetry, ciRepairsDeniedRetry)
 	t.Cleanup(func() {
 		cancel()
 		testwait.Receive(t, "the repairs fold to stop", done)

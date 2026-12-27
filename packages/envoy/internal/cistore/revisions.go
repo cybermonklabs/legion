@@ -26,9 +26,12 @@ func RevisionKey(owner, repo, number, sha string) string {
 	return strings.ToLower(Key(owner, repo, number, sha))
 }
 
+// RevisionsLastRetry is the longest RecordRevisions.Run waits before it tries again to attach,
+// unless WithRevisionsLastRetry sets another wait.
+const RevisionsLastRetry = 30 * time.Second
+
 const (
 	revisionsFirstRetry  = time.Second
-	revisionsLastRetry   = 30 * time.Second
 	revisionsForgetEvery = time.Hour
 	revisionsProbeEvery  = 2 * time.Second
 )
@@ -39,6 +42,7 @@ const (
 type RecordRevisions struct {
 	client     *bus.Client
 	clock      clock.Clock
+	lastRetry  time.Duration
 	mu         sync.Mutex
 	revisions  map[string]map[string]revisionAt
 	created    time.Time
@@ -56,9 +60,22 @@ type revisionAt struct {
 	put      time.Time
 }
 
+// RevisionsOption configures NewRecordRevisions.
+type RevisionsOption func(*RecordRevisions)
+
+// WithRevisionsLastRetry sets the longest RecordRevisions.Run waits before it tries again to
+// attach, at least one second (RevisionsLastRetry by default).
+func WithRevisionsLastRetry(wait time.Duration) RevisionsOption {
+	return func(r *RecordRevisions) { r.lastRetry = wait }
+}
+
 // NewRecordRevisions is a RecordRevisions over client's connection that reads the time on c.
-func NewRecordRevisions(client *bus.Client, c clock.Clock) *RecordRevisions {
-	return &RecordRevisions{client: client, clock: c}
+func NewRecordRevisions(client *bus.Client, c clock.Clock, opts ...RevisionsOption) *RecordRevisions {
+	r := &RecordRevisions{client: client, clock: c, lastRetry: RevisionsLastRetry}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // Revisions samples the version of keys and the watch generation under one lock, so a reader can
@@ -102,7 +119,8 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
 
 // Run watches the bucket until ctx ends, and watches it again after its connection changes, its
 // watch ends, an attempt fails or the bucket's MaxAge grows, which keeps records the shorter MaxAge
-// had the watch forget, waiting between failed attempts from a second up to 30 seconds.
+// had the watch forget, waiting between failed attempts from a second up to the last retry
+// (WithRevisionsLastRetry).
 func (r *RecordRevisions) Run(ctx context.Context) {
 	wait := revisionsFirstRetry
 	for {
@@ -127,7 +145,7 @@ func (r *RecordRevisions) Run(ctx context.Context) {
 		case <-timer.C():
 		}
 		timer.Stop()
-		wait = min(2*wait, revisionsLastRetry)
+		wait = min(2*wait, r.lastRetry)
 	}
 }
 
@@ -203,6 +221,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 						return err
 					}
 					r.attach(read, current, changed)
+					slog.Info("cistore: the CI record revision watch attached")
 					read = nil
 				}
 				continue
