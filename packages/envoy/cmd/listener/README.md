@@ -591,7 +591,7 @@ The two-build check still requires every durable message once, every session mes
 A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until its next registration, up to 90 s.
 That registration creates the consumer after the session's resume point, so the messages stored meanwhile arrive late.
 A session that registers without a resume point can lose them, and a message below the resume point that never reached the session is lost.
-In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable gone, up to 30 s later.
+In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
 The active pod's relay can look in between and find none, so it looks again for 30 s before it pauses, and goes on once the consumer is back.
 The check can also end such a restart between its delete and its create, which leaves the session with no consumer.

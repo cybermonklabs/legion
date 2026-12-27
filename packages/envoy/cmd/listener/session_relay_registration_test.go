@@ -101,7 +101,7 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 
 	t.Run("a late consumer create restarts the same epoch after the relay ended", func(t *testing.T) {
 		t.Parallel()
-		rig := newRelayRigPatient(t)
+		rig, relayClock := newRelayRigOnFakeClock(t)
 		standby := standbyRegistrationRig(t, rig)
 		const sessionID = "ses_replicated_ended"
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
@@ -120,6 +120,7 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		owner := &outcomeRig{relayRig: rig}
 		owner.awaitRelay(t, sessionID, "attempt its missing consumer", func(view relayView) bool { return view.owner != "" })
 		old := owner.ownerOf(t, sessionID)
+		outlastMissingConsumer(t, relayClock, relayClock.Now())
 		awaitEnded(t, old)
 		before, revision, err := standby.deps.sessions.GetRevision(sessionID)
 		if err != nil {
@@ -138,7 +139,7 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 
 	t.Run("a standby registration repair creates after the active relay ended", func(t *testing.T) {
 		t.Parallel()
-		rig := newRelayRigPatient(t)
+		rig, relayClock := newRelayRigOnFakeClock(t)
 		standby := standbyRegistrationRig(t, rig)
 		fake := clocktest.New(time.Now())
 		standby.deps.clock, standby.deps.consumers.clock = fake, fake
@@ -179,6 +180,7 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		owner := &outcomeRig{relayRig: rig}
 		owner.awaitRelay(t, sessionID, "attempt its missing consumer before the repair", func(view relayView) bool { return view.owner != "" })
 		old := owner.ownerOf(t, sessionID)
+		outlastMissingConsumer(t, relayClock, relayClock.Now())
 		awaitEnded(t, old)
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		item, _ := rig.storeEvent(t, agent)
@@ -195,7 +197,7 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 
 	t.Run("a same epoch registration restarts an ended relay", func(t *testing.T) {
 		t.Parallel()
-		rig := newRelayRigPatient(t)
+		rig, relayClock := newRelayRigOnFakeClock(t)
 		standby := standbyRegistrationRig(t, rig)
 		const sessionID = "ses_replicated_ended_heartbeat"
 		agent := contracts.LegacyAgentSubject(sessionID)
@@ -212,6 +214,7 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		owner := &outcomeRig{relayRig: rig}
 		owner.awaitRelay(t, sessionID, "attempt its missing consumer", func(view relayView) bool { return view.owner != "" })
 		old := owner.ownerOf(t, sessionID)
+		outlastMissingConsumer(t, relayClock, relayClock.Now())
 		awaitEnded(t, old)
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		standby.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -222,7 +225,7 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 
 	t.Run("one registration tries an ended relay once", func(t *testing.T) {
 		t.Parallel()
-		rig := newRelayRigPatient(t)
+		rig, relayClock := newRelayRigOnFakeClock(t)
 		owner := &outcomeRig{relayRig: rig}
 		register := func(sessionID, token string) {
 			t.Helper()
@@ -243,6 +246,7 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 				return view.owner != "" && view.owner != previous
 			})
 			run := owner.ownerOf(t, sessionID)
+			outlastMissingConsumer(t, relayClock, relayClock.Now())
 			awaitEnded(t, run)
 			return run
 		}

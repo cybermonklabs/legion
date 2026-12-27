@@ -755,7 +755,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_delivery_presence_backlog` | listener | gauge | none | owed messages waiting for a presence read ("The presence observer", below) | sum |
 | `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
-| `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
+| `envoy_session_consumer_missing_total` | listener | counter | none | each time a session's consumer went missing for its relay on this listener | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
@@ -1042,8 +1042,9 @@ A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgai
 Another listener's restart may have deleted the consumer and not made it again yet.
 A listener without the delivery lease does so when its link to NATS comes back: it relays beside the lease holder until its next self-health check, at most 30 s later.
 A consumer that is back holds the session's own position, so the relay goes on from there.
-The looks count as one find and hold no restart turn.
-The first one marks the session, so a registration meanwhile makes the consumer, and it wakes the relay at once.
+The looks hold no restart turn, and all of them count as one find.
+Each marks the session, so a registration meanwhile makes the consumer, and it wakes the relay at once.
+A consumer that was made again and is lost again before the next look is a new find, with a bound of its own.
 
 A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
 `envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:

@@ -1941,6 +1941,9 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		}
 		standIn.noneBefore(t, marker)
 	case "admission", "consumer removed":
+		if change == "consumer removed" {
+			outlastMissingConsumer(t, fake, backoff)
+		}
 		testwait.Receive(t, "the relay without admission or a consumer to end", run.done)
 		if err := rig.relays.delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{
 			Subject: bus.DeliverSubject(sessionID),

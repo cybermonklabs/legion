@@ -1468,6 +1468,11 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 				m.logRewind(run.sessionID, relayRewindReply)
 			}
 		case relayMissing:
+			m.forget(run, relayForgetPullEnd)
+			if run.lost != nil {
+				run.lost.Stop()
+				run.lost = nil
+			}
 			if !run.waitRetry(ctx, m.clk(), run.missingWait) {
 				return relayCancelUnknown
 			}
@@ -1576,7 +1581,6 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 		unlock()
 		if err == nil && kept {
-			run.missingUntil = time.Time{}
 			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 			m.consumerCounts().started(sessionID, start)
 			m.relayStarted(run, start)
@@ -1630,10 +1634,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
-	if run.lost != nil {
+	if run.lost != nil || !run.missingUntil.IsZero() {
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
 	} else {
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
+	}
+	if err == nil {
+		run.missingUntil = time.Time{}
 	}
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
@@ -1654,7 +1661,6 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.missingUntil = time.Time{}
 		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 		m.consumerCounts().started(sessionID, start)
 		m.relayStarted(run, start)
@@ -1810,12 +1816,12 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 
 func (m *sessionRelays) lookAgain(ctx context.Context, run *relayRun) bool {
 	now := m.clk().Now()
-	if run.missingUntil.IsZero() {
-		m.consumerCounts().foundNone(ctx, run.sessionID)
-		if ctx.Err() != nil {
-			return false
-		}
-		m.delivery.registrations.mark(run.sessionID)
+	newLoss := m.consumerCounts().foundNone(ctx, run.sessionID)
+	if ctx.Err() != nil {
+		return false
+	}
+	m.delivery.registrations.mark(run.sessionID)
+	if newLoss || run.missingUntil.IsZero() {
 		run.missingUntil, run.missingWait = now.Add(relayMissingBound), relayRetryFirst
 		m.logger.Info("session relay found no consumer for the session; it looks again before it pauses",
 			slog.String("session_id", run.sessionID), slog.String("bound", relayMissingBound.String()))
@@ -1871,19 +1877,22 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 	}
 }
 
-func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) {
+func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) bool {
 	if c == nil {
-		return
+		return false
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if ctx.Err() != nil {
-		c.mu.Unlock()
-		return
+		return false
+	}
+	if _, lacked := c.lacking[sessionID]; lacked {
+		return false
 	}
 	c.missing.Inc()
 	c.lacking[sessionID] = struct{}{}
 	c.without.Set(float64(len(c.lacking)))
-	c.mu.Unlock()
+	return true
 }
 
 func (c *sessionConsumerCounts) clear(sessionID string) bool {
