@@ -613,8 +613,9 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     const messageRead = /\/api\/v1\/messages\/[^/]+$/;
     await page.route(messageRead, async (route) => {
       if (route.request().method() !== "GET") return route.continue();
-      const deadline = Date.now() + SEND_DEADLINE_MS;
-      let response = await route.fetch({ timeout: SEND_DEADLINE_MS });
+      const settleDeadlineMs = 20_000;
+      const deadline = Date.now() + settleDeadlineMs;
+      let response = await route.fetch({ timeout: settleDeadlineMs });
       try {
         while (response.ok()) {
           const read = (await response.json()) as MessageRead;
@@ -625,7 +626,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
           const timeout = deadline - Date.now();
           if (timeout <= 0) break;
           const next = await route.fetch({ timeout }).catch((error: unknown) => {
-            if (Date.now() >= deadline) return response;
+            if (error instanceof Error && error.name === "TimeoutError") return response;
             throw error;
           });
           if (next === response) break;
