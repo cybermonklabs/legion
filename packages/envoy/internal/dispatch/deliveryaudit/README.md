@@ -93,10 +93,18 @@ are the union of two sets:
   If a queued fallback has an invalid address, the outbox settles that row without sending, and logs the refusal without changing the event's `refused_destinations`.
 
 "At the time" means when the outbox published the event: its `published_at`, or its `created_at`
-while it is unpublished. The outbox reads the route and the followers at that moment. The route and
-the claim are each read from the latest `issue.*` event at or before that moment whose payload
-carries them. `issue.created` and `issue.updated` carry both. `issue.claimed` and `issue.released`
-carry only the claim. The `issues` row is used only when no such event exists.
+while it is unpublished. The scripts rebuild the route, the claim and the followers as they stood at
+that moment. The route and the claim are each read from the latest `issue.*` event at or before that
+moment whose payload carries them. `issue.created` and `issue.updated` carry both. `issue.claimed`
+and `issue.released` carry only the claim. The `issues` row is used only when no such event exists.
+
+That is how the audit rebuilds what a comment was owed, not how Dispatch chooses. A write records
+its event's recipients in `event_recipients` when it commits, and the outbox sends the event to
+them. The outbox reads the route, the claim and the followers at the publish only for an event that
+an older build wrote. So where one of them changed between the write and the publish,
+`owed_reasons`, `route_used` and `claim_used` can name a target the outbox did not send to, and the
+target it did send to is listed as `addressed-only`. Neither script reads `event_recipients`, and
+the maintenance sweep deletes a role's rows there from a day and an hour after the event.
 
 A target is one row however many reasons it has. For example, when a comment mentions the session
 that claims its issue, that session has one row with `owed_reasons` `claimant;mention`. A role
