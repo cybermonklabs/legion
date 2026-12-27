@@ -1,0 +1,390 @@
+package main
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
+	t.Helper()
+	access := newPrivateRigWith(t, privateRigOptions{})
+	access.relays.setOwned(false)
+	rig := expiryRigOn(t, access.relayRig)
+	token := access.namedToken(privIntruder, "INFRA")
+	rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
+	}
+	rig.join(t, privIntruder)
+	return access, rig
+}
+
+// loseUnseen lets two messages leave the stream before any walk reads them, so that the last sequence before the front
+// is not the one after a session's position. It returns that last sequence.
+func (r *expiryRig) loseUnseen(t *testing.T) uint64 {
+	t.Helper()
+	r.storeBeside(t)
+	gone := r.storeBeside(t)
+	r.ageOut(t, gone)
+	return gone
+}
+
+func (r *expiryRig) awaitReport(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the relay's run to judge the session's notice", func() bool {
+		record, held := r.deps.known.Get(r.sessionID)
+		return held && record.Expiry != nil && record.Expiry.Report != nil
+	})
+}
+
+func TestTheFrontsGapIsKeptForAHostThatConfirmsUntilItDoes(t *testing.T) {
+	t.Parallel()
+	t.Run("a host that confirms", func(t *testing.T) {
+		t.Parallel()
+		rig := newExpiryRig(t)
+		back := expiryReturn{resume: &rig.resume}
+		first := rig.loseUnseen(t)
+		told := rig.requireFront(t, "with the walk behind the front", back, first)
+		second := rig.loseUnseen(t)
+		back.epoch = "epoch-2"
+		rig.requireFront(t, "after the client restarted and more mail left", back, first)
+		rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+		back.resume = &first
+		rig.requireFront(t, "at the next resume point, for the mail that left since", back, second)
+	})
+	t.Run("a host that does not", func(t *testing.T) {
+		t.Parallel()
+		rig := newExpiryRig(t)
+		back := expiryReturn{resume: &rig.resume}
+		rig.loseUnseen(t)
+		if answer := rig.comeBack(t, back); !answer.gap || answer.key != nil {
+			t.Fatalf("the answer to a host that confirms nothing is %s, want a gap with no key", answer.raw)
+		}
+		rig.requireGaps(t, "at the same resume point", back, false, false)
+	})
+}
+
+func TestAQuietHostThatConfirmsWhileTheWalkIsBehindIsToldOnce(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume}
+	told := rig.requireFront(t, "when the front first passes it", back, rig.loseUnseen(t))
+	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+	for range 3 {
+		rig.loseUnseen(t)
+		rig.requireNoLoss(t, "at a heartbeat with the same resume point, after the front moved again", back)
+	}
+}
+
+func TestAConfirmedFrontGapLeavesAForbiddenLossToBeTold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		gone func(t *testing.T, rig *expiryRig, forbidden uint64) uint64
+	}{
+		{"before the last message that left", func(t *testing.T, rig *expiryRig, _ uint64) uint64 { return rig.loseUnseen(t) }},
+		{"that is the last message that left", func(t *testing.T, rig *expiryRig, forbidden uint64) uint64 {
+			rig.ageOut(t, forbidden)
+			rig.writePlace(t, func(walk *session.ExpiryWalk) { walk.KnownFrom = forbidden + 1 })
+			return forbidden
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			access, rig := privateExpiryRig(t)
+			back := expiryReturn{resume: &rig.resume}
+			forbidden := rig.storeProjectMail(t, "PRIV")
+			rig.pass(t, walkedAge)
+			access.makePrivate(t, "PRIV")
+			front := rig.requireFront(t, "with the loss forbidden", back, row.gone(t, rig, forbidden))
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(front))
+			access.makePublic(t, "PRIV")
+			told := rig.requireLoss(t, "once the loss is permitted again", back, forbidden)
+			if *told == *front {
+				t.Fatalf("the loss is told under %+v, which the host has confirmed, so it shows nothing", *told)
+			}
+			rig.requireNoLoss(t, "at its confirmation", back.confirming(told))
+		})
+	}
+}
+
+func TestALossAndAFrontGapAtOneSequenceAreTwoNotices(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	rig.loseUnseen(t)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	loss := rig.requireLoss(t, "with no resume point", expiryReturn{}, lost)
+	back := expiryReturn{resume: &rig.resume}
+	rig.requireLoss(t, "with a resume point before known-from, unconfirmed", back, lost)
+	front := rig.requireFront(t, "at the loss's confirmation", back.confirming(loss), lost)
+	rig.requireNoLoss(t, "at the front gap's confirmation", back.confirming(front))
+}
+
+func TestARegistrationThatConfirmsTheFrontsGapIsNotToldItAgain(t *testing.T) {
+	t.Parallel()
+	t.Run("on the full path", func(t *testing.T) {
+		t.Parallel()
+		rig := newExpiryRig(t)
+		standIn := rig.attach(t, answerDone)
+		rig.store(t, rig.inbox())
+		rig.finish(t, standIn)
+		gone := rig.storeBeside(t)
+		rig.leave(t)
+		rig.ageOut(t, gone)
+		told := rig.requireFront(t, "at the return with no resume point", expiryReturn{}, gone)
+		_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
+		back := expiryReturn{epoch: "epoch-2", resume: &rig.resume}
+		rig.requireNoLoss(t, "at the registration that confirms it, with a resume point before the front", back.confirming(told))
+		if _, after := rig.deps.consumers.registrations.get(rig.sessionID); after == generation {
+			t.Fatal("UNKNOWN: the registration took the unchanged path, want the full one")
+		}
+	})
+	t.Run("on the unchanged path", func(t *testing.T) {
+		t.Parallel()
+		rig := newExpiryRig(t)
+		back := expiryReturn{resume: &rig.resume}
+		rig.attach(t, answerDone)
+		rig.requireNoLoss(t, "before any mail left", back)
+		_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
+		gone, streamID := rig.loseUnseen(t), rig.streamID(t)
+		told := lossKey{StreamID: "front:" + streamID, Sequence: gone}
+		if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession) error {
+			record.Expiry.Notices = []session.ExpiryKey{session.ExpiryKey(told)}
+			record.Expiry.Report = &session.ExpiryReport{Key: session.ExpiryKey(told), Notices: record.Expiry.Notices}
+			return nil
+		}); err != nil {
+			t.Fatalf("record the notice that a frame told: %v", err)
+		}
+		rig.deps.consumers.heldStream.Store(&heldStreamFront{streamID: streamID, firstSeq: gone + 1})
+		rig.requireNoLoss(t, "at the heartbeat that confirms it", back.confirming(&told))
+		if _, after := rig.deps.consumers.registrations.get(rig.sessionID); after != generation {
+			t.Fatal("UNKNOWN: the registration took the full path, want the unchanged one")
+		}
+	})
+}
+
+func TestAFrontGapBesideAReportThatCannotBeToldIsToldOnce(t *testing.T) {
+	t.Parallel()
+	access, rig := privateExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume, confirms: true}
+	lost := rig.storeProjectMail(t, "PRIV")
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	told := rig.requireLoss(t, "while PRIV is permitted", back, lost)
+	access.makePrivate(t, "PRIV")
+	rig.loseUnseen(t)
+	if answer := rig.comeBack(t, back); !answer.gap || answer.key != nil {
+		t.Fatalf("with the loss forbidden and more mail gone unseen, the answer is %s, want a gap with no key", answer.raw)
+	}
+	access.makePublic(t, "PRIV")
+	rig.requireLoss(t, "with PRIV permitted again", back, lost)
+	rig.requireNoLoss(t, "at the loss's confirmation", back.confirming(told))
+	rig.requireNoLoss(t, "at the next heartbeat", back)
+}
+
+func TestAReportStaysWhileItsSessionMayNotReadItsLoss(t *testing.T) {
+	t.Parallel()
+	access, rig := privateExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume}
+	lose := func() uint64 {
+		t.Helper()
+		lost := rig.storeProjectMail(t, "PRIV")
+		rig.pass(t, walkedAge)
+		rig.ageOut(t, lost)
+		return lost
+	}
+	told := rig.requireLoss(t, "while PRIV is permitted", back, lose())
+	access.makePrivate(t, "PRIV")
+	rig.requireNoLoss(t, "with PRIV forbidden", back)
+	second := lose()
+	rig.requireNoLoss(t, "after a second loss, with PRIV forbidden", back)
+	access.makePublic(t, "PRIV")
+	told = rig.requireLoss(t, "at the first notice's confirmation, with PRIV permitted again", back.confirming(told), second)
+	rig.requireNoLoss(t, "at the second notice's confirmation", back.confirming(told))
+}
+
+func TestAFrameCarriesNoNoticeOfALossItsSessionMayNoLongerRead(t *testing.T) {
+	t.Parallel()
+	access, rig := privateExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume}
+	rig.requireNoLoss(t, "before the loss", back)
+	lost := rig.storeProjectMail(t, "PRIV")
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	standIn := rig.attach(t, answerDone)
+	rig.awaitReport(t)
+	access.makePrivate(t, "PRIV")
+	rig.storeProjectMail(t, "INFRA")
+	requireFrameGapNamed(t, standIn.receive(t, 1)[0], nil)
+	access.makePublic(t, "PRIV")
+	rig.requireLoss(t, "once PRIV is permitted again", back, lost)
+}
+
+func TestAFrameTellsNoFrontGapItsSessionHasConfirmed(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume}
+	rig.requireNoLoss(t, "before any mail left", back)
+	gone := rig.storeBeside(t)
+	if err := rig.harness.client.JS().DeleteMsg(bus.Stream, gone); err != nil {
+		t.Fatalf("remove the message at %d from the stream's front: %v", gone, err)
+	}
+	standIn := rig.attach(t, answerDone)
+	rig.awaitReport(t)
+	told := rig.requireFront(t, "at a registration before the first frame", back, gone)
+	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+	rig.store(t, rig.inbox())
+	requireFrameGapNamed(t, standIn.receive(t, 1)[0], nil)
+}
+
+func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		lose func(t *testing.T, rig *expiryRig) lossKey
+	}{
+		{"a loss the walk recorded", func(t *testing.T, rig *expiryRig) lossKey {
+			lost := rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, lost)
+			return lossKey{StreamID: rig.streamID(t), Sequence: lost}
+		}},
+		{"the front's gap", func(t *testing.T, rig *expiryRig) lossKey {
+			gone := rig.storeBeside(t)
+			if err := rig.harness.client.JS().DeleteMsg(bus.Stream, gone); err != nil {
+				t.Fatalf("remove the message at %d from the stream's front: %v", gone, err)
+			}
+			return lossKey{StreamID: "front:" + rig.streamID(t), Sequence: gone}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relay, fake := newRelayRigUnownedOnFakeClock(t)
+			rig := expiryRigOn(t, relay)
+			rig.join(t, expirySession)
+			rig.requireNoLoss(t, "before the loss", expiryReturn{})
+			lost := row.lose(t, rig)
+			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+			rig.store(t, rig.inbox())
+			frame := standIn.receive(t, 1)[0]
+			requireFrameGapNamed(t, frame, &lost)
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, rig.sessionID)
+			expireReceiptWait(t, fake)
+			backoff := fake.Now().Add(relayPauseFirst)
+			fake.AwaitArmedAt(t, "the relay's pause backoff", backoff)
+			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession) error {
+				record.Expiry.Confirm(session.ExpiryKey(lost))
+				return nil
+			}); err != nil {
+				t.Fatalf("confirm the notice: %v", err)
+			}
+			fake.Set(backoff)
+			resent := standIn.receive(t, 1)[0]
+			if resent.seq != frame.seq || resent.msg.Reply != frame.msg.Reply {
+				t.Fatalf("UNKNOWN: the copy after the pause is %d on %s, want the probe's resend of %d on %s", resent.seq, resent.msg.Reply, frame.seq, frame.msg.Reply)
+			}
+			requireFrameGapNamed(t, resent, nil)
+		})
+	}
+}
+
+func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
+	t.Parallel()
+	const sessionID, streamID = "ses_expiry_no_room", "0123456789abcdef0123456789abcdef"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	reader := testnats.Connect(t, rig.url)
+	frames, err := reader.SubscribeSync(bus.DeliverSubject(sessionID))
+	if err != nil {
+		t.Fatalf("subscribe to the session's frames: %v", err)
+	}
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	for i, row := range []struct {
+		name   string
+		reason bus.RelayGapReason
+		owed   string
+		front  bool
+		gap    string
+	}{
+		{"beside a repository gap", bus.RelayGapRepositoryWithheld, "a-mark", false, "true"},
+		{"beside the front's gap", bus.RelayGapRetention, "", true, "true"},
+		{"alone", bus.RelayGapRetention, "", false, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(sessionID), StreamSeq: uint64(i) + 1, Delivered: 1, StoredAt: time.Now(), SessionAcker: &tokenRowAcker{}}
+			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, row.reason)
+			msg.Data = bytes.Repeat([]byte("x"), int(rig.harness.client.Conn.MaxPayload())-bus.MessageBytes(&natsgo.Msg{Header: header}))
+			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true, front: row.front}
+			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, streamID, true, row.reason, row.owed, notice); err != nil {
+				t.Fatalf("publish the frame: %v", err)
+			}
+			frame, err := frames.NextMsgWithContext(ctx)
+			if err != nil {
+				t.Fatalf("read the frame: %v", err)
+			}
+			if len(frame.Data) != len(msg.Data) || frame.Header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+				t.Fatalf("UNKNOWN: the frame holds %d bytes and the key %q, want the whole message's %d bytes and no key", len(frame.Data), frame.Header.Get(bus.RelayHeaderGapStreamSeq), len(msg.Data))
+			}
+			if gap := frame.Header.Get(bus.RelayHeaderGap); gap != row.gap {
+				t.Errorf("the frame carries %s %q, want %q", bus.RelayHeaderGap, gap, row.gap)
+			}
+		})
+	}
+}
+
+func TestARecordTheWalkCouldNotReadTellsItsSessionOnce(t *testing.T) {
+	t.Parallel()
+	client, url := recordSizeBus(t, 0)
+	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
+	wide := wideTopics(recordTestTopicCount, recordTestLongToken, "legion-controller")
+	wide = wide[:len(wide)-1]
+	rig.join(t, expirySession, wide...)
+	kv, err := client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	keys, err := kv.Keys()
+	if err != nil {
+		t.Fatalf("list the known-session keys: %v", err)
+	}
+	removed := false
+	for _, key := range keys {
+		if !removed && kvchunk.IsChunkKey(key) {
+			removed = true
+			if err := kv.Purge(key); err != nil {
+				t.Fatalf("remove a chunk of the session's record: %v", err)
+			}
+		}
+	}
+	if !removed {
+		t.Fatal("UNKNOWN: the session's record is not stored in chunks")
+	}
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	if place := rig.readPlace(t); place.Through < lost {
+		t.Fatalf("UNKNOWN: the walk stands at %+v, before the message at %d", place, lost)
+	}
+	first := rig.comeBack(t, expiryReturn{topics: wide})
+	rig.pass(t, walkedAge+time.Hour)
+	rig.ageOut(t, lost)
+	second := rig.comeBack(t, expiryReturn{topics: wide})
+	if first.gap == second.gap {
+		t.Errorf("the walk passed the message at %d over a record it could not read; the session's next two registrations tell gaps %t and %t, want exactly one", lost, first.gap, second.gap)
+	}
+}
