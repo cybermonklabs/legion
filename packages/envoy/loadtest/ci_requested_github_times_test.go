@@ -9,6 +9,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -81,6 +82,156 @@ func TestCIRequestedGitHubAnswerDueUsesHandlerStart(t *testing.T) {
 				t.Errorf("a completed response recorded client departure at %s", observed.ClientLeft)
 			}
 		})
+	}
+}
+
+func TestCIRequestedGitHubWorkflowRunsFollowTheSelectedHead(t *testing.T) {
+	t.Parallel()
+	const delay = 40 * time.Millisecond
+	at := time.Date(2026, time.December, 26, 12, 0, 0, 0, time.UTC)
+	sha, other, failing := crHeadSHA(42), crHeadSHA(43), crHeadSHA(44)
+	fake, _, finish, dir := crGitHubTimesRig(t, delay, func(fake *crFake) {
+		fake.register(crNewHead(crKindWithheld, 42, sha, crShape{Runs: 3, Suites: 2}, at))
+		fake.register(crNewHead(crKindSettled, 43, other, crShape{Runs: 1, Suites: 1}, at))
+		fake.register(crNewHead(crKindFailing, 44, failing, crShape{Runs: 1, Suites: 1}, at))
+		fake.tokens["ghs_actions"] = crToken{expires: time.Now().Add(time.Hour), perms: map[string]string{"actions": "read"}}
+		now := time.Now()
+		fake.injectFailures(now.Add(-time.Hour), now.Add(time.Hour))
+	})
+	client := crGitHubTimesClient(t)
+	base := fake.baseURL + "/repos/" + crOwner + "/" + crRepo + "/actions/runs?head_sha="
+	target := base + sha + "&per_page=100"
+	var paths []string
+	get := func(target, token, etag string, status int) (http.Header, []byte) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "token "+token)
+		request.Header.Set("If-None-Match", etag)
+		paths = append(paths, request.URL.RequestURI())
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != status {
+			t.Fatalf("GET %s answered %d, body %s, error %v; want %d", target, response.StatusCode, body, err, status)
+		}
+		return response.Header, body
+	}
+	type workflowRun struct {
+		ID           uint64 `json:"id"`
+		CheckSuiteID uint64 `json:"check_suite_id"`
+		HeadSHA      string `json:"head_sha"`
+		Event        string `json:"event"`
+		Path         string `json:"path"`
+		RunAttempt   int    `json:"run_attempt"`
+		RunStartedAt string `json:"run_started_at"`
+		Status       string `json:"status"`
+		Conclusion   string `json:"conclusion"`
+	}
+	requirePage := func(body []byte, total int, want ...workflowRun) {
+		t.Helper()
+		var page struct {
+			Total int           `json:"total_count"`
+			Runs  []workflowRun `json:"workflow_runs"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			t.Fatal(err)
+		}
+		if page.Total != total || !slices.Equal(page.Runs, want) {
+			t.Fatalf("workflow page %+v, want total %d and runs %+v", page, total, want)
+		}
+	}
+	first := workflowRun{4201, 4201, sha, "pull_request", ".github/workflows/ci-requested-01.yml", 1, "2026-12-26T11:55:00Z", "in_progress", ""}
+	second := workflowRun{4202, 4202, sha, "pull_request", ".github/workflows/ci-requested-02.yml", 1, "2026-12-26T11:55:00Z", "completed", "success"}
+	get(target, "ghs_fixture", "", http.StatusForbidden)
+	header, body := get(target, "ghs_actions", "", http.StatusOK)
+	requirePage(body, 2, first, second)
+	etag := header.Get("ETag")
+	if etag == "" {
+		t.Fatal("the workflow listing has no ETag")
+	}
+	header, body = get(target, "ghs_actions", etag, http.StatusNotModified)
+	if len(body) != 0 || header.Get("ETag") != etag || header.Get("Link") != "" {
+		t.Fatalf("conditional response header %v, body %s; want the same ETag and no body or Link", header, body)
+	}
+	_, body = get(base+other+"&per_page=100", "ghs_actions", "", http.StatusOK)
+	requirePage(body, 1, workflowRun{4301, 4301, other, "pull_request", ".github/workflows/ci-requested-01.yml", 1, "2026-12-26T11:55:00Z", "completed", "success"})
+	header, body = get(base+sha+"&per_page=1", "ghs_actions", "", http.StatusOK)
+	requirePage(body, 2, first)
+	next := fake.baseURL + "/repos/" + crOwner + "/" + crRepo + "/actions/runs?head_sha=" + sha + "&page=2&per_page=1"
+	if want := "<" + next + `>; rel="next", <` + next + `>; rel="last"`; header.Get("Link") != want {
+		t.Fatalf("workflow Link %q, want %q", header.Get("Link"), want)
+	}
+	header, body = get(next, "ghs_actions", "", http.StatusOK)
+	requirePage(body, 2, second)
+	if header.Get("Link") != "" {
+		t.Fatalf("the last workflow page has Link %q", header.Get("Link"))
+	}
+	if err := fake.complete(sha); err != nil {
+		t.Fatal(err)
+	}
+	first.Status, first.Conclusion = "completed", "success"
+	header, body = get(target, "ghs_actions", etag, http.StatusOK)
+	requirePage(body, 2, first, second)
+	if header.Get("ETag") == "" || header.Get("ETag") == etag {
+		t.Fatal("workflow completion kept the old validator")
+	}
+	etag = header.Get("ETag")
+	fake.register(crNewHead(crKindSettled, 42, sha, crShape{Runs: 4, Suites: 3}, at))
+	header, body = get(target, "ghs_actions", etag, http.StatusOK)
+	requirePage(body, 3, first, second, workflowRun{4203, 4203, sha, "pull_request", ".github/workflows/ci-requested-03.yml", 1, "2026-12-26T11:55:00Z", "completed", "success"})
+	if header.Get("ETag") == "" || header.Get("ETag") == etag {
+		t.Fatal("workflow growth kept the old validator")
+	}
+	get(base+sha+"&page=0", "ghs_actions", "", http.StatusUnprocessableEntity)
+	get(base+failing+"&per_page=100", "ghs_actions", "", http.StatusBadGateway)
+	fake.injectFailures(time.Time{}, time.Time{})
+	_, body = get(base+failing+"&per_page=100", "ghs_actions", "", http.StatusOK)
+	requirePage(body, 0)
+	finish()
+	calls := crRowsIn[crGitHubRequest](t, filepath.Join(dir, crFileCalls))
+	wantCalls := []struct {
+		sha               string
+		status, number    int
+		page, perPage     int
+		objects, total    int
+		delayed, injected bool
+	}{
+		{sha, 403, 0, 0, 0, 0, 0, false, false},
+		{sha, 200, 42, 1, 100, 2, 2, true, false},
+		{sha, 304, 42, 1, 100, 2, 2, true, false},
+		{other, 200, 43, 1, 100, 1, 1, true, false},
+		{sha, 200, 42, 1, 1, 1, 2, true, false},
+		{sha, 200, 42, 2, 1, 1, 2, true, false},
+		{sha, 200, 42, 1, 100, 2, 2, true, false},
+		{sha, 200, 42, 1, 100, 3, 3, true, false},
+		{sha, 422, 0, 0, 0, 0, 0, false, false},
+		{failing, 502, 44, 0, 0, 0, 0, true, true},
+		{failing, 200, 44, 1, 100, 0, 0, true, false},
+	}
+	if len(calls) != len(wantCalls) {
+		t.Fatalf("recorded %d workflow calls, want %d", len(calls), len(wantCalls))
+	}
+	for i, want := range wantCalls {
+		call := calls[i]
+		if call.Method != http.MethodGet || call.Route != "/repos/{owner}/{repo}/actions/runs" || call.Path != paths[i] ||
+			call.Auth != "token" || call.SHA != want.sha || call.Status != want.status || call.Number != want.number ||
+			call.Page != want.page || call.PerPage != want.perPage || call.Objects != want.objects || call.Total != want.total ||
+			call.NotModified != (want.status == http.StatusNotModified) || call.Injected != want.injected {
+			t.Errorf("workflow call %d has incorrect evidence: %+v, want %+v", i, call, want)
+		}
+		due := call.T
+		if want.delayed {
+			due = due.Add(delay)
+		}
+		if !call.AnswerDue.Equal(due) || call.Done.Before(due) || call.DelayMs != float64(call.Done.Sub(call.T))/float64(time.Millisecond) {
+			t.Errorf("workflow call %d has incorrect delay evidence: %+v, want answer due %s", i, call, due)
+		}
 	}
 }
 

@@ -201,6 +201,13 @@ func (k simStorageWatch) Get(ctx context.Context, key string) (jetstream.KeyValu
 	return k.KeyValue.Get(ctx, key)
 }
 
+func (k simStorageWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if err := k.storage.natsCall(ctx, keys, "key scan"); err != nil {
+		return nil, err
+	}
+	return k.KeyValue.Watch(ctx, keys, opts...)
+}
+
 func (k simStorageWatch) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
 	if err := k.storage.natsCall(ctx, key, "record update"); err != nil {
 		return 0, err
@@ -432,8 +439,8 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	if longest > listenerEpisode {
 		t.Errorf("older %s request #%d was answered after %s with every storage call delayed %s, bound %s", olderName, last.pull.number, longest, storageCall, listenerEpisode)
 	}
-	wantReadNATS := map[string]int{"record read": 2, "record update": 2, "leader read": 1, "request delete": 1}
-	wantVerifyNATS := map[string]int{"record read": 3, "record update": 3, "leader read": 1, "request delete": 1, "stream metadata": 3}
+	wantReadNATS := map[string]int{"record read": 2, "record update": 2, "leader read": 1, "key scan": 1, "request delete": 1}
+	wantVerifyNATS := map[string]int{"record read": 3, "record update": 3, "leader read": 1, "key scan": 1, "request delete": 1, "stream metadata": 3}
 	wantPostgres := map[string]int{"head query": 2, "begin": 1, "head lock batch": 1, "rollback": 1, "limit query": 4}
 	answeredReads, answeredVerifies := 0, 0
 	for _, request := range requests {
@@ -463,7 +470,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 		}
 		key := readRequestKey(request.head)
 		wantNATS := wantReadNATS
-		wantCalls := 15
+		wantCalls := 16
 		if request.kind == readKind {
 			answeredReads++
 		} else {
@@ -474,7 +481,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 			}
 			key = verifyRequestKey(request.head)
 			wantNATS = wantVerifyNATS
-			wantCalls = 20
+			wantCalls = 21
 		}
 		if _, err := s.kv.Get(key); err != nats.ErrKeyNotFound {
 			t.Fatalf("answered %s request #%d remains in the bucket: %v", request.kind, request.pull.number, err)
@@ -506,5 +513,5 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 			t.Logf("%s request #%d delayed %d storage calls, minimum %d: NATS %+v; Postgres %+v", request.kind, request.pull.number, calls, wantCalls, natsCalls, postgresCalls)
 		}
 	}
-	t.Logf("answered %d read requests with at least 15 delayed storage calls each and %d verify requests with at least 20 delayed storage calls each; every call %s", answeredReads, answeredVerifies, storageCall)
+	t.Logf("answered %d read requests with at least 16 delayed storage calls each and %d verify requests with at least 21 delayed storage calls each; every call %s", answeredReads, answeredVerifies, storageCall)
 }

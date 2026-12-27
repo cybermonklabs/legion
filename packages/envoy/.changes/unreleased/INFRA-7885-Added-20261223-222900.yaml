@@ -31,6 +31,9 @@ body: |-
   The fake sends responses without waiting for its main evidence writer. Optional call-timing
   diagnostics use an independent lossy queue; summaries list slow and undelivered calls without
   changing any request classification or verdict.
+  The fake lists each head's workflow runs with the same delay, pagination and conditional
+  responses as its other CI lists, without sending workflow-run webhooks. A head's first read
+  therefore pays for the workflow facts that production normally receives by webhook.
 time: 2026-12-23T22:29:00Z
 custom:
     Issue: INFRA-7885

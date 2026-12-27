@@ -24,7 +24,7 @@ const (
 
 	crDefaultVerifyHeadsPerHour    = 3780
 	crDefaultMinimumDistinctVerify = 3615
-	crVerifySource                 = "accepted chosen stress workload: 63 new verify-request heads a minute (3,780 an hour), with at least 3,615 distinct actual verify-request heads in each measured hour; chosen above the merge base's verify loop, which answers one head at a time (about 28 a minute at the harness's GitHub latency), and below the head's, which answers up to 8 at once at five GitHub request starts a second (about 100 heads a minute at three reads a head); not a measured production arrival rate"
+	crVerifySource                 = "accepted chosen stress workload: 63 new verify-request heads a minute (3,780 an hour), with at least 3,615 distinct actual verify-request heads in each measured hour; chosen above the merge base's verify loop, which answers one head at a time (nominally about 22 a minute at four reads and the harness's GitHub latency), and below the head's, which answers up to 8 at once at five GitHub request starts a second (nominally 75 heads a minute at four reads a head, before pauses between passes); not a measured production arrival rate"
 	crStressInterpretation         = "A stress failure alone does not establish production's cause. Counts deduplicate actual listener requests, not log lines or pushed events, by measured head: canonical repository (owner/repo, lower-cased) and lower-cased head SHA, without the pull-request number."
 
 	crDefaultReadHeadsPerHour = 12
@@ -36,7 +36,7 @@ const (
 	crDefaultCheckRuns      = 1
 	crDefaultCheckSuites    = 1
 	crDefaultCommitStatuses = 0
-	crShapeSource           = "not measured: one page of each listing, so a head's read is three answers, as production's verify read lines (requests=3) show"
+	crShapeSource           = "not measured: one page of each listing; the harness sends check_run and check_suite webhooks but no workflow_run, so a head's first read needs four answers, including its workflow runs; production heads usually receive those workflow facts by webhook, so this fixture is harder in that respect"
 
 	crDefaultWithheldCompleteAfter = time.Minute
 	crWithheldSource               = "not measured: GitHub finishes a withheld head's run this long after its last webhook, well inside the listener's 10 quiet minutes"

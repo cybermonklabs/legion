@@ -215,6 +215,21 @@ func (h *crHead) suiteObject(s crSuite) map[string]any {
 	}
 }
 
+func (h *crHead) workflowRunObject(s crSuite, workflow int) map[string]any {
+	repository := crRepositoryObject()
+	return map[string]any{
+		"id": s.ID, "check_suite_id": s.ID, "workflow_id": workflow,
+		"name": fmt.Sprintf("ci-requested-%02d", workflow), "path": fmt.Sprintf(".github/workflows/ci-requested-%02d.yml", workflow),
+		"event": "pull_request", "head_sha": h.SHA, "head_branch": h.branch(),
+		"run_number": h.Number, "run_attempt": 1, "run_started_at": crTime(s.CreatedAt),
+		"status": s.Status, "conclusion": crNullable(s.Conclusion),
+		"created_at": crTime(s.CreatedAt), "updated_at": crTime(s.UpdatedAt),
+		"html_url":      crHTMLBase + "/actions/runs/" + strconv.FormatUint(s.ID, 10),
+		"pull_requests": h.pullRequests(),
+		"repository":    repository, "head_repository": repository,
+	}
+}
+
 func (h *crHead) statusObject(s crStatus) map[string]any {
 	return map[string]any{
 		"id": s.ID, "context": s.Context, "state": s.State, "description": "fixture status",
@@ -336,9 +351,10 @@ type crGitHubRequest struct {
 const crRouteUnmodelled = "unmodelled"
 
 const (
-	crRouteCheckRuns   = "/repos/{owner}/{repo}/commits/{sha}/check-runs"
-	crRouteCheckSuites = "/repos/{owner}/{repo}/commits/{sha}/check-suites"
-	crRouteStatus      = "/repos/{owner}/{repo}/commits/{sha}/status"
+	crRouteCheckRuns    = "/repos/{owner}/{repo}/commits/{sha}/check-runs"
+	crRouteCheckSuites  = "/repos/{owner}/{repo}/commits/{sha}/check-suites"
+	crRouteStatus       = "/repos/{owner}/{repo}/commits/{sha}/status"
+	crRouteWorkflowRuns = "/repos/{owner}/{repo}/actions/runs"
 )
 
 type crToken struct {
@@ -630,6 +646,9 @@ func (f *crFake) answer(r *http.Request, now time.Time) crAnswer {
 			crUnlimitedCounterHeaders(a.header, now)
 			return a
 		}
+		if len(parts) == 4 && parts[2] == "actions" && parts[3] == "runs" {
+			return f.listing(r, now, r.URL.Query().Get("head_sha"), crRouteWorkflowRuns)
+		}
 		if len(parts) == 3 && parts[2] == "installation" {
 			return f.withApp(r, now, "/repos/{owner}/{repo}/installation", func() crAnswer {
 				return crJSON(http.StatusOK, "/repos/{owner}/{repo}/installation", crInstallationObject())
@@ -825,6 +844,8 @@ func (f *crFake) listing(r *http.Request, now time.Time, sha, route string) crAn
 	perm := "checks"
 	if route == crRouteStatus {
 		perm = "statuses"
+	} else if route == crRouteWorkflowRuns {
+		perm = "actions"
 	}
 	if a, ok := f.needToken(r, now, perm, route); !ok {
 		a.sha = sha
@@ -853,7 +874,7 @@ func (f *crFake) listing(r *http.Request, now time.Time, sha, route string) crAn
 		return a
 	}
 	total := len(h.Runs)
-	if route == crRouteCheckSuites {
+	if route == crRouteCheckSuites || route == crRouteWorkflowRuns {
 		total = len(h.Suites)
 	}
 	pending := false
@@ -872,6 +893,10 @@ func (f *crFake) listing(r *http.Request, now time.Time, sha, route string) crAn
 		for _, suite := range h.Suites[from:to] {
 			pageObjects = append(pageObjects, h.suiteObject(suite))
 		}
+	case crRouteWorkflowRuns:
+		for i := from; i < to; i++ {
+			pageObjects = append(pageObjects, h.workflowRunObject(h.Suites[i], i+1))
+		}
 	case crRouteStatus:
 		for _, status := range h.Statuses[from:to] {
 			pageObjects = append(pageObjects, h.statusObject(status))
@@ -884,6 +909,8 @@ func (f *crFake) listing(r *http.Request, now time.Time, sha, route string) crAn
 		body = map[string]any{"total_count": total, "check_runs": pageObjects}
 	case crRouteCheckSuites:
 		body = map[string]any{"total_count": total, "check_suites": pageObjects}
+	case crRouteWorkflowRuns:
+		body = map[string]any{"total_count": total, "workflow_runs": pageObjects}
 	default:
 		state := "success"
 		if pending {

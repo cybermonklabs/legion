@@ -217,8 +217,8 @@ The default fixture is:
 | `-verify-heads-per-hour` | `3780` | A stress workload of 63 new heads a minute, above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 at once serves (Judgment, below); **not** a measured production arrival rate |
 | `-min-distinct-verify-heads-per-hour` | `3615` | Require this many distinct actual listener verify-request heads in **each** measured hour, not pushed events or retry lines |
 | `-read-heads-per-hour` | `12` | Fixture choice, not a measured read rate: one withheld-completion head every five minutes |
-| `-github-latency` | `688ms` | Upper end of six measured check-run proxy samples; applied to every check-run, check-suite and status answer, including 304 |
-| `-check-runs-per-head`, `-check-suites-per-head`, `-commit-statuses-per-head` | `1`, `1`, `0` | Fixture choice: three one-page REST reads per head, matching production's `requests=3` shape; the statuses route is read even when empty |
+| `-github-latency` | `688ms` | Upper end of six measured check-run proxy samples; applied to every check-run, check-suite, status and workflow-run answer, including 304 |
+| `-check-runs-per-head`, `-check-suites-per-head`, `-commit-statuses-per-head` | `1`, `1`, `0` | Fixture choice: one page per listing; four REST requests on a head's first read, including its workflow runs; the statuses route is read even when empty |
 | `-withheld-complete-after` | `1m` | Fixture choice: after its last webhook, GitHub completes that head's run without sending the completion webhook |
 | `-prepared-heads` | `9` | Fixture choice, not measured: the first stamped seeded rows, one a minute, whose real unfinished-run webhooks reach the listener alone from T0−9m to T0−1m |
 | `-empty-seeded-heads`, `-failing-seeded-heads` | `32`, `32` | Background cohort choice, not measured: the first unread seeded rows; GitHub holds no check run or suite of either and one pending commit status, which keeps the reconcile reading them, and the failing heads' three CI listings answer 502 inside the injected-failure window |
@@ -267,6 +267,9 @@ The input shape is:
 The 688 ms injection therefore overstates GitHub's own latency.
 Installation/token and ancillary PR/counter reads have no injected delay.
 The fake serves normal `page`/`per_page` listings, correct response ETags and bodyless 304s.
+The harness sends `check_run` and `check_suite` webhooks, but no `workflow_run`.
+Each head therefore lacks the workflow facts of its GitHub Actions suites at its first read and costs a fourth request to list them.
+Production's heads usually receive those facts by webhook, so the harness is harder in that respect.
 It also serves the ordinary delivery reconciler's synthetic PR/commit reads and the rate reader's probes.
 Its rate-counter probes report an explicitly synthetic, unbounded budget; no primary or secondary limit is injected or claimed as a production quota.
 Every HTTP request and its timing, response code, injected delay, pagination and conditional-response result are saved.
@@ -614,8 +617,8 @@ Request, record and settlement correlation keep the number, since cistore keeps 
 Repeated puts, listener retry episodes and repeated log lines do not create additional distinct heads.
 The target, 63 new verify-request heads a minute with at least 3,615 distinct in each warm hour, is a stress workload, not a measured production arrival rate.
 It lies above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 heads at once serves.
-One head at a time, about 2.1 s a head at the 688 ms latency, is about 28 heads a minute.
-The loop that answers up to 8 heads at once starts at most five REST requests for heads a second, so about 100 heads a minute at three reads a head.
+One head at a time, about 2.75 s a head for four requests at the 688 ms latency, nominally serves about 22 heads a minute.
+The loop that answers up to 8 heads at once starts at most five REST requests for heads a second, nominally 75 heads a minute at four reads a head, before pauses between passes.
 Those capacities are arithmetic, not measurements; the baseline and fixed runs decide them.
 A stress failure alone does not establish production's cause.
 The appended half-hour, at the same rate, requires 1,808 distinct new verify-request heads, counting only cold-arrival heads whose verify request was written in [K, K + 30 minutes): no warm or preparation head counts, even one with a new request after K.

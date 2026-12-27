@@ -355,10 +355,17 @@ func TestHeadEvidenceBatchKeepsAnotherCommitSuiteOnItsOwnRecord(t *testing.T) {
 
 func TestHeadEvidenceBatchInvalidStatusesDoNotRejectValidPeers(t *testing.T) {
 	h := newHeadBatchRig(t)
-	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
+	answer := headAnswer{
 		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success")},
 		statuses: []github.RepoStatus{headBatchStatus("", "success"), headBatchStatus("ci/pending", "pending"), headBatchStatus("ci/build", "failure")},
-	})
+	}
+	baseline := newHeadBatchRig(t)
+	empty := answer
+	empty.suites, empty.statuses = nil, nil
+	if changed, ok := baseline.r.record(t.Context(), baseline.writer, baseline.head, empty); changed || !ok {
+		t.Fatalf("empty evidence baseline = changed %v, ok %v; want no change and ok", changed, ok)
+	}
+	changed, ok := h.r.record(t.Context(), h.writer, h.head, answer)
 	if !changed || !ok {
 		t.Fatalf("answer with invalid statuses = changed %v, ok %v; want valid peers recorded", changed, ok)
 	}
@@ -366,24 +373,30 @@ func TestHeadEvidenceBatchInvalidStatusesDoNotRejectValidPeers(t *testing.T) {
 	if len(st.Suites) != 1 || len(st.Statuses) != 1 || st.Statuses["ci/build"].State != "failure" {
 		t.Fatalf("answer holds suites %+v, statuses %+v; want valid suite and final status alone", st.Suites, st.Statuses)
 	}
-	if h.calls.reads != 1 || h.calls.writes != 1 {
-		t.Fatalf("valid peers took %d reads and %d writes; want one group", h.calls.reads, h.calls.writes)
+	if reads, writes := h.calls.reads-baseline.calls.reads, h.calls.writes-baseline.calls.writes; reads != 1 || writes != 1 {
+		t.Fatalf("valid peers took %d extra reads and %d extra writes; want one group", reads, writes)
 	}
 }
 
 func TestHeadEvidenceBatchWithNoValidItemsCallsNoStorage(t *testing.T) {
 	h := newHeadBatchRig(t)
+	baseline := newHeadBatchRig(t)
 	for _, answer := range []headAnswer{
 		{},
 		{statuses: []github.RepoStatus{headBatchStatus("", "success"), headBatchStatus("ci/pending", "pending")}},
 		{suites: []github.CheckSuite{{ID: github.Ptr(int64(100)), HeadSHA: github.Ptr(headSHA), Status: github.Ptr("in_progress")}}},
 	} {
+		empty := answer
+		empty.suites, empty.statuses = nil, nil
+		if changed, ok := baseline.r.record(t.Context(), baseline.writer, baseline.head, empty); changed || !ok {
+			t.Fatalf("empty evidence baseline = changed %v, ok %v; want no change and ok", changed, ok)
+		}
 		if changed, ok := h.r.record(t.Context(), h.writer, h.head, answer); changed || !ok {
 			t.Fatalf("no valid items = changed %v, ok %v", changed, ok)
 		}
-	}
-	if h.calls.reads != 0 || h.calls.writes != 0 {
-		t.Fatalf("no valid items made %d reads and %d writes; want none", h.calls.reads, h.calls.writes)
+		if reads, writes := h.calls.reads-baseline.calls.reads, h.calls.writes-baseline.calls.writes; reads != 0 || writes != 0 {
+			t.Fatalf("no valid items made %d extra reads and %d extra writes; want none", reads, writes)
+		}
 	}
 }
 
