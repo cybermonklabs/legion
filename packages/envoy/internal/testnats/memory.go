@@ -9,7 +9,7 @@ const memoryRoot = "/dev/shm"
 func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 	t.Helper()
 	requireMemoryFilesystem(t, memoryRoot)
-	server := startIn(t, memoryRoot, "", []string{"-js"}, nil)
+	server := startIn(t, memoryRoot, "", []string{"-js"})
 	return server, server.URL()
 }
 

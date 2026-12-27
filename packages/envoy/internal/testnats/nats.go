@@ -39,12 +39,14 @@ const LegacyImage = "docker.io/library/nats:2.10@sha256:5498ba57b9471840be3d15b0
 
 var Images = []struct{ Name, Ref string }{{"scratch", Image}, {"hub", HubImage}}
 
-var (
-	mainRuns      bool
-	sharedMu      sync.Mutex
-	shared        *accountServer
-	sharedCleanup *sharedTB
-)
+var own = struct {
+	sync.Mutex
+	urls map[string]string
+}{urls: map[string]string{}}
+
+const ownUser = "testnats"
+
+var ownConfig = fmt.Sprintf("authorization { user: %q, password: %q }\n", ownUser, ownUser)
 
 func init() {
 	for _, name := range []string{seedVariable, "NATS_NKEY_SEED_FILE"} {
@@ -54,51 +56,33 @@ func init() {
 	}
 }
 
-func Main(m *testing.M) int {
-	return MainRun(func() int { return testwait.Run(m) })
-}
-
-func MainRun(run func() int) int {
-	mainRuns = true
-	code := run()
-	if sharedCleanup != nil {
-		sharedCleanup.runAfterTests()
-		if sharedCleanup.failed && code == 0 {
-			code = 1
-		}
-	}
-	return code
-}
-
+// URL returns the address, with its user and password, of a NATS server with JetStream that only t
+// uses. A second call by one test returns the same address, and a subtest that calls it has a
+// server of its own. The server stops when t ends, so an address that a test keeps answers no
+// later test.
 func URL(t testing.TB) string {
 	t.Helper()
-	if !mainRuns {
-		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), or testnats.MainRun(run) with a run that calls testwait.Run(m), which shuts the shared NATS server down")
+	name := t.Name()
+	own.Lock()
+	uri, held := own.urls[name]
+	own.Unlock()
+	if held {
+		return uri
 	}
-	return sharedServer(t).url(t)
+	t.Cleanup(func() {
+		own.Lock()
+		defer own.Unlock()
+		delete(own.urls, name)
+	})
+	_, address := StartConfig(t, ownConfig, []string{"-js"}, false)
+	uri = fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, strings.TrimPrefix(address, "nats://"))
+	own.Lock()
+	defer own.Unlock()
+	own.urls[name] = uri
+	return uri
 }
 
-func sharedServer(t testing.TB) *accountServer {
-	t.Helper()
-	sharedMu.Lock()
-	defer sharedMu.Unlock()
-	if shared != nil {
-		return shared
-	}
-	attempt := &sharedTB{TB: t}
-	started := false
-	defer func() {
-		if !started {
-			attempt.run()
-		}
-	}()
-	server := startAccountServer(attempt)
-	started = true
-	shared, sharedCleanup = server, attempt
-	return server
-}
-
-type sharedTB struct {
+type unboundTB struct {
 	testing.TB
 	cleanups   []func()
 	failed     bool
@@ -106,9 +90,9 @@ type sharedTB struct {
 	report     io.Writer
 }
 
-func (s *sharedTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
+func (s *unboundTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
 
-func (s *sharedTB) Errorf(format string, args ...any) {
+func (s *unboundTB) Errorf(format string, args ...any) {
 	s.failed = true
 	report := s.report
 	if report == nil {
@@ -117,7 +101,7 @@ func (s *sharedTB) Errorf(format string, args ...any) {
 	fmt.Fprintf(report, format+"\n", args...)
 }
 
-func (s *sharedTB) Deadline() (time.Time, bool) {
+func (s *unboundTB) Deadline() (time.Time, bool) {
 	var deadline time.Time
 	bounded := false
 	if timed, ok := s.TB.(interface{ Deadline() (time.Time, bool) }); ok {
@@ -135,148 +119,15 @@ func (s *sharedTB) Deadline() (time.Time, bool) {
 	return testwait.DeadlineGivingUpAt(deadline), true
 }
 
-func (s *sharedTB) run() {
+func (s *unboundTB) run() {
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
 		s.cleanups[i]()
 	}
 }
 
-func (s *sharedTB) runAfterTests() {
+func (s *unboundTB) runAfterTests() {
 	s.afterTests = true
 	s.run()
-}
-
-type accountServer struct {
-	srv   *Server
-	host  string
-	users *accountUsers
-
-	mu        sync.Mutex
-	handedOut int
-	holders   map[string]string
-}
-
-func startAccountServer(t testing.TB) *accountServer {
-	t.Helper()
-	return startAccountServerWithConfig(t, "")
-}
-
-func startAccountServerWithConfig(t testing.TB, config string) *accountServer {
-	t.Helper()
-	users := &accountUsers{accounts: map[string]*natsserver.Account{}}
-	srv := startAuthenticated(t, config, []string{"-js"}, users)
-	return &accountServer{
-		srv:     srv,
-		host:    strings.TrimPrefix(srv.URL(), "nats://"),
-		users:   users,
-		holders: map[string]string{},
-	}
-}
-
-func (s *accountServer) url(t testing.TB) string {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if uri, ok := s.holders[t.Name()]; ok {
-		return uri
-	}
-	s.handedOut++
-	user := fmt.Sprintf("t%d", s.handedOut)
-	if err := s.users.add(s.srv.natsServer(), user); err != nil {
-		t.Fatalf("add the NATS account of user %s: %v", user, err)
-	}
-	uri := fmt.Sprintf("nats://%s:%s@%s", user, user, s.host)
-	Connect(t, uri).Close()
-	name := t.Name()
-	s.holders[name] = uri
-	t.Cleanup(func() {
-		s.mu.Lock()
-		delete(s.holders, name)
-		s.mu.Unlock()
-		deleteStreams(t, uri)
-	})
-	return uri
-}
-
-type accountUsers struct {
-	mu       sync.Mutex
-	accounts map[string]*natsserver.Account
-}
-
-func (u *accountUsers) Check(c natsserver.ClientAuthentication) bool {
-	opts := c.GetOpts()
-	u.mu.Lock()
-	account, ok := u.accounts[opts.Username]
-	u.mu.Unlock()
-	if !ok || opts.Password != opts.Username {
-		return false
-	}
-	c.RegisterUser(&natsserver.User{Username: opts.Username, Account: account})
-	return true
-}
-
-func (u *accountUsers) add(srv *natsserver.Server, user string) error {
-	if srv == nil {
-		return errors.New("the NATS server is stopped")
-	}
-	account, err := srv.RegisterAccount(strings.ToUpper(user))
-	if err != nil {
-		return err
-	}
-	if err := enableJetStream(account); err != nil {
-		return fmt.Errorf("enable JetStream: %w", err)
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.accounts[user] = account
-	return nil
-}
-
-func enableJetStream(account *natsserver.Account) error {
-	switch enabler := any(account).(type) {
-	case interface {
-		EnableJetStream(map[string]natsserver.JetStreamAccountLimits, chan<- func()) error
-	}:
-		return enabler.EnableJetStream(nil, nil)
-	case interface {
-		EnableJetStream(map[string]natsserver.JetStreamAccountLimits) error
-	}:
-		return enabler.EnableJetStream(nil)
-	}
-	return fmt.Errorf("nats-server %s's Account has neither EnableJetStream this package calls", natsserver.VERSION)
-}
-
-func deleteStreams(t testing.TB, uri string) {
-	t.Helper()
-	conn := Connect(t, uri)
-	defer conn.Close()
-	js, err := jetstream.New(conn, RequestTimeout(t))
-	if err != nil {
-		t.Errorf("open JetStream to delete the test's streams: %v", err)
-		return
-	}
-	ctx := Context(t)
-	end, _ := ctx.Deadline()
-	unanswered := func(err error) error {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("no answer by %s, short of the test's deadline: %w", end.Format(time.RFC3339Nano), err)
-		}
-		return err
-	}
-	names := js.StreamNames(ctx)
-	var streams []string
-	for name := range names.Name() {
-		streams = append(streams, name)
-	}
-	if err := names.Err(); err != nil {
-		t.Errorf("list the test's streams to delete them: %v", unanswered(err))
-		return
-	}
-	for _, name := range streams {
-		if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-			t.Errorf("delete the test's stream %s: %v", name, unanswered(err))
-		}
-	}
 }
 
 var serverIDs atomic.Uint64
@@ -287,7 +138,6 @@ type Server struct {
 	store              string
 	configPath         string
 	args               []string
-	authentication     natsserver.Authentication
 	log                *logCapture
 	relay              *relay
 	url                string
@@ -336,7 +186,7 @@ func (s *Server) stop(t testing.TB) {
 
 func (s *Server) cleanup(t testing.TB) {
 	t.Helper()
-	if _, shared := t.(*sharedTB); shared {
+	if _, unbound := t.(*unboundTB); unbound {
 		s.stop(t)
 		return
 	}
@@ -484,7 +334,7 @@ func (s *Server) Reload(t testing.TB, config string) error {
 		t.Fatalf("write the new configuration: %v", err)
 	}
 	defer func() { _ = os.Remove(pending) }()
-	opts, err := serverOptions(pending, s.args, s.store, s.host, s.authentication, startSettings{
+	opts, err := serverOptions(pending, s.args, s.store, s.host, startSettings{
 		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
 	})
 	if err != nil {
@@ -633,15 +483,10 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 
 func start(t testing.TB, config string, serverArgs []string) *Server {
 	t.Helper()
-	return startIn(t, "", config, serverArgs, nil)
+	return startIn(t, "", config, serverArgs)
 }
 
-func startAuthenticated(t testing.TB, config string, serverArgs []string, authentication natsserver.Authentication) *Server {
-	t.Helper()
-	return startIn(t, "", config, serverArgs, authentication)
-}
-
-func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
+func startIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
 	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
@@ -673,7 +518,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 		store:              filepath.Join(dir, "store"),
 		configPath:         filepath.Join(dir, "nats.conf"),
 		args:               serverArgs,
-		authentication:     authentication,
 		log:                &logCapture{},
 		url:                "nats://" + address,
 		host:               listener.Addr().(*net.TCPAddr).IP.String(),
@@ -805,7 +649,7 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	began := observeBegin()
-	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication, startSettings{
+	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, startSettings{
 		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
 	})
 	if err != nil {
@@ -937,7 +781,7 @@ func ListenOn(opts *natsserver.Options, host string) {
 	}
 }
 
-func serverOptions(path string, serverArgs []string, store, host string, authentication natsserver.Authentication, options ...startSettings) (*natsserver.Options, error) {
+func serverOptions(path string, serverArgs []string, store, host string, options ...startSettings) (*natsserver.Options, error) {
 	var settings startSettings
 	if len(options) != 0 {
 		settings = options[0]
@@ -962,9 +806,10 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	opts.Port = -1
 	opts.HTTPPort = -1
 	opts.StoreDir = store
+	opts.JetStreamMaxStore = cmp.Or(opts.JetStreamMaxStore, int64(LargeFileStoreLimit))
+	opts.JetStreamMaxMemory = cmp.Or(opts.JetStreamMaxMemory, int64(LargeFileStoreLimit))
 	opts.NoSigs = true
 	opts.ConfigFile = path
-	opts.CustomClientAuthentication = authentication
 	if opts.LameDuckDuration == 0 && opts.LameDuckGracePeriod == 0 {
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
@@ -1065,7 +910,7 @@ func Start(t testing.TB) (*Server, string) {
 
 func StartUnbound(t testing.TB) (server *Server, stop func() error) {
 	t.Helper()
-	held := &sharedTB{TB: t}
+	held := &unboundTB{TB: t}
 	started := false
 	defer func() {
 		if !started {
@@ -1177,7 +1022,7 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 	for _, option := range options {
 		option(&settings)
 	}
-	server := startIn(t, "", config, serverArgs, nil, settings)
+	server := startIn(t, "", config, serverArgs, settings)
 	began := observeBegin()
 	if settings.seed != "" {
 		awaitSeed(t, server.URL(), settings.seed)
@@ -1192,7 +1037,7 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 
 func StartAnnouncing(t testing.TB, version string) (*Server, string) {
 	t.Helper()
-	server := startIn(t, "", "", []string{"-js"}, nil, startSettings{announce: version})
+	server := startIn(t, "", "", []string{"-js"}, startSettings{announce: version})
 	return server, server.URL()
 }
 

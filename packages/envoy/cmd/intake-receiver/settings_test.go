@@ -30,7 +30,7 @@ import (
 
 const startBound = 30 * time.Second
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 func ownSettings(t *testing.T) []string {
 	t.Helper()

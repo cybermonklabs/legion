@@ -102,7 +102,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `newHarness` builds the ordinary client.
   Rows that put an HTTP server in front use `newHarnessWithoutClient` and build their client through `inFrontOfGitHub`.
   That client signs with the existing fake's key, so no key, fake or client is constructed only to be discarded.
-  Each response row owns its database, NATS account, fake and logs, so these independent rows run in parallel.
+  Each response row owns its database, NATS server, fake and logs, so these independent rows run in parallel.
 
 - A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
   `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
