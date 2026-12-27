@@ -546,6 +546,8 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	enterRoleUserNamespace(0)(cmd.SysProcAttr)
 	if cfg.HarnessProbe {
+		// Keep role-init's diagnostics, not the selected client's stderr.
+		cmd.Stderr = nil
 		cmd.SysProcAttr.Chroot = "/tmp"
 		cmd.Dir = "/"
 		cmd.Env = []string{"HOME=/tmp", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin"}

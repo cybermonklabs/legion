@@ -252,6 +252,56 @@ func TestPrivateCleanupReportsOnlyTheFailedGeneration(t *testing.T) {
 	}
 }
 
+func TestIsolatedVersionCheckKeepsOnlyRoleInitDiagnostics(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, script, want string
+	}{
+		{"setup", "exit 0", fmt.Sprintf("exit status %d", RoleInitSetupFailedExit)},
+		{"exit", "exit 7", "exit status 7"},
+		{"signal", "kill -KILL $$", "signal: killed"},
+		{"overlong", "printf '%04100d' 0", "exceeds 4096 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := namespaceScratch(t, "")
+			layout, err := LayOutRole(root, "worker")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			m := manager{role: "worker", namespaced: true, guard: &pidGuard{}, stderr: &log, cfg: Config{
+				RolesDir: layout.RolesDir, roleHome: layout.Home, roleHomeMounts: layout.HomeMounts,
+				roleFixedRoot: layout.FixedRoot, roleInitLaunch: roleInitByTestBinary(t),
+			}}
+			if tc.name == "setup" {
+				m.role = ""
+			}
+			const sentinel = "private-client-stderr"
+			body := []byte("#!/bin/sh\necho " + sentinel + " >&2\n" + tc.script + "\n")
+			h := shimwire.HarnessIdentity{Tool: "claude", Version: "2.1.311", SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+			path := filepath.Join(root, "client")
+			if err := os.WriteFile(path, body, 0700); err != nil {
+				t.Fatal(err)
+			}
+			client, _, err := sealHarness(path, h.SHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			err = m.verifyIsolatedClient(t.Context(), client, h)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v; role-init: %s", tc.want, err, log.String())
+			}
+			if strings.Contains(log.String(), sentinel) || strings.Contains(err.Error(), sentinel) {
+				t.Fatal("the probe forwarded private client output")
+			}
+			if tc.name == "setup" && !strings.Contains(log.String(), "role-init: no role") {
+				t.Fatalf("missing role-init setup failure: %s", log.String())
+			}
+		})
+	}
+}
+
 func TestPreparedVersionRunsWithoutSiblingCredentials(t *testing.T) {
 	t.Parallel()
 	for _, microVM := range []bool{false, true} {

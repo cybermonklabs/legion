@@ -99,8 +99,11 @@ client must update that file too. Each file holds the full version and the
 executable SHA-256 separated by a space.
 
 In a shared role container the launcher checks `--version` in an isolated
-namespace with the role credentials hidden. A failed check reports the
-client's exit status or signal when available, not its standard error.
+namespace with the role credentials hidden. The check has 1 MiB of private
+scratch space and accepts up to 4 KiB of version output. A client that
+needs more scratch space can fail even if its executable digest matches.
+The launcher logs role-init setup errors and reports the client's exit
+status or signal when available. It does not forward the client's stderr.
 The serving generation keeps its boot token and activity report until
 the launcher confirms it stopped.
 The replacement waits for the daemon to record its new token before starting.

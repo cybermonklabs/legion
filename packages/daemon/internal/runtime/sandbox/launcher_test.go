@@ -413,14 +413,26 @@ func TestDirectHarnessSelectionIsSnapshottedAndCannotMixWithTheFile(t *testing.T
 	if selected := l.harnesses; len(selected) != 2 || envOf(corev1.Container{Env: selected})[digest] != want {
 		t.Fatalf("direct settings did not reach the image probe input: %v", selected)
 	}
-	opts.Pod.Env[harnessConfigFile] = filepath.Join(t.TempDir(), "selection.json")
-	if _, err := configure(opts); err == nil {
-		t.Fatal("configuration accepted both a projected file and direct selection")
+	projection := filepath.Join(t.TempDir(), "selection.json")
+	opts.Pod.Env[harnessConfigFile] = projection
+	if _, err := configure(opts); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("expected a mixed selection error before opening the projection, got %v", err)
 	}
 	delete(opts.Pod.Env, harnessConfigFile)
 	delete(opts.Pod.Env, digest)
 	if _, err := configure(opts); err == nil {
 		t.Fatal("configuration accepted an incomplete harness selection")
+	}
+	opts.Pod.Env[digest] = want
+	opts.Pod.Env[version] = "latest"
+	if _, err := configure(opts); err == nil || !strings.Contains(err.Error(), "not an exact supported release") {
+		t.Fatalf("expected a malformed direct release to fail at configuration, got %v", err)
+	}
+	delete(opts.Pod.Env, version)
+	delete(opts.Pod.Env, digest)
+	opts.Pod.Env[harnessConfigFile] = projection
+	if _, err := configure(opts); err != nil {
+		t.Fatalf("a file-only selection must not be opened until launch: %v", err)
 	}
 }
 

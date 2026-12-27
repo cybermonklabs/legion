@@ -400,6 +400,16 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 		pool: newWarmPool(),
 	}
+	// Direct settings are fixed at boot. A projected file may arrive later
+	// and is read again for each launch.
+	for name := range r.pod.Env {
+		if shimwire.HarnessSelectionVariable(name) {
+			if _, err := r.harnessEnvironment(); err != nil {
+				return refuse("%v", err)
+			}
+			break
+		}
+	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
 	}

@@ -156,7 +156,7 @@ func (m *manager) verifyIsolatedClient(ctx context.Context, file *os.File, h shi
 		RoleCover: m.cfg.cover(), Role: m.role, Generation: 1, HarnessProbe: true,
 		MicroVM: m.cfg.MicroVM, launch: m.cfg.roleInitLaunch,
 		Argv: []string{"/proc/self/fd/3", "--version"},
-	}, []string{"DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin", shimwire.PreparedHarnessFDVariable + "=" + strconv.Itoa(shimwire.RoleInitHarnessFD)}, output, nil)
+	}, []string{"DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin", shimwire.PreparedHarnessFDVariable + "=" + strconv.Itoa(shimwire.RoleInitHarnessFD)}, output, m.stderr)
 	if err != nil {
 		return err
 	}
