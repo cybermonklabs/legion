@@ -25,6 +25,12 @@ type anchorFillResult struct {
 	err  error
 }
 
+func fakeStoreClock(s *Store) *clocktest.Fake {
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	s.locking.Clock = fake
+	return fake
+}
+
 func anchorFillStore(t *testing.T) *Store {
 	t.Helper()
 	db := openTestStore(t)
@@ -88,7 +94,7 @@ func startHeldAnchorFill(t *testing.T, db *Store, makeContext func(*clocktest.Fa
 		t.Fatalf("hold the last source row across fill retries: %v", err)
 	}
 	filling, pid := singleConnection(t, db)
-	fake := FakeClockForTest(filling)
+	fake := fakeStoreClock(filling)
 	fillCtx, cancel := makeContext(fake)
 	done := make(chan anchorFillResult, 1)
 	var workers sync.WaitGroup
@@ -192,7 +198,7 @@ func TestTheReleaseAnchorFillRefusesAReinsertedSourceMovedAfterItsSourceLock(t *
 		t.Fatalf("install the two pauses in the isolated database: %v", err)
 	}
 	filling, pid := singleConnection(t, db)
-	fake := FakeClockForTest(filling)
+	fake := fakeStoreClock(filling)
 	fillCtx, cancel := context.WithCancel(ctx)
 	var gates [2]pgx.Tx
 	var writer pgx.Tx
@@ -388,7 +394,7 @@ func TestTheReleaseAnchorFillStopsWhileASourceLockRemainsHeld(t *testing.T) {
 func TestTheReleaseAnchorFillReturnsAnUnrelatedSQLErrorWithoutRetrying(t *testing.T) {
 	t.Parallel()
 	db := anchorFillStore(t)
-	fake := FakeClockForTest(db)
+	fake := fakeStoreClock(db)
 	if _, err := db.Pool.Exec(testwait.Context(t), `create function refuse_anchor_fill_for_test() returns trigger language plpgsql as $$
 		begin raise exception 'the unrelated fill failure' using errcode = '22012'; end $$;
 		create trigger refuse_anchor_fill_for_test before insert on comment_anchor_artifacts
