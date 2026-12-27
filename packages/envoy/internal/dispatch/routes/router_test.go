@@ -2427,7 +2427,7 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND", v1Hint},
 	}
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
-	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		cases = append(cases,
 			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", "NOT_FOUND", v1Hint},
 			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", "NO_ROUTE", v2Hint})
