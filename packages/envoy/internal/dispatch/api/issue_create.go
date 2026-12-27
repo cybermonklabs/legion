@@ -722,7 +722,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	orders, err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore)
+	orders, err := s.queueRankOrderChanges(r.Context(), tx, ledger, rankOrdersBefore)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

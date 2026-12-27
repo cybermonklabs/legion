@@ -524,7 +524,8 @@ type ProjectRankOrder struct {
 
 // ProjectRankOrderEventPayload is the project.updated a write appends on each project whose
 // committed delivery-rank order it changes (api's queueRankOrderChanges): the project row, Changed
-// naming rank_order alone, and the order after the write.
+// naming rank_order alone, and the order after the write. Dispatch's own system actor writes it,
+// not the writer, since the write can be to an issue of a project the project's readers do not see.
 type ProjectRankOrderEventPayload struct {
 	Project
 	Changed   []string         `json:"changed"`

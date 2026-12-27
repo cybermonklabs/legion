@@ -33,10 +33,10 @@ func rankOrderProjects(ctx context.Context, q queryer, seeds []string) ([]string
 	return projects, nil
 }
 
-func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
+func rankOrderOwners(projects []string) []model.Event {
 	owners := make([]model.Event, len(projects))
 	for index, project := range projects {
-		owners[index] = projectOwner(project).event("", actor, nil)
+		owners[index] = projectOwner(project).event("", parentStatusRuleActor, nil)
 	}
 	return owners
 }
@@ -58,7 +58,7 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	return orders, nil
 }
 
-func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders) ([]*model.Event, error) {
+func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, orders rankOrders) ([]*model.Event, error) {
 	var appended []*model.Event
 	for index, project := range orders.projects {
 		after, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
@@ -80,7 +80,7 @@ func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 		if err != nil {
 			return nil, err
 		}
-		event, err := s.queueEvent(ledger, projectOwner(project).event("project.updated", actor, model.ProjectRankOrderEventPayload{
+		event, err := s.queueEvent(ledger, projectOwner(project).event("project.updated", parentStatusRuleActor, model.ProjectRankOrderEventPayload{
 			Project: row, Changed: []string{model.ProjectRankOrderField},
 			RankOrder: model.ProjectRankOrder{Revision: revision, Keys: after.Keys},
 		}))

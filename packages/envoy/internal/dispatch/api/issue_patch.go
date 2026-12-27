@@ -723,7 +723,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if projects, err = rankOrderProjects(ctx, tx, seeds); err != nil {
 			return issueWriteResult{}, err
 		}
-		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
+		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects)...); err != nil {
 			return issueWriteResult{}, err
 		}
 		if rankOrdersBefore, err = readRankOrders(ctx, tx, projects); err != nil {
@@ -986,7 +986,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, notices...)
-	orders, err := s.queueRankOrderChanges(ctx, tx, ledger, actor, rankOrdersBefore)
+	orders, err := s.queueRankOrderChanges(ctx, tx, ledger, rankOrdersBefore)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
