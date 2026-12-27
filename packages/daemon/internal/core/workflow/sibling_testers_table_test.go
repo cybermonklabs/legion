@@ -8,7 +8,7 @@ import (
 )
 
 func siblingTesterTask(id, joined string) Task {
-	return Task{ID: id, Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "q", Attests: true}}, At: 1,
+	return Task{ID: id, Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "q", Attests: true, Agent: "tester-" + id}}, At: 1,
 		State: TaskRunning, Needs: []string{"w"}, JoinedHead: joined, JoinedInputs: []Input{{Key: "w", Head: "hw"}},
 		JoinAttempt: 1}
 }
@@ -17,7 +17,7 @@ func siblingTestersStart() State {
 	return State{Issue: "L-7", Tree: "L-7", Generation: 3, Owner: "L-7/architect", Attests: true, MovedAt: 100,
 		RunningAgentsKnown: true,
 		Tasks: []Task{
-			{ID: "w", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}, At: 1,
+			{ID: "w", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Agent: "writer-w"}}, At: 1,
 				State: TaskPassed, PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []Input{{Key: "head:w", Head: "hw"}},
 				PullState: PullRequestOpen, PullHead: "hw", ReadComparedKnown: true},
 			siblingTesterTask("t", "jt"), siblingTesterTask("v", "jv"),
@@ -98,8 +98,8 @@ func TestSiblingTestersFinish(t *testing.T) {
 
 func TestAttestationHeadScope(t *testing.T) {
 	t.Parallel()
-	test := LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true}
-	w := Task{ID: "w", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}, At: 1,
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true, Agent: "tester-v"}
+	w := Task{ID: "w", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Agent: "writer-w"}}, At: 1,
 		State: TaskDone, PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []Input{{Key: "head:w", Head: "hw"}}}
 	v := Task{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv",
 		JoinedHead: "hv", JoinedInputs: []Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}}
@@ -112,16 +112,16 @@ func TestAttestationHeadScope(t *testing.T) {
 		done bool
 	}{
 		{name: "a tester holds no sibling's head", done: true,
-			task: Task{ID: "t", Line: []LineStep{test}, At: 1, State: TaskPassed, Needs: []string{"w"}, PassedHead: "h",
+			task: Task{ID: "t", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "q", Attests: true, Agent: "tester-t"}}, At: 1, State: TaskPassed, Needs: []string{"w"}, PassedHead: "h",
 				JoinedHead: "h", JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
 				ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}}, ReadComparedKnown: true}},
 		{name: "a task that implements keeps the fence",
-			task: Task{ID: "t", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}, At: 1,
+			task: Task{ID: "t", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Agent: "writer-t"}}, At: 1,
 				State: TaskPassed, Needs: []string{"w"}, PassedHead: "h", JoinedHead: "h",
 				JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
 				ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}}, ReadComparedKnown: true}},
 		{name: "a task that implements and is reviewed keeps the fence",
-			task: Task{ID: "t", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true},
+			task: Task{ID: "t", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Agent: "writer-t"},
 				{Phase: Reviewing, Role: Reviewer, Claim: "r"}}, At: 2,
 				State: TaskPassed, Needs: []string{"w"}, PassedHead: "h", JoinedHead: "h",
 				JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
@@ -129,7 +129,10 @@ func TestAttestationHeadScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := State{Attests: true, RunningAgentsKnown: true, Tasks: []Task{w, v, tc.task}, Evidence: evidence}
+			s := State{Attests: true, RunningAgentsKnown: true, Tasks: []Task{w, v, tc.task}, Evidence: slices.Clone(evidence)}
+			if !tc.done {
+				s = withRecordedPass(s, "check-t", Input{Key: "t", Head: "h"})
+			}
 			if !readStands(s, s.Tasks[2]) {
 				t.Fatalf("t's read does not stand for the inputs the loader gives it, the sibling's attestation head among them")
 			}
@@ -142,9 +145,9 @@ func TestAttestationHeadScope(t *testing.T) {
 			if tc.done {
 				return
 			}
-			held := tc.task
-			held.JoinedInputs = append([]Input{{Key: "attestation:w:v:1", Head: "r"}}, tc.task.JoinedInputs...)
-			h := State{Attests: true, RunningAgentsKnown: true, Tasks: []Task{w, v, held}, Evidence: evidence}
+			h := s
+			h.Tasks = slices.Clone(s.Tasks)
+			h.Tasks[2].JoinedInputs = append([]Input{{Key: "attestation:w:v:1", Head: "r"}}, tc.task.JoinedInputs...)
 			if !readStands(h, h.Tasks[2]) || !completeButFence(h, h.Tasks[2]) {
 				t.Fatalf("t's holding state changed a part of its completion other than the fence")
 			}
@@ -157,15 +160,17 @@ func TestAttestationHeadScope(t *testing.T) {
 
 func TestAttestationHeadScopeAtTheGate(t *testing.T) {
 	t.Parallel()
-	test := LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true}
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true, Agent: "tester-v"}
+	mergeTest := test
+	mergeTest.Agent = "tester-m"
 	gate := func(joined []Input) State {
 		return State{Attests: true, RunningAgentsKnown: true, Issue: "L-1", Generation: 1, Owner: "arch",
 			Tasks: []Task{
-				{ID: "w", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}, At: 1,
+				{ID: "w", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Agent: "writer-w"}}, At: 1,
 					State: TaskDone, PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []Input{{Key: "head:w", Head: "hw"}}},
 				{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv",
 					JoinedHead: "hv", JoinedInputs: []Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
-				{ID: "m", Line: []LineStep{test, {Phase: Merging, Role: Merger, Claim: "merger"}}, At: 1,
+				{ID: "m", Line: []LineStep{mergeTest, {Phase: Merging, Role: Merger, Claim: "merger"}}, At: 1,
 					State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"}, PassedHead: "h", JoinedHead: "h",
 					JoinedInputs:      joined,
 					ReadCompared:      []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},

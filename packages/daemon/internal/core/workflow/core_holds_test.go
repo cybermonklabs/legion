@@ -12,8 +12,8 @@ func TestReviewAndAttestationEnterRetroOrMerge(t *testing.T) {
 	mergeAfterReview.Tasks[0].Line = slices.Delete(mergeAfterReview.Tasks[0].Line, 4, 5)
 
 	retroAfterAttestation := mergedGateAt(mergedGateHolding, PullRequestOpen, mergedGatePull(PullRequestOpen))
-	retroAfterAttestation.Tasks[1].Line = slices.Insert(retroAfterAttestation.Tasks[1].Line, 1,
-		LineStep{Phase: Retro, Role: Implementer, Claim: "impl-m"})
+	retroAfterAttestation.Tasks[1].Line = slices.Insert(retroAfterAttestation.Tasks[1].Line, 2,
+		LineStep{Phase: Retro, Role: Implementer, Claim: "impl-m", Agent: "writer"})
 
 	for _, tc := range []struct {
 		name    string
@@ -28,7 +28,7 @@ func TestReviewAndAttestationEnterRetroOrMerge(t *testing.T) {
 		},
 		{
 			name: "attestation_enters_retro", start: retroAfterAttestation, event: NewSettle(200),
-			want: Owe{Claim: "impl-m", Role: Implementer, Task: "m", Place: 2, Phase: Retro, Entry: 2}, subject: "L-1/m/2/implementer/2",
+			want: Owe{Claim: "impl-m", Role: Implementer, Task: "m", Place: 3, Phase: Retro, Entry: 2}, subject: "L-1/m/3/implementer/2",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

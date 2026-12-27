@@ -202,7 +202,7 @@ func TestEntriesAreComparedOnlyWhereBothAreAboveZero(t *testing.T) {
 }
 
 func implementing(claim string) []LineStep {
-	return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
+	return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true, Agent: "writer-" + claim}}
 }
 
 func attesting() State {
@@ -215,7 +215,7 @@ func attesting() State {
 				ReadComparedKnown: true},
 			{ID: "b", Line: implementing(cImplB), At: 1, State: TaskPassed, PassedHead: "b1", JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}},
 				ReadComparedKnown: true},
-			{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}, At: 1, State: TaskRunning,
+			{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true, Agent: "tester-c"}}, At: 1, State: TaskRunning,
 				Needs: []string{"a", "b"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: PullRequestOpen, PullHead: "c1"},
 		},
@@ -258,8 +258,8 @@ func mergingTask() State {
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "m1", Number: 12, Task: "m"},
 		MovedAt:     100,
 		Tasks: []Task{{ID: "m", Line: []LineStep{
-			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
-			{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
+			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Agent: "writer-m"},
+			{Phase: Testing, Role: Tester, Claim: cTester, Attests: true, Agent: "tester-m"},
 			{Phase: Retro, Role: Implementer, Claim: cImplementer},
 			{Phase: Merging, Role: Merger, Claim: cMerger},
 		}, At: 2, State: TaskRunning, PassedHead: "m1", JoinedHead: "m1", JoinedInputs: []Input{{Key: "head:m", Head: "m1"}},
@@ -708,7 +708,7 @@ func attestSequences() []sequence {
 				s.Runs = slices.Delete(s.Runs, 1, 2)
 				s.Owed = nil
 				s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "a", Place: 1, Role: Implementer, Claim: cImplA,
-					ClaimAgent: cImplA, Since: 200, Episode: 1, Start: Owe{Claim: cImplA, Role: Implementer,
+					Agent: "writer-" + cImplA, ClaimAgent: cImplA, Since: 200, Episode: 1, Start: Owe{Claim: cImplA, Role: Implementer,
 						Task: "a", Place: 1, Phase: Implementing, MovedBack: true,
 						Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
 						Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}}}
@@ -716,7 +716,7 @@ func attestSequences() []sequence {
 				{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1,
 					Phase: Implementing, MovedBack: true,
 					Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
-					Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 200, ClaimAgent: cImplA}},
+					Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 200, Agent: "writer-" + cImplA, ClaimAgent: cImplA}},
 				{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/1/implementer/agent-wait",
 					Episode: 1, Owner: owner, WorkLimit: core.StartBound}},
 				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}),

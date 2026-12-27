@@ -36,7 +36,7 @@ func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 
 func verifyingWaitX(head string) Task {
 	return Task{ID: "x", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "LEG-7/impl-x", Implements: true,
-		Type: TypeImplementation}}, At: 1, State: TaskPassed, PassedHead: head, JoinedHead: head,
+		Type: TypeImplementation, Agent: "writer-x"}}, At: 1, State: TaskPassed, PassedHead: head, JoinedHead: head,
 		JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true, ReadCompared: []Input{}}
 }
 
@@ -53,7 +53,7 @@ func verifyingWaitState(x Task) State {
 		PullRequest: PullRequest{State: PullRequestMerged, Head: "m1", Repo: "o/r", Number: 32, Task: "m"},
 		Tasks: []Task{
 			x,
-			{ID: "t", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "LEG-7/reviewer", Attests: true, Type: TypeReview}},
+			{ID: "t", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "LEG-7/reviewer", Attests: true, Type: TypeReview, Agent: "reviewer-t"}},
 				At: 1, State: TaskPassed, Needs: []string{"x"}, PassedHead: "t1", JoinedHead: "t1",
 				JoinedInputs: []Input{{Key: "x", Head: "x1"}}},
 			{ID: "m", Line: []LineStep{

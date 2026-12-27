@@ -97,10 +97,11 @@ func unattested() State {
 }
 
 func unattesting() State {
-	return with(attesting(), func(s *State) {
+	s := with(attesting(), func(s *State) {
 		s.Tasks[2].Line[0].Attests = false
 		s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", bothInputs
 	})
+	return withRecordedPass(s, "check-ab", Input{Key: "a", Head: "a1"}, Input{Key: "b", Head: "b1"})
 }
 
 func reviewingFirst() State {

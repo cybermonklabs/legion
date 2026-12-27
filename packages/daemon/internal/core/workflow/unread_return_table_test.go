@@ -7,7 +7,7 @@ import (
 )
 
 func unreadNoRun(pull string) State {
-	s := ownHeadReadPlan(ownHeadCarried, pull)
+	s := ownHeadReadAttestedPlan(ownHeadCarried, pull)
 	s.Runs = nil
 	return s
 }
@@ -90,7 +90,7 @@ func TestUnreadReturnTable(t *testing.T) {
 		{name: "no_run_returns", start: unreadNoRun(PullRequestOpen), task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Unread: true}},
-		{name: "run_complete_read_finishes", start: ownHeadReadPlan(ownHeadHolding, PullRequestOpen), task: 1,
+		{name: "run_complete_read_finishes", start: ownHeadReadAttestedPlan(ownHeadHolding, PullRequestOpen), task: 1,
 			want: Task{State: TaskDone, At: 1}, kinds: []EffectKind{}},
 		{name: "merged_no_run_stands", start: unreadNoRun(PullRequestMerged), task: 1,
 			want: ownHeadReadC(ownHeadCarried, PullRequestMerged), whole: true, kinds: []EffectKind{}},
