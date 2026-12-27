@@ -688,7 +688,6 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 		return nil, err
 	}
 	sides, err := scanCommentSideTables(rows)
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -841,18 +840,23 @@ type commentSideRows struct {
 }
 
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
+	defer rows.Close()
 	fields := rows.FieldDescriptions()
 	named := func(name string) int {
 		return slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == name })
 	}
 	kindColumn, bodyColumn, blockColumn, boundColumn := named("mention"), named("body_scope"), named("block_scope"), named("reader_bound")
+	if kindColumn < 0 {
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("read comment side tables: no column is named mention")
+	}
 	var isMention pgtype.Bool
 	kind := make([]any, len(fields))
-	var afterDelivery []any
-	if kindColumn >= 0 {
-		kind[kindColumn] = &isMention
-		afterDelivery = make([]any, len(fields)-kindColumn)
-	}
+	kind[kindColumn] = &isMention
+	afterDelivery := make([]any, len(fields)-kindColumn)
 	var commentID string
 	var mention model.Mention
 	mentioned := make([]any, len(fields))
@@ -870,9 +874,6 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	}
 	sides := make(map[string]commentSideRows)
 	for rows.Next() {
-		if kindColumn < 0 {
-			return nil, errors.New("read comment side tables: no column is named mention")
-		}
 		if err := rows.Scan(kind...); err != nil {
 			return nil, err
 		}
