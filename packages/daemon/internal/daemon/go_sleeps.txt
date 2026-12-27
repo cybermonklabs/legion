@@ -1,7 +1,6 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
 automatic_upgrade_live_test.go 1 pending
-broker_boot_recovery_infra_live_test.go 1 pending
-broker_boot_recovery_live_test.go 2 pending
+broker_boot_recovery_live_test.go 1 timing-as-subject bootRun.at: the recovery's timeline puts its faults and readings at fixed times after its start, over 32 minutes, and the sleep ends at the next of them.
 claim_compaction_live_test.go 1 timing-as-subject paneStandin.ServeHTTP: the stand-in's summary must take longer than the daemon's 30 s limit for a request, and that slowness is the case.
 completion_rollback_live_test.go 3 pending
 controller_sweep_live_test.go 3 pending
