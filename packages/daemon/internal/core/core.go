@@ -86,10 +86,11 @@ type AttestedPass struct {
 // reads no store and no state: each caller maps its own records into authors and passes.
 //
 // It fails closed. authorsKnown is false where the task has no implementing step, or where one of
-// them names no agent, and then no pass can be read as independent of work whose writers cannot be
-// named. A pass whose step names no agent establishes nobody, so it is no independent pass either.
+// them names no agent, and an empty author list is read the same way whatever a caller claims
+// about it: no pass can be read as independent of work whose writers cannot be named. A pass whose
+// step names no agent establishes nobody, so it is no independent pass either.
 func IndependentPassStands(authors []string, authorsKnown bool, passes []AttestedPass) bool {
-	if !authorsKnown {
+	if !authorsKnown || len(authors) == 0 {
 		return false
 	}
 	for _, pass := range passes {
