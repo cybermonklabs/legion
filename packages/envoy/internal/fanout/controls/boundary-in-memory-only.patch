@@ -1,9 +1,12 @@
 Control boundary-in-memory-only of fanout-v-engine's restart case: the owner keeps the rebuild its
-recovery decided in memory alone and stores none of it in the checkpoint, so the partition's next
-owner decides the boundary again and takes a source stored after the first boundary's read into
-the rebuild, or owes no rebuild at all.
-It must fail TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers$' ./internal/fanout/store/
+recovery decided in memory alone and stores none of it in the checkpoint, so an owner that commits
+while it rebuilds never stores its boundary with its open rebuild.
+It must fail the rows a_restart and a_takeover of TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers
+at their wait for that boundary in the checkpoint ("A passed its boundary before it committed the
+boundary"). Row a_takeover_after_rebuild_complete_before_any_commit_step passes under it: the commit
+that StoreBoundary still makes names the restored mailbox identity, so the next owner owes no
+rebuild; control boundary-stored-at-next-commit fails that row.
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers$/^(a_restart|a_takeover)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go

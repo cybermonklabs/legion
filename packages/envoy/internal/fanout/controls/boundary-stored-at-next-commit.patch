@@ -3,8 +3,10 @@ reaches the partition's checkpoint only with the owner's next commit, not before
 rebuild_complete, so a successor of an owner that stops between the two reads a later boundary and
 writes rebuild_complete at it, into a context registered after the first boundary.
 It must fail the row a_takeover_after_rebuild_complete_before_any_commit_step of
-TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers$' ./internal/fanout/store/
+TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers at the next owner's rebuild, which resumes the
+open rebuild with no boundary, reads a later one and takes n ("the next owner's rebuild took the
+sources through ..., past n, at ..., stored after the boundary's read"):
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers$/^a_takeover_after_rebuild_complete_before_any_commit_step$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
