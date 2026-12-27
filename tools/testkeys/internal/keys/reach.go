@@ -265,18 +265,25 @@ func (g *Graph) Keys() []TestKey {
 		out[i].Key = hex.EncodeToString(h.Sum(nil))
 	})
 	for _, name := range slices.Sorted(maps.Keys(g.refused)) {
-		if _, keyed := g.subIndex[name]; !keyed {
-			out = append(out, TestKey{Name: name, Unknown: cmp.Or(g.unknown, g.refused[name][0].why)})
+		var places []refusal
+		for _, r := range g.refused[name] {
+			if !slices.ContainsFunc(places, func(p refusal) bool { return p.at == r.at }) {
+				places = append(places, r)
+			}
+		}
+		_, keyed := g.subIndex[name]
+		if !keyed && len(places) == 1 {
+			out = append(out, TestKey{Name: name, Unknown: cmp.Or(g.unknown, places[0].why)})
 			continue
 		}
-		// The key is that of another registration of the name, and the source does not say which
-		// name testing gives this one beside it.
-		listed := map[string]bool{}
-		for _, r := range g.refused[name] {
-			if !listed[r.at] {
-				listed[r.at] = true
-				out = append(out, TestKey{Name: r.at, Unknown: cmp.Or(g.unknown, r.why+", and "+name+" is the key of others")})
-			}
+		// The source does not say which name testing gives each place beside the others, so each
+		// stands under its place, and one line never stands for two places.
+		also := ", and " + name + " is the name of others as well"
+		if keyed {
+			also = ", and " + name + " is the key of others"
+		}
+		for _, r := range places {
+			out = append(out, TestKey{Name: r.at, Unknown: cmp.Or(g.unknown, r.why+also)})
 		}
 	}
 	return append(out, g.unnamed()...)

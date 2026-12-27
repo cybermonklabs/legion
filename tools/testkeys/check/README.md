@@ -82,4 +82,4 @@ go run ./testkeys keys ../packages/envoy/githubrate | go run ./testkeys/check/si
 This program lists each name of the directory that no line holds, as `<file>:<line><TAB><name>`, and its exit status is then 1.
 It goes by syntax: a constant string that a call gives to a method named `Run`, or beside a function literal that takes a `*testing.T`.
 So it also finds a name that `testkeys` did not understand.
-A line counts for a name where it names the same place, or ends with the name below the test the name stands in.
+Each place needs a line of its own, so one line never stands for two places: a line counts for a place where it names the same place, or where it is the name of a subtest that ends with the constant names of the calls of `Run` around the place, each with any number that `testing` adds to it, and begins with the place's own test where those calls register with the test function's own test.

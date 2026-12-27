@@ -9,6 +9,11 @@
 // It goes by syntax alone, so it finds a name whatever the tool made of it: a constant string that a
 // call gives to a method named Run together with one other argument, or that any call gives beside
 // a function literal which takes a *testing.T.
+//
+// Each place in the source needs a line of its own: two places never share one line, so a line
+// cannot hide that another is missing. A place below subtests of constant names takes only a line
+// below those names, with any number that testing adds to each, and below its own test where the
+// test of the call is that of the test function.
 package main
 
 import (
@@ -23,6 +28,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,11 +65,9 @@ func run(out io.Writer, keys io.Reader, dir string, tags []string) (silent int, 
 	if err != nil {
 		return 0, err
 	}
-	for _, n := range names {
-		if !n.in(printed) {
-			silent++
-			fmt.Fprintf(out, "%s:%d\t%s\n", n.file, n.line, n.name)
-		}
+	for _, n := range unmatched(names, printed) {
+		silent++
+		fmt.Fprintf(out, "%s:%d\t%s\n", n.file, n.line, n.name)
 	}
 	fmt.Fprintf(out, "%d constant names of subtests in %s, %d without a line\n", len(names), dir, silent)
 	return silent, nil
@@ -85,28 +89,86 @@ func readNames(keys io.Reader) ([]string, error) {
 	return out, lines.Err()
 }
 
-// constantName is one name in the source. test is the top-level test it stands in, or empty.
+// constantName is one name in the source. test is the top-level test it stands in, or empty. path
+// is the names of the subtests it stands below, its own last, and anchored says that the first of
+// them is a subtest of test itself.
 type constantName struct {
-	file string
-	line int
-	name string
-	test string
+	file     string
+	line     int
+	name     string
+	test     string
+	path     []string
+	anchored bool
 }
 
-// in reports whether a printed line is for the name: the line of its place, or the name of a
-// subtest that ends with it, below its own test where it stands in one.
-func (n constantName) in(printed []string) bool {
-	last := "/" + rewrite(n.name)
-	place := fmt.Sprintf("/%s:%d%s", n.file, n.line, last)
-	if n.name == "" {
-		last = "/#00"
-	}
-	return slices.ContainsFunc(printed, func(name string) bool {
-		if strings.HasPrefix(name, "?") {
-			return strings.HasSuffix(name, place)
+// numbered is what testing can add to a name: a number for each registration of the same name
+// before it.
+const numbered = `(?:#[0-9]{2,})`
+
+// in reports whether a printed line can be for the name: the line of its place, or the name of a
+// subtest that ends with its path, below its own test where it is anchored there.
+func (n constantName) in() func(printed string) bool {
+	place := fmt.Sprintf("/%s:%d/%s", n.file, n.line, rewrite(n.name))
+	var parts []string
+	for _, name := range n.path {
+		if name == "" {
+			// testing numbers the empty name from #00.
+			parts = append(parts, numbered+"+")
+		} else {
+			parts = append(parts, regexp.QuoteMeta(rewrite(name))+numbered+"*")
 		}
-		return strings.HasSuffix(name, last) && (n.test == "" || strings.HasPrefix(name, n.test+"/"))
-	})
+	}
+	start := "/"
+	if n.anchored {
+		start = "^" + regexp.QuoteMeta(n.test) + "/"
+	}
+	pattern := regexp.MustCompile(start + strings.Join(parts, "/") + "$")
+	last := rewrite(n.name)
+	return func(printed string) bool {
+		if strings.HasPrefix(printed, "?") {
+			return strings.HasSuffix(printed, place)
+		}
+		return strings.Contains(printed, last) && pattern.MatchString(printed)
+	}
+}
+
+// unmatched are the names that get no line when each line serves one name at most: the names that
+// a matching of the most names to lines leaves over (Kuhn's augmenting paths).
+func unmatched(names []constantName, printed []string) []constantName {
+	lines := make([][]int, len(names))
+	for i, n := range names {
+		in := n.in()
+		for j, p := range printed {
+			if in(p) {
+				lines[i] = append(lines[i], j)
+			}
+		}
+	}
+	owner := make([]int, len(printed))
+	for j := range owner {
+		owner[j] = -1
+	}
+	var take func(i int, seen []bool) bool
+	take = func(i int, seen []bool) bool {
+		for _, j := range lines[i] {
+			if seen[j] {
+				continue
+			}
+			seen[j] = true
+			if owner[j] < 0 || take(owner[j], seen) {
+				owner[j] = i
+				return true
+			}
+		}
+		return false
+	}
+	var out []constantName
+	for i, n := range names {
+		if !take(i, make([]bool, len(printed))) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func scan(dir string, tags []string) ([]constantName, error) {
@@ -144,20 +206,40 @@ func scan(dir string, tags []string) ([]constantName, error) {
 	var out []constantName
 	for _, f := range files {
 		for _, d := range f.Decls {
+			fn, _ := d.(*ast.FuncDecl)
 			test := ""
-			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && isTest(fn.Name.Name) {
+			if fn != nil && fn.Recv == nil && isTest(fn.Name.Name) {
 				test = fn.Name.Name
 			}
-			ast.Inspect(d, func(n ast.Node) bool {
+			// below holds, for the closure of each call of Run with a constant name, the name its
+			// subtests stand below.
+			below := map[*ast.FuncLit]constantName{}
+			ast.PreorderStack(d, nil, func(n ast.Node, stack []ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok || !registers(call) {
 					return true
 				}
-				for _, arg := range call.Args {
-					if name, ok := text(arg, constants); ok {
-						at := fset.PositionFor(call.Pos(), false)
-						out = append(out, constantName{filepath.Base(at.Filename), at.Line, name, test})
+				for i, arg := range call.Args {
+					name, ok := text(arg, constants)
+					if !ok {
+						continue
 					}
+					at := fset.PositionFor(call.Pos(), false)
+					c := constantName{file: filepath.Base(at.Filename), line: at.Line, name: name, test: test, path: []string{name}}
+					if !isRun(call) || i != 0 {
+						out = append(out, c)
+						continue
+					}
+					switch around, from := of(call, fn, stack, below); {
+					case from == fromTest:
+						c.anchored = test != ""
+					case from == fromSubtest:
+						c.path, c.anchored = append(slices.Clone(around.path), name), around.anchored
+					}
+					if lit, ok := call.Args[1].(*ast.FuncLit); ok {
+						below[lit] = c
+					}
+					out = append(out, c)
 				}
 				return true
 			})
@@ -167,6 +249,41 @@ func scan(dir string, tags []string) ([]constantName, error) {
 		return cmp.Or(strings.Compare(x.file, y.file), cmp.Compare(x.line, y.line))
 	})
 	return out, nil
+}
+
+const (
+	fromElsewhere = iota
+	fromTest
+	fromSubtest
+)
+
+// of says whose test a call of Run registers with: the parameter of the function fn that holds
+// the call, that of the closure of a subtest of a constant name, which it gives back, or another.
+func of(call *ast.CallExpr, fn *ast.FuncDecl, stack []ast.Node, below map[*ast.FuncLit]constantName) (constantName, int) {
+	t, ok := call.Fun.(*ast.SelectorExpr).X.(*ast.Ident)
+	if !ok || t.Obj == nil {
+		return constantName{}, fromElsewhere
+	}
+	field, ok := t.Obj.Decl.(*ast.Field)
+	if !ok {
+		return constantName{}, fromElsewhere
+	}
+	if fn != nil && slices.Contains(fn.Type.Params.List, field) {
+		return constantName{}, fromTest
+	}
+	for _, n := range stack {
+		if lit, ok := n.(*ast.FuncLit); ok && slices.Contains(lit.Type.Params.List, field) {
+			if around, ok := below[lit]; ok {
+				return around, fromSubtest
+			}
+		}
+	}
+	return constantName{}, fromElsewhere
+}
+
+func isRun(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "Run" && len(call.Args) == 2
 }
 
 func isTest(name string) bool {
@@ -211,8 +328,8 @@ func text(e ast.Expr, constants map[string]string) (string, bool) {
 }
 
 func registers(call *ast.CallExpr) bool {
-	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" && len(call.Args) == 2 {
-		return !isBenchmark(sel.X)
+	if isRun(call) {
+		return !isBenchmark(call.Fun.(*ast.SelectorExpr).X)
 	}
 	return slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
 		lit, ok := arg.(*ast.FuncLit)

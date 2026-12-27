@@ -37,6 +37,14 @@ func TestLocal(t *testing.T) {
 	const name = "a constant of TestLocal alone"
 	t.Log(name)
 }
+
+func TestD(t *testing.T) {
+	t.Run("x", func(t *testing.T) { t.Run("leaf", one) })
+	t.Run("y", func(t *testing.T) { t.Run("leaf", one) })
+	t.Run("twice", one)
+	t.Run("twice", one)
+	t.Run("z", func(u *testing.T) { t.Run("outer", one) })
+}
 `
 
 const all = `TestA	0
@@ -48,6 +56,14 @@ TestA/a/b/inner	0
 ?example.com/p/p_test.go:15/wrapped	not reusable: a reason
 TestB/only_in_B	0
 TestB/helped	0
+TestD/x	0
+TestD/x/leaf	0
+TestD/y	0
+TestD/y/leaf	0
+TestD/twice	0
+TestD/twice#01	0
+TestD/z	0
+TestD/outer	0
 group not a name
 `
 
@@ -64,7 +80,7 @@ func TestANameWithoutALineIsListed(t *testing.T) {
 		without, instead, tags, want string
 		silent                       int
 	}{
-		{"", "", "", "8 constant names", 0},
+		{"", "", "", "16 constant names", 0},
 		{"", "", "special", "tagged_test.go:7\ttagged\n", 1},
 		{"TestA/plain_name", "", "", "p_test.go:11\tplain name\n", 1},
 		{"TestA/of_a_constant", "", "", "p_test.go:12\tof a constant\n", 1},
@@ -73,6 +89,13 @@ func TestANameWithoutALineIsListed(t *testing.T) {
 		{"?example.com/p/p_test.go:15/wrapped", "?example.com/p/p_test.go:16/wrapped", "", "p_test.go:15\twrapped\n", 1},
 		{"TestB/only_in_B", "TestA/only_in_B", "", "p_test.go:21\tonly in B\n", 1},
 		{"TestB/helped", "", "", "p_test.go:23\thelped\n", 1},
+		// One line ends with the name of two places, below other subtests, and serves one.
+		{"TestD/y/leaf", "", "", "p_test.go:34\tleaf\n", 1},
+		{"TestD/y/leaf", "TestD/x/leaf", "", "p_test.go:34\tleaf\n", 1},
+		// Two places make one name, and testing numbers the second.
+		{"TestD/twice#01", "", "", "p_test.go:36\ttwice\n", 1},
+		// The registration is with the test outside the closure, not below z.
+		{"TestD/outer", "TestD/z/outer", "", "p_test.go:37\touter\n", 1},
 	} {
 		keys := all
 		if tc.without != "" {

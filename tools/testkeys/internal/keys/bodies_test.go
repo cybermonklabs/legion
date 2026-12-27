@@ -434,6 +434,12 @@ func TestBeside(t *testing.T) {
 	t.Run("same", func(t *testing.T) {})
 	t.Run("same", func(t *testing.T) {})
 }
+
+func TestTwice(t *testing.T) {
+	body := func(t *testing.T) {}
+	t.Run("twice", body) // first
+	t.Run("twice", body) // second
+}
 `
 
 // Each constant name in the source is there with its key or with the reason why it has none, and the
@@ -473,8 +479,11 @@ func TestAConstantNameWithoutAKeySaysWhy(t *testing.T) {
 		// Two registrations beside the loop have the name, so the loop's stands under its place. It
 		// counts as testing counts it, so a literal beside it can run as same#02.
 		line(`"same", one) // in the loop`) + "same": "a loop registers it, so the source does not say how often, and TestBeside/same is the key of others",
+		// Two places make one name without a key, so each stands under its place.
+		line(`"twice", body) // first`) + "twice":  "its body is the value of body, and TestTwice/twice is the name of others as well",
+		line(`"twice", body) // second`) + "twice": "its body is the value of body, and TestTwice/twice is the name of others as well",
 	}
-	keyed := []string{"TestAgain", "TestAgain/again", "TestBeside", "TestBeside/same", "TestBeside/same#01", "TestBeside/same#02", "TestRefused", "TestRefused/own"}
+	keyed := []string{"TestAgain", "TestAgain/again", "TestBeside", "TestBeside/same", "TestBeside/same#01", "TestBeside/same#02", "TestRefused", "TestRefused/own", "TestTwice"}
 	res := c.steps(keyed, []step{
 		{"the code of the names without a key", func() { c.edit("subs/subs_test.go", `t.Log(n)`, `t.Error(n)`) }, []string{"TestRefused", "TestRefused/own"}},
 		{"the code of a name without a key in a loop", func() { c.edit("subs/subs_test.go", `t.Run("below", one)`, `t.Run("below", one); t.Log(2)`) },
@@ -492,13 +501,18 @@ func TestAConstantNameWithoutAKeySaysWhy(t *testing.T) {
 			}
 		}
 	}
-	names := map[string]bool{}
-	for name := range byName(res) {
-		names[name[strings.LastIndex(name, "/")+1:]] = true
+	// One line never stands for two places: each name has as many lines as places that write it.
+	lines := map[string]int{}
+	for _, k := range res.Tests {
+		lines[regexp.MustCompile(`(#[0-9]{2,})+$`).ReplaceAllString(k.Name[strings.LastIndex(k.Name, "/")+1:], "")]++
 	}
+	places := map[string]int{}
 	for _, m := range regexp.MustCompile(`(?:[rR]un|[wW]rap)\((?:t, )?"([^"]*)"`).FindAllStringSubmatch(refusals, -1) {
-		if !names[rewriteSubtestName(m[1])] {
-			t.Errorf("%q stands in the source and in no line of the tool", m[1])
+		places[rewriteSubtestName(m[1])]++
+	}
+	for name, n := range places {
+		if lines[name] < n {
+			t.Errorf("%q stands in the source %d times and in %d lines of the tool", name, n, lines[name])
 		}
 	}
 }
