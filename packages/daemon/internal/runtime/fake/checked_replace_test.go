@@ -199,3 +199,45 @@ func TestTheFakeAnswersEveryBranchOfARoundsOperation(t *testing.T) {
 		})
 	}
 }
+
+func TestTheFakeHoldsALaunchToItsRoundFence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const issue, pod = "LEGION-208", "uid-pod-1"
+	const own, another runtime.RoundOperation = "op-start-1", "op-start-2"
+	for name, tc := range map[string]struct {
+		mark    func(*Runtime)
+		fence   *runtime.RoundFence
+		refused bool
+		caller  bool
+	}{
+		"its own mark":            {mark: func(r *Runtime) { r.ScriptRoundMarkedWith(pod, own) }, fence: &runtime.RoundFence{PodUID: pod, Operation: own}},
+		"another operation":       {mark: func(r *Runtime) { r.ScriptRoundMarkedWith(pod, another) }, fence: &runtime.RoundFence{PodUID: pod, Operation: own}, refused: true},
+		"a launch's own decision": {mark: func(r *Runtime) { r.ScriptRoundMarkedByALaunch(pod) }, fence: &runtime.RoundFence{PodUID: pod, Operation: own}, refused: true},
+		"no mark seen, none made": {mark: func(*Runtime) {}, fence: &runtime.RoundFence{}},
+		"no mark seen, one made":  {mark: func(r *Runtime) { r.ScriptRoundMarkedWith(pod, own) }, fence: &runtime.RoundFence{}, refused: true},
+		"no fence":                {mark: func(r *Runtime) { r.ScriptRoundMarkedWith(pod, another) }},
+		"half set":                {mark: func(*Runtime) {}, fence: &runtime.RoundFence{PodUID: pod}, caller: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := NewRuntime()
+			r.ScriptIssuePod(issue, pod)
+			tc.mark(r)
+			_, err := r.Spawn(ctx, runtime.SpawnSpec{Claim: "legion-legion-legion-208-tester", Issue: issue, RoundFence: tc.fence})
+			var awaiting *runtime.AwaitingPodRound
+			switch {
+			case tc.caller:
+				if err == nil || errors.As(err, &awaiting) {
+					t.Fatalf("the launch under a half-set fence = %v, want a caller's error at once", err)
+				}
+			case tc.refused:
+				if !errors.As(err, &awaiting) {
+					t.Fatalf("the launch under a fence that does not hold = %v, want it refused with a wait", err)
+				}
+			case err != nil:
+				t.Fatalf("the launch under a fence that holds = %v, want it carried out", err)
+			}
+		})
+	}
+}

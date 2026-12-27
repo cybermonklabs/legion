@@ -122,6 +122,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if guestRelease != nil {
 		defer guestRelease()
 	}
+	if err := r.roundFenceHolds(bounded, spec, l); err != nil {
+		return runtime.Locator{}, err
+	}
 	s, err := r.ensureSandbox(bounded, l)
 	if err != nil {
 		return fail("ensure its sandbox", err)
@@ -2012,6 +2015,44 @@ func replacedAct(kind replacementKind) string {
 }
 
 const daemonEvictedAct = "the daemon evicted the pod"
+
+func (r *Runtime) roundFenceHolds(ctx context.Context, spec runtime.SpawnSpec, l launch) error {
+	fence := spec.RoundFence
+	if fence == nil {
+		return nil
+	}
+	if (fence.PodUID == "") != (fence.Operation == "") {
+		return fmt.Errorf("launch %s: its round fence names pod %q and operation %q; a fence names both or neither",
+			spec.Claim, fence.PodUID, fence.Operation)
+	}
+	s, err := r.readSandbox(ctx, l.name)
+	if err != nil {
+		return fmt.Errorf("launch %s: read its sandbox for its round fence: %w", spec.Claim, err)
+	}
+	var marks map[string]string
+	if s != nil {
+		marks = s.Annotations
+	}
+	round, operation, displaced := marks[roundDisplacedAnnotation], marks[roundOperationAnnotation], marks[displacedAnnotation]
+	switch {
+	case fence.PodUID == "" && round == "" && displaced == "":
+		return nil
+	case fence.PodUID != "" && round == fence.PodUID && operation == string(fence.Operation):
+		return nil
+	}
+	pod := types.UID(fence.PodUID)
+	if pod == "" {
+		if stored := r.storedPod(l.name); stored != nil {
+			pod = stored.UID
+		}
+	}
+	return fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+		Pod: r.locatorFor(spec.Claim, spec.Role, pod, spec.Generation),
+		Reason: fmt.Sprintf("its round fence names pod %q and operation %q, and its sandbox records pod %q for its round under operation %q, "+
+			"with pod %q displaced; this launch writes nothing until the decision it carries out is the one its caller read",
+			fence.PodUID, fence.Operation, round, operation, displaced),
+	})
+}
 
 func (r *Runtime) recordEnding(ctx context.Context, s *sandbox, pod *corev1.Pod, live bool, kind replacementKind,
 	op runtime.RoundOperation) (*sandbox, error) {

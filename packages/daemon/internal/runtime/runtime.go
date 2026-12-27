@@ -647,6 +647,24 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+	// RoundFence is the decision this launch's caller read before it started, and the only one the
+	// launch may carry out. A nil fence is an unguarded start, exactly as before this field.
+	RoundFence *RoundFence
+}
+
+// RoundFence is the round mark a launch's caller owns. The launch re-reads the Sandbox under the
+// pod's launch turn, before it writes a template or asks for an eviction, and goes on only over
+// that mark: with both fields set, the Sandbox's round mark must name PodUID and carry Operation,
+// so another operation's mark, a mark over another pod, and a launch's own decision over another
+// pod each stop it; a pod that is gone whose round mark still names it with that operation is the
+// caller's own replacement, and the launch goes on and judges what stands. With both fields empty,
+// the caller saw no decision, so the launch goes on only while the Sandbox records none. One field
+// set and the other empty is a caller's mistake, answered at once as an error, with no wait and
+// nothing written. A fence that does not hold is answered with *AwaitingPodRound, which the
+// supervisor waits on and retries, and nothing is written.
+type RoundFence struct {
+	PodUID    string
+	Operation RoundOperation
 }
 
 type PhaseCommits struct {

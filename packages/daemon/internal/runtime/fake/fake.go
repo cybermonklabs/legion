@@ -435,11 +435,47 @@ func (r *Runtime) Methods() []string {
 	return methods
 }
 
+// roundFenceHolds answers as the sandbox runtime does for a launch's round fence: a fence that
+// names a pod and an operation holds only over the decision that operation made over that pod; an
+// empty fence holds only while the fake records no decision over the issue's pod; a half-set fence
+// is a caller's mistake, answered at once; a nil fence is an unguarded start.
+func (r *Runtime) roundFenceHolds(spec runtime.SpawnSpec) error {
+	fence := spec.RoundFence
+	if fence == nil {
+		return nil
+	}
+	if (fence.PodUID == "") != (fence.Operation == "") {
+		return fmt.Errorf("launch %s: its round fence names pod %q and operation %q; a fence names both or neither",
+			spec.Claim, fence.PodUID, fence.Operation)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held, read := r.issuePods[spec.Issue]
+	holds := false
+	switch {
+	case fence.PodUID == "":
+		holds = !read || held == "" || !r.decided[held]
+	default:
+		holds = r.replaysOwnMark(fence.PodUID, fence.Operation)
+	}
+	if holds {
+		return nil
+	}
+	return &runtime.AwaitingPodRound{
+		Pod: runtime.Locator{Claim: spec.Claim},
+		Reason: fmt.Sprintf("its round fence names pod %q and operation %q, and the runtime records another decision over the pod of %s; "+
+			"this launch writes nothing until the decision it carries out is the one its caller read", fence.PodUID, fence.Operation, spec.Issue),
+	}
+}
+
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.mu.Lock()
 	r.calls = append(r.calls, Call{Method: "Spawn", Spec: spec})
 	hook := r.OnSpawn
 	r.mu.Unlock()
+	if err := r.roundFenceHolds(spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if hook != nil {
 		if err := hook(ctx); err != nil {
 			return runtime.Locator{}, err
@@ -475,6 +511,9 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	refused := r.RefuseLookupByID && spec.ResumeSession != "" && !spec.ResumeByAgent
 	running := r.RefuseRunningPrevious && prev != nil && !r.stopped[stoppedOf(*prev)]
 	r.mu.Unlock()
+	if err := r.roundFenceHolds(spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if refused {
 		return runtime.Locator{}, fmt.Errorf("resume %s by session %s: the pod's launcher has not said it can look a session up by its id: %w",
 			spec.Claim, spec.ResumeSession, runtime.ErrSessionLookupUnavailable)
