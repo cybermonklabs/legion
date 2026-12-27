@@ -771,11 +771,11 @@ agent tokens: its app has no `DISPATCH_SIGNIN_*` setting, so nobody signs in thr
 every request that needs a person answers `401 NO_IDENTITY`, one carrying a `dsession` cookie from
 a stack that ran sign-in before included.
 
-A stack behind the IAP door sets no tailnet input and no Google client, and sets `publicOrigin`,
-the origin its own load balancer serves, `loadBalancerSourceRanges`, the ranges that load
-balancer's proxies and health checks reach the app's pods from, `networkEndpointGroupName`, the
-group its backend service takes as its backend, `iapAudience`, the audience of that backend
-service, and `signInDomain`, the domain whose accounts may use Dispatch:
+A stack at its own load balancer sets no tailnet input, and sets `publicOrigin`, the origin that
+load balancer serves, `loadBalancerSourceRanges`, the ranges that load balancer's proxies and health
+checks reach the app's pods from, `networkEndpointGroupName`, the group its backend service takes as
+its backend, and the sign-in group, whose Google client lists
+`https://dispatch.example.com/auth/callback`:
 
 ```yaml
 resources:
@@ -796,7 +796,8 @@ resources:
       publicOrigin: https://dispatch.example.com
       loadBalancerSourceRanges: [35.191.0.0/16, 130.211.0.0/22]
       networkEndpointGroupName: example-dispatch
-      iapAudience: /projects/<project number>/global/backendServices/${backendService.generatedId}
+      signInClientId: <client-id>
+      signInClientSecret: ${signInClientSecret}
       signInDomain: example.com
       allowedNamespaces: [example-agents]
     options:
@@ -805,24 +806,22 @@ resources:
         - ${random}
 ```
 
-Its `url` output is `https://dispatch.example.com`, and its app carries `DISPATCH_IDENTITY=iap`,
-`DISPATCH_IAP_AUDIENCE` and `DISPATCH_SIGNIN_DOMAIN=example.com` and no other `DISPATCH_SIGNIN_*`
-setting. The app's NetworkPolicy admits the two ranges to port 8766 beside the pods of
+Its `url` output is `https://dispatch.example.com`, and its app carries Google sign-in's
+`DISPATCH_SIGNIN_*` settings, `DISPATCH_SIGNIN_DOMAIN=example.com` among them, and no
+`DISPATCH_IDENTITY`. The app's NetworkPolicy admits the two ranges to port 8766 beside the pods of
 `example-agents`, and the app's Service carries the `cloud.google.com/neg` annotation that has GKE
 make the group `example-dispatch` in each zone of the cluster's region. The load balancer, its
-backend service with IAP on, whose backends are that group in each zone, and its certificate are
+backend service, whose backends are that group in each zone, and its certificate are
 the stack's own ([Inputs](gcp-dispatch-inputs.md#inputs)).
 
-One `pulumi up` cannot build all of this. Pulumi registers a component only once each of its
-inputs resolves, so Dispatch waits for the backend service whose id `iapAudience` holds. The
-backend service's backends are the group in each zone, which GKE makes only once Dispatch's
-Service carries the annotation, within a few minutes of it, and Compute Engine answers a reference
-to a group that does not exist with
+One `pulumi up` cannot build all of this. The backend service's backends are the group in each
+zone, which GKE makes only once Dispatch's Service carries the annotation, within a few minutes of
+it, and Compute Engine answers a reference to a group that does not exist with
 `Error 404: The resource '…/networkEndpointGroups/<name>' was not found`. A backend that waits for
-Dispatch instead closes a dependency cycle. So the stack applies twice:
+Dispatch waits for its Service alone, not for GKE to make the group. So the stack applies twice:
 
-1. The first `pulumi up` creates the backend service with no backend yet, and then Dispatch with
-   the inputs above. GKE then makes the group `example-dispatch` in each zone of the cluster's
+1. The first `pulumi up` creates Dispatch with the inputs above, and the backend service with no
+   backend yet. GKE then makes the group `example-dispatch` in each zone of the cluster's
    region. Until the second apply no request through the load balancer reaches Dispatch, since its
    backend service has no backend.
 2. Once `gcloud compute network-endpoint-groups list --filter=name=example-dispatch` lists the
@@ -837,9 +836,6 @@ Dispatch instead closes a dependency cycle. So the stack applies twice:
 Do not create the groups in the stack instead: GKE syncs no endpoint into a group of that name
 that it did not make itself
 ([NEG is not synced with Service](https://cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg#neg_is_not_synced_with_service)).
-
-A stack that runs Google sign-in at its own origin instead sets the sign-in group in place of
-`iapAudience`, and its Google client lists `https://dispatch.example.com/auth/callback`.
 
 ## Moving from the tailnet address to a load balancer's address
 
@@ -861,7 +857,7 @@ Steps 1 and 3 are each one `pulumi up`.
    Set `trustedProxyRanges` to the load balancer's proxy-only subnet, so that Dispatch reads the client address the balancer appends.
    Set `preStopSeconds` and `terminationGracePeriodSeconds` where the load balancer needs more than the default 5 and 35 seconds to stop sending requests to a stopping pod.
    The front door renders as before, so no front-door pod restarts, and the app's pods roll once, since their environment changes.
-   `iapAudience`, `loadBalancerSourceRanges` and `networkEndpointGroupName` are refused beside the tailnet inputs.
+   `loadBalancerSourceRanges` and `networkEndpointGroupName` are refused beside the tailnet inputs.
    `envoy-dispatch` keeps an idle client connection open for 650 seconds, above the 600 seconds an internal Application Load Balancer keeps an idle connection to a backend, so no input sets that timeout.
 
 2. Read the access log.
@@ -882,4 +878,4 @@ Steps 1 and 3 are each one `pulumi up`.
    A link written at the tailnet name stays a reference, and Dispatch serves no sign-in, no cookie write and no proof there.
    The component builds no front door, so this apply deletes the front door's objects.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
-   `loadBalancerSourceRanges`, `networkEndpointGroupName` and `iapAudience` are allowed beside `publicOrigin` again.
+   `loadBalancerSourceRanges` and `networkEndpointGroupName` are allowed beside `publicOrigin` again.
