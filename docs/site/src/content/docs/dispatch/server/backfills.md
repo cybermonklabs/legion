@@ -34,7 +34,6 @@ Ask and follower batches take owners before ask rows, so they cannot hold an ask
 The catch-up rereads later events under the owner's and ask's locks so an older answer cannot overwrite a newer one.
 
 The answered-ask restore excludes the answerer's credit from the version that straddles the answer time, because that credit can come from copying the answer into the document rather than removing the ask.
-Later versions can establish a removal by that person.
 
 Run `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` for restoration alone, or `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` for restoration and conversion.
 Exit 1 can mean an issue is waiting for its block index, not that its committed work was lost.
@@ -47,6 +46,5 @@ The orphan sweep leaves a document's block descendants alone because physical re
 
 ### Backfilling the file text of uploaded files
 
-A lease for the file text extractor would hold a database connection while waiting on the bucket, reducing the pool available to requests or adding a reserved connection in every process.
-The extractor claims the latest owed version first, so that a version inserted during the backfill waits for one batch and not for every older file.
+The file text extractor claims the latest owed version first, so that a version inserted during the backfill waits for one batch and not for every older file.
 

@@ -190,6 +190,17 @@ Keep the unused `events` index from `20261120140005_events_repo_project` with `r
 
 Keep the columns that an event append writes (`last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`) out of every index of `issues`, so that its update of the issue can stay heap-only.
 In four load runs with one seed and one request mix, an indexed newest-event id on `issues` cut the heap-only share of its updates from about 73% to about 38.6%, and raised the WAL records from about 7.1 million to about 10.2 million.
+Put neither `title` nor `claimed_by` in a btree index of `issues`: an index row holds at most 2,704 bytes, which a title can exceed, and `claimed_by` holds the claiming session's origin as its request sent it, so a valid create, rename or claim could fail.
+
+`issues` has autovacuum settings of its own, because the append's heap-only updates clear each page's all-visible bit while page pruning keeps the dead rows under the default trigger, so autovacuum would never run on it.
+Once 25% to 30% of the pages are not all-visible, the planner leaves the list-order indexes for a sequential scan: a page of every project took 723 ms, against 160 ms.
+
+Triggers on `events` keep `issue_last_event`, and not the event append alone, because a process of an earlier release, a `COPY` with explicit ids and a bare insert write events without the append's code.
+No trigger covers an update of `events.issue_key`, and the delete trigger takes no lock of the issue, so a delete that races an append can leave the row below the newest event: no production statement may do either.
+Where an issue has no row yet, the insert trigger reads the events above the inserted id too, so that an insert of a lower explicit id never leaves the row below an existing event.
+It never reads the events by the issue, because an issue can have hundreds of thousands while an append holds its row, and it runs with `enable_seqscan` off, because the planner does not know the lowest id that it needs.
+
+`priority_members_recompute` must read the facts of an issue's ancestors by key: with the ancestors named by `in (select …)`, the planner on tables without statistics reads every `advances` fact of the database, and each write whose trigger calls the function pays for that at its commit.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
 Where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again:
@@ -272,7 +283,7 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 ## Statement bounds
 
 The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own.
-Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band.
+Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band, 16.8 to 67 s.
 Some statements that production measured past 30 s have no such bound, because no Query Insights row names them: twelve rows of `pg_stat_statements` at 30 to 64 s, and one whose longest call took 141 s at a mean of 8 ms.
 They run under the default, so a `57014` from one of them is no new fault.
 
@@ -280,7 +291,7 @@ The index of a whole document version has `wholeVersionStatementTimeout`, becaus
 Begin a transaction with that bound only where none of its lock waits must stay unbounded, as in a document's settlement and the block-index reconciliation.
 Their lock waits end at the same bound, but for a settlement at shutdown, which waits only 100 ms for the document's cursor lock.
 That bound is more than three times the longest hold of a document's owner lock measured, 44 s, by a block-index pass.
-Every other transaction bounds the index alone, so that its lock waits keep the bound they had.
+Every other transaction of the server bounds the index alone, so that its lock waits keep the bound they had.
 Queue `refs.ClearExcerpts` after the index gives its bound back, because it waits for row locks.
 
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
@@ -350,7 +361,7 @@ Such an update harms only the next build, not an index that exists, and a spill 
 Version 1.7.0 fixes the defect; `SELECT extversion FROM pg_extension WHERE extname = 'pg_textsearch'` answers the version that a database holds.
 Single-word scores and the scores that a search computes from text stay right.
 Treat `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` as a request to repack, including when it is logged as the process leaves a build running.
-The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+The repair is a repack: `pg_repack` copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
 It takes about as long as every search index build plus the copy.
 On a server that offers no `pg_repack`, [rewrite the table with `VACUUM FULL`](#a-server-without-pg_repack).
 After it, multi-word scores equal the scores from text until the next build over a heap that has such chains again.
@@ -412,9 +423,8 @@ Obtain a person's ruling before shipping an arm that cannot meet that rule.
 
 The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
 After a move to another project an owner's vectors stay in the old partition until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
-The repair runs on the next maintenance pass after older transactions end, and later behind a backlog or a busy source.
 
-`select progress_at from meaning_vectors_fill;` answers when the fill last moved: a resume that measures the database's load over a past hour reads it to tell whether that hour holds the fill's own batches.
+`select progress_at from meaning_vectors_fill;` answers when the fill's row last changed, by a batch, a pause or a resume: a resume that measures the database's load over a past hour reads it first, to tell whether that hour can hold the fill's own batches.
 `progress_at` records changes of the row alone, not the partitions' first graph builds that run once the fill is done, or that a pause lets finish.
 Until the fill first changes after migration `20261221001222`, it holds the time of that migration, which can be later than the last batch.
 

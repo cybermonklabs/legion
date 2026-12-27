@@ -18,7 +18,8 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 - In review approval mode, grant Contents and Pull requests read where the base rules require code-owner review, for CODEOWNERS and changed files.
   Reading a team's members needs an organization permission, so the window uses GitHub's `reviewDecision`, which counts team code owners.
 
-Before a ruleset requires `merge-window`, read the queries, points and time of a complete read in the `dispatch: merge window reconcile pass` line of a repository's first pass.
+Before a ruleset requires `merge-window`, read what a complete read costs in the `dispatch: merge window reconcile pass` line of a repository's first pass.
+Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository alone.
 The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
 
 GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a replay, or a return to an earlier tip.
@@ -61,10 +62,7 @@ A read that finds a run still running must not stop the ask for its completion, 
 
 For repositories whose merge bot is enabled, body-claim freshness uses GitHub's `lastEditedAt`, because reviews and comments can advance `updatedAt` without changing the body.
 The pass compares it even where the head has not moved, because the event of a body edit can be lost.
-A truncated webhook body does not show that its omitted text names no Dispatch issue.
-So it ends no attribution of a head in the pull request's own repository, unless the event carries the current parser's inputs from the whole body (`body_inputs`).
 GitHub can name a deleted fork's head repository as null, which is an answer, not an unread repository that needs another request.
-A failed commit-message read cannot establish that the pull request names no issue, so incomplete attribution keeps the existing issue.
 A permanent commit-list refusal can stop ordinary retries but does not complete an already-owed issue-link read.
 A pass reads the attributions already owed before it repairs heads, so it does not read a failed repair a second time.
 An issue link's change and the read it owes commit together, so neither a late head nor a process that stops after the commit loses the read.
@@ -127,7 +125,6 @@ A 408 says only that GitHub could not answer in time, so like a 5xx it leaves th
 `success_held_until` stands apart from `observe_after`, because a head's absence and a retried read rewrite `observe_after`.
 `PostsPerMinute` and `PostsPerHour` stay below GitHub's [secondary limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits) of 80 content-generating requests a minute and 500 an hour.
 A patch of a title or summary outside a merge group or a queue stay uses at most half of each limit, so such patches alone never use up the attempts that a new verdict needs.
-A new run of a named check outside a merge group has the same half, however long it waits.
 Writes held to half of each limit go last, because a refused attempt stops the writes after it, and a new verdict may still use the rest of the limit.
 A change of the title or summary alone patches a confirmed run, because the CI settlement of a new run wakes a Legion merger.
 The line of a pull request that waits for a lower layer names no queue length or count, so the queue's moves patch nothing of it.

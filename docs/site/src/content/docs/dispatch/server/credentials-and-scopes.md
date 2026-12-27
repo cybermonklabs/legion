@@ -55,6 +55,8 @@ The person whose token, sign-in or login it is has to send each of the first thr
 
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
 
+Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
+
 ## Deploy tokens
 
 For a deployment recorder, configure `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for the reusable recorder, not a direct job in the caller workflow.

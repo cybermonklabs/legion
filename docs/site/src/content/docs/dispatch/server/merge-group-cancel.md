@@ -15,7 +15,8 @@ GitHub answers a force-cancel of a run that has ended with 409, which counts as 
 A page of a hundred runs passes the client's 1 MiB answer limit, so `runsPageSize` is small.
 The worker does not ask again after an answer over that limit or a missing read grant, because each attempt would fail the same way.
 
-When the statement that records a force-cancel's attempt or answer fails, the write may still have committed, so the pass lets its claim lapse instead of releasing the event.
+When the statement that records a force-cancel's attempt fails, the write may still have committed; when the one that records its answer fails, the row can stay `attempting`.
+In both cases the pass lets its claim lapse instead of releasing the event.
 After a release the next claim is no takeover, and only a takeover marks `unknown` a row that an earlier pass left `attempting`.
 `RecordAttempt` locks the event's row and a claim skips a locked row, so the takeover's mark finds every attempt that committed.
 

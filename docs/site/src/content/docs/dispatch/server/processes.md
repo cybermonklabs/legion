@@ -29,11 +29,10 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
-  A shared listener can start that handover on a keep, a returning registration, a claim refresh that restores liveness, or its sweep.
   The outbox's handover uses the drain's message id so JetStream can collapse their competing forwards.
   A failed handover read or forward needs a connection probe: a silent NATS connection can time out a read without reporting a connection change.
   An owner's topic send must precede its later session sends, because a session following both subjects receives them in stream order.
-  A stalled topic send therefore delays that owner's session copies too; a stalled session destination delays that destination alone.
+  A stalled topic send therefore delays that owner's session copies too, and while any send of an owner is unanswered, that owner's later events wait.
   Concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
@@ -55,8 +54,8 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
 
 - Use `server_build_announcements` rather than a retained bus message to establish an announced build's event support, because the bus message can expire.
-  No step or plan record names the build that wrote it, so a reader opens and closes the window of a build at its `announced_at`.
-  Its announcement time does not identify every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
+  No step or plan record names the build that wrote it, so a reader can place the window of a build only by its `announced_at`.
+  That time does not identify every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
   With `DISPATCH_MIGRATE_STEP=on`, start the announcer only after readiness opens, because its agreeing pass can change `project_rank_orders`.
 
 - If NATS confirms `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.

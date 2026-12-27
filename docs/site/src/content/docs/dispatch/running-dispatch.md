@@ -1562,8 +1562,7 @@ Dispatch applies each migration but an optional index's build, in `envoy-dispatc
 under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
-migration that declares one for a build is refused; a concurrent index drop runs under its declared
-bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none. A migration that exceeds its timeout fails
+migration that declares one for a build is refused; a migration that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none. A migration that exceeds its timeout fails
 that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.

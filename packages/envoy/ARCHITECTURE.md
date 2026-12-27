@@ -300,7 +300,6 @@ The three share one module, which pins their dependency versions, and one image;
   Reset `session_authorization`, `role` and `search_path` before each migration so unqualified names resolve as on a fresh connection of that login.
   Reset them in that order because setting `session_authorization` ends `SET ROLE` and changes the user that `"$user"` names.
   A migration's own `SET` or `set_config` can still change how its later statements resolve names.
-  Release session advisory keys before `DISCARD ALL`, which releases them too; follow it with pgx's `DeallocateAll`, since the server has discarded prepared statements that pgx's cache still names.
 
 - A `-- replaces:` line accepts an earlier migration text but does not change the schema it made.
   An edited landed migration is safe only if every later release can read and write both resulting schemas; use a forward migration to reconcile them or reset every database that ran the earlier text.

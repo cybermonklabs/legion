@@ -93,12 +93,11 @@ The intake cannot tell them from messages of the old daemon, so a message that i
 
 The intake does not retry in place a message that PostgreSQL refuses with an error of SQLSTATE class 22 or 23, because the refused data stays the same; it reads the project whole instead.
 When PostgreSQL refuses the record of a whole read, the intake records that read as failed and without its observations, so that a value that the database never takes does not hold the project's runner: the last good observations stand, and the read stays owed.
-The events of a transaction that the daemon splits across messages are applied together when the last part arrives, so that no row shows half of a transaction.
 A project without a cursor row gets one before a writer works out what to store, so that the row's lock orders a whole read and a message that are handled at the same time.
 A daemon of a build from before `view=observed` ignores it and answers its whole state, so the intake must accept both answers.
 
 One project keeps at most `stateMaxWaiting` messages on its runner, so that one daemon that does not answer cannot fill the durable's window and stop the messages of every other project.
-A message past that limit leaves a read owed, because its events can be newer than the snapshot of the read in flight.
+A message past that limit can leave a read owed even while a read is in flight, because its events can be newer than the snapshot of that read.
 A message holds a project's owed read, because no recurring timer reads a daemon: without that message's redelivery, a project that goes quiet would stay stale.
 The durable sets no `MaxDeliver`, because the server could otherwise drop the message that holds a project's owed read, and the cursor would name a holder that never comes back.
 Keep `stateAckWait` above `ReadRetryAfter`, the longest hand-back delay, so that the delay and not the ack wait says when that message returns.
@@ -120,7 +119,7 @@ It hands a pull request's event back for a database failure anywhere before the 
 Three writes are exceptions, whose failure the intake only logs: a push's check for heads that a lost `closed` event left open, the record of a workflow run for the merge-group cancel, and `last_event_at`.
 The worker decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
 After `headWriteMaxDeliveries` it acknowledges the event, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
-An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries.
+An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23).
 It hands back a GitHub authority event without a limit on the deliveries, because acknowledging one that was not applied would leave an outdated visibility decision in force.
 Each take-over first marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.
 The watch of the CI records makes the same marks each time it attaches, because it gets no record that was written while it was not attached.

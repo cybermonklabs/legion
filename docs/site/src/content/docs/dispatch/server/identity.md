@@ -6,7 +6,6 @@ title: Identity
 Keep the signing keys and origin settings consistent across processes so a sign-in started on one can complete on another.
 A request's hourly re-confirmation is measured on the database's clock (`people.confirmed_at`), so processes whose wall clocks differ agree on when it lapses; the push sender first compares that column with its own clock.
 The code exchange must use the callback URL the sign-in started with.
-When `DISPATCH_SERVER_URL` is unset, `dispatch.serverUrl` in `envoy.json` supplies the canonical origin; the request's `Host` stands in for it only when neither supplies one.
 Register the callback of each served origin with the sign-in client.
 An issuer's authorization code is single-use.
 
@@ -19,7 +18,7 @@ Through a Cognito pool, remove the pool user for a reassigned address from `DISP
 
 A refresh token stored in plain text can be redeemed with a copy of the row and the app client's secret; deleting the row does not revoke that copy.
 
-Of the errors that a refresh can answer, only `invalid_grant` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer.
+Of the errors that a refresh can answer, only `invalid_grant` with status `400` or `401` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer.
 A refresh whose claims no longer name an admitted member ends them too.
 Signing out of Dispatch ends only Dispatch's session, not the issuer's.
 Retirement protects backups only for tokens it actually revokes.

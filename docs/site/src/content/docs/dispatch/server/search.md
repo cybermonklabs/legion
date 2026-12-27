@@ -86,6 +86,7 @@ Deleted comments and messages need their own delete-mark check because the keywo
 The newest-items read of a conditions-only search of the present goes through the btree index, where it can stop at its limit before it has tested every matching row for visibility.
 The BM25 read, capped count and page statement share a repeatable-read snapshot so a concurrent write cannot give them different views of the corpus.
 
+The embedding queue spaces its calls even when none is throttled, because back-to-back calls can trip a provider's rate limit even within its quota.
 Claim and settle a blank row under the same row lock so a concurrent text change cannot be settled as blank.
 PostgreSQL rereads a row that a write changed and committed after the claim's statement began; a later writer waits for the claim's lock and then queues its new text.
 Azure AI Foundry can answer `500` to an empty embedding input, which needs no vector.
@@ -125,6 +126,7 @@ The keyword-history fill holds one process's renewable duty hold so the writer o
 After a batch it rests as long as the batch ran to limit the fill to half of one backend's time.
 The fill rereads a held event horizon because a transaction that rolls back sends no notification.
 A missed hold-release notification costs the standby the wait until its next try; a dead holder is replaced only when its hold expires.
+The keyword-history fill's lease-pool reservations keep a batch from waiting behind requests and its hold renewal from waiting behind a batch.
 
 Coverage fold and recount take one transaction-scoped lock so a fold cannot add deltas to a base the recount is replacing.
 The counts' final fill marker commits with the last group's count so an interrupted fill cannot advertise complete counts.

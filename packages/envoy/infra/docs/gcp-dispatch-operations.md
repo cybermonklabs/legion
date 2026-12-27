@@ -28,7 +28,9 @@ rewritten before it expires, read-only at `/var/run/secrets/envoy-listener/token
 `ENVOY_ACCOUNT_TOKEN_FILE` names and Dispatch reads at every listener call. The component also
 generates a shared bearer, keeps it in the Secret `<hostname>-listener`, and gives it to the
 listener as `ENVOY_API_TOKEN` and to `envoy-dispatch` as `ENVOY_TOKEN`, which Dispatch presents
-only on a read or an unsubscribe that the listener refused `401` on the account token twice: a
+only on a read or an unsubscribe after two tries, on each of which the listener answered `401` or
+Dispatch could not present the account token, because its file could not be read, was empty or held
+a token about to expire. The `401` comes in a roll: a
 listener of the release before this one verifies no account token, and the app does not wait for
 the listener's rollout (in the SOCKS5 mode the listener waits for the front door, which the app
 must come back without), so while both roll a new app pod can reach an old listener pod, and such

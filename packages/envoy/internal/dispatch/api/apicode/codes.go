@@ -31,8 +31,8 @@ var (
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
 	AlreadyActioned                    = both("ALREADY_ACTIONED", http.StatusConflict)
 	AmbiguousIssueRef                  = both("AMBIGUOUS_ISSUE_REF", http.StatusBadRequest)
-	// AnchorMissing must not result from sweeping a connected person's unrecorded mark:
-	// an open composer may still send it.
+	// AnchorMissing must not result from sweeping the unrecorded mark of a person connected to the
+	// same server process: an open composer may still send it.
 	AnchorMissing = both("ANCHOR_MISSING", http.StatusConflict)
 
 	AnchorOrphaned = both("ANCHOR_ORPHANED", http.StatusConflict)
@@ -303,11 +303,10 @@ var (
 	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
 	OwnerInvalid          = both("OWNER_INVALID", http.StatusBadRequest)
-	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
-	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
+	// ParentContended refuses a write to an issue whose parent, or an issue above it, changed at
+	// every lock attempt. The Legion daemon retries a status write it refuses rather than dropping it
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
-	// reads), so the two spellings change together: no mechanism shares a value between the two
-	// Go modules.
+	// reads), so the two spellings change together: each Go module holds its own.
 	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
@@ -333,8 +332,8 @@ var (
 	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
 	// at most one event (event_write_ids), so the write writes nothing. The Legion daemon names it
 	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
-	// the event that carries its UUID, so the two spellings change together: no mechanism shares a
-	// value between the two Go modules.
+	// the event that carries its UUID, so the two spellings change together: each Go module holds
+	// its own.
 	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict)
 	// PriorityChanged refuses a patch whose expected title or description is not the one the
 	// priority stores now: somebody else wrote it after the writer's edit began, and the patch
@@ -542,8 +541,8 @@ var (
 	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest)
 
 	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest)
-	// DefinitionNotFound is a definition's {id} that names none of the caller's own definitions:
-	// another person's answers it too, so an id tells nobody whose it is.
+	// DefinitionNotFound is a definition's {id} that names no definition of the caller's that they
+	// can still see: another person's answers it too, so an id tells nobody whose it is.
 	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound)
 
 	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict)
@@ -569,7 +568,7 @@ var (
 
 	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound)
 	// MemberOwns refuses making a person restricted while they own a project or an access group,
-	// since only a full member owns one.
+	// since only a full member owns one. RestrictedMemberUnavailable refuses every such request first.
 	MemberOwns = both("MEMBER_OWNS", http.StatusConflict)
 
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
@@ -731,9 +730,9 @@ var (
 	// Dispatch relays to refused Dispatch itself, as the deployment configures the two, which
 	// nothing the caller sends changes; a 403 would tell the caller its own credential may not.
 	AccountLacksPower = v2Only("ACCOUNT_LACKS_POWER", http.StatusBadGateway)
-	// AccountNotListed is the broker's 403 to a sound token naming an account its
-	// BROKER_API_ACCOUNTS does not list, Dispatch's own. It is answered 502 for the reason
-	// AccountLacksPower is: the broker refused Dispatch's configuration, not the caller.
+	// AccountNotListed is the broker's 403 to a sound token naming an account, Dispatch's own, that
+	// its BROKER_API_ACCOUNTS does not list or lists for another issuer. It is answered 502 for the
+	// reason AccountLacksPower is: the broker refused Dispatch's configuration, not the caller.
 	AccountNotListed = v2Only("ACCOUNT_NOT_LISTED", http.StatusBadGateway)
 	// AccountTokenExpired is the broker's 401 to Dispatch's own ServiceAccount token, expired. It
 	// is answered 502: the token that failed is the one Dispatch presented upstream, and a 401

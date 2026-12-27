@@ -21,7 +21,7 @@ Rate-limited answers start and then double a wait of the sweep's own, under a sc
 Both waits end by the database's clock, so that processes whose own clocks differ agree on when a wait ends.
 
 Use the operator command to ask for the failed deliveries of a window that you choose.
-It also considers each delivery whose record is still open, even one from before the window, and asks for those that are due within its request limit:
+It also considers each delivery whose record is still open, even one from before the window:
 
 ```bash
 envoy-dispatch redeliver-webhooks --since 72h --dry-run   # list what would be redelivered
