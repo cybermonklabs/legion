@@ -300,7 +300,16 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 			t.Fatalf("direct message to %s: status=%d body=%s", targeted, created.Code, created.Body.String())
 		}
 		message := decodeBody[model.Message](t, created)
-		if attempts := messageAttempts(t, database, message.ID); len(attempts) != 1 ||
+		attempts := testwait.Until(t, fmt.Sprintf("message %s's attempts to have no attempt pending", message.ID), func() ([]model.MessageDelivery, bool) {
+			attempts := messageAttempts(t, database, message.ID)
+			for _, attempt := range attempts {
+				if attempt.State == model.DeliveryStatePending {
+					return attempts, false
+				}
+			}
+			return attempts, len(attempts) > 0
+		})
+		if len(attempts) != 1 ||
 			attempts[0].State != model.DeliveryStateSent || attempts[0].SessionID != targeted {
 			t.Fatalf("the message's attempts = %#v, want one sent attempt pinned to %s", attempts, targeted)
 		}
