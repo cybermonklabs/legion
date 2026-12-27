@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A test of the known-session store now fails if the listener's start waits longer than one bucket
+  lookup over a bucket that its user may not open. It reads the spans on a clock that a slow machine
+  does not move. The test of a reconnect hook's move also ends the run by a deadline.
+time: 2026-12-27T18:50:00Z
+custom:
+    Issue: INFRA-8445

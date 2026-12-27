@@ -79,6 +79,20 @@ old_base=$(git -C "$root" rev-parse HEAD)
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ $# == 2 && $1 == --rules ]]
+echo '::error::both trees have this finding'
+if grep -qF '//a:candidate_test' "$2"; then
+  echo '::error file=bazel/query-input.py::only the candidate has this finding'
+fi
+echo "test inventory: complete"
+exit 1
+INVENTORY
+git -C "$root" commit -q -am "base without finding records"
+annotation_base=$(git -C "$root" rev-parse HEAD)
+
+cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
+#!/usr/bin/env bash
+set -euo pipefail
 rules= base_rules=
 while (( $# )); do
   case $1 in
@@ -143,18 +157,28 @@ check "a finding that names Bazel is the same finding in both trees" "$(is "$sta
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-echo "case: the historical checker uses the trusted compiler and queries its own comparison graph"
+echo "case: an older base's checker uses the trusted compiler and queries its own comparison graph"
 : > "$STUB_LOG"
 status=0
 output=$(GITHUB_WORKSPACE="$work/trusted" LEGION_TARGET_BAZEL="$work/bazel" \
   LEGION_INVENTORY_BAZEL="$work/bazel" BAZEL="$work/inventory-bazel" LEGION_BASE_SHA="$old_base" \
-  bash "$root/bazel/check-inventory.sh" --legacy 2>&1) || status=$?
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 check "both replays build and find the compiler in the trusted checkout" "$(is "$(commands trusted)" "build build info info")"
 check "the comparison capture and replay both run a graph query" "$(is "$(commands base-tree)" "query query")"
 check "the comparison queries use a contents cache in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the comparison queries do not also use the shared cache" "$(is "$(caches base-tree | wc -l)" 1)"
-check "legacy mode does not run the current candidate checker" "$(is "$(commands candidate)" "")"
-check "the historical check completes without new findings" "$(is "$status" 0)"
+check "the current checker runs in the candidate checkout" "$(is "$(commands candidate)" build)"
+check "the check completes without new findings" "$(is "$status" 0)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: an older base's checker writes its findings as error annotations alone"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$annotation_base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the finding only in the candidate is new, and the finding in both trees is not" \
+  "$(is "$(grep '^::error::' <<< "$output")" \
+    "::error::The checker of the change base ($annotation_base) finds in this tree: bazel/query-input.py: only the candidate has this finding")"
+check "the new finding fails the check" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"
