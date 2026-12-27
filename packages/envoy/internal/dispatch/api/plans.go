@@ -99,7 +99,6 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 	}
 
-
 	var archives map[string]workflowstore.TaskArchive
 	graphWrite := false
 	if taskForm {
