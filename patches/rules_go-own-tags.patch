@@ -1,0 +1,167 @@
+Build the packages of other modules without the build tags that only this repository names.
+
+diff --git a/go/def.bzl b/go/def.bzl
+--- a/go/def.bzl
++++ b/go/def.bzl
+@@ -68,6 +68,7 @@ load(
+ )
+ load(
+     "//go/private/rules:test.bzl",
++    _GoTestPackage = "GoTestPackage",
+     _go_test = "go_test",
+     _go_test_binary = "go_test_binary",
+     _go_test_package = "go_test_package",
+@@ -188,6 +189,7 @@ go_binary = _go_binary_macro
+ go_test = _go_test
+ go_test_binary = _go_test_binary
+ go_test_package = _go_test_package
++GoTestPackage = _GoTestPackage
+ 
+ # See docs/go/core/rules.md#go_test for full documentation.
+ go_source = _go_source
+diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
+--- a/go/private/actions/archive.bzl
++++ b/go/private/actions/archive.bzl
+@@ -12,6 +12,10 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
++load(
++    "@bazel_skylib//lib:structs.bzl",
++    "structs",
++)
+ load(
+     "//go/private:context.bzl",
+     "validate_nogo",
+@@ -37,6 +41,14 @@ load(
+     "cgo_configure",
+ )
+ 
++def _same_mode(archive, mode):
++    """Whether an archive is built in mode, less the tags that go_library_transition takes from another module's."""
++    own = archive.source.mode
++    return own == mode or (
++        archive.data.label.repo_name and
++        structs.to_dict(own) | {"tags": None} == structs.to_dict(mode) | {"tags": None}
++    )
++
+ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_deps = None, is_external_pkg = False):
+     """See go/toolchains.rst#archive for full documentation."""
+ 
+@@ -84,7 +96,7 @@ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_d
+     files = []
+     for a in direct:
+         files.append(a.runfiles)
+-        if a.source.mode != go.mode:
++        if not _same_mode(a, go.mode):
+             fail("Archive mode does not match {} is {} expected {}".format(a.data.label, mode_string(a.source.mode), mode_string(go.mode)))
+     runfiles = source.runfiles.merge_all(files)
+ 
+diff --git a/go/private/rules/library.bzl b/go/private/rules/library.bzl
+--- a/go/private/rules/library.bzl
++++ b/go/private/rules/library.bzl
+@@ -37,11 +37,15 @@ load(
+ )
+ load(
+     "//go/private/rules:transition.bzl",
++    "go_library_transition",
++    "is_own_package",
+     "non_go_transition",
+ )
+ 
+ def _go_library_impl(ctx):
+     """Implements the go_library() rule."""
++    if not ctx.label.repo_name and not is_own_package(ctx.attr.importpath):
++        fail("{} has the import path {} of another module, and would be built without this module's own build tags".format(ctx.label, ctx.attr.importpath))
+     go = go_context(
+         ctx,
+         importpath = ctx.attr.importpath,
+@@ -203,6 +207,7 @@ go_library = go_rule(
+             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+         ),
+     },
++    cfg = go_library_transition,
+     provides = [GoArchive, GoInfo],
+     doc = """This builds a Go library from a set of source files that are all part of
+     the same package.
+diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
+--- a/go/private/rules/transition.bzl
++++ b/go/private/rules/transition.bzl
+@@ -179,6 +179,54 @@ go_transition = transition(
+     ] + TRANSITIONED_GO_SETTING_KEYS + _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values(),
+ )
+ 
++_OWN_TAGS = "@@//bazel/go:own_tags"
++
++_CONTROL_DEFAULTS = {
++    "@@//bazel/control:library": "",
++    "@@//bazel/control:patch": Label("@@//bazel/control:no_patch"),
++}
++
++def is_own_package(importpath):
++    """Whether a package's import path is one of the main module's."""
++    return importpath.startswith(("github.com/sjawhar/", "github.com/cybermonklabs/"))
++
++def _go_library_transition_impl(settings, attr):
++    """Builds a package of another module once for every tag set and control of the main module.
++
++    The package reads none of the tags in _OWN_TAGS (//bazel/go:own_tags_test of the main module)
++    and no control patches it, so neither gives it a configuration of its own. Every other tag stays.
++    """
++    tags = settings["//go/config:tags"]
++    original_tags = settings["//go/private/rules:original_tags"]
++    if is_own_package(attr.importpath):
++        return {
++            "//go/config:tags": tags,
++            "//go/private/rules:original_tags": original_tags,
++        } | {key: settings[key] for key in _CONTROL_DEFAULTS}
++
++    own = settings[_OWN_TAGS]
++    tags = [tag for tag in tags if tag not in own]
++    if original_tags:
++        original = [tag for tag in json.decode(original_tags) if tag not in own]
++        original_tags = "" if original == tags else json.encode(original)
++    return {
++        "//go/config:tags": tags,
++        "//go/private/rules:original_tags": original_tags,
++    } | _CONTROL_DEFAULTS
++
++go_library_transition = transition(
++    implementation = _go_library_transition_impl,
++    inputs = [
++        "//go/config:tags",
++        "//go/private/rules:original_tags",
++        _OWN_TAGS,
++    ] + _CONTROL_DEFAULTS.keys(),
++    outputs = [
++        "//go/config:tags",
++        "//go/private/rules:original_tags",
++    ] + _CONTROL_DEFAULTS.keys(),
++)
++
+ # Every Go setting at its default value. The tool transitions below start from
+ # this so that their configurations differ from the default one in as few
+ # settings as possible, as each difference forks the configuration of
+@@ -237,6 +285,7 @@ def _go_tool_transition_impl(settings, _attr):
+     # A target's -d=libfuzzer adds calls to hooks that only a fuzz test binary links.
+     # Inheriting it gives executables such as nogo undefined runtime symbols.
+     new_settings["//go/config:gc_goopts"] = []
++
+     # Keeps nogo from running on nogo's own dependencies, which would be a
+     # dependency cycle.
+     new_settings["//go/private:bootstrap_nogo"] = True
+@@ -284,12 +333,12 @@ def _go_stdlib_transition_impl(settings, _attr):
+             settings[label] = value
+     settings["//go/config:tags"] = [t for t in settings["//go/config:tags"] if t in _TAG_AFFECTS_STDLIB]
+     settings["//command_line_option:collect_code_coverage"] = False
+-    return settings
++    return settings | _CONTROL_DEFAULTS
+ 
+ go_stdlib_transition = transition(
+     implementation = _go_stdlib_transition_impl,
+     inputs = _reset_transition_keys,
+-    outputs = _reset_transition_keys + ["//command_line_option:collect_code_coverage"],
++    outputs = _reset_transition_keys + ["//command_line_option:collect_code_coverage"] + _CONTROL_DEFAULTS.keys(),
+ )
+ 
+ def _go_reset_target_impl(ctx):

@@ -24,7 +24,7 @@ Supplemental vets read findings from their library and test archive inputs. File
 on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
 
-load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_package", "new_go_info")
+load("@rules_go//go:def.bzl", "GoArchive", "GoTestPackage", "go_context", "go_rule", "go_test_package", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -133,7 +133,19 @@ _variants = transition(
     outputs = [_PLATFORMS, _RACE, _TAGS, _ORIGINAL_TAGS],
 )
 
-_VetInputs = provider(fields = ["findings"])
+_VetInputs = provider(fields = ["archives", "findings"])
+
+def _archives(targets):
+    """The GoArchiveData of every package that the targets compile or read."""
+    transitive = []
+    for target in targets:
+        if _VetInputs in target:
+            transitive.append(target[_VetInputs].archives)
+        elif GoArchive in target:
+            transitive.append(target[GoArchive].transitive)
+        elif GoTestPackage in target:
+            transitive.append(target[GoTestPackage].external.transitive)
+    return depset(transitive = transitive)
 
 def _findings(targets):
     return depset(transitive = [
@@ -143,7 +155,7 @@ def _findings(targets):
     ])
 
 def _vet_inputs_impl(ctx):
-    return [_VetInputs(findings = _findings(ctx.attr.deps))]
+    return [_VetInputs(archives = _archives(ctx.attr.deps), findings = _findings(ctx.attr.deps))]
 
 _vet_inputs = rule(
     implementation = _vet_inputs_impl,
@@ -240,6 +252,52 @@ go_vet_test = rule(
     },
     test = True,
     doc = "Fails on any nogo finding in a module's packages across the given platforms and build tags.",
+)
+
+def _go_own_tags_test_impl(ctx):
+    archives = _archives([target for targets in ctx.split_attr._variant_inputs.values() for target in targets] + ctx.attr._test_main)
+    sources = depset([
+        source
+        for archive in archives.to_list()
+        if archive.label.repo_name
+        for source in archive.srcs
+    ])
+    report = ctx.actions.declare_file(ctx.label.name + ".report")
+    scanned = ctx.actions.args()
+    scanned.add_all(sources)
+    scanned.set_param_file_format("multiline")
+    scanned.use_param_file("%s", use_always = True)
+    ctx.actions.run(
+        executable = ctx.file._check,
+        arguments = ["scan", report.path, "|".join(ctx.attr.own_tags), scanned],
+        inputs = sources,
+        outputs = [report],
+        mnemonic = "ScanOwnTags",
+        use_default_shell_env = True,
+    )
+    executable = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        executable,
+        "#!/usr/bin/env bash\nexec bash %s judge %s\n" % (ctx.file._check.short_path, report.short_path),
+        is_executable = True,
+    )
+    return [DefaultInfo(
+        executable = executable,
+        runfiles = ctx.runfiles(files = [ctx.file._check, report]),
+    )]
+
+go_own_tags_test = rule(
+    implementation = _go_own_tags_test_impl,
+    attrs = {
+        "input_labels": attr.string_list(mandatory = True),
+        "own_tags": attr.string_list(mandatory = True),
+        "variants": attr.string_list_dict(mandatory = True),
+        "_check": attr.label(default = Label("//bazel/go:own-tags-check.sh"), allow_single_file = True),
+        "_test_main": attr.label_list(default = ["@rules_go//go/tools/bzltestutil"], providers = [GoArchive]),
+        "_variant_inputs": attr.label_list(default = _variant_input_labels, cfg = _variants),
+    },
+    test = True,
+    doc = "Fails where a source file of another module, in a package that input_labels build, names one of own_tags in a build constraint.",
 )
 
 def vet_subpackages(directory):

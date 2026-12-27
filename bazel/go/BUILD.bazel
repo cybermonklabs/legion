@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_list_setting")
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
@@ -7,9 +8,34 @@ load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":nogo_config.bzl", "nogo_config")
 load(":sdk_command.bzl", "go_sdk_command")
-load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
+load(":tags.bzl", "OWN_TAGS")
+load(":vet.bzl", "VET_ANALYZERS", "go_own_tags_test", "go_vet_suite_test")
 
 all_files()
+
+# keep
+string_list_setting(
+    name = "own_tags",
+    build_setting_default = OWN_TAGS,
+    visibility = ["//visibility:public"],
+)
+
+# keep
+go_own_tags_test(
+    name = "own_tags_test",
+    size = "small",
+    input_labels = [
+        "//packages/daemon:vet_inputs_tree",
+        "//packages/envoy:vet_inputs_tree",
+        "//packages/envoy/infra:vet_inputs_tree",
+    ],
+    own_tags = OWN_TAGS,
+    tags = ["block-network"],
+    variants = {
+        "darwin_arm64": [""],
+        "host": [""],
+    },
+)
 
 # keep
 exports_files(

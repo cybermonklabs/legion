@@ -7,6 +7,7 @@ load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/go:tags.bzl", "ENVOY_TAG_SETS", "cipher_without")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
@@ -235,11 +236,6 @@ _CIPHER_VET_INPUTS = [
 
 _VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
 
-_VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
-]
-
 # keep
 go_vet(
     name = "go_vet_moto_cipher",
@@ -251,21 +247,21 @@ go_vet(
 go_vet(
     name = "go_vet_cipher_no_kubernetes",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_kubernetes"]},
+    variants = {"host": [cipher_without("kubernetes")]},
 )
 
 # keep
 go_vet(
     name = "go_vet_cipher_no_google",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_google"]},
+    variants = {"host": [cipher_without("google")]},
 )
 
 # keep
 go_vet(
     name = "go_vet_cipher_no_github",
     data = _CIPHER_VET_INPUTS,
-    variants = {"host": ["cipher_no_github"]},
+    variants = {"host": [cipher_without("github")]},
 )
 
 # keep
@@ -273,7 +269,7 @@ go_vet(
     name = "go_vet_darwin",
     tag_sources = _VET_TAG_SOURCES,
     tags = ["x86_64"],
-    variants = {"darwin_arm64": _VET_TAG_SETS},
+    variants = {"darwin_arm64": ENVOY_TAG_SETS},
 )
 
 # keep
@@ -287,7 +283,7 @@ go_vet(
     name = "code_rules_vet",
     derived_host = True,
     tag_sources = _VET_TAG_SOURCES,
-    variants = {"host": _VET_TAG_SETS},
+    variants = {"host": ENVOY_TAG_SETS},
 )
 
 # keep

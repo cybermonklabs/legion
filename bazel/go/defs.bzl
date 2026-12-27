@@ -265,7 +265,10 @@ def _vet_package_inputs():
             for sub in native.subpackages(include = ["**"], allow_empty = True)
             if vet_module(package + "/" + sub) == module and not any([sub.startswith(other) for other in nested])
         ],
-        visibility = ["//" + module + ":__subpackages__"],
+        visibility = [
+            "//bazel/go:__pkg__",
+            "//" + module + ":__subpackages__",
+        ],
     )
 
 def _go_tree_srcs_impl(name, visibility):
