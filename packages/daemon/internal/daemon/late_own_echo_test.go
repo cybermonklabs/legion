@@ -65,6 +65,9 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 			tc.run(r)
 			recorded := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild).Status
 			r.mergesAndCloses(tc.verifying)
+			if r.dispatch.closeRequests != 1 {
+				t.Fatalf("Dispatch received %d verified-close requests, want one", r.dispatch.closeRequests)
+			}
 			if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Done || child.Status != record.DoneStatus {
 				t.Fatalf("the child's record = phase %s, status %s, want done at phase done", child.Phase, child.Status)
 			}
@@ -111,6 +114,10 @@ func TestTheCloseSurvivesAnOutstandingTestingEchoFromThePredecessor(t *testing.T
 	r.closesDelivered()
 	if shown := r.dispatch.last().status; shown != record.DoneStatus {
 		t.Fatalf("Dispatch shows the child at %s after the daemon closed it, want done; its log is %+v", shown, r.dispatch.log)
+	}
+	r.catchUp()
+	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Status != record.DoneStatus || r.dispatch.closeRequests != 1 {
+		t.Fatalf("child status = %s after %d verified-close requests, want done after one request", child.Status, r.dispatch.closeRequests)
 	}
 }
 

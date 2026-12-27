@@ -9,16 +9,17 @@ import (
 )
 
 type DispatchIssueRow struct {
-	Key       string
-	Project   string
-	Status    string
-	Blockers  []string
-	Seq       int64
-	ClaimedBy string
-	ClaimSeq  int64
-	Parent    string
-	Labels    []string
-	Rank      string
+	Key               string
+	Project           string
+	Status            string
+	Blockers          []string
+	Seq               int64
+	CancelledCloseSeq int64
+	ClaimedBy         string
+	ClaimSeq          int64
+	Parent            string
+	Labels            []string
+	Rank              string
 }
 
 type Carried[T any] struct {
@@ -29,17 +30,18 @@ type Carried[T any] struct {
 func Carry[T any](value T) Carried[T] { return Carried[T]{Value: value, Carried: true} }
 
 type DispatchReading struct {
-	Key, Project  string
-	Seq           int64
-	Status        Carried[string]
-	Parent        Carried[string]
-	Blockers      Carried[[]string]
-	ClearBlockers bool
-	Labels        Carried[[]string]
-	Rank          Carried[string]
-	ClaimedBy     string
-	ClaimSeq      int64
-	Applied       bool
+	Key, Project      string
+	Seq               int64
+	Status            Carried[string]
+	CancelledCloseSeq int64
+	Parent            Carried[string]
+	Blockers          Carried[[]string]
+	ClearBlockers     bool
+	Labels            Carried[[]string]
+	Rank              Carried[string]
+	ClaimedBy         string
+	ClaimSeq          int64
+	Applied           bool
 }
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
@@ -60,18 +62,19 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	}
 	parent := ParentOf(carriedOr(reading.Parent, ""))
 	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
-			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq)
+			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq, cancelled_close_seq)
 		values ($1, $2, $3::bigint,
 			$4, case when $5 then $3 else 0 end,
 			$6, case when $7 then $3 else 0 end,
 			$8, case when $9 then $3 else 0 end,
 			$10, case when $11 then $3 else 0 end,
 			$12, case when $13 then $3 else 0 end,
-			case when $14 then $3 else 0 end)
+			case when $14 then $3 else 0 end, $16)
 		on conflict (key) do update set project = excluded.project,
 			dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq),
 			status = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then excluded.status else held.status end,
 			status_seq = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then $3 else held.status_seq end,
+			cancelled_close_seq = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then excluded.cancelled_close_seq else held.cancelled_close_seq end,
 			parent = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then excluded.parent else held.parent end,
 			parent_seq = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then $3 else held.parent_seq end,
 			blockers = case when $15 and held.blockers_seq <= $3 then '{}'
@@ -96,7 +99,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		blockers, reading.Blockers.Carried,
 		labels, reading.Labels.Carried,
 		rank, reading.Rank.Carried,
-		reading.Applied, reading.ClearBlockers)
+		reading.Applied, reading.ClearBlockers, reading.CancelledCloseSeq)
 	if err != nil {
 		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
 	}
@@ -175,7 +178,7 @@ func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (st
 }
 
 const dispatchIssueColumns = `select i.key, i.project, i.status, i.blockers, i.dispatch_seq,
-	coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank`
+	coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank, i.cancelled_close_seq`
 
 const dispatchIssueFrom = ` from dispatch_issues i left join dispatch_claims c on c.key = i.key`
 
@@ -238,7 +241,7 @@ func queryDispatchIssues(ctx context.Context, tx pgx.Tx, query string, args ...a
 	for rows.Next() {
 		var row DispatchIssueRow
 		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq,
-			&row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank); err != nil {
+			&row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank, &row.CancelledCloseSeq); err != nil {
 			return nil, err
 		}
 		mirrored = append(mirrored, row)

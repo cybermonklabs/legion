@@ -4,11 +4,21 @@
     "place_key": {
       "type": "string"
     },
+    "pull_id": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
     "pull_request": {
       "type": "integer"
     },
     "repository": {
       "type": "string"
+    },
+    "repository_id": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
     },
     "revision": {
       "type": "string"

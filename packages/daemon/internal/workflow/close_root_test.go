@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -71,6 +72,9 @@ func TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose(t *te
 			}
 			seedAt(t, pool, tc.issue, tc.issue.Phase)
 			seedTreeLifecycle(t, pool, "LEGION-1")
+			if tc.issue.Phase == phase.Admitted {
+				seedArchitectClaimIn(t, pool, root.Key, root.Key, root.Generation, supervise.StateWorking)
+			}
 			var logged bytes.Buffer
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
 			apply := func(id string, fact intake.Fact) intake.Result {
@@ -94,6 +98,7 @@ func TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose(t *te
 				t.Fatalf("after the request %s = phase %s status %s, want it still at %s in the workflow until Dispatch closes it", tc.issue.Key, before.Phase, before.Status, tc.issue.Phase)
 			}
 			assertOutboxCount(t, pool, "linger_close", 0)
+			assertOutboxCount(t, pool, "supervise", 0)
 			if tc.issue.Parent != nil {
 				if got := noticesOfKind(t, pool, tc.issue.Key, "child-closed"); len(got) != 0 {
 					t.Fatalf("the child close request notified its parent before Dispatch closed it: %+v", got)
@@ -104,6 +109,21 @@ func TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose(t *te
 				Title: tc.issue.Title, Rank: tc.issue.Rank, Parent: derefParent(tc.issue.Parent), DaemonActor: true})
 			if after := *issueRecord(t, pool, tc.issue.Key); record.InWorkflow(after) {
 				t.Fatalf("after Dispatch's close %s = phase %s status %s, want it out of the workflow", tc.issue.Key, after.Phase, after.Status)
+			}
+			if tc.issue.Phase == phase.Admitted {
+				ends := superviseRowsOf(t, pool, tc.issue.Key, "end_session")
+				var architectEnds int
+				for _, end := range ends {
+					if end.Reason != "the tree of LEGION-1 lingers" {
+						t.Fatalf("session end after Dispatch's close has reason %q, want the linger's reason", end.Reason)
+					}
+					if end.Role == "architect" {
+						architectEnds++
+					}
+				}
+				if architectEnds != 1 {
+					t.Fatalf("session ends after Dispatch's close = %+v, want one architect session end", ends)
+				}
 			}
 			if tc.issue.Parent != nil {
 				if got := noticesOfKind(t, pool, tc.issue.Key, "child-closed"); len(got) != 1 {

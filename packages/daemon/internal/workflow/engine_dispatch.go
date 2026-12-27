@@ -25,8 +25,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err
 	}
+	cancelled := fact.Status == record.DoneStatus && fact.Parent != "" && fact.CancelledCloseSeq > 0 && fact.CancelledCloseSeq <= fact.Seq
 	if issue == nil {
 		if fact.OutdatedBy != 0 {
+			return intake.Result{}, nil
+		}
+		// A child whose managing parent cancelled its close opens no work, so it takes no row of
+		// its own. What the cancellation means for the parent's close is Dispatch's judgment.
+		if cancelled {
 			return intake.Result{}, nil
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
@@ -64,6 +70,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if cancelled && !issue.Outdates(record.EventSeq, fact.CancelledCloseSeq) {
+		return intake.Result{}, e.leaveCancelledChild(ctx, tx, *issue, fact)
 	}
 	if fact.LinksKnown {
 		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links)

@@ -16,14 +16,15 @@ import (
 )
 
 type Row struct {
-	Status   string
-	Blockers []string
+	Status            string
+	Blockers          []string
+	CancelledCloseSeq int64
 }
 
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers}
+		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, CancelledCloseSeq: row.CancelledCloseSeq}
 	}
 	return rows
 }
@@ -58,10 +59,16 @@ func Unfinished(rows map[string]Row, key string) []string {
 	return UnfinishedOf(rows, rows[key].Blockers)
 }
 
+// completedByClose reports whether the blocker's done stands as completion. A close its managing
+// parent cancelled ends the issue without finishing the work, so a dependent still waits on it.
+func (row Row) completedByClose() bool {
+	return row.Status == record.DoneStatus && row.CancelledCloseSeq == 0
+}
+
 func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
 	for _, blocker := range blockedBy {
-		if row, ok := rows[blocker]; !ok || row.Status != record.DoneStatus {
+		if row, ok := rows[blocker]; !ok || !row.completedByClose() {
 			unfinished = append(unfinished, blocker)
 		}
 	}

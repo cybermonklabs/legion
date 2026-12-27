@@ -43,6 +43,7 @@ type issueLogDispatch struct {
 	log             []issueLogEntry
 	onRead, onWrite func()
 	verifiedCloses  []dispatch.CloseRequest
+	closeRequests   int
 }
 
 func (d *issueLogDispatch) last() issueLogEntry { return d.log[len(d.log)-1] }
@@ -121,8 +122,10 @@ func (d *issueLogDispatch) requestClose(_ context.Context, issue string, req dis
 	if req.ExpectedRevision != d.last().seq {
 		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.CloseRevisionStale}
 	}
+	d.closeRequests++
 	entry := d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue)}, record.DoneStatus)
-	return dispatch.CloseRecord{Outcome: "closed", Revision: entry.seq}, nil
+	return dispatch.CloseRecord{Issue: issue, RequestID: req.RequestID, ExpectedRevision: req.ExpectedRevision,
+		Outcome: closedOutcome, Revision: entry.seq}, nil
 }
 
 func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {

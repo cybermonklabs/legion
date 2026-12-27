@@ -33,7 +33,8 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
 		observed := intake.IssueStatus{Key: fact.Key, Project: m.project, Status: fact.Status, Blockers: fact.Blockers,
-			Seq: fact.Seq, ClaimedBy: fact.ClaimedBy, ClaimKnown: fact.ClaimKnown, Parent: fact.Parent, Labels: fact.Labels, Rank: fact.Rank}
+			Seq: fact.Seq, ClaimedBy: fact.ClaimedBy, ClaimKnown: fact.ClaimKnown, Parent: fact.Parent, Labels: fact.Labels, Rank: fact.Rank,
+			CancelledCloseSeq: fact.CancelledCloseSeq}
 		reading := readingOf(observed)
 		reading.Applied = true
 		if err := m.put(ctx, tx, reading); err != nil {
@@ -76,6 +77,7 @@ func readingOf(observed intake.IssueStatus) record.DispatchReading {
 	reading := record.DispatchReading{Key: observed.Key, Project: observed.Project, Seq: observed.Seq,
 		Status: record.Carry(observed.Status), Parent: record.Carry(observed.Parent), Blockers: record.Carry(observed.Blockers),
 		Labels: record.Carry(observed.Labels), Rank: record.Carry(observed.Rank)}
+	reading.CancelledCloseSeq = observed.CancelledCloseSeq
 	if observed.ClaimKnown {
 		reading.ClaimedBy, reading.ClaimSeq = observed.ClaimedBy, observed.Seq
 	}
@@ -89,7 +91,7 @@ func Observed(project string, summary dispatch.IssueSummary) intake.IssueStatus 
 	}
 	return intake.IssueStatus{Key: summary.Key, Project: project, Status: summary.Status, Blockers: summary.BlockedBy,
 		Seq: summary.LastSeq, RankRevision: summary.RankRevision, ClaimedBy: summary.ClaimedBy, ClaimKnown: !summary.ClaimUnread, Parent: parent,
-		Labels: summary.Labels, Rank: summary.Rank}
+		Labels: summary.Labels, Rank: summary.Rank, CancelledCloseSeq: summary.CancelledCloseSeq}
 }
 
 func Reconcile(ctx context.Context, tx pgx.Tx, store record.Store, project string, summaries []dispatch.IssueSummary) error {

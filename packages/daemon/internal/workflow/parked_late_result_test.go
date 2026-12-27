@@ -87,10 +87,12 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 	for _, tc := range []struct {
 		name, kind, status   string
 		session, standsAfter string
-		claimed              bool
+		claimed, daemon      bool
 		parks                func(rig *waitRig)
 	}{
 		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
+		{name: "its last look ended, then Dispatch confirmed the daemon's close", kind: "issue.closed", status: "done", daemon: true,
+			parks: lastLookEnded},
 		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
 		{name: "its last look ended, then a person's icebox", kind: "issue.updated", status: "icebox", parks: lastLookEnded},
 		{name: "its last look ended parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox")},
@@ -126,9 +128,14 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			if got := rig.check(waitChild); !got.Open() || got.LookOpen {
 				t.Fatalf("the parked check of %s = %+v, want it open with no look", waitChild, got)
 			}
-			looks := len(rig.lookStarts(waitChild))
-			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
-				ActorSession: tc.session})
+			looks, statusRows := len(rig.lookStarts(waitChild)), rig.rows(waitChild, "dispatch_status")
+			change := intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
+				ActorSession: tc.session, DaemonActor: tc.daemon, StatusChanged: true}
+			if tc.daemon {
+				rig.fact(change)
+			} else {
+				rig.observe(change)
+			}
 			left := rig.issue(waitChild)
 			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 {
 				t.Fatalf("status writes for %s after %s = %d, want no reassertion", waitChild, tc.name, got)
@@ -137,6 +144,9 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 				if !record.VerificationParked(left) || left.Status != parked.Status || len(rig.lookStarts(waitChild)) != looks {
 					t.Fatalf("%s after %s stands at %s with status %s and %d look starts, want it still parked in %s with %d",
 						waitChild, tc.name, left.Phase, left.Status, len(rig.lookStarts(waitChild)), parked.Status, looks)
+				}
+				if got := rig.rows(waitChild, "dispatch_status"); got != statusRows {
+					t.Fatalf("%s status rows after %s = %d, want %d", waitChild, tc.name, got, statusRows)
 				}
 				return
 			}

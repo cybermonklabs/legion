@@ -392,6 +392,38 @@ func TestTheHeadPassLeavesOutAParentsPullRequest(t *testing.T) {
 	}
 }
 
+func TestPreReleaseMergedHeadsWithoutIdentityAreOfferedToTheirReader(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	checked := time.Now().Add(-2 * time.Hour)
+	for _, row := range []struct {
+		repo, via string
+		number    int
+	}{
+		{repo: forkRepo, number: 84},
+		{repo: parentRepo, via: forkRepo, number: 85},
+	} {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+				attribution_source, title, url, read_via, checked_at, attribution_rule, attribution_complete)
+			values ($1, $2, $3, 'legion/work', 'main', 'merged', $4, 'branch', 'the work', $5, nullif($6, ''), $7, 18, true)
+		`, row.repo, row.number, fmt.Sprintf("%040x", row.number), issue,
+			fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number), row.via, checked); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	heads, err := ListStalePullRequestHeads(ctx, pool, 100)
+	if err != nil || len(heads) != 1 || heads[0].Repo != forkRepo || heads[0].Number != 84 {
+		t.Errorf("head pass got %+v, %v, want only %s#84", heads, err, forkRepo)
+	}
+	parents, err := listDueParentPullRequests(ctx, pool, checked, 100)
+	if err != nil || len(parents) != 1 || parents[0].Repo != parentRepo || parents[0].Number != 85 {
+		t.Errorf("parent pass got %+v, %v, want only %s#85", parents, err, parentRepo)
+	}
+}
+
 func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

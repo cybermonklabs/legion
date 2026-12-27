@@ -23,6 +23,22 @@ body: >-
   Re-adding a task clears its previous cancellation reason. Block schema 24 lets plan documents
   name defect reports. A writer's results read can append `pull_request.finalized` when it stores
   an attributed pull request in a final state.
+  Verified close counts a task's earlier reported commit when GitHub confirms that the finalized
+  pull request head contains it and Dispatch confirms the protected merge. Dispatch keys the
+  answer by repository name and ID, pull request number and ID, accepted attempt and report IDs,
+  reported commit, finalized head, and protected merge commit.
+  At a producer's first launch, Dispatch reads the repository identity from GitHub and checks
+  the pull request identity if the launch names a pull request. Dispatch can accept a task report
+  before attribution if it can confirm both original IDs. A submission whose IDs Dispatch cannot
+  confirm stays pending for retry with HTTP 503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`.
+  Observations with the same IDs count as one pull request, whether the report was accepted
+  before or after attribution. A closed observation from before the merge is compatible with
+  reopening and merging. Dispatch uses the recorded merge time when available. A later closure,
+  an unknown ordering, or conflicting merged heads or merge commits leave delivery pending.
+  A legacy name-only receipt must match one attributed row at the reported repository and pull
+  number. If that row holds both IDs, Dispatch can follow the same pull after a rename.
+  An incomplete GitHub observation preserves a stored pair when its pull ID identifies the same
+  pull request and any repository ID it carries agrees.
 time: 2026-12-25T05:45:52Z
 custom:
   Issue: INFRA-3570
