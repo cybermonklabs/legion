@@ -298,14 +298,6 @@ func TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment(t *testing.T) {
 	}
 }
 
-// TestAPodRenewsCarryingItsCurrentToken: POST /v1/enrollments/{id}/renew on a pod enrollment with
-// a body naming another pod's or account's projected token is 403 POD_IDENTITY_MISMATCH, and with
-// the pod's own token past its expiry 403 POD_TOKEN_EXPIRED. A new pod enrollment renews with no
-// body, and the broker logs each such renewal, naming it, until it first renews with its own token
-// (200); from then on a renewal with no body is 403 POD_TOKEN_REQUIRED, and so is one from a second
-// login's enrollment of the same pod UID. A machine session sending a pod token is 403
-// POD_IDENTITY_MISMATCH.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap, slog.SetDefault).

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -108,24 +109,17 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 	return fresh, held
 }
 
-func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
-	ctx := t.Context()
-	eventStore.MigrateSchema(t)
-	admin := eventStore.Client(telemetrytest.Admin)
-	for _, table := range []string{"bus", "project_visibility", "project_visibility_ranked", "github_deliveries", "ci_jobs", "ci_runs", "ci_markers"} {
-		if err := admin.Exec(ctx, "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
-			t.Fatalf("clear events.%s: %v", table, err)
-		}
-	}
-	if err := admin.Exec(ctx, "DROP USER IF EXISTS "+telemetrytest.Reader.User+", "+telemetrytest.DispatchReader.User); err != nil {
-		t.Fatalf("clear the reader logins: %v", err)
-	}
+func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
+	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	eventStore.GrantReaders(t)
 	eventStore.StartReader(t)
+	ctx := t.Context()
+	admin := eventStore.Client(telemetrytest.Admin)
 	database, err := store.Open(ctx, telemetrytest.DispatchDatabaseURL(t))
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply Dispatch's migrations: %v", err)
@@ -245,13 +239,15 @@ func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 
 const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 
-func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Store) {
+func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
+	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply Dispatch's migrations: %v", err)
@@ -272,9 +268,6 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 	process.awaitLog(t, "msg="+strconv.Quote(telemetry.SnapshotLine))
 	if snapshot := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+booted+"'"); snapshot == "0" {
 		t.Fatalf("the boot stored no snapshot row of %s, so the public views read no repository at all", booted)
-	}
-	if err := eventStore.Client(telemetrytest.Admin).Exec(ctx, "DROP USER IF EXISTS "+telemetrytest.Reader.User+", "+telemetrytest.DispatchReader.User); err != nil {
-		t.Fatalf("clear the reader logins: %v", err)
 	}
 	eventStore.GrantReaders(t)
 
@@ -326,7 +319,10 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 		views = append(views, lane.view)
 	}
 	got := both
-	if view, hidden := hiddenBy(deadline, time.Now, func() { testwait.Pause(100 * time.Millisecond) }, views, func(view string) bool {
+	poll := func(check func() bool) {
+		testwait.Until(t, "each lane's view to leave out "+added+" or the bound to pass", func() (string, bool) { return got, check() })
+	}
+	if view, hidden := hiddenBy(deadline, time.Now, poll, views, func(view string) bool {
 		got = seen(telemetrytest.Reader, view)
 		return got == "['"+public+"']"
 	}); !hidden {
@@ -337,17 +333,16 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 	t.Logf("%s after the private project %s named %s, legion_reader reads rows of %s alone in each lane's view", time.Since(namedAt).Round(100*time.Millisecond), private, added, public)
 }
 
-func hiddenBy(deadline time.Time, now func() time.Time, pause func(), views []string, hidden func(view string) bool) (string, bool) {
+func hiddenBy(deadline time.Time, now func() time.Time, poll func(check func() bool), views []string, hidden func(view string) bool) (string, bool) {
 	for _, view := range views {
-		for {
+		late := false
+		poll(func() bool {
 			ok := hidden(view)
-			if now().After(deadline) {
-				return view, false
-			}
-			if ok {
-				break
-			}
-			pause()
+			late = now().After(deadline)
+			return ok || late
+		})
+		if late {
+			return view, false
 		}
 	}
 	return "", true
@@ -360,7 +355,11 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 	views := []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}
 	run := func(lastCheck time.Duration, hiddenAfter int) (string, bool, int, time.Duration) {
 		at, calls := start, 0
-		view, hidden := hiddenBy(deadline, func() time.Time { return at }, func() { at = at.Add(100 * time.Millisecond) }, views, func(view string) bool {
+		view, hidden := hiddenBy(deadline, func() time.Time { return at }, func(check func() bool) {
+			for !check() {
+				at = at.Add(100 * time.Millisecond)
+			}
+		}, views, func(view string) bool {
 			calls++
 			if view == views[len(views)-1] {
 				at = at.Add(lastCheck)

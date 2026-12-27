@@ -204,6 +204,40 @@ describe("inbound delivery policy", () => {
 });
 
 describe("renderInbound dispatch events", () => {
+  test("a comment copy sent for following its thread names the command that leaves it", () => {
+    const root = "11111111-1111-4111-8111-111111111111";
+    const why = (followsThread: boolean | undefined): unknown => {
+      const raw = JSON.stringify(
+        envelope({
+          source: "dispatch",
+          payload: JSON.stringify({
+            id: 9,
+            issue_key: "CORE-1",
+            seq: 9,
+            type: "comment.created",
+            actor: { kind: "user", id: "alice" },
+            notify: true,
+            created_at: "2026-09-12T00:00:00Z",
+            payload: {
+              id: "comment-2",
+              issue_key: "CORE-1",
+              body: "Which hour?",
+              reply_to: root,
+            },
+            follows_thread: followsThread,
+          }),
+        })
+      );
+      const card = decode(renderInbound(raw, reader).content) as {
+        envoy: { dispatch: { why?: unknown } };
+      };
+      return card.envoy.dispatch.why;
+    };
+
+    expect(why(true)).toContain(`dispatch unfollow --comment ${root}`);
+    expect(why(undefined)).toBeUndefined();
+  });
+
   test("renders ask.answered as the answer alone: no ask row, no restated owner", () => {
     const rendered = renderInbound(dispatchEvent("ask.answered", answeredAsk), reader);
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
@@ -688,7 +722,7 @@ describe("renderInbound dispatch events", () => {
 
   // If this test fails because it is brittle, delete it.
   test.each([false, true])(
-    "a delivery reply ends at its named minute, after silence alone: %s",
+    "a delivery reply ends at its named minute, after silence alone: %j",
     async (silent) => {
       jest.useFakeTimers();
       const otherFetch = globalThis.fetch;
@@ -3124,6 +3158,16 @@ describe("renderInbound non-dispatch envelopes", () => {
       `  note: body names session ${foreign}; the sender is ${sender}`
     );
   });
+
+  test.each(["dispatch-repair", "legion-daemon"] as const)(
+    "renders the supported %s source without an unrecognised-source warning",
+    (source) => {
+      const rendered = renderInbound(JSON.stringify(envelope({ source })), reader);
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(card.envoy).not.toHaveProperty("unrecognised");
+      expect(rendered.content).toContain("message");
+    }
+  );
 
   test("renders recognized fields without raw unknown data", () => {
     const rendered = renderInbound(

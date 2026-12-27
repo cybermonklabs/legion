@@ -358,7 +358,7 @@ func (d *fleetHandoffs) SetStatusMarked(ctx context.Context, issue dispatch.Issu
 }
 func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }
-func (d *fleetHandoffs) PostMessage(context.Context, string, string, string) error { return nil }
+func (d *fleetHandoffs) PostComment(context.Context, string, string, string) error { return nil }
 func (d *fleetHandoffs) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
 func (d *fleetHandoffs) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
@@ -382,7 +382,7 @@ func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWr
 func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
-func (d *fleetHandoffs) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *fleetHandoffs) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *fleetHandoffs) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -492,9 +492,8 @@ func (r *fleetRig) assertNoRootLeftTheWorkflow(issues ...string) {
 			r.t.Errorf("the round queued the Dispatch status %q for %s; it parks no issue", status, issue)
 		}
 		architect := r.claimOf(issue, claim.RoleArchitect)
-		if architect.State == supervise.StateSuspended || architect.SuspendedBy != "" || architect.SuspensionHeld {
-			r.t.Errorf("%s's architect is %s, suspended by %q (held %t); the round suspends no root",
-				issue, architect.State, architect.SuspendedBy, architect.SuspensionHeld)
+		if architect.State == supervise.StateQueued {
+			r.t.Errorf("%s's architect is %s; the round ends no root's session", issue, architect.State)
 		}
 	}
 }

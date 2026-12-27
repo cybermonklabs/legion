@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -356,6 +360,165 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 		}
 		if !strings.Contains(req.ChangeNote, "pull request #7 is merged") {
 			t.Errorf("change note = %q; want the pull request's state", req.ChangeNote)
+		}
+	}
+}
+
+func directFrame(eventID int64, actor intake.DispatchActor, payload, delivery map[string]any) string {
+	encoded, _ := json.Marshal(map[string]any{
+		"event": map[string]any{"id": eventID, "seq": eventID, "type": "comment.created", "actor": actor, "issue_key": nil,
+			"artifact_id": nil, "project": "", "notify": false, "payload": payload},
+		"delivery": delivery,
+	})
+	return string(encoded)
+}
+
+func directPost(session, owner, id string, eventID int64, attempt int, body string, extra map[string]any) (intake.Handoff, string) {
+	target, mentioned := "session:"+owner, any(owner)
+	if owner == "" {
+		target, mentioned = "role:"+string(testerToken), nil
+	}
+	payload := map[string]any{"id": id, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": mentioned,
+		"broadcast_id": nil, "author": person, "body": body, "body_truncated": false, "reply_to": nil, "answers": nil, "ask_id": nil,
+		"thread_root_id": id, "mentions": []any{map[string]any{"target": target, "delivery": "btw", "session_id": mentioned}},
+		"deliveries": []any{map[string]any{"comment_id": id, "target": target, "attempt": attempt, "delivery": "btw", "session_id": mentioned,
+			"envelope_id": nil, "state": "queued", "error": nil, "resolve_error": nil, "reply_id": nil, "created_at": "2026-10-26T12:00:00Z"}}}
+	for member, value := range extra {
+		payload[member] = value
+	}
+	h := dispatchHandoff(session, directFrame(eventID, person, payload,
+		map[string]any{"attempt": attempt, "mode": "btw", "comment_id": id, "target": target}))
+	if owner == "" {
+		h.OriginalTopic = notify.RoleTopicPrefix + string(testerToken)
+		h.Envelope.Topic = h.OriginalTopic
+	}
+	return h, "/api/v2/comments/" + id + "/direct-replies"
+}
+
+func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRoute(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/direct-replies$`)
+	replyRoute := regexp.MustCompile(`^/api/v1/(comments|messages)/[^/]+/reply$`)
+	var mu sync.Mutex
+	stored := map[string]string{}
+	r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
+		w.Header().Set("Content-Type", "application/json")
+		direct := directRoute.FindStringSubmatch(req.Path)
+		switch {
+		case req.Method == http.MethodPost && direct != nil:
+			key := fmt.Sprintf("%s attempt %v", direct[1], req.Body["attempt"])
+			mu.Lock()
+			first, repeat := stored[key]
+			if !repeat {
+				first = fmt.Sprint(req.Body["body"])
+				stored[key] = first
+			}
+			mu.Unlock()
+			status := http.StatusCreated
+			if repeat {
+				status = http.StatusOK
+			}
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "reply-" + direct[1], "body": first, "duplicate": repeat})
+		case req.Method == http.MethodPost && replyRoute.MatchString(req.Path):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"reply"}`))
+		default:
+			code := "NOT_FOUND"
+			if strings.HasPrefix(req.Path, "/api/v2/") {
+				code = "NO_ROUTE"
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": "no route for " + req.Method + " " + req.Path})
+		}
+	})
+	r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+	r.restart()
+	personal, personalRoute := directPost("ses_tester", "ses_tester", "d-1", 501, 1, "Why plum?", nil)
+	copied, copiedRoute := directPost("ses_tester", "ses_tester", "d-2", 502, 2, "Which fruit did you test?", map[string]any{"broadcast_id": "b-1"})
+	side, sideRoute := directPost("ses_tester", "ses_tester", "d-3", 503, 1, "Rewrite the ask: which run failed?",
+		map[string]any{"reply_to": "d-0", "thread_root_id": "d-0"})
+	carried, carriedRoute := directPost("ses_tester", "ses_tester", "d-4", 0, 1, "Still plum?", nil)
+	toRole, toRoleRoute := directPost("ses_tester", "", "d-5", 0, 1, "Who tests the plums?", nil)
+	docMention := dispatchHandoff("ses_tester", frame("comment.created", person, nil,
+		map[string]any{"id": "c-doc", "issue_key": nil, "artifact_id": "doc-1", "body": "@tester why this section?", "ask_id": nil,
+			"deliveries": []any{map[string]any{"comment_id": "c-doc", "target": "role:" + string(testerToken), "attempt": 1, "delivery": "btw"}}},
+		map[string]any{"attempt": 1, "mode": "btw", "comment_id": "c-doc", "target": "role:" + string(testerToken)}))
+	reviewer := intake.DispatchActor{Kind: "system", ID: "dispatch-reviewer"}
+	define := dispatchHandoff("ses_tester", directFrame(0, reviewer, map[string]any{"id": "def-1", "issue_key": nil, "artifact_id": nil,
+		"artifact_name": "", "direct_session_id": "ses_tester", "broadcast_id": nil, "author": reviewer, "body": "What does tested mean here?",
+		"ask_id": nil, "mentions": []any{map[string]any{"target": "session:ses_tester", "delivery": "btw", "session_id": "ses_tester"}},
+		"deliveries": []any{}}, map[string]any{"attempt": 1, "mode": "btw", "comment_id": "def-1", "target": "session:ses_tester"}))
+	for _, h := range []intake.Handoff{personal, copied, side, carried, toRole, docMention, messageHandoff("ses_tester", "m-1", 1, "Why?"), define} {
+		r.receive(h)
+	}
+	r.drain()
+	again := personal
+	again.Envelope.EventID, again.Envelope.DedupeKey, again.Envelope.SourceEventID = "dispatch-2", "dispatch-2", "2"
+	retried, _ := directPost("ses_tester", "ses_tester", "d-1", 501, 2, "Why plum?", nil)
+	retried.Envelope.EventID, retried.Envelope.DedupeKey, retried.Envelope.SourceEventID = "dispatch-3", "dispatch-3", "3"
+	r.receive(again)
+	r.receive(retried)
+	r.drain()
+	questions := r.questions()
+	agent := map[string]any{"kind": "session", "id": "ses_tester"}
+	for _, row := range []struct {
+		name, route, target string
+		attempt             int
+	}{
+		{"a person's direct post", personalRoute, "session:ses_tester", 1},
+		{"a person's direct post at its Retry's attempt 2", personalRoute, "session:ses_tester", 2},
+		{"a broadcast copy", copiedRoute, "session:ses_tester", 2},
+		{"an Ask Rewrite side question", sideRoute, "session:ses_tester", 1},
+		{"a carried direct post", carriedRoute, "session:ses_tester", 1},
+		{"a carried post to the agent's role", toRoleRoute, "role:" + string(testerToken), 1},
+	} {
+		var at []request
+		for _, post := range r.dispatch.posts() {
+			if post.Path == row.route && post.Body["attempt"] == float64(row.attempt) {
+				at = append(at, post)
+			}
+		}
+		if len(at) != 1 {
+			t.Errorf("%s: posts = %s; want its answer posted once at %s at attempt %d", row.name, describe(r.dispatch.posts()), row.route, row.attempt)
+			continue
+		}
+		body := at[0].Body
+		text, _ := body["body"].(string)
+		marked := strings.LastIndex(text, intake.AnswerMarker)
+		if len(body) != 4 || !reflect.DeepEqual(body["actor"], agent) || body["target"] != row.target || marked < 0 {
+			t.Errorf("%s: the direct reply is %v; want only the actor %v, the attempt, the target %s and the marked body", row.name, body, agent, row.target)
+			continue
+		}
+		q, ok := questions[strings.TrimSuffix(text[marked+len(intake.AnswerMarker):], " -->")]
+		mu.Lock()
+		kept := stored[fmt.Sprintf("%s attempt %v", directRoute.FindStringSubmatch(row.route)[1], float64(row.attempt))]
+		mu.Unlock()
+		if !ok || q.State != store.QuestionPosted || kept != text {
+			t.Errorf("%s: its question = %+v (found %t), the reply stored for its attempt %q; want the question posted and its answer stored", row.name, q, ok, kept)
+		}
+	}
+	if comment, direct := postsTo(r, "/api/v1/comments/c-doc/reply"), postsTo(r, "/api/v2/comments/c-doc/direct-replies"); comment != 1 || direct != 0 {
+		t.Errorf("the document mention's answer went %d times to the comment reply route and %d times to the direct-reply route; want once to the comment reply route", comment, direct)
+	}
+	if posts := postsTo(r, "/api/v1/messages/m-1/reply"); posts != 1 {
+		t.Errorf("the message's answer went %d times to the message reply route; want once", posts)
+	}
+	r.dispatch.mu.Lock()
+	requests := len(r.dispatch.requests)
+	r.dispatch.mu.Unlock()
+	switch {
+	case requests != 8:
+		t.Errorf("Dispatch took %d requests: %s; want the eight answers alone, none to the repeated hand-off or the Define side question", requests, describe(r.dispatch.posts()))
+	case len(questions) != 8 || r.answerCount() != 8:
+		t.Errorf("%d questions, %d answers; want one of each but the repeated hand-off and the Define side question", len(questions), r.answerCount())
+	case len(r.rec.passed) != 0 || len(r.rec.wakes) != 0:
+		t.Errorf("passed on %+v, wakes %+v; want nothing passed on", r.rec.passed, r.rec.wakes)
+	}
+	for _, q := range questions {
+		if q.State != store.QuestionPosted {
+			t.Errorf("question %s is %s; want posted", q.Identity, q.State)
 		}
 	}
 }
@@ -1342,6 +1505,274 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 				t.Fatalf("once Dispatch takes the post: question = %s, passed on %+v, %d answers; want it posted from the one answer", q.State, r.rec.passed, r.answerCount())
 			}
 		})
+	}
+}
+
+func issueMention(id string) (intake.Handoff, string) {
+	return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
+		map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},
+		map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)})), "/api/v1/comments/" + id + "/reply"
+}
+
+func noRouteAsked(id string) (intake.Handoff, string) {
+	return directPost("ses_tester", "ses_tester", id, 7, 1, "Why "+id+"?", nil)
+}
+
+var jitterEnds = []struct {
+	name   string
+	factor float64
+	wait   func(delay time.Duration) time.Duration
+}{
+	{"the factor at 0", 0, func(delay time.Duration) time.Duration { return delay * 3 / 4 }},
+	{"the factor just under 1", math.Nextafter(1, 0), func(delay time.Duration) time.Duration { return delay * 5 / 4 }},
+}
+
+func postsTo(r *rig, path string) int {
+	n := 0
+	for _, post := range r.dispatch.posts() {
+		if post.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+func waited(r *rig) []time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.waits)
+}
+
+func TestAnAnswerThatMeetsNoRouteOnceIsStoredOnce(t *testing.T) {
+	for _, end := range jitterEnds {
+		t.Run(end.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			r.factor = end.factor
+			asked, route := noRouteAsked("c-1")
+			r.noRoute = map[string]int{route: 1}
+			r.receive(asked)
+			r.drain()
+			q := r.only()
+			switch waits := waited(r); {
+			case postsTo(r, route) != 2:
+				t.Errorf("posts = %s; want the send that met no route and the one stored", describe(r.dispatch.posts()))
+			case q.State != store.QuestionPosted || q.PassReason != "" || len(r.rec.passed) != 0:
+				t.Errorf("question = %s, pass_reason %q, passed on %+v; want it posted and nothing passed on", q.State, q.PassReason, r.rec.passed)
+			case len(waits) != 1 || waits[0] < 750*time.Millisecond || waits[0] > 1250*time.Millisecond || waits[0] != end.wait(time.Second):
+				t.Errorf("waits = %v; want one from 0.75 to 1.25 seconds, %v at this factor", waits, end.wait(time.Second))
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatMeetsNoRouteThroughTheScheduleIsPassedOn(t *testing.T) {
+	schedule := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	direct, directRoute := noRouteAsked("c-1")
+	mention, mentionRoute := issueMention("c-1")
+	for _, kind := range []struct {
+		name, route, text string
+		asked             intake.Handoff
+	}{
+		{"a direct post", directRoute, "Why c-1?", direct},
+		{"a comment mentioning the agent", mentionRoute, "@tester why c-1?", mention},
+		{"a message", "/api/v1/messages/m-1/reply", "Why m-1?", messageHandoff("ses_tester", "m-1", 1, "Why m-1?")},
+		{"a reply on the agent's ask", "/api/v1/issues/LEGION-9/comments", "Why on the ask?", dispatchHandoff("ses_tester",
+			bare("comment.created", person, new("LEGION-9"), map[string]any{"id": "c-1", "issue_key": "LEGION-9", "body": "Why on the ask?", "ask_id": askID}))},
+		{"a reply in the agent's thread", "/api/v1/issues/LEGION-9/comments", "Why B?", threadReplyHandoff("ses_tester", "c-3", "Why B?")},
+	} {
+		for _, released := range []bool{false, true} {
+			for _, end := range jitterEnds {
+				t.Run(fmt.Sprintf("%s, released %t, %s", kind.name, released, end.name), func(t *testing.T) {
+					r := newRig(t)
+					var logs bytes.Buffer
+					r.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+					r.restart()
+					r.conversation("ses_tester", testerToken, 0)
+					r.gate.set(r.gate.released, "ses_tester", released)
+					r.factor = end.factor
+					later, laterRoute := issueMention("c-2")
+					r.noRoute = map[string]int{kind.route: -1}
+					r.receive(kind.asked)
+					r.receive(later)
+					r.drain()
+					if sends, laterSends := postsTo(r, kind.route), postsTo(r, laterRoute); sends != 4 || laterSends != 1 {
+						t.Fatalf("posts = %s; want 4 sends of the first answer and the later one stored", describe(r.dispatch.posts()))
+					}
+					waits := waited(r)
+					if len(waits) != len(schedule) {
+						t.Fatalf("waits = %v; want one before each of the 3 sends again", waits)
+					}
+					for i, delay := range schedule {
+						if waits[i] < delay*3/4 || waits[i] > delay*5/4 || waits[i] != end.wait(delay) {
+							t.Errorf("wait %d = %v; want from %v to %v, %v at this factor", i+1, waits[i], delay*3/4, delay*5/4, end.wait(delay))
+						}
+					}
+					var first, next store.AnswerQuestion
+					for _, q := range r.questions() {
+						if q.Identity == "dispatch:c-2" {
+							next = q
+						} else {
+							first = q
+						}
+					}
+					if next.State != store.QuestionPosted {
+						t.Errorf("the later question = %s; want it answered and stored", next.State)
+					}
+					if first.PassReason != string(ReasonPostNoRoute) {
+						t.Errorf("the first question's pass_reason = %q; want post_no_route", first.PassReason)
+					}
+					var logged []time.Duration
+					passedOn := 0
+					for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+						var entry map[string]any
+						if err := json.Unmarshal([]byte(line), &entry); err != nil || entry["question"] != first.ID {
+							continue
+						}
+						if wait, ok := entry["wait"].(float64); ok && entry["send"] == float64(len(logged)+1) {
+							logged = append(logged, time.Duration(wait))
+						}
+						if entry["sends"] == float64(len(schedule)+1) && entry["level"] == "WARN" {
+							passedOn++
+						}
+					}
+					if !slices.Equal(logged, waits) || passedOn != 1 {
+						t.Errorf("logged the waits %v and %d pass-ons of the first question; want the waits %v and one pass-on after 4 sends:\n%s", logged, passedOn, waits, logs.String())
+					}
+					if released {
+						if first.State != store.QuestionWoken || len(r.rec.passed) != 0 || len(r.rec.wakes) != 1 || r.rec.wakes[0].Key != first.ID ||
+							!strings.Contains(r.rec.wakes[0].Text, kind.text) {
+							t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it given to the agent through one wake and nothing passed on", first.State, r.rec.passed, r.rec.wakes)
+						}
+						return
+					}
+					if first.State != store.QuestionDropped || len(r.rec.wakes) != 0 || len(r.rec.passed) != 1 || r.rec.passed[0].ID != first.ID ||
+						r.rec.passed[0].Reason != string(ReasonPostNoRoute) {
+						t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it ended and passed on to the controller once as post_no_route", first.State, r.rec.passed, r.rec.wakes)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTheDirectReplyRoutesRefusalsAreReadAsTheSpecSays(t *testing.T) {
+	type asked struct {
+		handoff                intake.Handoff
+		route, session, target string
+	}
+	askedOf := func(session, owner, target string) func() asked {
+		return func() asked {
+			h, route := directPost(session, owner, "d-1", 7, 1, "Why plum?", nil)
+			return asked{handoff: h, route: route, session: session, target: target}
+		}
+	}
+	own := askedOf("ses_tester", "ses_tester", "session:ses_tester")
+	toRole := askedOf("ses_tester", "", "role:"+string(testerToken))
+	successor := askedOf("ses_b", "ses_a", "session:ses_a")
+	refusal := func(code, message string) string {
+		encoded, _ := json.Marshal(map[string]string{"code": code, "error": message})
+		return string(encoded)
+	}
+	forbidden := refusal("REPLY_FORBIDDEN", "the session may not answer this attempt")
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		asked  func() asked
+		final  bool
+	}{
+		{"404 COMMENT_NOT_FOUND", http.StatusNotFound, refusal("COMMENT_NOT_FOUND", "no comment d-1 with attempt 1"), own, true},
+		{"400 COMMENT_NOT_DIRECT", http.StatusBadRequest, refusal("COMMENT_NOT_DIRECT", "an issue owns comment d-1"), own, true},
+		{"403 ACTOR_SESSION_MISMATCH", http.StatusForbidden, refusal("ACTOR_SESSION_MISMATCH", "the credential proves another session"), own, true},
+		{"403 DELEGATION_ONLY_TOKEN", http.StatusForbidden, refusal("DELEGATION_ONLY_TOKEN", "the delegated operation takes no such member"), own, true},
+		{"403 REPLY_FORBIDDEN to an attempt to the agent's own session", http.StatusForbidden, forbidden, own, true},
+		{"403 REPLY_FORBIDDEN to an attempt to the agent's role", http.StatusForbidden, forbidden, toRole, true},
+		{"403 REPLY_FORBIDDEN to a copy from a session the agent replaced", http.StatusForbidden, forbidden, successor, true},
+		{"400 MENTION_INPUT", http.StatusBadRequest, refusal("MENTION_INPUT", "the body names a party with no route"), own, true},
+		{"409 DEFINITION_ANSWER_LATE", http.StatusConflict, refusal("DEFINITION_ANSWER_LATE", "the side question's wait ended"), own, true},
+		{"401", http.StatusUnauthorized, refusal("UNAUTHORIZED", "the token expired"), own, false},
+		{"408", http.StatusRequestTimeout, refusal("REQUEST_TIMEOUT", "the request took too long"), own, false},
+		{"429", http.StatusTooManyRequests, refusal("RATE_LIMITED", "too many requests"), own, false},
+		{"409 KEY_IN_FLIGHT", http.StatusConflict, refusal(dispatch.IdempotencyKeyInFlight, "the key's first request runs"), own, false},
+		{"409 KEY_COMMITTED", http.StatusConflict, refusal(dispatch.IdempotencyKeyCommitted, "the key's first request committed"), own, false},
+		{"a 400 with no code", http.StatusBadRequest, `<html>Bad Request</html>`, own, false},
+		{"a 403 with no code", http.StatusForbidden, `<html>Forbidden</html>`, own, false},
+		{"503 ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, refusal("ENVOY_UNAVAILABLE", "the listener did not answer"), own, false},
+		{"a 500 with a code", http.StatusInternalServerError, refusal("INTERNAL", "the handler failed"), own, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			a := tc.asked()
+			if a.session != "ses_tester" {
+				r.conversation("ses_a", testerToken, 0)
+			}
+			r.conversation(a.session, testerToken, 10)
+			var refusing atomic.Bool
+			refusing.Store(true)
+			r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
+				w.Header().Set("Content-Type", "application/json")
+				if req.Path == a.route && refusing.Load() {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"reply"}`))
+			})
+			r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+			r.restart()
+			r.receive(a.handoff)
+			r.drain()
+			q := r.only()
+			posts := r.dispatch.posts()
+			if len(posts) == 0 || posts[0].Path != a.route ||
+				!reflect.DeepEqual(posts[0].Body["actor"], map[string]any{"kind": "session", "id": a.session}) || posts[0].Body["target"] != a.target {
+				t.Fatalf("posts = %s; want the answer posted at %s as %s to the attempt's target %s", describe(posts), a.route, a.session, a.target)
+			}
+			if waits := waited(r); len(waits) != 0 {
+				t.Fatalf("waits = %v; want none: no refusal of the route is the router's 404", waits)
+			}
+			if tc.final {
+				if len(posts) != 1 || q.State != store.QuestionDropped || q.PassReason != string(ReasonPostRefused) || len(r.rec.wakes) != 0 ||
+					len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(ReasonPostRefused) {
+					t.Fatalf("after Dispatch answered %d: %d sends, question = %s, pass_reason %q, passed on %+v; want one send and the question passed on once as post_refused",
+						tc.status, len(posts), q.State, q.PassReason, r.rec.passed)
+				}
+				return
+			}
+			if q.State != store.QuestionAppended || q.PassReason != "" || q.ReplyText == "" || len(r.rec.passed) != 0 || len(r.rec.wakes) != 0 {
+				t.Fatalf("after Dispatch answered %d: question = %s, pass_reason %q, reply %q, passed on %+v; want it appended with its reply for a later pass, nothing passed on",
+					tc.status, q.State, q.PassReason, q.ReplyText, r.rec.passed)
+			}
+			refusing.Store(false)
+			r.drain()
+			if q := r.only(); q.State != store.QuestionPosted || len(r.rec.passed) != 0 || r.answerCount() != 1 {
+				t.Fatalf("once Dispatch takes the post: question = %s, passed on %+v, %d answers; want it posted from the one answer", q.State, r.rec.passed, r.answerCount())
+			}
+		})
+	}
+}
+
+func TestTheNoRouteScheduleIsTheClientsSchedule(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "src", "dispatch-api-constants.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := regexp.MustCompile(`export const NO_ROUTE_RETRY_DELAYS_MS\b[^=]*=\s*\[([^\]]*)\]`).FindSubmatch(source)
+	if declared == nil {
+		t.Fatal("packages/contracts/src/dispatch-api-constants.ts declares no NO_ROUTE_RETRY_DELAYS_MS array")
+	}
+	var schedule []time.Duration
+	for _, ms := range strings.Split(string(declared[1]), ",") {
+		n, err := strconv.Atoi(strings.ReplaceAll(strings.TrimSpace(ms), "_", ""))
+		if err != nil {
+			t.Fatalf("NO_ROUTE_RETRY_DELAYS_MS holds %q, no whole number of milliseconds: %v", ms, err)
+		}
+		schedule = append(schedule, time.Duration(n)*time.Millisecond)
+	}
+	if !slices.Equal(noRouteRetryDelays, schedule) {
+		t.Fatalf("noRouteRetryDelays = %v; want NO_ROUTE_RETRY_DELAYS_MS, %v", noRouteRetryDelays, schedule)
 	}
 }
 

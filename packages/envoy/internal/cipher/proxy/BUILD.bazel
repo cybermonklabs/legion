@@ -38,6 +38,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/hopheader",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
@@ -52,7 +53,6 @@ go_library(
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/metrics",
@@ -126,6 +126,8 @@ go_test(
     shards = 3,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",
@@ -153,8 +155,6 @@ go_test(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/logging",

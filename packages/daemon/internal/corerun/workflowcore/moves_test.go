@@ -24,7 +24,7 @@ func testerFail(t *testing.T, r *rig) workflow.Report {
 
 func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	report := testerFail(t, r)
 	r.apply(report.Key, workflow.NewReport(0, report))
 	var counts record.ReturnCounts
@@ -55,7 +55,7 @@ func countsOf(r *rig) record.ReturnCounts {
 
 func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	report := testerFail(t, r)
 	r.apply("backward:tester", workflow.NewBackward(0, workflow.Backward{Task: "default", Role: string(claim.RoleTester), To: workflow.Implementing,
 		Reason: "two tests fail", By: report.Claim, Entry: 1}))
@@ -64,21 +64,23 @@ func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 	}
 }
 
-func TestAReturnToTheSamePlaceCountsItsPass(t *testing.T) {
+func TestAReturnToTheSamePlaceCountsItsPairAndFiresTheWorkBackHook(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.carry("same-place", func(s *workflow.State) { s.Tasks[0].Pass++ })
-	if counts := countsOf(r); counts.Pass != 1 || len(counts.BackwardMoves) != 0 {
-		t.Errorf("the task's counts after a return to its own place = %+v, want one pass and no pair", counts)
+	pair := phase.Pair(phase.Testing, phase.Testing)
+	if counts := countsOf(r); counts.Pass != 1 || counts.BackwardMoves[pair] != 1 || len(counts.BackwardMoves) != 1 {
+		t.Errorf("the task's counts after a return to its own place = %+v, want one pass and the one %s move", counts, pair)
 	}
-	if prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind()); len(prompts) != 0 {
-		t.Errorf("the issue's hook prompts after a return to its own place = %+v, want none", prompts)
+	prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind())
+	if len(prompts) != 1 || prompts[0].Hook != "back" || prompts[0].From != phase.Testing || prompts[0].To != phase.Testing {
+		t.Errorf("the issue's hook prompts after a return to its own place = %+v, want the work-back hook's one, of %s", prompts, pair)
 	}
 }
 
 func TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	report := testerFail(t, r)
 	report.Key, report.Verdict = "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c3:pass", workflow.VerdictPass
 	r.openChild("LEGION-209", "todo")

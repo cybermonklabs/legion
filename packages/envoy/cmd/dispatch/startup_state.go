@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -95,6 +97,9 @@ type startupState struct {
 	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
+	shares                 *accesslog.Shares
+
+	gitHubConditional *githubapp.ConditionalReads
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -111,6 +116,7 @@ type startupState struct {
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
 	ciReconcileInterval    time.Duration
+	ciRecordClock          clock.Clock
 	ciInstance             *registeredInstance
 	ciPollingAvailable     bool
 	ciPollingActive        atomic.Bool
@@ -121,6 +127,8 @@ type startupState struct {
 	waitIntakes      func()
 	waitFill         func()
 	waitCounts       func()
+	waitPush         func()
+	waitShares       func()
 	waitCancel       func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
@@ -144,6 +152,8 @@ type startupLeases struct {
 	redeliver               duty.Leases
 	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
+	windowReadinessRepair   duty.Leases
+	windowReadinessSweep    duty.Leases
 	mergeWindow             duty.Leases
 	ciVerify                duty.Leases
 	architectureImport      duty.Leases
@@ -161,6 +171,7 @@ type startupLeases struct {
 	legionIntake            delivery.DurableLeases
 	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
+	pushSender              *pgxpool.Pool
 }
 
 type startupWakes struct {
@@ -177,6 +188,7 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}

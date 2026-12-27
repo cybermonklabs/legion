@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -125,7 +124,7 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	}
 	if r.architect, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
 		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Locator: &locator,
-		Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, ""); err != nil {
+		Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}); err != nil {
 		t.Fatalf("create the root architect's claim: %v", err)
 	}
 	r.trees = outboxTreeStore(t, r.pool, root)
@@ -168,23 +167,6 @@ func (r *closeWaitRig) queueWaiting(notice record.Notice) record.OutboxRow {
 			attempts, deliveredKinds(r.t, delivered), row.ID, r.stands(row.ID))
 	}
 	return row
-}
-
-func (r *closeWaitRig) release() {
-	r.t.Helper()
-	ctx := context.Background()
-	if err := r.architect.Handle(ctx, supervise.RequestSuspend{Claim: r.architect.Claim().Token, Reason: "the issue's pod is released",
-		By: supervise.SuspendedByReleased}); err != nil {
-		r.t.Fatalf("release the root architect's claim: %v", err)
-	}
-	testwait.Returns(r.t, "the architect's machine's decisions in flight to end", r.architect.Wait)
-	held := r.architect.Claim()
-	if !held.Released() {
-		r.t.Fatalf("the root architect after the release = %s by %q, want it released", held.State, held.SuspendedBy)
-	}
-	if err := r.trees.PutClaim(ctx, held); err != nil {
-		r.t.Fatalf("record the released architect's claim: %v", err)
-	}
 }
 
 func (r *closeWaitRig) stands(id int64) bool {
@@ -288,34 +270,17 @@ type closeWaitCase struct {
 func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice, cases []closeWaitCase) {
 	t.Helper()
 	for _, tc := range cases {
-		if !tc.dropped {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				tc.judge(t, checkRole, notice, false)
-			})
-			continue
-		}
-		for _, released := range []bool{false, true} {
-			name := tc.name + ", its architect held again"
-			if released {
-				name = tc.name + ", its architect released"
-			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				tc.judge(t, checkRole, notice, released)
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.judge(t, checkRole, notice)
+		})
 	}
 }
 
-func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice, released bool) {
+func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice) {
 	r := newCloseWaitRig(t, checkRole)
 	row := r.queueWaiting(notice)
-	if released {
-		r.release()
-	} else {
-		r.publisher.setAbsent()
-	}
+	r.publisher.setAbsent()
 	if tc.move != nil {
 		tc.move(r)
 	}
@@ -326,15 +291,6 @@ func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.
 		return
 	}
 	r.dropped(row, notice.Kind, read)
-	if !released {
-		return
-	}
-	if resumes := podResumes(t, r.pool, "LEGION-1"); resumes != 0 {
-		t.Errorf("recorded resumes of LEGION-1 = %d, want none: the dropped notice wakes nobody", resumes)
-	}
-	if held := r.architect.Claim(); !held.Released() {
-		t.Errorf("the root architect is %s by %q, want it left released", held.State, held.SuspendedBy)
-	}
 }
 
 func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {

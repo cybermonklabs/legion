@@ -15,7 +15,7 @@ import (
 )
 
 const freshLead = "LEGION-208 is yours and its tree is open at generation 2, holding an admission slot while nothing in it runs. " +
-	"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then"
+	"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and the work divided into tasks or necessary independent children, then"
 
 const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
 	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
@@ -129,7 +129,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 			name:  "a tree nobody has architected at generation 1, a member of which runs",
 			start: ArchitectStart{Root: firstGenerationRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			want: "LEGION-208 is yours and its tree is open at generation 1, holding an admission slot. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then" +
+				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and the work divided into tasks or necessary independent children, then" +
 				" request approval of its primary document and register that step of its design gate." + gateStandingClosing,
 		},
 		{
@@ -782,61 +782,6 @@ func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
 				t.Fatalf("the architect's start task =\n%q\nwant\n%q", got, want)
 			}
 		})
-	}
-}
-
-const restingOnTheRoot = "These roots rest on the approval of LEGION-208 and are still in the workflow: LEGION-300 (its spec step, in implementing). " +
-	"The daemon refuses the sign-off and the close of LEGION-208, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-	"Each root's own architect, or a person, moves it."
-
-func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
-	t.Parallel()
-	for _, label := range append(slices.Clone(shapeLabels), ArchitectDecompositionLabel) {
-		if strings.Contains(restingOnTheRoot, label) {
-			t.Fatalf("the resting roots' text carries the label %q, so a task would carry a shape's label it is not of", label)
-		}
-	}
-	for _, tc := range []struct {
-		name  string
-		start ArchitectStart
-	}{
-		{"a tree nobody has architected", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}}},
-		{"a root a hand-over carried in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Gate: record.TreeGate{Steps: specGated}}},
-		{"a root that holds design gate rows", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}}},
-		{"a root whose design gate is open", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}}},
-		{"a tree that ran at an earlier generation", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1}},
-		{"a root past admitted under its own power", ArchitectStart{Root: rootAt(phase.Planning), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}, Served: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bare := ArchitectStartTask(tc.start)
-			then := func(lead string) string {
-				if bare == "" {
-					return lead
-				}
-				return lead + "\n\n" + bare
-			}
-			tc.start.Resting = restingOnTheRoot
-			task := ArchitectStartTask(tc.start)
-			if want := then(restingOnTheRoot); task != want {
-				t.Fatalf("the architect's start task =\n%q\nwant\n%q", task, want)
-			}
-			decided := tc.start
-			decided.Decided = decidedOnTheTree
-			if got, want := ArchitectStartTask(decided), then(decidedOnTheTree+"\n\n"+restingOnTheRoot); got != want {
-				t.Fatalf("the architect's start task with a decision =\n%q\nwant\n%q", got, want)
-			}
-			if got, want := NarrowRootTask(tc.start, heldEntry, ""), then(restingOnTheRoot); got != want {
-				t.Fatalf("the held task of an entry narrowed of every decision =\n%q\nwant\n%q", got, want)
-			}
-		})
-	}
-	held := ArchitectStart{Root: admittedRoot(), Resting: restingOnTheRoot}
-	if got := NarrowRootTask(held, 0, ""); got != restingOnTheRoot {
-		t.Fatalf("the held task of no entry narrowed of every decision = %q, want the resting roots alone %q", got, restingOnTheRoot)
-	}
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", childDecision())
-	if got, want := NarrowRootTask(held, 0, decided), decided+"\n\n"+restingOnTheRoot; got != want {
-		t.Fatalf("the held task of no entry narrowed to one decision = %q, want %q", got, want)
 	}
 }
 

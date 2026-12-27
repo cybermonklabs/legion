@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
@@ -125,7 +126,7 @@ type UnavailableError struct {
 	Status           int
 	OAuthError, Code string
 	RetryAfter       time.Duration
-	text             string
+	text, unquoted   string
 }
 
 func (e *UnavailableError) Error() string { return e.text }
@@ -586,7 +587,7 @@ func (c *Client) post(ctx context.Context, form url.Values) (*Token, error) {
 	}
 	var answer tokenAnswer
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
+		return nil, c.notJSON(shown, err)
 	}
 	return c.read(shown, answer)
 }
@@ -623,7 +624,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	}
 	var answer tokenAnswer
 	if err := json.Unmarshal(body, &answer); err != nil && resp.StatusCode/100 == 2 {
-		return nil, shown, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
+		return nil, shown, c.notJSON(shown, err)
 	}
 	if resp.StatusCode/100 != 2 {
 		if resp.StatusCode/100 == 4 && answer.Error != "" {
@@ -632,7 +633,8 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		if resp.StatusCode/100 == 5 {
 			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
 		}
-		return nil, shown, fmt.Errorf("the broker at %s answered HTTP %d %s", shown, resp.StatusCode, c.brokerURL.Words(answer.Error))
+		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
+		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(answer.Error), withCode(sentence, answer.Error)}
 	}
 	return body, shown, nil
 }
@@ -641,17 +643,45 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 	now := c.now()
 	wait, _ := serverwait.Read(header, now)
 	outage := &UnavailableError{Status: status, OAuthError: answer.Error, Code: answer.Code, RetryAfter: min(wait, maxRetryAfter)}
-	words := c.brokerURL.Words(answer.Error)
+	sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, status)
 	if outage.IssuerUnavailable() {
-		outage.text = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d %s",
-			shown, refusedIdentity(c.subject), status, words)
-	} else {
-		outage.text = fmt.Sprintf("the broker at %s answered HTTP %d %s", shown, status, words)
+		sentence = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d",
+			shown, refusedIdentity(c.subject), status)
 	}
+	outage.text = sentence + " " + c.brokerURL.Words(answer.Error)
+	outage.unquoted = withCode(sentence, answer.Error)
 	if status == http.StatusServiceUnavailable && outage.RetryAfter > 0 {
 		c.gate.Store(&outageGate{until: now.Add(outage.RetryAfter), outage: outage})
 	}
 	return outage
+}
+
+// quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
+// it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
+// as AirlockPlaceholder answers it (unquotedAnswer).
+type quotingError struct{ text, unquoted string }
+
+func (e *quotingError) Error() string { return e.text }
+
+// notJSON is the failure of an answer the decoder could not read: err, the decoder's error, quotes
+// the value it could not read, which is the answer's own text.
+func (c *Client) notJSON(shown string, err error) *quotingError {
+	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
+	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
+}
+
+// withCode is sentence followed by code, the error member of the broker's answer, where it is a
+// registered one (redact.RegisteredCode), which is the specification's constant and no text the
+// broker chose; sentence saying the member is not printed where it is any other; and sentence
+// alone where the answer named none.
+func withCode(sentence, code string) string {
+	switch {
+	case code == "":
+		return sentence
+	case redact.RegisteredCode(code):
+		return sentence + " " + code
+	}
+	return sentence + "; its error is not printed"
 }
 
 type AirlockGrant struct {
@@ -676,8 +706,44 @@ func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) 
 	if c.file != nil {
 		return nil, errTokenFileTrade
 	}
-	return waitOut(ctx, c, func() (*AirlockGrant, error) { return c.placeholder(ctx) })
+	return waitOut(ctx, c, func() (*AirlockGrant, error) {
+		grant, err := c.placeholder(ctx)
+		return grant, unquotedAnswer(err)
+	})
 }
+
+// unquotedAnswer is err, a failure of AirlockPlaceholder's trade, with no text the broker chose in
+// its own: a refusal (RefusedError) names the identity, the status and a registered error code
+// (withCode), and it, an outage (UnavailableError) and every other failure that quotes the answer
+// (quotingError) say what they leave out. Any other failure quotes no answer, and is err itself.
+// It unwraps to err, so errors.As still reads a RefusedError or an UnavailableError beneath.
+func unquotedAnswer(err error) error {
+	var refused *RefusedError
+	var outage *UnavailableError
+	var quoting *quotingError
+	switch {
+	case errors.As(err, &refused):
+		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.Code)
+		if refused.Description != "" {
+			text += "; its error_description is not printed"
+		}
+		return &unquotedError{text, err}
+	case errors.As(err, &outage):
+		return &unquotedError{outage.unquoted, err}
+	case errors.As(err, &quoting):
+		return &unquotedError{quoting.unquoted, err}
+	}
+	return err
+}
+
+// unquotedError is err printed as text, which quotes none of the broker's answer that err quotes.
+type unquotedError struct {
+	text string
+	err  error
+}
+
+func (e *unquotedError) Error() string { return e.text }
+func (e *unquotedError) Unwrap() error { return e.err }
 
 func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	if _, outage := c.outageLeft(c.now()); outage != nil {
@@ -703,13 +769,13 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	}
 	var answer placeholderAnswer
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
+		return nil, c.notJSON(shown, err)
 	}
 	seconds, secondsErr := answer.ExpiresIn.Int64()
 	const maxProxyPasswordBytes = 57 - len(cipheraddr.AirlockProxyUser) - 1
 	switch {
 	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
-		return nil, fmt.Errorf("the broker at %s answered issued_token_type %s, not the proxy placeholder", shown, c.brokerURL.Words(strconv.Quote(answer.IssuedTokenType)))
+		return nil, fmt.Errorf("the broker at %s answered an issued_token_type other than the proxy placeholder's; its value is not printed", shown)
 	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
 		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
@@ -718,7 +784,7 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
 		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
 	case secondsErr != nil || seconds <= 0:
-		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
+		return nil, fmt.Errorf("the broker at %s answered no usable expires_in; its value is not printed", shown)
 	case !cipheraddr.WholePlaceholder(answer.AccessToken, resultsPrefix):
 		return nil, ErrPlaceholderForm
 	}

@@ -136,7 +136,6 @@ test.describe("inbox search", () => {
 
     const pointed = inboxRow(page, scene.leaseAskId);
     await expect(pointed).toBeVisible();
-    // The wait above drew the row, and a drawn element has a box, so the box is there.
     const box = await pointed.boundingBox();
     if (box === null) {
       throw new Error("the Inbox drew no box for the row the pointer was to rest on");

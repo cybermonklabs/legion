@@ -64,9 +64,8 @@ import {
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
-import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
-import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
@@ -91,12 +90,7 @@ import {
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
-import {
-  REREAD_DEADLINE_MS,
-  type RereadMemory,
-  readOpenRecords,
-  rereadRecords,
-} from "../src/controller-open-records";
+import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
@@ -104,7 +98,6 @@ import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
-import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
 import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
@@ -118,6 +111,12 @@ import {
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
+
+// Static import would fail plugin loading on hosts without this optional registry module.
+const hostAgentRegistry = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry").then(
+  (module) => module.AgentRegistry,
+  () => undefined
+);
 
 const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 
@@ -211,9 +210,6 @@ export default function legionExtension(pi: PiApi): void {
       return {};
     }
   });
-  if (daemonLaunchedController(process.env)) {
-    legionRoleClaimBridge().slackRoleOwned = true;
-  }
   if (controllerProcess(process.env)) {
     legionRoleClaimBridge().controllerProcess = true;
   }
@@ -289,8 +285,18 @@ export default function legionExtension(pi: PiApi): void {
     options: { readonly turnEnd: boolean }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
-    const claim = claimSession.capability(context.sessionManager.getSessionId());
-    if (claim === undefined) return;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim === undefined) {
+      const registered = claimSession.registered();
+      if (options.turnEnd && registered !== undefined) {
+        logger.warn(
+          "legion: skipped this session's activity report because the claim is registered to a different session",
+          { issue: registered.issue, session: sessionID, claimSession: registered.sessionID }
+        );
+      }
+      return;
+    }
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
       phaseReminder.phaseWake()
@@ -382,9 +388,7 @@ export default function legionExtension(pi: PiApi): void {
     },
   });
 
-  const sessionDispatchClient = async (
-    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {}
-  ): Promise<DispatchClient | undefined> => {
+  const sessionDispatchClient = async (): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
@@ -397,26 +401,7 @@ export default function legionExtension(pi: PiApi): void {
       ? undefined
       : new DispatchClient(config.url, config.credential, fetch, {
           userAgent: PI_LEGION_USER_AGENT,
-          ...options,
         });
-  };
-
-  const rereads = new Map<string, RereadMemory>();
-  const rereadMemory = (sessionID: string): RereadMemory => {
-    let memory = rereads.get(sessionID);
-    if (memory === undefined) {
-      memory = { text: undefined, due: true, readAt: undefined };
-      rereads.set(sessionID, memory);
-    }
-    return memory;
-  };
-
-  const hostCompacting = async (sessionID: string): Promise<boolean> => {
-    try {
-      return liveSessionCompacting(sessionID);
-    } catch {
-      return false;
-    }
   };
 
   let stallWatch: StallWatchdog | undefined;
@@ -424,6 +409,7 @@ export default function legionExtension(pi: PiApi): void {
     void stallWatch?.sweep();
   };
   const armStallWatch = (session: LegionSessionKind): void => {
+    const stateDir = requiredEnvironment(process.env, "LEGION_STATE_DIR");
     stallWatch = createStallWatchdog({
       now: Date.now,
       limits,
@@ -456,13 +442,13 @@ export default function legionExtension(pi: PiApi): void {
         context: () => paneContext,
         sendMessage: (message, options) => pi.sendMessage(message, options),
       }),
-      exits: createStallExits({
-        stateDir: requiredEnvironment(process.env, "LEGION_STATE_DIR"),
-        session,
-        now: Date.now,
-        log: logger,
-      }),
-      exitProcess: (code) => exitProcess(code),
+      exits:
+        session.kind === "controller"
+          ? undefined
+          : {
+              counter: createStallExits({ stateDir, session, now: Date.now, log: logger }),
+              exitProcess: (code) => exitProcess(code),
+            },
       log: logger,
     });
   };
@@ -528,7 +514,7 @@ export default function legionExtension(pi: PiApi): void {
     if (trialHost?.sessionID === sessionID) return;
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster || !sessionID) return;
     const lineage = trialLineageFor(roster);
     lineage.attach(sessionID);
@@ -647,7 +633,7 @@ export default function legionExtension(pi: PiApi): void {
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
     const answer = await lineage.resolveChild(sessionID);
@@ -713,52 +699,11 @@ export default function legionExtension(pi: PiApi): void {
     clearStartupTurn(context.sessionManager.getSessionId());
     stallWatch?.sessionChanged();
   });
-  pi.on("context", async (event, context) => {
-    const messages =
-      resentNoticeId === undefined
-        ? undefined
-        : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    const reread = await rereadControllerRecords(messages ?? event.messages, context);
-    const sent = reread ?? messages;
-    return sent === undefined ? undefined : { messages: sent };
+  pi.on("context", async (event) => {
+    if (resentNoticeId === undefined) return;
+    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
+    return messages === undefined ? undefined : { messages };
   });
-
-  const rereadControllerRecords = async (
-    messages: readonly unknown[],
-    context: SessionContext
-  ): Promise<unknown[] | undefined> => {
-    const sessionID = context.sessionManager.getSessionId();
-    if (subagentEvent(context) || !controllerSession.isClaimedSession(sessionID)) return undefined;
-    const project = process.env.LEGION_PROJECT?.trim().toUpperCase();
-    if (project === undefined || project === "") return undefined;
-    return await rereadRecords(
-      {
-        messages,
-        branch: context.sessionManager.getBranch?.() ?? [],
-        compacting: await hostCompacting(sessionID),
-        read: async (since) => {
-          try {
-            const client = await sessionDispatchClient({
-              deadlineMs: REREAD_DEADLINE_MS,
-              retryNoRoute: false,
-            });
-            if (client === undefined) {
-              return { kind: "failed", reason: "this session has no Dispatch configuration" };
-            }
-            return await readOpenRecords(client, project, since);
-          } catch (error) {
-            return { kind: "failed", reason: messageFor(error) };
-          }
-        },
-        record: (customType, data) => {
-          if (context.sessionManager.getSessionId() === sessionID) pi.appendEntry(customType, data);
-        },
-        project,
-        now: Date.now,
-      },
-      rereadMemory(sessionID)
-    );
-  };
 
   pi.on("assistant_message", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
@@ -935,7 +880,7 @@ export default function legionExtension(pi: PiApi): void {
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
-        dispatch: () => sessionDispatchClient(),
+        dispatch: sessionDispatchClient,
       })
     );
   };

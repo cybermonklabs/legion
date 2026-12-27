@@ -3,6 +3,12 @@
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads:
 a directory, an environment variable, a port, a container, a cache.
 These rules are how a file leaves nothing behind.
+
+A controller-p0 process case declares its read files in `packages/pi-legion/BUILD.bazel`.
+The scored and capture input targets run one shared guard, `controller-p0-inputs.test.ts`, against their respective data sets.
+It follows imports and literal paths, includes each explicitly declared computed read, and names missing paths as failed tests.
+Its planted-removal rows keep the import, shell-path and computed-read checks from passing when a path is absent.
+
 `@legion/test-fixtures` holds the shared pieces, and nine packages depend on it:
 cipher-client, claude-envoy, contracts, dispatch, envoy-client, pi-envoy, pi-legion, pi-shared and proof-editor.
 The one Bun package that does not is the fixture package itself, whose tests import its sources by relative path.
@@ -59,13 +65,16 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   that swaps the runtime's environment for a plain one, and after it `process.env !== Bun.env`, a write reaches neither `Bun.env` nor a child process the test spawns, and the names the test deleted stay deleted in the real environment.
   Under `--parallel`, which implies `--isolate`, the next file gets a fresh `process` and never sees the swap, so the damage shows only where it is hardest to read.
 
-- Hand a child whose `HOME` the test replaces, and a stand-in that runs the real program, the program itself:
-  `hostTool(name)` (`@legion/test-fixtures/host-tools`), read once at module scope, before any directory of the test's own goes first on `PATH`, never `name` from `PATH`.
+- Hand a child whose `HOME` the test replaces, and a stand-in that runs the real program, the program itself, never its name for the child to find on `PATH`:
+  `hostTool(name)` (`@legion/test-fixtures/host-tools`), read once at module scope, before any directory of the test's own goes first on `PATH`;
+  for Bun, `process.execPath`, or for a child that starts `bun` by name, a `PATH` from `runningBunFirst` (`@legion/test-fixtures/bun-child-environment`).
   On a machine where `name` on `PATH` is a mise shim, the shim reads its configuration from the child's `HOME` and from the directories above the child's working directory.
   Under a `HOME` of the test's own it refuses the real home's config as untrusted, or finds no version, and exits 1 before the program runs;
   behind a stand-in of the same name first on `PATH` it falls back to the stand-in, which runs the shim again, and mise stops with "shim fallback recursion detected".
   `hostTool` takes what `mise which` names for a shim, or the program the shim would fall back to, and skips the directory a stand-in lives in when it is given one.
-  It is the only lookup of a host program `@legion/test-fixtures/host-tools` has, so every gate and every PATH a test builds from it holds real programs, and on a host without mise it runs no mise at all.
+  So every gate and every PATH a test builds from it holds real programs (`hostToolsBin` links them into a directory of the test's own), and on a host without mise it runs no mise at all.
+  `hostTool` sees through a link to mise alone: a `python3` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
+  A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment(stateDir)` (`@legion/test-fixtures/mise-environment`), which makes their mise state directory and fills it with the caller's trust records, so a shim they reach finds the caller's installs, configuration and trust records, and applies none of that configuration's `[env]` over the variables the test gives them (`MISE_NO_ENV=1`).
 
 - `mock.module` at module scope outlives the file that wrote it:
   a filtered run that selects no row of the file still applies it, Bun 1.4.4 has no API that takes a module mock off again, and every later file of the process reads the mocked module (`packages/pi-shared/test/host-registry.ts` says what that costs the suites that mock the host package).
@@ -167,14 +176,23 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   `nativesCache` in `packages/daemon/internal/testbin/natives.go` computes that same path with `os.UserCacheDir` and `OMPHome` hardlinks out of it, so moving the Bun side alone would split a cache that exists to be shared by both languages and either fills for the other.
   Where the test's `TMPDIR` is on another filesystem than that cache, as on a dev box whose `TMPDIR` is on a data disk, `link(2)` fails with `EXDEV` and both sides' `linkTree` puts a symlink to the cached file in the HOME instead:
   the pin loads its native through it and writes nothing there, so the result of a test does not depend on where the machine puts the two.
-  The Go build and module caches of the `go run` and the `go test -c` in `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) stay for the same reason:
-  CI's `test-x86_64` legs, which run the pi-legion suite, restore `~/.cache/go-build` and `~/go/pkg/mod`, keyed `go-daemon-<runner os>-<runner arch>-go<version>`, before any test runs (`.github/workflows/ci.yaml`).
+  The Go build and module caches used by `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) also stay at their tool's cache paths.
   The condition is the rename: `fillNativesCache` in `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root.
   A directory rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
   Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`).
   So under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its own volume.
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
+
+- `//packages/pi-legion:bun_test_plugin` prepares Oh My Pi's natives and both real plugins' parse cache in its existing before hook, using the same ordinary cache root as its workers.
+  Service startup, cold preparation, each isolated module's native-cache acquisition, unchanged test rows and normal cleanup share the existing 300-second wrapper and its effective deadline, `floor(start epoch) + 295 seconds`.
+  Preparation converts the inherited `LEGION_DEADLINE_END` seconds to `LEGION_PROOF_DEADLINE_MS` and refuses an absent or noninteger value instead of starting a new budget.
+  Ordinary extraction and models commands use watched groups and finite append-mode file capture; direct-child completion and the named group-absence wait precede validation, parse-database access and success.
+  Escaped descendants, early watcher loss, adopting-reaper delay and a blocked or dead preparer remain outside those source guarantees; combined cold fit requires measurement.
+  Each isolated module's first ordinary acquisition reads, scans and hashes the binary and takes its existing native-cache lock even on a warm hit; four-way parallelism does not establish the number or cost of those acquisitions.
+  The retained private-build and built-cache APIs have test-only callers, and their private population, snapshot and metadata helpers require neither a deadline nor `flock`.
+  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes every HOME's parse-cache copy writable, including a copy from read-only built-cache input:
+  Oh My Pi turns its parse cache off for the whole process when it cannot write that file, so every start would parse both plugins again.
 
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):

@@ -123,6 +123,9 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		provider.Token(w, r, hooks)
 	})
+	mux.HandleFunc("POST /actor-bindings/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
+		provider.RenewActorBinding(w, r, f.url+r.URL.Path, r.PathValue("id"))
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
@@ -704,12 +707,6 @@ func TestNewUserCodeIsTheBrokersFormat(t *testing.T) {
 	}
 }
 
-// TestDeviceGrantMalformedClaimsReachTokenHooks verifies that Provider.Token uses partial typed
-// claims for the device-grant hold check and lets hooks.Before refuse malformed claims on their
-// own terms rather than answering 500 server_error before hooks run:
-//   - a malformed operator at the edge reaches edgeTokenHooks -> 400 invalid_grant EDGE_WORKSPACE_LOGIN;
-//   - a malformed credential_id reaches machine.Service.TokenHooks -> 400 invalid_grant;
-//   - a held operator beside another malformed claim still reaches heldRefusal -> 400 membership_held.
 func TestDeviceGrantMalformedClaimsReachTokenHooks(t *testing.T) {
 	t.Parallel()
 	postForm := func(t *testing.T, target string, form url.Values, key *ecdsa.PrivateKey, extraHeaders map[string]string) (int, map[string]any) {

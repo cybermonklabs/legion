@@ -227,6 +227,42 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every allocation of the process and panics during a parallel test.
+func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
+	r := New()
+	charged := r.NewSecondsCounter("envoy_test_charged_seconds_total", "Seconds the test charges")
+	person := charged.Series([2]string{"caller_kind", "person"})
+	address := charged.Series([2]string{"caller_kind", "address"})
+	const header = "# HELP envoy_test_charged_seconds_total Seconds the test charges\n" +
+		"# TYPE envoy_test_charged_seconds_total counter\n"
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.000`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 0.000`+"\n"; body != want {
+		t.Fatalf("the first scrape reads %q; want %q", body, want)
+	}
+
+	person.AddMilliseconds(1500)
+	person.AddMilliseconds(-40)
+	address.AddMilliseconds(7)
+	if again := charged.Series([2]string{"caller_kind", "person"}); again != person {
+		t.Fatal("binding the person series again gave another series")
+	}
+	var unset *SecondsSeries
+	unset.AddMilliseconds(5)
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.007`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 1.500`+"\n"; body != want {
+		t.Fatalf("after 1500 ms to person, -40 ms to person and 7 ms to address, the scrape reads %q; want %q", body, want)
+	}
+	if text := string(r.Text("envoy_test_charged_seconds_total")); !strings.Contains(text, `{caller_kind="person"} 1.500`+"\n") {
+		t.Errorf("Text of the counter reads %q, want its person series at 1.500", text)
+	}
+
+	if allocations := testing.AllocsPerRun(100, func() { person.AddMilliseconds(3) }); allocations != 0 {
+		t.Errorf("an add to a bound series allocated %v times, want 0", allocations)
+	}
+}
+
 // The registry's read lists each metric it serves, in the order its scrape writes them: its name,
 // its type, and its labels in the order its samples write them. A fixed-label metric gives each
 // label's list, Other among its values once, before any count; so does a histogram's maximum

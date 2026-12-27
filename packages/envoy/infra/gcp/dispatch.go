@@ -71,7 +71,7 @@ const (
 	dispatchStopGraceSeconds = 30
 )
 
-const dispatchConnectionsPerPod = 130
+const dispatchConnectionsPerPod = 138
 
 var (
 	autopilotPodMinCPU              = big.NewRat(1, 2)
@@ -157,9 +157,10 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
-	BrokerUrl         string `pulumi:"brokerUrl,optional"`
-	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
-	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
+	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
+	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
+	BrokerCaConfigMap    string  `pulumi:"brokerCaConfigMap,optional"`
+	BrokerServiceAccount *string `pulumi:"brokerServiceAccount,optional"`
 
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
@@ -207,6 +208,8 @@ type DispatchArgs struct {
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int `pulumi:"migrateDeadlineSeconds,optional"`
+
+	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
 	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
@@ -265,6 +268,10 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.BrokerServiceAccount,
+		"Google service account already served by the broker as dispatch-writer. "+
+			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
+			"Sets DISPATCH_BROKER_SERVICE_ACCOUNT in the app container without granting permissions.")
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
 			"When true (the default when unset), the component generates the RandomPassword "+
@@ -294,6 +301,32 @@ type DispatchClusterArgs struct {
 // Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
+
+// DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
+// role's budget, and the other processes that hold some of the instance's connections.
+type DispatchConnectionBudgetArgs struct {
+	MaxConnections int                   `pulumi:"maxConnections"`
+	OtherDatabases int                   `pulumi:"otherDatabases"`
+	Roles          map[string]int        `pulumi:"roles"`
+	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+}
+
+// Annotate names the type gcp:DispatchConnectionBudget in the schema, for the reason
+// NATSUserArgs's gives.
+func (b *DispatchConnectionBudgetArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchConnectionBudget")
+}
+
+// DispatchProcessArgs are one kind of Dispatch process outside the roles that connectionBudget
+// counts against the instance.
+type DispatchProcessArgs struct {
+	Kind        string `pulumi:"kind"`
+	Count       int    `pulumi:"count"`
+	Connections int    `pulumi:"connections"`
+}
+
+// Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
+func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
 
 // DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
 type DispatchLegionStateTokenArgs struct {
@@ -485,6 +518,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	if args.PriorityClassName != nil && bus.HoldsSeed(*args.PriorityClassName) {
 		return "priorityClassName", true
 	}
+	if args.BrokerServiceAccount != nil && bus.HoldsSeed(*args.BrokerServiceAccount) {
+		return "brokerServiceAccount", true
+	}
 	if args.Namespace != nil && bus.HoldsSeed(*args.Namespace) {
 		return "namespace", true
 	}
@@ -541,6 +577,18 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		}
 		if bus.HoldsSeed(args.ExistingCluster.Location) {
 			return "existingCluster.location", true
+		}
+	}
+	if b := args.ConnectionBudget; b != nil {
+		for role := range b.Roles {
+			if bus.HoldsSeed(role) {
+				return "connectionBudget.roles", true
+			}
+		}
+		for i, process := range b.OtherProcesses {
+			if bus.HoldsSeed(process.Kind) {
+				return fmt.Sprintf("connectionBudget.otherProcesses[%d].kind", i), true
+			}
 		}
 	}
 	for _, value := range []struct {
@@ -625,6 +673,7 @@ type dispatchSettings struct {
 	pprofPort                                   int
 	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
+	connectionBudget                            dispatchConnectionBudget
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
 	eventStore                                  bool
@@ -909,6 +958,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
+		{"brokerServiceAccount", args.BrokerServiceAccount != nil},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
@@ -940,6 +990,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"listenerReplicas", args.ListenerReplicas != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
+		{"connectionBudget", args.ConnectionBudget != nil},
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
@@ -1898,7 +1949,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		major, err := strconv.ParseUint(majorText, 10, 64)
 		if !postgres || err != nil || major < 17 || majorText[0] == '0' {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q cannot take cloudsql.enable_pg_textsearch, which the component sets on its instance. "+
-				"Dispatch's migrations need this flag, which Cloud SQL offers on POSTGRES_17 and later. "+
+				"Dispatch ranks keyword search with the extension that this flag loads, which Cloud SQL offers on POSTGRES_17 and later. "+
 				"Set POSTGRES_17 or later (a major-version upgrade of an existing instance), or leave it unset for %s",
 				*args.DatabaseVersion, defaultDispatchDatabaseVersion)
 		}
@@ -1968,6 +2019,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if s.connectionBudget, err = newDispatchConnectionBudget(args, s.replicas, s.replaceUnderHold, s.migrateJobConnections); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.disruption, err = newDispatchDisruption(args, s.replicas, s.frontDoorReplicas, s.listenerReplicas); err != nil {

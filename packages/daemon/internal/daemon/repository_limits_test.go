@@ -559,6 +559,7 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 		if !testwait.Holds(time.Until(end), testwait.Poll, free) {
 			t.Errorf("the read of %s was held to the test binary's deadline with %d reads in flight", repo, inFlight.Load())
 		}
+		testwait.Holds(50*time.Millisecond, testwait.Poll, func() bool { return inFlight.Load() > repositoryReads })
 		inFlight.Add(-1)
 		return false
 	})
@@ -609,9 +610,7 @@ func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			if _, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase); err != nil {

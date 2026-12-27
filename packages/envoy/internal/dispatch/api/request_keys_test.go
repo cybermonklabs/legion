@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -766,7 +768,7 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := testwait.Receive(t, "the old holder's commit result", slow); err != errRequestKeyTakenOver {
+	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, errRequestKeyTakenOver) {
 		t.Fatalf("the slow holder's commit = %v, want %v", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {
@@ -1078,4 +1080,163 @@ func jsonRequest(t *testing.T, method, target string, body any, pathValues map[s
 		request.SetPathValue(name, value)
 	}
 	return request
+}
+
+func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
+	t.Parallel()
+	for _, unavailable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("GitHub unavailable %t", unavailable), func(t *testing.T) {
+			t.Parallel()
+			checks := newCheckRunsFake()
+			standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
+			handler, database, served := standIn.process(t, nil)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry a refused close after head discovery").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			standIn.fake.answers(openPullAt(91, issue))
+			forgetCommitPullReads(t, served)
+			const heldHead = `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 0 {
+				t.Fatalf("the new head was already stored before the close")
+			}
+
+			close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+			const key = "retry-close-after-discovery"
+			passed := completedRun(91, ciCheckRun, "success")
+			if unavailable {
+				checks.failWith(http.StatusBadGateway)
+			} else {
+				checks.set(headCommit, passed)
+			}
+			closeCheckRefusal(t, close(key), http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
+			closeCheckStatus(t, database, issue, "triage", false)
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
+				t.Fatalf("refused close stored %d discovered heads, want one", got)
+			}
+			if !unavailable {
+				if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
+					t.Fatalf("refused close asked for a whole read of %q, want %s", asked, headCommit)
+				}
+			}
+			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+				t.Fatalf("discovery marked %d close keys committed, want none", got)
+			}
+			if !unavailable {
+				seedExec(t, database, "no whole-read request", `update pull_request_heads set ci_read_whole_sha = null where repo = $1 and number = 91`, closeCheckRepo)
+				preview := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue), map[string]any{"status": "done", "dry_run": true}, "alice")
+				closeCheckRefusal(t, preview, http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
+				if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != "" {
+					t.Fatalf("the dry run asked for a whole read of %q, want none", asked)
+				}
+			}
+
+			checks.failWith(0)
+			checks.set(headCommit, passed)
+			deliverListenerCIRuns(t, standIn.records, closeCheckRepo, 91, headCommit, []map[string]any{passed})
+			requireTaken(t, "retry the close under the same key", close(key), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+			requireTaken(t, "replay the successful close under the same key", close(key), http.StatusOK)
+			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 1 {
+				t.Errorf("the successful close marked %d keys committed, want one", got)
+			}
+		})
+	}
+}
+
+func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"results", "close preflight", "keyed close"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			checks := newCheckRunsFake()
+			standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
+			handler, database, served := standIn.process(t, nil)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Keep the refresh after an answer error").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			seedExec(t, database, "an earlier result stamp", `
+				update check_results set check_version = check_version - 1, check_sha256 = repeat('0', 64)
+				where issue_key = $1 and check_block_id = 'manual'
+			`, issue)
+			standIn.fake.answers(openPullAt(91, issue))
+			forgetCommitPullReads(t, served)
+			checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
+			fault := &failingStatement{marker: "select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3"}
+			served.deps.Store = storetest.TracedStore(t, database, fault)
+			ctx := t.Context()
+			switch route {
+			case "results":
+				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, nil, nil)
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
+					t.Fatalf("results read returned %v, want the original block-text query error", err)
+				}
+			case "close preflight":
+				read, err := served.readCloseChecks(ctx, issue, nil)
+				if err != nil || read == nil || !errors.Is(read.refusal, context.Canceled) ||
+					!strings.Contains(read.refusal.Error(), "read recorded text of block") {
+					t.Fatalf("close preflight returned %+v, %v, want the original block-text query error", read, err)
+				}
+			case "keyed close":
+				const key = "close-after-answer-error"
+				close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+				closeCheckRefusal(t, close(key), http.StatusInternalServerError, "INTERNAL")
+				if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+					t.Fatalf("the failed close marked %d action keys committed, want none", got)
+				}
+			}
+			if fault.failed.Load() == 0 {
+				t.Fatal("the read never reached the failing check-word query")
+			}
+			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
+				t.Errorf("the answer error left a whole-read request for %q, want %s", asked, headCommit)
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestAKeyedCloseReplaysAConflict(t *testing.T) {
+	t.Parallel()
+	t.Run("checks not passing", func(t *testing.T) {
+		handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+		issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry once a check passes").Key
+		closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary)+"\n"+ciCheckBlock("manual", ciCheckOrdinary))
+		closeCheckStoredMerge(t, database, issue)
+		closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+		fake.answers(openPullAt(91, issue))
+		forgetCommitPullReads(t, served)
+		close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+		const key = "retry-close-after-check-conflict"
+		closeCheckRefusal(t, close(key), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+		closeCheckStatus(t, database, issue, "triage", false)
+		if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, closeCheckRepo, issue); got != 1 {
+			t.Fatalf("conflict stored %d discovered heads, want one", got)
+		}
+		if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+			t.Errorf("discovery marked %d request keys committed before the conflict, want none", got)
+		}
+		closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
+		closeCheckRefusal(t, close(key), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+		requireTaken(t, "new close after recording the check", close(key+"-new"), http.StatusOK)
+		closeCheckStatus(t, database, issue, "done", true)
+	})
+	t.Run("basis changed", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{})
+		issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry once linked work is saved").Key
+		closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+		writePullRequestHeads(t, database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+		const url = "https://github.com/acme/gadgets/pull/5"
+		close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+			"status": "done", "external_links": []map[string]string{{"url": url}},
+		})
+		const key = "retry-close-after-basis-conflict"
+		closeCheckRefusal(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+		closeCheckStatus(t, database, issue, "triage", false)
+		linkPullRequests(t, handler, issue, url)
+		closeCheckRefusal(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+		closeCheckRefusal(t, close(key+"-new"), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+		closeCheckStatus(t, database, issue, "triage", false)
+	})
 }

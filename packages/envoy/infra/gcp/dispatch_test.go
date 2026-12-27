@@ -102,7 +102,7 @@ func dispatchBrokerAndAppArgs(t *testing.T) *gcp.DispatchArgs {
 }
 
 const (
-	inClusterNatsURL       = "nats://envoy-hub.envoy.svc.cluster.local:4222"
+	inClusterNatsURL       = "nats://example-hub.envoy.svc.cluster.local:4222"
 	dispatchNatsReplicas   = 3
 	dispatchStreamMaxBytes = 64 << 20
 	dispatchSocks5Proxy    = "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"
@@ -822,6 +822,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside the broker URL", "brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://" + lower + ".internal.example" }},
 		{"a seed inside the broker's proxy URL", "brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://" + lower + ".internal.example:3128" }},
 		{"a seed as the broker's certificate ConfigMap", "brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = lower }},
+		{"a seed as the broker's service account", "brokerServiceAccount", func(a *gcp.DispatchArgs) {
+			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
+			a.BrokerServiceAccount = pulumi.StringRef(lower)
+		}},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -854,6 +858,14 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		}},
 		{"a seed inside the existing cluster's location", "existingCluster.location", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: "example-existing", Location: "us-" + lower + "1"}
+		}},
+		{"a lowercase seed as a connection budget role's name", "connectionBudget.roles", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121, lower: 1}}
+		}},
+		{"a seed inside a connection budget process's kind", "connectionBudget.otherProcesses[1].kind", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}, OtherProcesses: []gcp.DispatchProcessArgs{
+				{Kind: "census", Count: 1, Connections: 2}, {Kind: "backfill-" + seed, Count: 1, Connections: 1},
+			}}
 		}},
 		{"a lowercase seed inside the existing network's self link", "existingNetwork", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = exampleExistingCluster()
@@ -2255,6 +2267,17 @@ func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 			require.Equal(t, row.want, m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["databaseVersion"])
 		})
 	}
+}
+
+func TestDispatchInstanceCarriesTheDatabaseFlagsDispatchNeeds(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	settings := m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["settings"].(map[string]any)
+	require.ElementsMatch(t, []any{
+		map[string]any{"name": "cloudsql.enable_pg_textsearch", "value": "on"},
+		map[string]any{"name": "pg_textsearch.compress_segments", "value": "off"},
+	}, settings["databaseFlags"])
 }
 
 func TestDispatchTrimsTheAgentSecretsUrlsTrailingSlash(t *testing.T) {

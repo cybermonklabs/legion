@@ -16,7 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -153,9 +153,6 @@ func randomLiveSocketAge() time.Duration {
 	return contracts.LiveSocketMinAge + rand.N(contracts.LiveSocketMaxAge-contracts.LiveSocketMinAge)
 }
 
-// Send queues frame for the page without blocking. A full queue answers false and closes the
-// socket with 1013, since a page that far behind reads a delta of what changed since sooner by
-// resuming than by reading every frame it missed.
 func (socket *liveSocket) Send(frame any) bool {
 	select {
 	case socket.queue <- frame:
@@ -373,14 +370,14 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 		frame <- queued.from.progress
 		queued.from.progress.dropped = nil
 		return true
-	case LiveEventFrame:
+	case queuedLiveEvent:
 		select {
 		case <-frame.epoch:
 			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
 			return true
 		default:
 		}
-		if !socket.writeFrame(ctx, queued.frame) {
+		if !socket.writeFrame(ctx, frame.wire) {
 			return false
 		}
 		queued.from.progress.written = frame.position
@@ -428,8 +425,6 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	actor, signedIn, err := s.optionalActor(r)
-	authTimeOf(r.Context()).observe()
-	liveUpgradeResolved(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -440,15 +435,15 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
+	if ended := socketCheckEndOf(r); ended != nil {
+		s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+		return
+	}
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
-	var answered http.Header
-	if expires := w.Header().Values(tokenExpiresHeader); len(expires) > 0 {
-		answered = http.Header{tokenExpiresHeader: expires}
-	}
-	conn, err := upgrader.Upgrade(w, r, answered)
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

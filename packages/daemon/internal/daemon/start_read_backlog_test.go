@@ -71,7 +71,6 @@ func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, 
 	return logs, early.Load()
 }
 
-// A queued event gets a chance to settle the record before the start reads GitHub.
 func TestTheStartReadWaitsForTheGitHubBacklog(t *testing.T) {
 	t.Parallel()
 	backlog := &standInBacklog{last: 94_392, behind: 3, waiting: 3}
@@ -93,7 +92,6 @@ func TestTheStartReadWaitsForTheGitHubBacklog(t *testing.T) {
 	assertBacklogLines(t, logs, true)
 }
 
-// The bound lets an owed read proceed even if the consumer cannot catch up.
 func TestTheStartReadReadsAfterItsBoundAndSaysSo(t *testing.T) {
 	t.Parallel()
 	backlog := &standInBacklog{last: 94_392, behind: -1, waiting: 94_392}

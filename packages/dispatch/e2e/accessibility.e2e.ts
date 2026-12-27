@@ -1,19 +1,9 @@
-/** The accessibility layer: every page of `e2e/review-routes.ts`'s scanned set, in light and in
- *  dark, read by axe at WCAG 2.0 and 2.1 level A and AA. The rows are untagged, so only the
- *  `chromium` project runs them and the pass reaches every pull request
- *  (e2e/playwright.config.ts).
- *
- *  A row fails on any serious or critical violation `e2e/accessibility-exclusions.ts` does not
- *  cover, and each (route, scheme) prints one `A11Y …` line to stdout, so the shard legs' own job
- *  logs carry the counts and the run's report carries the whole axe result as an attachment.
- *
- *  @stack real three of its scanned routes wait on the live document's connected status, which the
+/** @stack real three of its scanned routes wait on the live document's connected status, which the
  *  Yjs socket alone gives */
 import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
 import { expectSeedKept, guardBlockSeed, seedOncePerBlock } from "./block-seed";
-import { expectTimeout } from "./expect-timeout";
 import {
   listedRequests,
   type ReviewedRoute,
@@ -47,12 +37,41 @@ const excludedKeys = new Set(accessibilityExclusions.map(exclusionKey));
 
 const WRITING_ROUTES: Record<string, true> = { "issue-conversation": true };
 
+async function seedUntilSettled(): Promise<ReviewSeed> {
+  const stopSeed = new AbortController();
+  const seeding = seedReviewRoutes({
+    boundMs: Number.POSITIVE_INFINITY,
+    signal: stopSeed.signal,
+  });
+  let seedSettled = false;
+  seeding.then(
+    () => {
+      seedSettled = true;
+    },
+    () => {
+      seedSettled = true;
+    }
+  );
+  try {
+    await expect
+      .poll(() => seedSettled, {
+        intervals: [100],
+        message: "the review corpus (seedReviewRoutes) did not finish seeding",
+        timeout: 0,
+      })
+      .toBe(true);
+  } finally {
+    if (!seedSettled) stopSeed.abort();
+  }
+  return seeding;
+}
+
 function scanRow(route: ReviewedRoute, corpus: (() => ReviewSeed) | undefined): void {
   // SLOW(>=2s): a sign-in and two axe scans of a drawn page, and in a row of its own a database
   test(`${route.name} has no serious or critical accessibility violation in light or dark`, async ({
     browser,
   }, testInfo) => {
-    const seed = corpus?.() ?? (await seedReviewRoutes({ boundMs: expectTimeout }));
+    const seed = corpus?.() ?? (await seedUntilSettled());
     await withAlice(browser, async (page) => {
       const writes = corpus === undefined ? undefined : await guardBlockSeed(page, seed.readMarks);
       await page.goto(route.path(seed));
@@ -116,7 +135,7 @@ const readingRoutes = scannedRoutes.filter((route) => WRITING_ROUTES[route.name]
 const perBlock = Math.ceil(readingRoutes.length / BLOCKS);
 for (let block = 0; block < BLOCKS; block += 1) {
   test.describe(() => {
-    const corpus = seedOncePerBlock(() => seedReviewRoutes({ boundMs: expectTimeout }));
+    const corpus = seedOncePerBlock(seedUntilSettled);
     for (const route of readingRoutes.slice(block * perBlock, (block + 1) * perBlock)) {
       scanRow(route, corpus);
     }

@@ -34,7 +34,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   it, after the lost-`DISPATCH_URL` text when `DISPATCH_TOKEN_FILE` is set). Before that, whether
   Dispatch is on or off, a checkout's
   `.opencode/envoy.json`, which is not read, is one `envoy: <file> is not read: mkdir -p … && mv …`
-  line while the checkout has no `.envoy/envoy.json`. The `dispatch` command reads the file
+  line, its paths each one shell word, while the checkout has no `.envoy/envoy.json`. The `dispatch` command reads the file
   `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set (`dispatch login` reads none, and
   `dispatch proxy` none without `DISPATCH_TOKEN_BROKER=1`). A subagent's Bash can lack what the
   hook writes there (Claude Code issue 46696); its `dispatch` command, finding no
@@ -325,7 +325,9 @@ command runs as the Claude Code session that called it: the `open-asks` hook nam
 (`DISPATCH_HOST=claude`), and the command reads the session id from `CLAUDE_CODE_SESSION_ID`,
 which Claude Code sets fresh in every Bash command and moves to the new id on `/clear`, so a
 `DISPATCH_SESSION_ID` inherited from a parent session is ignored. A write that makes the session
-follow an ask prints `Following ask <id> on <issue>: …` once per ask, after its result; a result
+follow an ask prints `Following ask <id> on <issue>: …` once per ask, after its result, and a
+comment that first makes it follow a comment thread says `You now follow this thread`, with the
+`dispatch unfollow --comment <id>` that leaves it; a result
 longer than 25,000 characters is written to a file the output names. It reads the envoy.json
 below on every call. `dispatch login` acts as no session and reads no envoy.json, and
 `dispatch proxy` reads it only under `DISPATCH_TOKEN_BROKER=1`.
@@ -593,10 +595,12 @@ The file is one JSON object:
 
 `tests/codex-real.test.ts` and `tests/codex-real-terminal.test.ts` run the native Codex binary against a stand-in model.
 Each file installs the plugin into its own Codex home so terminal and `exec` cases can run at the same time.
-In CI, `bun_test_alone` declares the `codex` tool (`bazel/tools/defs.bzl`): the default release in the repository root's `.codex-pin`, which Bazel downloads and checks against the integrity committed there before anything runs it, and whose path the target sets in `LEGION_TEST_CODEX`.
-`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both; `MODULE.bazel` holds the `linux-x64` tarball's integrity beside it.
-Of this package's targets only `bun_test_alone` sets `LEGION_TEST_CODEX`; outside it, the tool's own controls `//bazel/tools:tool_codex_test` and `tool_codex_x86_64_test` set it too.
-Without `LEGION_TEST_CODEX`, the files fail on GitHub Actions and skip in a local run.
+In CI, `bun_test_alone` declares the `codex` tool (`bazel/tools/defs.bzl`) and sets `LEGION_TEST_CODEX` to its verified executable.
+The root `.codex-pin` holds the version and the `linux-arm64` integrity. `bazel/tools/tools.MODULE.bazel` holds the `linux-x64` integrity keyed by version.
+Bazel and the worker image both use those pinned npm `dist.integrity` values.
+`bun_test_codex` also supplies `LEGION_TEST_CODEX` to the role server test for parent approval and delegated caller refusal.
+The tool controls `//bazel/tools:tool_codex_test` and `//bazel/tools:tool_codex_x86_64_test` use the same variable.
+Without `LEGION_TEST_CODEX`, the two real plugin test files fail on GitHub Actions and skip in a local run.
 Their reference cases also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
 Run both files with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
@@ -618,7 +622,7 @@ The `ended` case starts B only after A's first turn ends and an owner entry is p
 It requires A's plugin server to be the owner before A unloads.
 After that unload, it checks B's listing and nonce delivery, not the successor's identity.
 It prints the observed successor PID and command.
-The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
+The `first-prompt` case waits for all earlier standbys to stop before B's first prompt.
 The `single-mcp` case runs on 0.172.0, 0.173.0 and 0.174.0, with B's first prompt after A's first turn ends.
 It requires exactly one plugin MCP server and observes a standby start.
 After A unloads, A must leave both rosters while B stays listed and receives its nonce.
@@ -812,13 +816,13 @@ CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
 The plugin ships the skills this section names.
 `claude-envoy:using-dispatch` explains the work record, `claude-envoy:asking-well` covers questions
 for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
+`claude-envoy:dispatch-decision-support` finds linked earlier answers and repository principles for the caller's ask, without choosing for the person.
 `claude-envoy:dispatch-first` is the injected routing text.
 `claude-envoy:envoy`, `claude-envoy:agent-secrets`, `claude-envoy:asd-ste100` and
 `claude-envoy:plain-words` cover messaging, credentials and writing.
 `claude-envoy:spec-statement-review` is read only by a reviewer of a change request of The Spec,
 before its approval request: what no program decides in the proposed statements, checks and terms,
 and the line form of its answer.
-`claude-envoy:sdd` carries the single-session Legion workflow instructions and the script that builds its worker briefs.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which
@@ -830,7 +834,6 @@ The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
 The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
 A phase worker on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
-The generated role plugins omit skills the base plugin already provides.
 Link another root skill here only when a standalone Claude Code session needs it.
 
 ## Legion phase workers
@@ -1275,7 +1278,10 @@ bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 twice and compares the two builds, which is what the release's build job runs; nothing in a
 checkout holds a built copy to compare against.
 `bun packages/claude-envoy/scripts/build.ts --codex-out <dir>` builds the Codex plugin ("Codex
-CLI" above).
+CLI" above); adding `--dist <built-dist>` reuses bundles built from the same source.
+Under Bazel, the Codex packed-terminal and pruned-install fixtures reuse the `:built` output,
+as the packed-plugin fixture does; ordinary non-Bazel runs still build from source.
+`bun_test_artifacts` and `bun_test_codex_artifacts` link to the declared shared install store instead of extracting the full install.
 The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binary.
 `tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model

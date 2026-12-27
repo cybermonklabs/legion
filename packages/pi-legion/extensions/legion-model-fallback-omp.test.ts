@@ -106,6 +106,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
+  useRowGuard(COLD_PANE_GUARD_MS);
   const failures: unknown[] = [];
   for (const step of cleanup.splice(0).reverse()) {
     try {
@@ -118,7 +119,7 @@ afterEach(async () => {
   if (failures.length > 1) {
     throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
   }
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 function replies(blocks: readonly Block[], id: string): Response {
   return new Response(messageStream(blocks, id), {
@@ -396,7 +397,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -425,7 +426,7 @@ test.skipIf(skip)(
     expect(await pane.modelTimeline()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -446,7 +447,7 @@ test.skipIf(skip)(
     expect(await pane.modelTimeline()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -488,7 +489,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -511,7 +512,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([ROUTED]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const OVERLOAD_COOLDOWN_MS = 1_000;
@@ -681,7 +682,7 @@ test.skipIf(skip)(
       { sequence: 3, outcome: "clean", unprompted: undefined },
     ]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const SWITCH_TARGETS = [
@@ -727,6 +728,6 @@ for (const target of SWITCH_TARGETS) {
       expect(await pane.records()).toEqual([]);
       expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: 3 }]);
     },
-    COLD_PANE_GUARD_MS
+    300_000
   );
 }

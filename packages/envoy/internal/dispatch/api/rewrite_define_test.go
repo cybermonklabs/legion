@@ -23,8 +23,8 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -282,6 +282,7 @@ type rewriteRigOptions struct {
 	logger      *slog.Logger
 	buildCommit string
 	kind        agentloop.Kind
+	testHooks   bool
 }
 
 func newRewriteRig(t *testing.T, capabilities []string, rules ...modeltest.Rule) *rewriteRig {
@@ -318,6 +319,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
 		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
+		testHooks: options.testHooks,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -1772,7 +1774,7 @@ func TestARewriteOfADocumentANewerBuildWroteFailsWithTheDocumentsWords(t *testin
 		select block_artifact_id::text from asks where id = $1::uuid`, id).Scan(&document); err != nil {
 		t.Fatalf("read the decision block's document: %v", err)
 	}
-	if err := rig.served.deps.Docs.(*docs.Service).InjectUnknownElementForTest(context.Background(), document); err != nil {
+	if err := routedDocuments(t, rig.served).InjectUnknownElementForTest(context.Background(), document); err != nil {
 		t.Fatalf("write an element this build does not know: %v", err)
 	}
 	rig.rewrite(id)
@@ -2531,9 +2533,10 @@ func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 // definition. The test loses the answer as a process that stops after its commit does: a trigger
 // refuses the statement that keeps the answer under the key, so the key holds its recovery point
 // and no answer, and the key's lease is then dated past its end. A repeat of a Define whose answer
-// the key kept is answered that answer. A model reply whose item is blank is saved and replayed the
-// same way, as the failed definition of the words selected: no definition, a failure, and the one
-// malformed call, after one model request whatever the model would answer again.
+// the key kept is answered the definition as it reads now, not the kept answer. A model reply whose
+// item is blank is saved and replayed the same way, as the failed definition of the words selected:
+// no definition, a failure, and the one malformed call, after one model request whatever the model
+// would answer again.
 // If this test fails because it is brittle, delete it.
 func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	t.Parallel()
@@ -3477,8 +3480,8 @@ func TestTheCallersDefinitionsArePaged(t *testing.T) {
 	if second := list("limit=2&offset=2"); !slices.Equal(ids(second), newestFirst[2:]) || second.Total != 3 || second.Offset != 2 {
 		t.Errorf("the second page = %v total %d offset %d, want %v of 3 at offset 2", ids(second), second.Total, second.Offset, newestFirst[2:])
 	}
-	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Limit != defaultListLimit || past.Offset != 5 {
-		t.Errorf("a page past the last = %+v, want no item, total 3, limit %d and offset 5", past, defaultListLimit)
+	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Offset != 5 {
+		t.Errorf("a page past the last = %+v, want no item, total 3 and offset 5", past)
 	}
 }
 

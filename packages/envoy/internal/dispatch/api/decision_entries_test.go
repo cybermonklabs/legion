@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -137,7 +138,7 @@ const (
 func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `analyze artifacts, asks, graph_nodes, graph_tuples, document_blocks, block_refs, document_block_versions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze artifacts, asks, graph_nodes, graph_tuples, document_blocks, block_refs, document_block_versions`); err != nil {
 		t.Fatalf("analyze the tables the plan reads: %v", err)
 	}
 	tx, err := database.Pool.Begin(ctx)
@@ -856,6 +857,11 @@ func (r cliRun) String() string {
 
 func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 	t.Helper()
+	return runDispatchCLIAs(t, url, decidingSession, args...)
+}
+
+func runDispatchCLIAs(t *testing.T, url, session string, args ...string) cliRun {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
@@ -871,7 +877,7 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 		"HOME=" + home,
 		"DISPATCH_STATE_DIR=" + home,
 		"DISPATCH_HOST=omp",
-		"DISPATCH_SESSION_ID=" + decidingSession,
+		"DISPATCH_SESSION_ID=" + session,
 		"DISPATCH_URL=" + url,
 		"DISPATCH_TOKEN=agent-token",
 	}

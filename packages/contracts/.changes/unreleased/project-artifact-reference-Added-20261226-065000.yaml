@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The v2 project-artifacts API declares an optional `reference` query parameter for
+  exact id, slug and file-name matches across documents, files and images.
+  Clients can request matching pages with the existing pagination and deletion fields.
+time: 2026-12-26T06:50:00Z
+custom:
+  Issue: INFRA-7290

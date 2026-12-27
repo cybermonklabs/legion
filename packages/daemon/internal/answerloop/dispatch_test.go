@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -97,7 +98,7 @@ func TestAnAnswerThatCallsDispatchPostsItsReply(t *testing.T) {
 }
 
 func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
-	const unreadRoot = "c0000000-0000-4000-8000-000000000006"
+	const unreadRoot, unreadDirectRoot = "c0000000-0000-4000-8000-000000000006", "c0000000-0000-4000-8000-000000000007"
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
 	tools := &fakeDispatchTools{}
@@ -108,7 +109,7 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	agent, someone := map[string]any{"kind": "session", "id": "ses_tester"}, map[string]any{"kind": "user", "id": person.ID}
 	r.thread["replies"] = []any{map[string]any{"id": "c-own", "author": agent, "body": "Tested B too."}, map[string]any{"id": "c-3", "author": someone, "body": "Why B?"}}
 	r.ask["replies"] = []any{map[string]any{"id": "c-ask-own", "author": agent, "body": "A failed first."}, map[string]any{"id": "c-2", "author": someone, "body": "Why A?"}}
-	r.unreadable = map[string]bool{"/api/v1/comments/" + unreadRoot: true, "/api/v1/comments/": true}
+	r.unreadable = map[string]bool{"/api/v1/comments/" + unreadRoot: true, "/api/v1/comments/" + unreadDirectRoot: true, "/api/v1/comments/": true}
 	mention := func(id, root, ask string) intake.Handoff {
 		payload := map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why?"}
 		if root != "" {
@@ -123,22 +124,26 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	askReply := dispatchHandoff("ses_tester", bare("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": "c-2", "issue_key": "LEGION-9", "body": "Why A?", "ask_id": askID}))
 	askAnswer := dispatchHandoff("ses_tester", answeredEvent(34, person, askID, "question", []string{"B"}, new("Use B. Why A?")))
+	direct, _ := directPost("ses_tester", "ses_tester", "d-1", 41, 2, "Why plum?", map[string]any{"reply_to": threadRoot, "thread_root_id": threadRoot})
+	unreadDirect, _ := directPost("ses_tester", "ses_tester", "d-2", 42, 1, "Why pear?", map[string]any{"reply_to": unreadDirectRoot, "thread_root_id": unreadDirectRoot})
 	for _, h := range []intake.Handoff{threadReplyHandoff("ses_tester", "c-3", "Why B?"), askReply, askAnswer, mention("c-1", threadRoot, ""),
-		mention("c-6", unreadRoot, ""), mention("c-7", "", askID), mention("c-8", "", ""), messageHandoff("ses_tester", "m-1", 1, "Why?"),
+		mention("c-6", unreadRoot, ""), mention("c-7", "", askID), mention("c-8", "", ""), direct, unreadDirect, messageHandoff("ses_tester", "m-1", 1, "Why?"),
 		envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-9", "agent.ses_tester.k9", "Which?")} {
 		r.receive(h)
 	}
 	r.drain()
 	want := map[string]dispatchtool.Place{
-		"dispatch:c-3":        {Comments: []string{"c-3", threadRoot, "c-own"}},
-		"dispatch:c-2":        {Ask: askID, Comments: []string{"c-2", "c-ask-own"}},
-		"dispatch:34":         {Ask: askID, Comments: []string{"c-ask-own", "c-2"}},
-		"dispatch:c-1":        {Comments: []string{"c-1", threadRoot, "c-own", "c-3"}},
-		"dispatch:c-6":        {Comments: []string{"c-6", unreadRoot}},
-		"dispatch:c-7":        {Ask: askID, Comments: []string{"c-7", "c-ask-own", "c-2"}},
-		"dispatch:c-8":        {Comments: []string{"c-8", threadRoot, "c-own", "c-3"}},
-		"dispatch:m-1":        {Message: "m-1"},
-		"agent.ses_tester.k9": {Session: "ses_asker"},
+		"dispatch:c-3":           {Comments: []string{"c-3", threadRoot, "c-own"}},
+		"dispatch:c-2":           {Ask: askID, Comments: []string{"c-2", "c-ask-own"}},
+		"dispatch:34":            {Ask: askID, Comments: []string{"c-ask-own", "c-2"}},
+		"dispatch:c-1":           {Comments: []string{"c-1", threadRoot, "c-own", "c-3"}},
+		"dispatch:c-6":           {Comments: []string{"c-6", unreadRoot}},
+		"dispatch:c-7":           {Ask: askID, Comments: []string{"c-7", "c-ask-own", "c-2"}},
+		"dispatch:c-8":           {Comments: []string{"c-8", threadRoot, "c-own", "c-3"}},
+		"dispatch:d-1/attempt/2": {Comments: []string{"d-1", threadRoot, "c-own", "c-3"}},
+		"dispatch:d-2/attempt/1": {Comments: []string{"d-2", unreadDirectRoot}},
+		"dispatch:m-1":           {Comments: []string{"m-1"}},
+		"agent.ses_tester.k9":    {Session: "ses_asker"},
 	}
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
@@ -146,7 +151,7 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	if len(questions) != len(want) {
 		t.Fatalf("%d questions; want %d, one of each kind", len(questions), len(want))
 	}
-	unread := ""
+	unread := map[string]string{}
 	for _, q := range questions {
 		if q.State != store.QuestionPosted {
 			t.Errorf("question %s is %s; want posted", q.Identity, q.State)
@@ -154,23 +159,29 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 		if got, ok := tools.places[q.ID]; !ok || !reflect.DeepEqual(got, want[q.Identity]) {
 			t.Errorf("the dispatch tool for %s (%s) was handed %+v (opened %t); want %+v", q.Identity, q.Kind, got, ok, want[q.Identity])
 		}
-		if q.Identity == "dispatch:c-6" {
-			unread = q.ID
+		switch q.Identity {
+		case "dispatch:c-6":
+			unread[q.ID] = unreadRoot
+		case "dispatch:d-2/attempt/1":
+			unread[q.ID] = unreadDirectRoot
 		}
 	}
-	var warned []map[string]any
+	warned := map[string]int{}
 	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
 		var record map[string]any
 		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatalf("log line %s: %v", line, err)
 		}
 		if msg, _ := record["msg"].(string); strings.HasPrefix(msg, "answers: the thread the answer is posted in was not read") {
-			warned = append(warned, record)
+			question, _ := record["question"].(string)
+			if root, ok := unread[question]; !ok || record["level"] != "WARN" || !strings.Contains(fmt.Sprint(record["error"]), root) {
+				t.Errorf("the failed thread read logged %v; want a warning naming a question whose read failed and the root it read", record)
+			}
+			warned[question]++
 		}
 	}
-	if len(warned) != 1 || warned[0]["level"] != "WARN" || warned[0]["question"] != unread ||
-		!strings.Contains(fmt.Sprint(warned[0]["error"]), unreadRoot) {
-		t.Errorf("the failed thread read logged %v; want one warning naming question %s and the error reading %s", warned, unread, unreadRoot)
+	if len(unread) != 2 || !maps.EqualFunc(warned, unread, func(n int, _ string) bool { return n == 1 }) {
+		t.Errorf("the failed thread reads logged %v warnings by question; want one for each question whose read failed, %v", warned, unread)
 	}
 }
 

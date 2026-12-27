@@ -6,6 +6,8 @@
   `until` and `settled` refuse to start under `jest.useFakeTimers()`, because those timers hold `performance.now()` and every timer still until the test advances them (`packages/test-fixtures/src/wait.ts`).
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
+  A shell process a row starts can take that same deadline as `Date.now() + Math.floor(timeLeft())`.
+  Its fact loops compare epoch milliseconds with `LEGION_PROOF_DEADLINE_MS`, so the shared wait's margin leaves time for their diagnostic before the case guard ends the process (`controller-p0-run.test.ts`).
 
 - Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
@@ -14,15 +16,16 @@
 
   Move a timer of the code under test to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.
-  A file that keeps a reported sleep needs an entry in `packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json`: an outside process or server, or a span of time that is the test's subject, and a reason of at least eight words.
-  Only a path of the fixed boundary in `packages/test-fixtures/sleep-rule/check-policy.ts` can have one, so a new test file converts its sleeps, and a removed entry cannot come back once the list at the base leaves it out.
-  Until `.github/biome` is deleted, `//.github/scripts:check_biome_sleeps` also runs, over `.github/biome/bun-sleep-allowlist.json` and the `!` entries of the plugin overrides of `biome.json`, `packages/claude-envoy/biome.json` and `packages/test-fixtures/biome.json`: a change of an entry changes that list and those `!` entries the same way.
+  A file that keeps a reported sleep needs an entry in `packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json` and a reason of at least eight words.
+  Only an outside process, an outside server or elapsed time that the test measures justifies an exception.
+  New test files replace reported sleeps, and a removed entry cannot come back once the base list omits it.
 
 - Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
   For one fact, use `turnsUntil(what, done, { state, each, turn })` (`@legion/test-fixtures/fake-clock`), which takes no duration.
   It turns the real event loop until its fact holds and ends at the row's deadline, read in real time on an alarm armed at each mark of the row-deadline preload, since the fake clock holds every clock the row could read (`packages/test-fixtures/src/deadline.ts`).
+  For a fact that a promise carries, use `settledInRealTime(what, promise, state)` of the same module.
   For a race of a fact's outcomes, race them against `realTimeDeadline` (`@legion/test-fixtures/deadline`), which reads the row's deadline in real time.
-  Neither path may take a duration of its own.
+  No path may take a duration of its own.
   A wait for a fact moves no fake time: keep an advance of the clock only where the test's scenario needs it.
   `turnsUntil` also serves under real timers, through its `turn` option, where a wait must read its fact after each turn rather than poll it on an interval: `settleReads` (`packages/dispatch/web/src/features/issue-page/shared-controls-fixture.tsx`, through `onRealTurns`) turns the event loop one turn at a time.
   A wait for a paint the page builds over zero-delay tasks steps those tasks instead (`stepPageTasks`, `packages/dispatch/web/src/__tests__/page-tasks.ts`), so the wait takes the paint's own time and not one timer turn of the machine for each task.
@@ -31,6 +34,8 @@
   A falsy value or a rejection must not leave the wait pending.
   Keep the assertion on the result, or rethrow the original error.
   Under real timers, `settled` observes both outcomes and returns fulfilled values even when they are falsy.
+  `settled` and `settledInRealTime` turn the event loop between the promise and the test's next statement, so the code under test can go on first.
+  Where the test must act or read before it does, hold the stand-in there, or let the wait reject the stand-in's own promise (`FakeNats.settled`, `packages/claude-envoy/tests/channel-session-harness.ts`).
 
 - A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does.
   `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.

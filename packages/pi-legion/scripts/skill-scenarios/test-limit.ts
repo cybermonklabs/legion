@@ -14,6 +14,14 @@ export function rowWithLimit(
   return [() => onRowClock(limitMs, run), limitMs];
 }
 
+export function onScenarioClock(
+  run: () => void | Promise<void>,
+  ...waits: readonly Wait[]
+): () => Promise<void> {
+  const limitMs = rowLimit(...waits);
+  return () => onRowClock(limitMs, run);
+}
+
 export function fileRowLimit(...waits: readonly Wait[]): number {
   return fileLimit(rowLimit(...waits));
 }

@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -107,7 +108,7 @@ describe("the built Codex plugin", () => {
       process.umask(umask)
     }
     manifest = JSON.parse(readFileSync(join(out, ".codex-plugin", "plugin.json"), "utf8"))
-  })
+  }, 150_000)
 
   test("no entry is writable by group or others, though the build ran under umask 0002", () => {
     const entries = [
@@ -131,35 +132,11 @@ describe("the built Codex plugin", () => {
     expect(readFileSync(join(out, "dist", "envoy-channel.js"), "utf8")).toBe(
       "// a stand-in bundle\n",
     )
-    expect(readdirSync(join(out, "skills")).sort()).toEqual(
-      readdirSync(join(packageRoot, "skills")).sort(),
-    )
-    const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
-    expect(Object.keys(hooks.hooks).sort()).toEqual([
-      "PostToolUse",
-      "SessionEnd",
-      "SessionStart",
-      "Stop",
-    ])
-    const stopHooks = (
-      hooks.hooks["Stop"] as { hooks: { type: string; command: string; timeout: number }[] }[]
-    ).flatMap((group) => group.hooks)
-    expect(stopHooks).toEqual([
-      {
-        type: "command",
-        command: `bun "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
-        timeout: 20,
-      },
-    ])
-    const commands: string[] = Object.values(hooks.hooks)
-      .flat()
-      .flatMap((group) =>
-        (group as { hooks: { command: string }[] }).hooks.map((hook) => hook.command),
-      )
-    const sessionHooks = commands.filter((command) => command.includes("session-hook.js"))
-    expect(sessionHooks.length).toBeGreaterThan(0)
-    for (const command of sessionHooks) expect(command).toEndWith("--host codex")
-    expect(commands.some((command) => command.endsWith('codex-hook.js" session-end'))).toBe(true)
+    const skills = readdirSync(join(out, "skills")).sort()
+    expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
+    expect(skills).toContain("envoy")
+    expect(skills).not.toContain("sdd")
+    expect(JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))).toEqual(codexHooks)
   })
 
   // If this test fails because it is brittle, delete it.

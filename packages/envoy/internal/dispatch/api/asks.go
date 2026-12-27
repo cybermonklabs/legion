@@ -39,7 +39,7 @@ const (
 )
 
 func (s *server) askIDInputForOwner(ctx context.Context, q queryer, who model.Actor, owner owner) error {
-	asks, _, err := s.queryOwnerAsks(ctx, q, who, owner, "open")
+	asks, _, err := s.readOwnerAsks(ctx, q, who, owner, "open")
 	if err != nil {
 		return err
 	}
@@ -344,8 +344,8 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
-		ThreadID: rowID, Kind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
-		At: ask.CreatedAt, Author: actor, Question: true,
+		ThreadID: rowID, Kind: "ask", ItemKind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		ID: rowID, At: ask.CreatedAt, Author: actor, Question: true,
 	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -429,11 +429,12 @@ func (s *server) openAsk(
 }
 
 type editAskInput struct {
-	Question *string            `json:"question"`
-	Options  *[]model.AskOption `json:"options"`
-	Multiple *bool              `json:"multiple"`
-	Urgency  *string            `json:"urgency"`
-	Actor    *model.Actor       `json:"actor"`
+	Question    *string            `json:"question"`
+	Options     *[]model.AskOption `json:"options"`
+	Multiple    *bool              `json:"multiple"`
+	Urgency     *string            `json:"urgency"`
+	Actor       *model.Actor       `json:"actor"`
+	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }
 
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
@@ -519,6 +520,11 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	if unlockedAsk.BlockID != nil {
+		if document, err := blockArtifactOf(unlockedAsk); err == nil {
+			s.pauseContentWrite(r.Context(), document)
+		}
+	}
 	if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -560,7 +566,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil)
+	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil, input.DeleteCount)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -612,7 +618,7 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 	return ask
 }
 
-func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit) (model.Ask, model.AskEditPrevious, *model.Event, error) {
+func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit, deleteCount *int64) (model.Ask, model.AskEditPrevious, *model.Event, error) {
 	previous := model.NewAskEditPrevious(ask)
 	ask = wording.applyTo(ask)
 	if ask.BlockID != nil {
@@ -624,7 +630,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 			Question: wording.Question, Options: wording.Options, Multiple: wording.Multiple, Urgency: wording.Urgency,
 			QuestionMarkdown: wording.QuestionMarkdown,
 		}
-		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor)
+		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor, documentPrecondition(nil, deleteCount))
 		if err != nil {
 			return model.Ask{}, previous, nil, err
 		}
@@ -653,11 +659,22 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	// The ask's own references are read from the text its refs rows hold, before the edit and
+	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
+	// nothing for one a block holds, whose text this edit wrote into the document itself
+	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
+	// read from the document's block index (refs.AskBlockHeld).
+	held, err := refs.AskBlockHeld(ctx, tx, ask)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	askChanges, err = s.queueAskParts(ctx, ledger, ask, nil, editedAt, true, askChanges)
+	indexed := refs.AskIndexedText(ask, held)
+	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID,
+		indexed.Before(previous.Question), indexed.Question)
+	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	askChanges, err = s.queueAskParts(ctx, ledger, ask, indexed, nil, editedAt, true, askChanges)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
@@ -971,7 +988,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if len(document) == 1 {
 		listed, lastReplies, err = s.queryDocumentIssueAsks(r.Context(), who, key, document[0], state, len(open) == 1)
 	} else {
-		listed, lastReplies, err = s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(key), state)
+		listed, lastReplies, err = s.readOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(key), state)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1001,7 +1018,7 @@ func (s *server) queryDocumentIssueAsks(ctx context.Context, who model.Actor, ke
 		sources = append(sources, copy.Ask)
 	}
 	return queryAskReads(ctx, q, who, `
-		select `+inboxsql.AskReadColumns+` `+inboxsql.AskReadFrom+`
+		select `+inboxsql.AskReadColumns+`, `+askReaderScopeColumn(6)+` `+inboxsql.AskReadFrom+`
 		where a.issue_key = $1
 		  and exists (select 1 from artifacts doc where doc.id = $2::uuid and doc.issue_key = $1 and doc.kind = 'doc')
 		  and (coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = $2::uuid
@@ -1064,7 +1081,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
-	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	ask, err := s.loadAskFor(r.Context(), s.deps.Store.Pool, &who, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1090,7 +1107,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	replies, err := s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
+	replies, err := s.readReplyChainFor(r.Context(), s.deps.Store.Pool, who, &who, fmt.Sprintf(replyChainQuery, "ask_id"), ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1225,15 +1242,26 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 }
 
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
+	return s.loadAskFor(ctx, q, nil, id)
+}
+
+func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Actor, id string) (model.Ask, error) {
 	if hidesID(ctx, id) {
 		return model.Ask{}, pgx.ErrNoRows
 	}
 	var openedEventID *int64
+	var scope *string
+	arguments, extra, scopeColumn := []any{id}, []any{&openedEventID}, ``
+	if scopeFor != nil {
+		arguments = append(arguments, refs.VisibilityArg(*scopeFor))
+		extra = append(extra, &scope)
+		scopeColumn = `, ` + askReaderScopeColumn(2)
+	}
 	ask, _, err := scanAskRead(q.QueryRow(ctx, `
-		select `+inboxsql.AskReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+`
+		select `+inboxsql.AskReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+scopeColumn+`
 		`+inboxsql.AskReadFrom+`
 		where a.id = $1
-	`, id), &openedEventID)
+	`, arguments...), extra...)
 	if err != nil {
 		return model.Ask{}, err
 	}
@@ -1241,46 +1269,48 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 		return model.Ask{}, missingAskOpenedEvent(ask.ID)
 	}
 	ask.OpenedEventID = openedEventID
+	if scopeFor != nil {
+		ask.Scope = model.ScopeNamed(scope)
+	}
 	return ask, nil
 }
 
 var (
-	listIssueAsksQueryAll = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
-		where a.issue_key = $1 order by a.created_at, a.id`
-	listIssueAsksQueryOpen = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
-		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
-	listIssueAsksQueryAnswered = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
-		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
-	listArtifactAsksQueryAll = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
-		where a.artifact_id = $1 order by a.created_at, a.id`
-	listArtifactAsksQueryOpen = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
-		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
-	listArtifactAsksQueryAnswered = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
-		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
+	readerIssueAsksQueryAll         = ownerAsksStatement(`a.issue_key = $1`)
+	readerIssueAsksQueryOpen        = ownerAsksStatement(`a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'open'`)
+	readerIssueAsksQueryAnswered    = ownerAsksStatement(`a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'answered'`)
+	readerArtifactAsksQueryAll      = ownerAsksStatement(`a.artifact_id = $1`)
+	readerArtifactAsksQueryOpen     = ownerAsksStatement(`a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'open'`)
+	readerArtifactAsksQueryAnswered = ownerAsksStatement(`a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'answered'`)
 )
 
-func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
+func ownerAsksStatement(where string) string {
+	return `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + inboxsql.AskReadFrom + `
+		where ` + where + ` order by a.created_at, a.id`
+}
+
+func (s *server) readOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
 		value = *owner.IssueKey
 		switch state {
 		case "open":
-			query = listIssueAsksQueryOpen
+			query = readerIssueAsksQueryOpen
 		case "answered":
-			query = listIssueAsksQueryAnswered
+			query = readerIssueAsksQueryAnswered
 		default:
-			query = listIssueAsksQueryAll
+			query = readerIssueAsksQueryAll
 		}
 	case owner.ArtifactID != nil:
 		value = *owner.ArtifactID
 		switch state {
 		case "open":
-			query = listArtifactAsksQueryOpen
+			query = readerArtifactAsksQueryOpen
 		case "answered":
-			query = listArtifactAsksQueryAnswered
+			query = readerArtifactAsksQueryAnswered
 		default:
-			query = listArtifactAsksQueryAll
+			query = readerArtifactAsksQueryAll
 		}
 	default:
 		return nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
@@ -1289,6 +1319,7 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 }
 
 func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
+	args = append(args, refs.VisibilityArg(who))
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, nil, err
@@ -1307,11 +1338,13 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement st
 func scanAskReads(rows pgx.Rows) ([]model.Ask, map[string]model.AskLastReply, error) {
 	asks := []model.Ask{}
 	replies := map[string]model.AskLastReply{}
+	var scope *string
 	for rows.Next() {
-		ask, reply, err := scanAskRead(rows)
+		ask, reply, err := scanAskRead(rows, &scope)
 		if err != nil {
 			return nil, nil, err
 		}
+		ask.Scope = model.ScopeNamed(scope)
 		if reply != nil {
 			replies[ask.ID] = *reply
 		}

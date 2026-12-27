@@ -21,16 +21,20 @@ import (
 )
 
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
+	by supervise.Asker) (status int, notRestarted string, started, ok bool) {
 	c := m.Claim()
-	if supervise.FailedOrRetired(c.State) {
-		if isPhaseWorker(c.Role) {
+	forgot := ""
+	if supervise.RunsNothingState(c.State) {
+		if isPhaseWorker(c.Role) || fresh {
 			ctx, decided := s.decision(r, token)
-			err := m.ForgetLaunchFailures(ctx, string(by))
+			left, err := m.PrepareAskedRetry(ctx, by, fresh)
 			decided()
 			if err != nil {
-				s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
+				s.operationFailure(w, r, by, "retry", token, err)
 				return 0, "", false, false
+			}
+			if forgot = left; forgot != "" {
+				s.log.Info("api: a fresh session left the claim's recorded session behind", "claim", token, "session", forgot)
 			}
 		}
 		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
@@ -62,29 +66,15 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		s.logRequestFailure(r, err, "api: read the issue of a phase worker to retry", "claim", token)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
 	}
-	held, heldOfClaim, err := s.heldTaskOfClaim(r.Context(), recorded, c.Role, c.Token)
+	working, err := s.phaseForRetry(r.Context(), recorded, c.Role, c.Token)
 	if err != nil {
-		s.logRequestFailure(r, err, "api: read the held tasks of a phase worker to retry", "claim", token)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
+		s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
+		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
 	}
-	works := heldOfClaim
-	if !works {
-		if works, err = s.worksPhase(r.Context(), recorded, c.Role); err != nil {
-			s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
-			return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
-		}
-	}
-	if !works {
+	if working == "" {
 		return 0, "", nil, false
 	}
-	working := record.StandsAt(*recorded)
-	if heldOfClaim {
-		working = held.From
-	}
-	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token})
-	if heldOfClaim || recorded.Phase == phase.Held {
-		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task, Claim: c.Token}
-	}
+	fact := intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token}
 	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply the operator's retry of a phase", "claim", token, "issue", c.Issue)
@@ -97,9 +87,6 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, true
-	}
-	if after != nil && after.Phase == phase.Held {
-		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, true
 	}
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
 		back := "the daemon goes back to that start by itself"
@@ -118,56 +105,48 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	return http.StatusAccepted, "", nil, true
 }
 
-func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role claim.Role) (bool, error) {
+func (s *server) phaseForRetry(ctx context.Context, recorded *record.Issue, role claim.Role, token claim.Token) (phase.Phase, error) {
 	if recorded == nil {
-		return false, nil
+		return "", nil
 	}
-	if recorded.RunsAt(record.StandsAt(*recorded), role) {
-		return true, nil
+	at := record.StandsAt(*recorded)
+	if recorded.RunsAt(at, role) {
+		return at, nil
 	}
-	if !record.HeldFor(*recorded, record.HoldTaskStopped) {
-		return false, nil
-	}
-	var works bool
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		works, err = record.WorksAt(ctx, s.records, tx, *recorded, record.StandsAt(*recorded), role)
-		return err
+	otherStep := slices.ContainsFunc(recorded.Running, func(step record.RunningStep) bool {
+		return step.Role == role && !step.Held
 	})
-	return works, err
-}
-
-func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, role claim.Role, token claim.Token) (held record.HeldTask, ok bool, err error) {
-	if recorded == nil {
-		return record.HeldTask{}, false, nil
+	stopped := record.HeldFor(*recorded, record.HoldTaskStopped)
+	if !otherStep && !stopped {
+		return "", nil
 	}
-	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := s.records.Plan(ctx, tx, recorded.Key, recorded.Generation)
-		if err != nil || stored == nil {
-			return err
-		}
-		ofRole := slices.DeleteFunc(record.HeldTasks(*recorded, stored), func(task record.HeldTask) bool {
-			return task.Stopped || task.Role != role || task.Reason == record.HoldForChildren
-		})
-		run, ran, err := s.records.RunOfClaim(ctx, tx, recorded.Key, recorded.Generation, token)
-		if err != nil {
-			return err
-		}
-		if ran && run.Mark == record.RunOpen && run.Role == role {
-			if at := slices.IndexFunc(ofRole, func(task record.HeldTask) bool { return task.Task == run.Ref.Task().String() }); at >= 0 {
-				held, ok = ofRole[at], true
+	return store.ReadOnly(ctx, s.pool, "read the phase worked by the claim to retry", func(ctx context.Context, tx pgx.Tx) (phase.Phase, error) {
+		if stopped {
+			works, err := record.WorksAt(ctx, s.records, tx, *recorded, at, role)
+			if err != nil || works {
+				return at, err
 			}
-			return nil
 		}
-		if len(ofRole) == 1 {
-			held, ok = ofRole[0], true
+		if !otherStep {
+			return "", nil
 		}
-		return nil
+		run, found, err := s.records.RunOfClaim(ctx, tx, recorded.Key, recorded.Generation, token)
+		if err != nil || !found || run.Mark != record.RunOpen || run.Role != role {
+			return "", err
+		}
+		if worker, ours := run.ClaimOf(s.project); !ours || worker != token {
+			return "", nil
+		}
+		open := []record.Run{run}
+		for _, step := range recorded.Running {
+			if step.Role == role && !step.Held {
+				if _, matches := record.RunOfStep(open, recorded.Key, step); matches {
+					return step.Phase, nil
+				}
+			}
+		}
+		return "", nil
 	})
-	if err != nil {
-		return record.HeldTask{}, false, err
-	}
-	return held, ok, nil
 }
 
 func (s *server) restartedIssue(ctx context.Context, issue string, working phase.Phase) (recorded *record.Issue, waits *slotWait, err error) {
@@ -225,12 +204,12 @@ func (w slotWait) runs(token claim.Token) string {
 }
 
 func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
+	forgot string, by supervise.Asker) (status int, notRestarted string, started, ok bool) {
 	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestAskedRetry{Claim: token, FreshSession: fresh, By: by})
 	switch {
 	case stopping != "":
 		return s.refusedAfterTheForget(w, r, m, token, forgot, stopping, func() { s.refuse(w, r, http.StatusServiceUnavailable, stopping) })
-	case underWay, errors.Is(err, supervise.ErrSuspendHeld):
+	case underWay:
 		return http.StatusAccepted, "", true, true
 	case err != nil && !refusedByTheMachine(err):
 		s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
@@ -243,7 +222,7 @@ func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervi
 
 func refusedByTheMachine(err error) bool {
 	var refused *supervise.RefusedError
-	return errors.As(err, &refused) || holdRefusal(err) || errors.Is(err, wait.ErrWaiting)
+	return errors.As(err, &refused) || errors.Is(err, wait.ErrWaiting)
 }
 
 func failedAfterTheForget(err error, token claim.Token, forgot string) error {
@@ -276,18 +255,4 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 		"claim", token, "session", forgot, "state", state, "refusal", refusal)
 	return http.StatusOK, fmt.Sprintf("%s left its recorded session %s behind for a fresh session, and its start was refused: %s. It is %s now, with no session recorded; %s",
 		token, forgot, refusal, state, showsItsState), false, true
-}
-
-func (s *server) forgetRecordedSession(r *http.Request, m *supervise.Machine, token claim.Token, session string,
-	by supervise.SuspendSource) error {
-	if s.beforeForgetSessionHandle != nil {
-		s.beforeForgetSessionHandle()
-	}
-	ctx, decided := s.decision(r, token)
-	defer decided()
-	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: by}); err != nil {
-		return err
-	}
-	s.log.Info("api: a fresh session left the claim's recorded session behind", "claim", token, "session", session)
-	return nil
 }

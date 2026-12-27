@@ -128,9 +128,9 @@ type brokerFleet struct {
 	env    []string
 }
 
-func startBrokerPair(t *testing.T, binary string) *brokerFleet {
+func startBrokerPair(t *testing.T, binary string, env ...string) *brokerFleet {
 	t.Helper()
-	return startBrokerFleet(t, binary, make([]time.Duration, 2))
+	return startBrokerFleet(t, binary, make([]time.Duration, 2), env...)
 }
 
 func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env ...string) *brokerFleet {
@@ -352,7 +352,7 @@ type soloBroker struct {
 	DatabaseURL string
 }
 
-func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBroker {
+func startSoloBroker(t *testing.T, binary string, drain time.Duration, env ...string) *soloBroker {
 	t.Helper()
 	solo := &soloBroker{DatabaseURL: storetest.URL(t)}
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -360,7 +360,7 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 	caller := newListedCaller(t)
 	solo.Process = startBroker(t, brokerOptions{
 		Binary: binary,
-		Env: append([]string{
+		Env: append(append([]string{
 			"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 			"BROKER_DATABASE_URL=" + solo.DatabaseURL,
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -368,7 +368,7 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 			"BROKER_SECRETS_STORE=memory",
 			"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
 			"BROKER_DRAIN_SECONDS=" + strconv.Itoa(int(drain/time.Second)),
-		}, caller.Env...),
+		}, caller.Env...), env...),
 	})
 	solo.Client = newBrokerClient(t, "http://"+solo.Process.Addr, solo.Process.Addr, caller.Token)
 	return solo
@@ -485,11 +485,10 @@ func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T
 // is built once for every row here.
 //
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its draining row must see both observations and send the second SIGTERM inside the broker's 120 s drain, and hold a request in flight past oldShutdownBudget inside it).
 func TestTwoBrokers(t *testing.T) {
-	binary := buildBroker(t)
-	pair := startBrokerPair(t, binary)
+	t.Parallel()
+	binary, giveUp := brokerGivingUp(t)
+	pair := startBrokerPair(t, binary, giveUp)
 	conn := pair.database(t)
 
 	t.Run("1_TwoConcurrentRefreshesOfOneRefreshToken", func(t *testing.T) {
@@ -580,7 +579,7 @@ func TestTwoBrokers(t *testing.T) {
 
 	t.Run("3_TwoProcessesMigratingAtOnce", func(t *testing.T) {
 		t.Parallel()
-		fresh := startBrokerFleetOn(t, binary, storetest.DatabaseURL(t), make([]time.Duration, 2))
+		fresh := startBrokerFleetOn(t, binary, storetest.DatabaseURL(t), make([]time.Duration, 2), giveUp)
 		for i, process := range fresh.Processes {
 			if process.Addr == "" {
 				t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
@@ -714,7 +713,7 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatalf("the row holds its release %s into the shutdown, with %s beside that, and POST /v1/grants/{id}/values works for at most %s (wire.ReleaseDeadline); want holdFor and releaseMargin below that bound, which otherwise ends the release before the hold does",
 				holdFor, releaseMargin, wire.ReleaseDeadline)
 		}
-		solo := startSoloBroker(t, binary, drain)
+		solo := startSoloBroker(t, binary, drain, giveUp)
 		t.Cleanup(func() { _ = solo.Process.Cmd.Process.Kill() })
 		machineKey := ciphertest.NewSigningKey(t)
 		authorization := solo.Client.DeviceLogin(t, machineKey, multiprocessPerson, host)
@@ -731,7 +730,7 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
 			defer cancel()
 			_ = holder.Rollback(cleanup)
 		}()
@@ -802,7 +801,7 @@ func TestTwoBrokers(t *testing.T) {
 				gaveUp[0]["error"], holdFor, oldShutdownBudget, solo.Process.Log())
 		}
 
-		control := startSoloBroker(t, binary, 0)
+		control := startSoloBroker(t, binary, 0, giveUp)
 		if status, body := mustRequest(t, control.Process.Addr, "/v1/settings"); status != http.StatusOK {
 			t.Fatalf("GET /v1/settings at the control broker %s before its signal = %d %s; want 200",
 				control.Process.Addr, status, body)
@@ -825,7 +824,7 @@ func TestTwoBrokers(t *testing.T) {
 
 	t.Run("7_ADrainingPodStillTakesAPeersReread", func(t *testing.T) {
 		const drain = 30 * time.Second
-		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain})
+		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain}, giveUp)
 		draining := stopping.Processes[1]
 		requireHealthy(t, draining.Addr)
 
@@ -1000,7 +999,7 @@ type rolloutBroker struct {
 
 func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	t.Parallel()
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	databaseURL := storetest.URL(t)
 	conn := connectToBroker(t, databaseURL)
 	cluster, github := oidctest.New(t), oidctest.New(t)
@@ -1011,7 +1010,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	start := func(t *testing.T, name, fixer string) rolloutBroker {
 		t.Helper()
 		process := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-			"BROKER_EXCHANGE_ACCOUNTS="+rolloutAccounts(fixer), "BROKER_POD_REGISTRARS="+rolloutRegistrars())})
+			"BROKER_EXCHANGE_ACCOUNTS="+rolloutAccounts(fixer), "BROKER_POD_REGISTRARS="+rolloutRegistrars(), giveUp)})
 		return rolloutBroker{name: fmt.Sprintf("%s (%s)", name, process.Addr), fixer: fixer, process: process, client: newLiveBroker(process.Addr, key)}
 	}
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)

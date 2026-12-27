@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -48,10 +49,18 @@ func (l *bootReadsLane) publishWhole(runs []map[string]any, suite, workflowRun m
 }
 
 type bootReadsLane struct {
-	t    *testing.T
-	js   nats.JetStreamContext
-	sent int
-	last uint64
+	t      *testing.T
+	js     nats.JetStreamContext
+	sent   int
+	last   uint64
+	stream string
+}
+
+func (l *bootReadsLane) copyStream() string {
+	if l.stream == "" {
+		return bus.Stream
+	}
+	return l.stream
 }
 
 func (l *bootReadsLane) deliver(event string, body map[string]any) uint64 {
@@ -61,6 +70,9 @@ func (l *bootReadsLane) deliver(event string, body map[string]any) uint64 {
 	envelope, carried := contracts.GithubCICopy(input, raw)
 	if !carried {
 		l.t.Fatalf("GitHub's lane carries no copy of the %s delivery %s", event, raw)
+	}
+	if l.copyStream() == cievidence.CopiesStream {
+		envelope.Topic = contracts.GitHubCICopyReferenceStreamSubject(envelope.Topic)
 	}
 	return l.publish(envelope)
 }
@@ -72,6 +84,9 @@ func (l *bootReadsLane) marker(body map[string]any) uint64 {
 	copied, carried := contracts.GithubCICopy(input, raw)
 	if !carried {
 		l.t.Fatalf("GitHub's lane carries no copy of the status delivery %s", raw)
+	}
+	if l.copyStream() == cievidence.CopiesStream {
+		copied.Topic = contracts.GitHubCICopyReferenceStreamSubject(copied.Topic)
 	}
 	return l.publish(contracts.GithubCICopyMarker(copied, input, 2_000_000, "past the hub's max payload of 1048576 bytes"))
 }
@@ -159,7 +174,7 @@ func (l *bootReadsLane) rerun(r bootReadsRerun) {
 func (l *bootReadsLane) awaitApplied(seq uint64) {
 	l.t.Helper()
 	bootReadsAwait(l.t, fmt.Sprintf("the CI intake to apply stream sequence %d", seq), func() (string, bool) {
-		info, err := l.js.ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
+		info, err := l.js.ConsumerInfo(l.copyStream(), bus.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false
 		}
@@ -339,13 +354,13 @@ func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Poo
 	t.Helper()
 	var bound *nats.ConsumerInfo
 	bootReadsAwait(t, "the CI intake to make dispatch-ci and store its position", func() (string, bool) {
-		info, err := js.ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
+		info, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false
 		}
 		bound = info
 		var positions int
-		if err := pool.QueryRow(context.Background(), `select count(*) from ci_event_positions where durable = $1`, bus.DispatchCIDurable).Scan(&positions); err != nil {
+		if err := pool.QueryRow(context.Background(), `select count(*) from ci_event_positions where durable = $1`, bus.DispatchCICopiesPosition).Scan(&positions); err != nil {
 			return "ci_event_positions: " + err.Error(), false
 		}
 		return fmt.Sprintf("%d positions stored", positions), positions > 0

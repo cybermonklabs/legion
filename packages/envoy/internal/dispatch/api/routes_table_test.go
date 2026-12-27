@@ -247,6 +247,8 @@ func routeProbeBody(route apiRoute) string {
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
 		return `{"state":"approved"}`
+	case "POST /api/v2/issues/{key}/parent-approvals":
+		return `{"spec_version":1}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
 	case "POST /api/v1/asks/{id}/rewrites":
@@ -285,18 +287,23 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 }
 
 var bearerOwnCookieRefusals = map[string]apicode.Code{
-	"/access/person":             apicode.AccessAccountRequired,
-	"/projects/{key}/membership": apicode.AccessAccountRequired,
+	"/access/person":                                         apicode.AccessAccountRequired,
+	"/projects/{key}/membership":                             apicode.AccessAccountRequired,
+	"/issues/{key}/runs/{run}/launches/{number}":             apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/report":                        apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/report-applications/{receipt}": apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/report-returns/{receipt}":      apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/reports/{receipt}":             apicode.RunReportForbidden,
 }
 
-func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {
+func ownCookieRefusalCode(route apiRoute) (string, bool) {
 	pattern, _ := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
 	code, own := bearerOwnCookieRefusals[pattern]
-	if !own || response.Code != http.StatusForbidden {
-		return false
+	if !own {
+		return "", false
 	}
 	want, _, _ := codePair(route.Version, code)
-	return refusalCode(response.Body.Bytes()) == want
+	return want, true
 }
 
 func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string) string {
@@ -375,7 +382,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
 		response := probe(t, route, credential)
-		if refused, _ := authRefusal(response); !refused && (credential != "cookie" || !refusedWithItsOwnCode(route, response)) {
+		if want, own := ownCookieRefusalCode(route); credential == "cookie" && own {
+			if response.Code != http.StatusForbidden || refusalCode(response.Body.Bytes()) != want {
+				t.Fatalf("%s %s refused the cookie with %d %s, want HTTP 403 %s", route.Method, route.Pattern, response.Code, response.Body.String(), want)
+			}
+			return
+		}
+		if refused, _ := authRefusal(response); !refused {
 			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
 		}
 	}
@@ -416,6 +429,24 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
 				expectAdmitted(t, route, "bearer")
+			case authBrowser:
+				expectRefused(t, route, "anonymous")
+				expectAdmitted(t, route, "cookie")
+				for _, token := range []string{"bearer", withP0} {
+					response := probe(t, route, token)
+					if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
+						t.Errorf("token answered %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body)
+					}
+				}
+			case authSignIn:
+				expectRefused(t, route, "anonymous")
+				expectAdmitted(t, route, "cookie")
+				expectScopeRefusal(t, route, "bearer")
+				expectScopeRefusal(t, route, personOnly)
+				expectScopeRefusal(t, route, personal)
+				expectScopeRefusal(t, route, withP0)
+			default:
+				t.Fatalf("route %s %s has auth %q", route.Method, route.Pattern, route.Auth)
 			}
 		})
 	}

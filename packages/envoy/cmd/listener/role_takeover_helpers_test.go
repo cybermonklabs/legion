@@ -17,11 +17,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -241,8 +242,8 @@ func framesNoReadCanTellTheRoleOf(t testing.TB) []markedFrame {
 		{shape: "a role mark that is a number, under a topic that names no role", mark: marks[3], data: numberMark},
 	}
 	for _, frame := range frames {
-		if _, err := readRoleFrame(frame.data); !errors.Is(err, errRoleFrameUnreadable) {
-			t.Fatalf("readRoleFrame answers %v for %s; want errRoleFrameUnreadable", err, frame.shape)
+		if _, err := roleframe.Read(frame.data); !errors.Is(err, roleframe.ErrUnreadable) {
+			t.Fatalf("roleframe.Read answers %v for %s; want roleframe.ErrUnreadable", err, frame.shape)
 		}
 	}
 	return frames

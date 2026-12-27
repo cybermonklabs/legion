@@ -10,12 +10,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const (
@@ -525,7 +524,7 @@ func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 		size := row.from
 		sizes := make([]int, 0, len(row.want))
 		for range row.want {
-			size = nextSearchItemsFillBatch(size, row.most, row.held, row.newKind)
+			size = NextTimedBatch(size, row.most, row.held, SearchItemsFillBatchTarget, row.newKind)
 			sizes = append(sizes, size)
 		}
 		if fmt.Sprint(sizes) != fmt.Sprint(row.want) {
@@ -556,7 +555,7 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 				if held <= SearchItemsFillBatchTarget {
 					t.Fatalf("the batch answers that it held the lock for %s, after the store's clock moved more than %s under it", held, SearchItemsFillBatchTarget)
 				}
-				next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, false)
+				next := NextTimedBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, SearchItemsFillBatchTarget, false)
 				budget := SearchItemsFillBatch * SearchItemsFillBatchTarget
 				if time.Duration(next)*held > budget || time.Duration(next+1)*held <= budget {
 					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want the most items that at its time per item hold the lock for %s at most",
@@ -571,7 +570,7 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 				if held != 0 {
 					t.Fatalf("the batch answers that it held the lock for %s, want none: it waited real time under the lock, which the store's clock does not count", held)
 				}
-				if next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, false); next != SearchItemsFillBatch {
+				if next := NextTimedBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, SearchItemsFillBatchTarget, false); next != SearchItemsFillBatch {
 					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want %d, the size it had and the most a pass reads",
 						SearchItemsFillBatch, held, next, SearchItemsFillBatch)
 				}
@@ -596,21 +595,15 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			if err := holder.QueryRow(ctx, `select pg_backend_pid() from search_items_fill for update`).Scan(&holderPID); err != nil {
 				t.Fatalf("hold the cursor's row: %v", err)
 			}
+			batching, batchPID := singleConnection(t, store)
 			ran := make(chan batch, 1)
 			go func() {
-				result, err := store.fillSearchItemsBatch(ctx, SearchItemsFillBatch)
+				result, err := batching.fillSearchItemsBatch(ctx, SearchItemsFillBatch)
 				ran <- batch{result.held, err}
 			}()
-			testwait.Until(t, "the fill batch to wait on the cursor's row", func() (bool, bool) {
-				var waiting bool
-				if err := store.Pool.QueryRow(ctx, `
-					select exists (select 1 from pg_stat_activity
-					                where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))`,
-					holderPID).Scan(&waiting); err != nil {
-					t.Fatalf("read whether the fill batch waits on the cursor's row: %v", err)
-				}
-				return waiting, waiting
-			})
+			if early, answered := awaitBlockedBy(t, store, uint32(holderPID), batchPID, ran); answered {
+				t.Fatalf("the fill batch answered (held %s, %v) before it waited on the cursor's row", early.held, early.err)
+			}
 			fake.Advance(row.advance)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("let the cursor's row go: %v", err)

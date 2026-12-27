@@ -33,6 +33,7 @@ const tables = [
   "pull_request_deploys",
   "deploys",
   "applied_deliveries",
+  "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
   "ci_check_runs",
@@ -48,6 +49,7 @@ const tables = [
   "ci_receipt_debts",
   "ci_loss_recovery",
   "ci_loss_interior_scan",
+  "ci_head_evidence",
   "pull_request_event_window_checks",
   "check_states_owed",
   "task_progress_owed",
@@ -83,6 +85,8 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_folds",
+  "issues_never_appended",
   "projects",
   "project_rank_orders",
   "core_outage_items",
@@ -107,6 +111,8 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  // Deleting embeddings can append write counts; the next reset pass empties this table.
+  "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
@@ -176,6 +182,8 @@ const tables = [
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
@@ -199,6 +207,12 @@ const tablesIfPresent = [
   "issue_task_progress_rules",
   // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
+  // kept for one release: one-source-ref-repair
+  "refs_one_source_owed",
+  // kept for one release: one-source-ref-repair
+  "refs_one_source_seed_owed",
+  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
+  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -317,6 +331,8 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
   search_items_bm25_terms_fill: keptFillRecord,
+  search_builtin_ranking:
+    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -363,6 +379,9 @@ const kept: Readonly<Record<string, string>> = {
     "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
   word_records_cursor:
     "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
+  // kept for one release: one-source-ref-repair
+  refs_one_source_seed_cursor:
+    "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
 };
 
 const slowStatementMs = 1000;
@@ -597,7 +616,7 @@ ${rewrites
         -- own finally.
         ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
-        -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
+        -- packages/dispatch/e2e/tools/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of
         -- the words is a change of that script. (This comment does not spell the line the script
         -- matches, so a copy of the block the server writes cannot match it either.)

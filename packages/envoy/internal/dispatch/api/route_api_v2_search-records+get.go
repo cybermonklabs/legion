@@ -22,8 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
 			strconv.Itoa(wholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
-			"search_id its answer carried), searched_at, source, the caller as the request's access-log line names " +
-			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
+			"search_id its answer carried), searched_at, source, the caller recorded for the search " +
+			"(caller_kind and caller_id; a broker token keeps its writer even when its access line names " +
+			"its proved session), its client (the User-Agent, and for an answerer search the asking " +
 			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
 			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
 			"page_limit and page_offset, total " +
@@ -36,9 +37,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
-			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
+			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
-			"kind is missing; absent where the read failed before it " +
+			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
+			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
+			"pg_textsearch or a recorded move from built-in ranking is waiting for every search index to be built; " +
+			"an always-BM25 database keeps its BM25 path during a build; absent where the read failed before it " +
 			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +

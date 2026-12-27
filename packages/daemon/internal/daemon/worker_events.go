@@ -187,12 +187,35 @@ func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event
 	if err != nil {
 		return err
 	}
+	if event.ID != "" {
+		tag, err := tx.Exec(ctx, `insert into worker_event_ids (id) values ($1) on conflict (id) do nothing`, event.ID)
+		if err != nil {
+			return fmt.Errorf("record the id of worker event %s: %w", event.ID, err)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+	}
 	return w.records.Enqueue(ctx, tx, row)
 }
 
 func (w *workflowRuntime) enqueueWorkerEvent(ctx context.Context, event workerevent.Event) error {
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return w.queueWorkerEvent(ctx, tx, event)
+	})
+}
+
+func (w *workflowRuntime) writeWithWorkerEvents(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := write(ctx); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if err := w.queueWorkerEvent(ctx, tx, event); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

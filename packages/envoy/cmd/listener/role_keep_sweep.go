@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -80,31 +81,33 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		case <-ctx.Done():
 			return
 		}
-		release, held := cfg.roleKeepDrains.tryHold(role)
-		guard := &keptRoleGuard{release: release, held: held, take: func(context.Context) (func(), bool) { return cfg.roleKeepDrains.tryHold(role) }}
 		lanes := walk.lanes[role]
 		var left []keptLane
 		for _, keepFor := range slices.Sorted(maps.Keys(lanes)) {
 			lane := keptLane{role: role, keepFor: keepFor}
-			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold, guard) {
+			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold) {
 				left = append(left, lane)
 			}
 		}
 		records, takenRole := taken[role]
-		if !guard.held || (!takenRole && len(left) == 0) {
-			guard.letGo()
+		if !takenRole && len(left) == 0 {
+			<-sweep.slots
+			continue
+		}
+		release, held := cfg.roleKeepDrains.tryHold(role)
+		if !held {
 			<-sweep.slots
 			continue
 		}
 		admitted := cfg.roleKeepDrains.run(func(context.Context) {
-			waiting := handOverSweptRole(ctx, cfg, role, records, left, guard.release)
+			waiting := handOverSweptRole(ctx, cfg, role, records, left, release)
 			if len(waiting) != 0 {
 				raiseKeptRoleWake(ctx, cfg, role, waiting)
 			}
 			<-sweep.slots
 		})
 		if !admitted {
-			guard.letGo()
+			release()
 			<-sweep.slots
 			return
 		}
@@ -255,25 +258,13 @@ func (h *keptSweepHold) finished(cursor walkedKeptCopy) {
 	}
 }
 
-func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, hold *keptSweepHold, guard *keptRoleGuard) bool {
+func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, hold *keptSweepHold) bool {
 	if len(walked) == 0 {
 		return false
 	}
 	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
-	defer cancelHead()
-	readHead := func() (keptLaneHead, error) {
-		if guard.held {
-			return readKeptLaneHead(bus.WithLockHeld(headCtx), cfg.client, lane)
-		}
-		return readKeptLaneHead(headCtx, cfg.client, lane)
-	}
-	head, err := readHead()
-	for guard.held && bus.RequestUnsent(err) {
-		if !guard.awaitReconnect(headCtx, cfg, err) && guard.held {
-			break
-		}
-		head, err = readHead()
-	}
+	head, err := readKeptLaneHead(headCtx, cfg.client, lane)
+	cancelHead()
 	if err != nil {
 		hold.at(lane.role, keptSweepHoldUnread, walked)
 		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep could not read a role's kept lane",
@@ -488,11 +479,11 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane
 		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 			continue
 		}
-		frame, err := readRoleFrame(stored.Data)
+		frame, err := roleframe.Read(stored.Data)
 		if err != nil {
 			continue
 		}
-		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
+		if item := frame.Envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
 			return true, nil
 		}
 	}

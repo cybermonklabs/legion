@@ -363,15 +363,21 @@ declarations only, under the ignored `.tsbuild/`, and an import of another progr
 that no reference allows fails. The clean comes first so that every run checks every file:
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
+The command also checks `web/tsconfig.scripts.json` with the native checker used in CI.
 
-CI checks the same four programs as four Bazel targets that run at once, one for each program
+CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
-`:typecheck_e2e`, each `bun x --bun tsc -p <program> --noEmit` on the pinned Bun). A program that
-references others reads their declarations, which `bun run typecheck:declarations` writes under
-`.tsbuild/` without checking them (`tsc -b --noCheck` over `web/tsconfig.test.json`, which
-references the app and the scripts). To check one program by hand, run
-`bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
-program you changed).
+`:typecheck_e2e`). A program that references others reads their declarations, which
+`bun run typecheck:declarations` writes under `.tsbuild/` without checking them
+(`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
+the scripts). To check the scripts locally, run `bun run typecheck:declarations`
+and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
+The Bazel declaration build uses the generated API files declared by `//packages/contracts:api_generated` and runs only declaration emission.
+For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
+
+Shared list marks import no issue-page vocabulary.
+Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
+The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 
@@ -414,10 +420,10 @@ server settings are incompatible ([Local Postgres](../../docs/site/src/content/d
 The command then creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
-Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
-A migration creates each of the three extensions.
-A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Search](../../docs/site/src/content/docs/dispatch/server/search.md#ranking-without-pg_textsearch)).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
 The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
 The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
 unset, the OS chooses each, so two instances never collide.
@@ -490,13 +496,13 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
 `e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
-A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
-machine with no container.
+Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
+container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
+comparisons and any newly captured baselines under its test outputs.
 
 `bun run e2e:layout` checks that issue tabs remain reachable and open their panels at narrow and
-wide widths, and that resizing an open Inbox approval raises no browser error. The Delivery and
-machine sign-in specs check their real pages for columns that exceed the available room.
+wide widths, and that resizing an open Inbox approval raises no browser error. The machine
+sign-in spec checks its real page for columns that exceed the available room.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a

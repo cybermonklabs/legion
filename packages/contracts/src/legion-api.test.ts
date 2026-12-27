@@ -64,7 +64,6 @@ import {
   LegionP0BoundResponse,
   LegionPauseFailureResponse,
   LegionPhaseBackwardRequest,
-  LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
   LegionPodReleaseConfirmationRequest,
@@ -80,8 +79,6 @@ import {
   LegionReadyForUpdateRequest,
   LegionReadyRequest,
   LegionRegisterResponse,
-  LegionReleaseRecordsRequest,
-  LegionReleaseRecordsResponse,
   LegionRepositoryVisibilityResponse,
   LegionReviewAssignRequest,
   LegionReviewSubmitRequest,
@@ -178,6 +175,8 @@ test("a review submission names its event, a body for every event but approve, i
     pullRequest: { repo: "acme/widgets", number: 1247 },
   };
   expect(LegionReviewSubmitRequest.parse(changes)).toEqual(changes);
+  const sha256 = { ...changes, head: "b".repeat(64) };
+  expect(LegionReviewSubmitRequest.parse(sha256)).toEqual(sha256);
   const refused = [
     { ...approve, event: "dismiss" },
     { ...changes, body: " \t\n" },
@@ -188,6 +187,8 @@ test("a review submission names its event, a body for every event but approve, i
     { ...changes, comments: [{ path: "src/a.ts", line: 3, body: "x", position: 4 }] },
     { ...changes, pullRequest: { repo: "acme/widgets" } },
     { ...changes, pullRequest: { repo: "acme/widgets", number: 0 } },
+    { ...changes, head: "b".repeat(63) },
+    { ...changes, head: "B".repeat(64) },
     { ...approve, footer: "<!-- legion: {} -->" },
   ];
   for (const body of refused) {
@@ -248,7 +249,10 @@ const repositoriesAt152 = z.object({
   caches: z.array(cacheViewAt152),
 });
 
-const stateWithRepositoriesAt152 = LegionStateResponse.extend({ repositories: repositoriesAt152 });
+const stateWithRepositoriesAt152 = LegionStateResponse.extend({
+  repositories: repositoriesAt152,
+  strandedClaims: z.tuple([]),
+});
 
 const CLAIM_SECRET = fixtureSecret("claim");
 
@@ -282,7 +286,6 @@ const schemas: Record<string, z.ZodType> = {
   "ready.json": LegionReadyRequest,
   "ready-for-update.json": LegionReadyForUpdateRequest,
   "turn-outcome.json": LegionTurnOutcomeResponse,
-  "release-records.json": LegionReleaseRecordsResponse,
   "owed.json": LegionOwedResponse,
   "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
@@ -293,8 +296,12 @@ const schemas: Record<string, z.ZodType> = {
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
+  "stale-plugin-refusals.json": z.strictObject({
+    stale: LegionErrorResponse,
+    unrecorded: LegionErrorResponse,
+  }),
   "operator-claim.json": LegionOperatorClaimResponse,
-  "operator-forget-session.json": LegionOperatorClaimResponse,
+  "operator-failed-claim.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,
   "project-release.json": LegionProjectReleaseResponse,
   "operator-claims-page.json": LegionOperatorClaimsResponse,
@@ -306,13 +313,10 @@ const schemas: Record<string, z.ZodType> = {
   "compact.json": LegionCompactResponse,
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
-  "agent-suspend.json": LegionAgentActionResponse,
-  "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
   "gate-register.json": LegionEmptyResponse,
   "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
-  "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
@@ -322,7 +326,6 @@ const schemas: Record<string, z.ZodType> = {
   "project-pause.json": LegionProjectPauseResponse,
   "project-resume.json": LegionProjectResumeResponse,
   "project-pause-reason-required.json": LegionErrorResponse,
-  "project-pause-unavailable.json": LegionPauseFailureResponse,
   "project-pause-no-workflow.json": LegionPauseFailureResponse,
   "project-pause-refused.json": LegionPauseFailureResponse,
   "project-paused.json": LegionPauseFailureResponse,
@@ -575,7 +578,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   health: [LegionHealthResponse],
   "register-controller": [LegionControllerRegisterResponse],
   "controller-notice": [LegionControllerNoticeResponse],
-  "release-records": [LegionReleaseRecordsResponse],
   grant: [LegionGrantResponse],
   "handoff-complete": [LegionHandoffCompleteResponse],
   "review-submit": [LegionReviewSubmitResponse],
@@ -859,6 +861,40 @@ test("an entry row that adds one enumerated value twice is refused, naming the e
   }
 });
 
+test("the build's table serves no answer on a route an entry removed", () => {
+  const removed = ["POST /legion/v1/agents/resume", "POST /legion/v1/agents/suspend"];
+  const build = daemonApiRecords(fixtureDir);
+  const served = build.answers.find((row) => row.id === "agent-action")?.routes;
+  expect(served).toEqual(["POST /legion/v1/agents/stop", "POST /legion/v1/agents/retry"]);
+  for (const route of removed) {
+    expect(
+      build.requests
+        .filter((request) => request.contract === build.contract)
+        .map((request) => request.route)
+    ).not.toContain(route);
+  }
+  const base: ContractRecords = {
+    contract: build.last,
+    records: build.records.filter((record) => record.contract === build.last),
+    requests: build.requests.filter((request) => request.contract === build.last),
+    answers: JSON.parse(readFileSync(path.join(fixtureDir, "answers.json"), "utf8")),
+    enumeratedFields: JSON.parse(
+      readFileSync(path.join(fixtureDir, "enumerated-fields.json"), "utf8")
+    ),
+  };
+  const entries = entryFixtures(path.join(fixtureDir, "contracts"), true).map((file, rank) => ({
+    name: file.name,
+    number: build.last + rank + 1,
+    fixture: file.fixture,
+  }));
+  const composedRow = composeEntries(base, entries)
+    .at(-1)
+    ?.answers.find((row) => row.id === "agent-action");
+  for (const route of removed) {
+    expect(composedRow?.routes).toContain(route);
+  }
+});
+
 test("an entry row that opens no row, or an open one, is refused, naming the entry", () => {
   const examples = path.join(import.meta.dir, "..", "testdata", "entry-fixture-examples");
   const base: ContractRecords = JSON.parse(readFileSync(path.join(examples, "base.json"), "utf8"));
@@ -962,13 +998,16 @@ function objectMark(node: z.ZodObject): ObjectMark {
 
 function objectCensus(roots: Record<string, z.ZodType>): Record<ObjectMark, string[]> {
   const found: Record<ObjectMark, string[]> = { strips: [], refuses: [], loose: [] };
-  const seen = new Set<z.core.$ZodType>();
+  // A node is known by its internals (`_zod`), which a lazy schema (`./lazy-schema`) and the
+  // schema it builds share: one root can reach the lazy schema and another the schema it built,
+  // and the two are one node.
+  const seen = new Set<z.core.$ZodTypeInternals>();
   for (const [name, schema] of Object.entries(roots)) {
     walkSchema(name, schema, (node, steps) => {
-      if (!(node instanceof z.ZodObject) || seen.has(node)) {
+      if (!(node instanceof z.ZodObject) || seen.has(node._zod)) {
         return;
       }
-      seen.add(node);
+      seen.add(node._zod);
       found[objectMark(node)].push(`${name}${censusPath(steps)}`);
     });
   }
@@ -1365,15 +1404,11 @@ test("a failed claim carries its cause", () => {
       }
     >;
   };
-  const held = state.issues["LEGION-210"];
-  const failed = held?.workers.implementer?.claim;
-  if (held === undefined || failed === undefined) {
+  const issue = state.issues["LEGION-210"];
+  const failed = issue?.workers.implementer?.claim;
+  if (issue === undefined || failed === undefined) {
     throw new Error("state fixture lacks LEGION-210's implementer");
   }
-  expect({ holdReason: held.holdReason, heldFrom: held.heldFrom }).toEqual({
-    holdReason: "escalated",
-    heldFrom: "implementing",
-  });
   const record = {
     cause: "died" as const,
     detail: "launch failures ran out",
@@ -1382,9 +1417,9 @@ test("a failed claim carries its cause", () => {
   };
   expect(failed.failure).toEqual(record);
 
-  const parsed = LegionStateResponse.parse(state).issues["LEGION-210"];
-  expect(parsed?.heldFrom).toBe("implementing");
-  expect(parsed?.workers?.implementer?.claim?.failure).toEqual(record);
+  expect(
+    LegionStateResponse.parse(state).issues["LEGION-210"]?.workers?.implementer?.claim?.failure
+  ).toEqual(record);
 
   failed.failure = {
     cause: "unrecorded",
@@ -1395,12 +1430,18 @@ test("a failed claim carries its cause", () => {
   failed.failure = { ...failed.failure, cause: "exploded" };
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
   failed.failure = undefined;
-  held.heldFrom = "unrecorded";
+  issue.holdReason = "escalated";
+  issue.heldFrom = "implementing";
+  expect(LegionStateResponse.parse(state).issues["LEGION-210"]).toMatchObject({
+    holdReason: "escalated",
+    heldFrom: "implementing",
+  });
+  issue.heldFrom = "unrecorded";
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
-  held.heldFrom = undefined;
+  issue.heldFrom = undefined;
   expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
 
-  const claim = fixture("operator-forget-session.json") as { failure?: Record<string, unknown> };
+  const claim = fixture("operator-failed-claim.json") as { failure?: Record<string, unknown> };
   expect(claim.failure).toEqual({
     cause: "launch_refused",
     detail: "launch failures ran out: resume the pane: the session table holds no such session",
@@ -1421,11 +1462,26 @@ test("the cause set is the daemon's, word for word", () => {
   expect(written.causes).toEqual([...LEGION_FAILURE_CAUSES]);
 });
 
+const releasedClaimEndsNoLongerWritten = [
+  "launch_uncertain",
+  "retired",
+  "unknown",
+  "operator",
+  "controller",
+  "daemon",
+  "exit",
+  "released",
+];
+
 test("the project release's words are the daemon's, word for word", () => {
+  const ends: readonly string[] = LEGION_RELEASED_CLAIM_ENDS;
+  for (const word of releasedClaimEndsNoLongerWritten) {
+    expect(ends, word).toContain(word);
+  }
   expect(fixture("project-release-words.json")).toEqual({
     outcomes: [...LEGION_RELEASE_OUTCOMES],
     endedBy: [...LEGION_PROJECT_RELEASE_ENDERS],
-    ended: [...LEGION_RELEASED_CLAIM_ENDS],
+    ended: ends.filter((word) => !releasedClaimEndsNoLongerWritten.includes(word)),
   });
 });
 
@@ -1565,11 +1621,6 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
     ],
     [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-    ],
-    [
       "escalate",
       LegionEscalateRequest,
       {
@@ -1651,15 +1702,6 @@ test("every request the plugin sends parses and names its required fields", () =
       },
     ],
     [
-      "release records",
-      LegionReleaseRecordsRequest,
-      {
-        claimToken: "legion-legion-legion-208-implementer",
-        secret: CLAIM_SECRET,
-        since: "2026-11-01T12:00:00Z",
-      },
-    ],
-    [
       "pod release confirmation",
       LegionPodReleaseConfirmationRequest,
       {
@@ -1702,7 +1744,14 @@ test("a review assignment refuses an empty field, a head that is no full commit 
   for (const field of ["grantId", "issue", "repo", "head"] as const) {
     expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
   }
-  for (const head of ["51de0000", "51DE000000000000000000000000000000000042"]) {
+  const sha256Head = `51de${"0".repeat(58)}46`;
+  expect(LegionReviewAssignRequest.safeParse({ ...request, head: sha256Head }).success).toBeTrue();
+  for (const head of [
+    "51de0000",
+    "51DE000000000000000000000000000000000042",
+    sha256Head.slice(0, 63),
+    sha256Head.toUpperCase(),
+  ]) {
     expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
   }
   for (const pullRequest of [0, -1, 4.2]) {
@@ -2064,23 +2113,13 @@ test("the pause goldens answer the pause begun and the pause ended, and each ref
     ).toBeFalse();
   }
 
-  const heldPods = [
-    {
-      issue: "LEGION-208",
-      pause: 7,
-      heldAt: "2026-11-15T09:00:04Z",
-      claims: ["legion-legion-legion-208-implementer"],
-    },
-    { issue: "LEGION-209", pause: 7, heldAt: "2026-11-15T09:00:06Z", claims: [] },
-  ];
   const refusals: ReadonlyArray<readonly [string, string, Record<string, unknown>]> = [
-    ["project-pause-unavailable.json", "PAUSE_UNAVAILABLE", { setting: "runtime: tmux" }],
     ["project-pause-no-workflow.json", "PAUSE_UNAVAILABLE", {}],
     ["project-pause-refused.json", "PROJECT_ALREADY_PAUSED", { pause }],
     ["project-paused.json", "PROJECT_PAUSED", { pause }],
     ["project-resume-refused.json", "PROJECT_NOT_PAUSED", { lastPause: ended }],
     ["project-pause-releasing.json", "PROJECT_RELEASING", {}],
-    ["project-release-paused.json", "PROJECT_PAUSED", { pause, heldPods }],
+    ["project-release-paused.json", "PROJECT_PAUSED", { pause }],
   ];
   for (const [name, code, named] of refusals) {
     const { code: refusedWith, error, ...rest } = LegionPauseFailureResponse.parse(fixture(name));
@@ -2092,16 +2131,6 @@ test("the pause goldens answer the pause begun and the pause ended, and each ref
   expect(LegionErrorResponse.parse(fixture("project-pause-reason-required.json")).code).toBe(
     "PAUSE_REASON_REQUIRED"
   );
-  const released = fixtureBody("project-release-paused.json");
-  for (const held of [
-    { ...heldPods[0], issue: "legion-legion-legion-208" },
-    { issue: "LEGION-208", pause: 7, heldAt: "2026-11-15T09:00:04Z" },
-  ]) {
-    expect(
-      LegionPauseFailureResponse.safeParse({ ...released, heldPods: [held] }).success,
-      JSON.stringify(held)
-    ).toBeFalse();
-  }
 });
 
 test("a set of the P0 bound takes a bound from 1 to 2147483647 and refuses one past either end", () => {
@@ -2253,6 +2282,32 @@ test("a locator keeps the runtime's nested shape and drops what is not in it", (
   expect(LegionOperatorClaimResponse.safeParse(unnamed).success).toBeFalse();
 });
 
+test("a claim carries one of the claim words and whether it is in a turn", () => {
+  for (const word of ["queued", "starting", "running", "failed to start"]) {
+    const operator = { ...fixtureBody("operator-claim.json"), state: word, inTurn: false };
+    expect(LegionOperatorClaimResponse.safeParse(operator).error?.issues ?? [], word).toEqual([]);
+  }
+  const { inTurn: _inTurn, ...withoutInTurn } = fixtureBody("operator-claim.json");
+  expect(LegionOperatorClaimResponse.safeParse(withoutInTurn).success).toBeFalse();
+  expect(
+    LegionOperatorClaimResponse.safeParse({ ...fixtureBody("operator-claim.json"), inTurn: "yes" })
+      .success
+  ).toBeFalse();
+
+  const state = fixture("state.json") as {
+    issues: Record<string, { architect?: Record<string, unknown> }>;
+  };
+  const architect = state.issues["LEGION-208"]?.architect;
+  if (architect === undefined) {
+    throw new Error("state fixture lacks LEGION-208's architect");
+  }
+  expect(architect.inTurn).toBeBoolean();
+  delete architect.inTurn;
+  expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
+  architect.inTurn = 1;
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
+});
+
 test("a claim, a registration and an operator's claim take a role of the issue's plan", () => {
   const registration = { ...fixtureBody("register.json"), role: "checker" };
   expect(LegionRegisterResponse.safeParse(registration).error?.issues ?? []).toEqual([]);
@@ -2260,10 +2315,6 @@ test("a claim, a registration and an operator's claim take a role of the issue's
   const operatorClaim = { ...fixtureBody("operator-claim.json"), role: "checker" };
   expect(LegionOperatorClaimResponse.safeParse(operatorClaim).error?.issues ?? []).toEqual([]);
 
-  const stranded = LegionStateResponse.shape.strandedClaims.unwrap().element;
-  expect(
-    stranded.safeParse({ issue: "LEGION-241", role: "checker", state: "failed" }).success
-  ).toBeTrue();
   const waking = LegionStateResponse.shape.wakesWaiting.unwrap().element;
   expect(
     waking.safeParse({
@@ -2444,6 +2495,30 @@ test("a state change carries the step role and a claim of a role the issue's pla
   ).toBeFalse();
 });
 
+test("a state change carries a claim's word and whether it is in a turn, and may name no field", () => {
+  const parses = (change: Record<string, unknown>) =>
+    legionStateMessage.safeParse(changeMessage(change)).success;
+  expect(
+    parses({ field: "claim", role: "implementer", old: "starting", new: "running" })
+  ).toBeTrue();
+  expect(
+    parses({ field: "claim", role: "implementer", old: "running", new: "failed to start" })
+  ).toBeTrue();
+  expect(parses({ field: "inTurn", role: "implementer", old: false, new: true })).toBeTrue();
+  expect(parses({ field: "inTurn", role: "checker", old: null, new: false })).toBeTrue();
+  expect(parses({ field: "inTurn", old: true, new: false })).toBeFalse();
+  expect(parses({ field: "inTurn", role: "implementer", old: false, new: "running" })).toBeFalse();
+  expect(parses({ field: "claim", role: "implementer", old: null, new: true })).toBeFalse();
+
+  const none = {
+    ...stateMessage(),
+    seq: 41,
+    events: [{ seq: 41, kind: "change", issue: "INFRA-12", changes: [] }],
+  };
+  expect(legionStateMessage.safeParse(none).error?.issues ?? []).toEqual([]);
+  expect<unknown>(legionStateMessage.parse(none)).toEqual(none);
+});
+
 test("a state change carries one step's design-gate answer and names that step", () => {
   for (const change of [
     { field: "designGate", step: "spec", old: null, new: "closed" },
@@ -2486,6 +2561,23 @@ test("a state message says the transaction goes on only with more: true", () => 
   expect(legionStateMessage.safeParse({ ...message, more: false }).success).toBeFalse();
 });
 
+test("sign_off and request_backward_move take an optional non-empty task", () => {
+  const cases = [
+    [
+      "phase backward",
+      LegionPhaseBackwardRequest,
+      { grantId: "grant-208", to: "implementing", reason: "needs another pass" },
+    ],
+    ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
+  ] as const;
+  for (const [name, schema, base] of cases) {
+    expect(schema.safeParse(base).success, `${name} without task`).toBeTrue();
+    expect(schema.parse({ ...base, task: "a" }), `${name} with task`).toMatchObject({ task: "a" });
+    expect(schema.safeParse({ ...base, task: "" }).success, `${name} empty task`).toBeFalse();
+    expect(schema.safeParse({ ...base, task: 7 }).success, `${name} non-string task`).toBeFalse();
+  }
+});
+
 test("claim actions require a non-empty claim token and accept no other selector", () => {
   const grantId = "grant-208";
   const request = { grantId, claim: "legion-legion-legion-209-implementer-2" };
@@ -2500,20 +2592,4 @@ test("claim actions require a non-empty claim token and accept no other selector
   ]) {
     expect(LegionClaimRequest.safeParse(body).success).toBeFalse();
   }
-});
-
-test("an action racing project release decodes both suspension sources", () => {
-  const settled = { state: "suspended", suspendedBy: "project_release" } as const;
-  const held = {
-    state: "working",
-    suspensionHeld: true,
-    suspensionHeldBy: "project_release",
-  } as const;
-  expect(LegionAgentActionResponse.parse(settled)).toEqual(settled);
-  expect(LegionAgentActionResponse.parse(held)).toEqual(held);
-  expect(LegionAgentActionResponse.parse({ state: "suspended" })).toEqual({ state: "suspended" });
-  expect(LegionAgentActionResponse.parse({ state: "working", suspensionHeld: true })).toEqual({
-    state: "working",
-    suspensionHeld: true,
-  });
 });

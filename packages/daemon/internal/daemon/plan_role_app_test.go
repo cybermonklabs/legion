@@ -57,20 +57,14 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	}
 	planRole := planRoleOn("LEGION-43", record.PlanRole{Role: "coder", Type: "implementation", Prompt: "# Coder\n\nWrite the change."})
 	ctx := context.Background()
-	owners := map[string]map[string][]string{
-		"tmux":       {"LEGION-43": {"acme", "globex"}, "LEGION-44": nil},
-		"kubernetes": {"LEGION-43": {"acme"}, "LEGION-44": nil},
-	}
+	owners := map[string][]string{"LEGION-43": {"acme", "globex"}, "LEGION-44": nil}
 	for _, issue := range []string{"LEGION-43", "LEGION-44"} {
 		resolved, err := resolveClaimRole(ctx, planRole, nil, issue, "coder")
 		if err != nil {
 			t.Fatalf("resolve coder on %s: %v", issue, err)
 		}
-		for _, runtimeName := range []string{"tmux", "kubernetes"} {
-			if got, want := p.appOwners(runtimeName)(resolved.app, "coder"), owners[runtimeName][issue]; !slices.Equal(got, want) {
-				t.Errorf("under %s, appOwners of coder on %s (App %q) = %q, want %q: the owners of the implement App, LEGION-43's coder's alone",
-					runtimeName, issue, resolved.app, got, want)
-			}
+		if got, want := p.appOwners(resolved.app), owners[issue]; !slices.Equal(got, want) {
+			t.Errorf("appOwners of coder on %s (App %q) = %q, want %q", issue, resolved.app, got, want)
 		}
 	}
 
@@ -79,7 +73,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, planRole: planRole,
-		appOwners: p.appOwners("tmux"),
+		appOwners: p.appOwners,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}
@@ -93,5 +87,13 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	}
 	if want := RepositoriesClause([]string{"acme", "globex"}); !strings.Contains(spec.Prompt.Addressing, want) {
 		t.Errorf("the coder's addressing = %q, want it to hold %q", spec.Prompt.Addressing, want)
+	}
+	s.runtimeName = "kubernetes"
+	kube, err := s.SpawnSpec(ctx, supervise.Claim{Token: token, Issue: "LEGION-43", Tree: "LEGION-42", Role: "coder"})
+	if err != nil {
+		t.Fatalf("the coder's Kubernetes spawn spec: %v", err)
+	}
+	if addressing := kube.Prompt.Addressing; strings.Contains(addressing, "GitHub App is installed") || !strings.Contains(addressing, "acme/widgets") {
+		t.Errorf("Kubernetes addressing = %q, want the issue's repository without an App-wide reach claim", addressing)
 	}
 }

@@ -268,6 +268,23 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries"],
+      ["POST", "/api/v2/issues/{key}/result-carries"],
+    ]),
+    fields: exclusions(["carried_from", "references to code, deployments or attachments"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
+      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
+    ]),
+    fields: exclusions(
+      ["carried_from", "references to code, deployments or attachments"],
+      ["reason", "result dry run; nothing is recorded"]
+    ),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/projects/{key}/delivery-rank"],
       ["POST", "/api/v2/projects/{key}/delivery-rank"],
     ]),
@@ -337,6 +354,23 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/artifacts/_test/safe-delete"],
+      ["PUT", "/api/v2/_test/artifacts/safe-delete"],
+    ]),
+    fields: exclusions([
+      "fail_next_append hold_off_artifact parked_append_pause settlement_commit_pause",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
+      ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
+    ]),
+    fields: exclusions(["action", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/definitions"],
       ["POST", "/api/v2/definitions"],
     ]),
@@ -359,6 +393,27 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/going-requests"]]),
+    fields: exclusions(
+      ["context.block context.path context.project", "unused context inputs on this route"],
+      [
+        "context.issue",
+        "current-page context hint, only presence affects answer validation, not stored or displayed prose",
+      ]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
+    fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]]),
+    fields: exclusions(
+      ["decision", "state or routing tags (approve or reject)"],
+      ["version", "write precondition, not the replacement"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
       [
@@ -367,6 +422,44 @@ const SCOPED_BODY = [
       ],
       ["level line mode", "state or routing tags"]
     ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/me/push-subscriptions"],
+      ["POST", "/api/v2/me/push-subscriptions"],
+    ]),
+    fields: exclusions([
+      "endpoint keys.auth keys.p256dh",
+      "the Web Push endpoint and keys the browser issued, not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
+      ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+    ]),
+    fields: exclusions([
+      "first_handling",
+      "the listener's record of the attempt's first handoff, a proof token",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/session-moves"],
+      ["POST", "/api/v2/session-moves/assign"],
+      ["POST", "/api/v2/session-moves/consume"],
+    ]),
+    fields: exclusions([
+      "generation person registration_proof sandbox_uid session_id",
+      "session move identifiers, proof, timestamp and owner login",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/projects/{key}/privacy-state/acks/{store}"],
+      ["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"],
+    ]),
+    fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
 ];
 

@@ -25,6 +25,8 @@ func TestHeadReadsTheCheckoutsHead(t *testing.T) {
 	ws := filepath.Join(t.TempDir(), "ws")
 	testrepo.JJ(t, filepath.Dir(ws), "git", "clone", "--no-colocate", x.dir, ws)
 	testrepo.JJ(t, ws, "new", move)
+	gitDir := testrepo.JJ(t, ws, "git", "root")
+	testrepo.Git(t, ws, "--git-dir="+gitDir, "fetch", "-q", x.dir, "refs/heads/main:refs/remotes/origin/main")
 
 	report, err := check.Head(ctx, ws, "origin/main")
 	if err != nil {

@@ -97,7 +97,7 @@ func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 				if none, anyNamed, _ := rulesLines(t, logged.String(), ""); none != 0 || anyNamed != 0 {
 					t.Errorf("the refused boot logged the no-file line %d times and a file's line %d times, want neither; log:\n%s", none, anyNamed, logged.String())
 				}
-				if _, _, checked := CheckStart(cfg, tmuxCheckEnviron(cfg.StateDir, nil)); checked == nil || checked.Error() != err.Error() {
+				if _, _, checked := CheckStart(cfg, tmuxCheckEnviron(cfg.StateDir, nil), ""); checked == nil || checked.Error() != err.Error() {
 					t.Errorf("CheckStart = %v, want the boot's own refusal %q", checked, err)
 				}
 			})
@@ -125,7 +125,7 @@ func TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile(t *test
 			d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
-			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, OldPrompt: "Wait."}))
 			for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
 				got, carried := spec.Secrets[leakguard.RulesSecret]
 				if carried != (want != "") || got != want {
