@@ -155,6 +155,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `model_tools` sets `QUINT_HOME` to the runfiles directory containing the pinned Quint evaluator and Apalache.
   The `model_quint_home` target exposes `apalache/lib/apalache.jar` under Apalache's versioned directory as a Bazel symlink to the declared archive member, so the model checker reads it without a second copy.
 
+The session topic analyzer reads the generated agent prefix from `packages/envoy/internal/contracts/topicprefix`.
+Keep the prefix separate so changes to listener wire types do not invalidate every target that runs the analyzer.
+
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` from runfiles and puts the declared tools' directories first on `PATH`.
 `with_tools_test` drops each tool-provided variable from the target's `env_inherit` so the caller's value cannot replace the declared runfile.
 Tool declaration alone does not install or start a service.

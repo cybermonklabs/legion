@@ -338,9 +338,8 @@ Each run writes these tables:
   When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head.
   The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back.
 
-- `events.git_pair_conflicts` records, for each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository.
-  A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`.
-  A store without that view gets no rows, and the run still succeeds.
+- The scheduled run tests no pair of open pull requests against each other, and writes no `events.git_pair_conflicts` row.
+  Comparing two pull requests on demand, from their recorded heads with `git merge-tree`, is a separate change that is not in place yet.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
   The lines fall in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).

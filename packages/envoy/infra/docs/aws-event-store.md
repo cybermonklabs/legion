@@ -77,7 +77,7 @@ exists, so a new release replaces no instance; set `amiId` to move to a new one.
 Dispatch applies the event schema over the HTTP port from `aws:Dispatch`'s `eventStore`
 (`httpUrl`, `schemaUser`, `schemaPasswordSecretArn`), and, with its optional pair `readUser` and
 `readPasswordSecretArn` (`dispatchReaderUser`, `dispatchReaderPasswordSecretArn`), reads the store's
-views for its board, Delivery and Pipeline pages; a Dispatch without the pair says
+views for the Legion board; a Dispatch without the pair says
 `telemetry not configured` where the store's numbers would be. It reaches the port through a
 Dispatch `peers` entry naming the store's group (`securityGroupId`, port 8123), which adds the
 store's ingress rule and Dispatch's egress rule: Dispatch's task group on a named network has no other

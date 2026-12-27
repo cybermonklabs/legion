@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Remove retired pipeline-test membership so the API test inventory no longer generates run and skip selectors for a deleted test.
+custom:
+  Issue: pipeline-test-membership

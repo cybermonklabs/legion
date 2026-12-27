@@ -33,6 +33,12 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 				Running:    []string{"slow"},
 				Statuses:   []string{"deploy/preview"},
 				Successful: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
+				Runs: []mergewindow.CheckRun{
+					{Name: mergebot.CIOKCheck, Conclusion: "success", App: actionsApp},
+					{Name: "pr-title", Conclusion: "success", App: actionsApp},
+					{Name: "private-names", Conclusion: "success", App: actionsApp},
+					{Name: "legion-verdict", Conclusion: "success", App: actionsApp},
+				},
 			}
 			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0

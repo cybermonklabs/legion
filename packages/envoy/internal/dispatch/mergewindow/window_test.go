@@ -1336,6 +1336,341 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	})
 }
 
+// TestAStaleUpperLayerAboveALowerThatConflictsWithMainIsNotJudged: an upper layer whose commit does
+// not hold its lower layer's current commit is not judged, although that lower layer conflicts with
+// main.
+func TestAStaleUpperLayerAboveALowerThatConflictsWithMainIsNotJudged(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.GitHub.ServePullReads()
+	root := h.Origin.SHA("main")
+	oldLower := h.Commit(root, "old lower adds old", map[string]string{"old-lower.txt": "old\n"})
+	upper := h.Commit(oldLower, "upper adds upper", map[string]string{"upper.txt": "upper\n"})
+	lower := h.Commit(root, "rewritten lower adds m", map[string]string{"m.txt": "lower\n"})
+	main := h.Commit(root, "main adds m", map[string]string{"m.txt": "main\n"})
+	peer := h.Commit(main, "peer adds peer", map[string]string{"peer.txt": "peer\n"})
+	h.PushMain(root, main)
+	h.Issue("ACME-1", "ACME", 1, "0020")
+	h.Issue("ACME-2", "ACME", 2, "0030")
+	h.Issue("ACME-3", "ACME", 3, "0010")
+	h.Open(1, "ACME-1", lower, "b1", "main")
+	h.Stack(1, 5, "main")
+	h.Open(2, "ACME-2", upper, "b2", "b1")
+	h.Stack(2, 5, "main")
+	h.Open(3, "ACME-3", peer, "b3", "main")
+	for i, head := range []string{lower, upper, peer} {
+		h.Approve(i+1, head)
+		h.Settle(i+1, head)
+	}
+	var seen mergewindow.Evaluation
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, e mergewindow.Evaluation) {
+		seen = e
+	}
+	h.Pass()
+	requireKind(t, seen.Heads, 1, mergewindow.ConflictsWithBase, "")
+	_, upperVerdict := verdictOf(t, seen.Heads, 2)
+	posts := writesAt(h.Posted(), upper)
+	if upperVerdict.Kind != mergewindow.NotJudged || !slices.Contains(upperVerdict.Unread, "the stack of #2, not up to date") ||
+		len(posts) != 1 || posts[0].Conclusion != "failure" {
+		t.Fatalf("stale upper head: %+v, writes %+v; want Not judged on the stack of #2, not up to date, and one failure", upperVerdict, posts)
+	}
+}
+
+// TestAConfirmedBaseConflictOutweighsAPeerNotRead: GitHub holds a pull request whose change
+// conflicts with main until main is merged in, so a peer whose rank is not read changes nothing
+// of its verdict, while a peer read above it still holds it and its own facts not read still
+// leave it not judged.
+func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
+	t.Parallel()
+	owed := func(n int) mergewindow.DeliveryRank {
+		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n), LinkUnread: true}
+	}
+	notHeld := func(n int) mergewindow.DeliveryRank {
+		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
+	}
+	asIs := func(*mergewindow.PullRequest) {}
+	stack := func(upper func(*mergewindow.PullRequest), peers ...mergewindow.PullRequest) (mergewindow.Snapshot, mergewindow.Answers) {
+		s := window(append([]mergewindow.PullRequest{
+			pull(1, issueAt("ACME", 20), layerOf(5, "main")),
+			pull(2, issueAt("ACME", 30), layerOf(5, "b1"), upper),
+			pull(9, issueAt("ACME", 5)),
+		}, peers...)...)
+		var edges []edge
+		for _, q := range peers {
+			edges = append(edges, edge{headOf(1), q.Head})
+		}
+		a := answer(s, edges...)
+		for key, given := range a {
+			if key.Below == headOf(1) && key.Head == headOf(2) {
+				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+				a[key] = given
+			}
+		}
+		return s, a
+	}
+	judge := func(upper func(*mergewindow.PullRequest), peers ...mergewindow.PullRequest) []mergewindow.HeadVerdict {
+		s, a := stack(upper, peers...)
+		return mergewindow.Evaluate(s, a).Heads
+	}
+	for _, row := range []struct {
+		name string
+		rank mergewindow.DeliveryRank
+	}{
+		{"a ready peer owes the read of its link", owed(3)},
+		{"a ready peer's issue Dispatch does not hold", notHeld(3)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			heads := judge(asIs, pull(3, row.rank))
+			if _, lower := verdictOf(t, heads, 1); lower.Kind != mergewindow.NotJudged || !slices.Contains(lower.Unread, "the Dispatch issue of #3") {
+				t.Fatalf("#1, whose change conflicts with #3's = kind %d on %q; want Not judged on the Dispatch issue of #3", lower.Kind, lower.Unread)
+			}
+			requireKind(t, heads, 2, mergewindow.ConflictsWithBase, "")
+		})
+	}
+	t.Run("a ready peer read below it", func(t *testing.T) {
+		requireKind(t, judge(asIs, pull(3, issueAt("ACME", 50))), 2, mergewindow.ConflictsWithBase, "")
+	})
+	t.Run("a ready peer read above it", func(t *testing.T) {
+		requireKind(t, judge(asIs, pull(3, issueAt("ACME", 10))), 2, mergewindow.Held, "", 3)
+	})
+	t.Run("more peers not read than a completion tries", func(t *testing.T) {
+		var peers []mergewindow.PullRequest
+		for n := 3; n <= 7; n++ {
+			peers = append(peers, pull(n, owed(n)))
+		}
+		requireKind(t, judge(asIs, peers...), 2, mergewindow.ConflictsWithBase, "")
+	})
+	t.Run("its own issue not read", func(t *testing.T) {
+		_, v := verdictOf(t, judge(func(p *mergewindow.PullRequest) { p.Rank = owed(2) }, pull(3, owed(3))), 2)
+		if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the Dispatch issue of #2") {
+			t.Fatalf("#2 = kind %d on %q; want Not judged on its own issue", v.Kind, v.Unread)
+		}
+	})
+	t.Run("its own stack not read", func(t *testing.T) {
+		_, v := verdictOf(t, judge(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }, pull(3, owed(3))), 2)
+		if v.Kind != mergewindow.NotJudged || slices.Contains(v.Unread, "the Dispatch issue of #3") {
+			t.Fatalf("#2 = kind %d on %q; want Not judged on no fact of #3", v.Kind, v.Unread)
+		}
+	})
+	t.Run("its own stack not up to date while the lower layer conflicts with main", func(t *testing.T) {
+		s, a := stack(asIs, pull(3, owed(3)))
+		for key, given := range a {
+			switch {
+			case key.Below == "" && key.Head == headOf(1):
+				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+			case key.Below == headOf(1) && key.Head == headOf(2):
+				given.Verdict, given.Files, given.Error = conflicts.VerdictError, []string{}, conflicts.StackNotUpToDatePrefix+" below is not an ancestor of head"
+			}
+			a[key] = given
+		}
+		heads := mergewindow.Evaluate(s, a).Heads
+		requireKind(t, heads, 1, mergewindow.ConflictsWithBase, "")
+		if _, v := verdictOf(t, heads, 2); v.Kind != mergewindow.NotJudged || slices.Contains(v.Unread, "the Dispatch issue of #3") {
+			t.Fatalf("#2 = kind %d on %q; want Not judged on no fact of #3", v.Kind, v.Unread)
+		}
+	})
+	strict := func(upper func(*mergewindow.PullRequest)) []mergewindow.HeadVerdict {
+		successful := func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }
+		s, a := stack(func(p *mergewindow.PullRequest) { p.SuccessfulChecks = nil; upper(p) }, pull(3, issueAt("ACME", 50), successful))
+		s.BotHeadChecks = true
+		for k := range s.PullRequests {
+			if s.PullRequests[k].Number != 2 {
+				successful(&s.PullRequests[k])
+			}
+		}
+		return mergewindow.Evaluate(s, a).Heads
+	}
+	t.Run("its own queue place not read under strict head checks", func(t *testing.T) {
+		requireKind(t, strict(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }), 2, mergewindow.NotJudged, "")
+	})
+	t.Run("its queue place read outside the queue under strict head checks", func(t *testing.T) {
+		requireKind(t, strict(asIs), 2, mergewindow.ConflictsWithBase, "")
+	})
+	t.Run("its queue place read in the queue under strict head checks", func(t *testing.T) {
+		requireKind(t, strict(func(p *mergewindow.PullRequest) { p.Queued, p.QueueHead = true, p.Head }), 2, mergewindow.Queued, "")
+	})
+	oneLayer := func(t *testing.T, s mergewindow.Snapshot) []mergewindow.HeadVerdict {
+		t.Helper()
+		a := answer(s)
+		for key, given := range a {
+			if key.Head == headOf(2) {
+				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+				a[key] = given
+			}
+		}
+		if !slices.ContainsFunc(mergewindow.QuestionsOf(s, 2), func(q conflicts.Question) bool { return q.Protected == headOf(3) }) {
+			t.Fatal("#2 asks nothing about #3")
+		}
+		return mergewindow.Evaluate(s, a).Heads
+	}
+	conflicting := func(p *mergewindow.PullRequest) { p.Mergeable = mergewindow.MergeableConflicting }
+	t.Run("one layer GitHub answers conflicting, beside a new peer not read", func(t *testing.T) {
+		prs := []mergewindow.PullRequest{
+			pull(2, issueAt("ACME", 30), conflicting),
+			pull(3, owed(3), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }),
+		}
+		for n := 11; n <= 14; n++ {
+			prs = append(prs, pull(n, issueAt("ACME", n-10)))
+		}
+		requireKind(t, oneLayer(t, window(prs...)), 2, mergewindow.ConflictsWithBase, "")
+	})
+	t.Run("one layer GitHub answers conflicting, with the merge bot, beside a peer not read", func(t *testing.T) {
+		s := window(pull(2, issueAt("ACME", 30), conflicting), pull(9, issueAt("ACME", 5)), pull(3, owed(3)))
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{9: {Take: true}, 3: {Unread: "the Dispatch issue of #3"}}}
+		requireKind(t, oneLayer(t, s), 2, mergewindow.ConflictsWithBase, "")
+	})
+	type landing struct{ below, head string }
+	type sharedHead struct {
+		peer  mergewindow.DeliveryRank
+		queue []int
+		edges []edge
+		base  []landing
+	}
+	shared := func(c sharedHead) mergewindow.Evaluation {
+		top := atHead("hU")
+		s := window(
+			pull(6, issueAt("ACME", 20), layerOf(5, "main")),
+			pull(1, issueAt("ACME", 20), layerOf(5, "b6"), top),
+			pull(7, issueAt("ACME", 40), layerOf(8, "main")),
+			pull(4, issueAt("ACME", 40), layerOf(8, "b7"), top),
+			pull(5, issueAt("ACME", 30)),
+			pull(9, issueAt("ACME", 5)),
+			pull(3, c.peer),
+		)
+		if len(c.queue) > 0 {
+			s.PullRequests = append(s.PullRequests, queuedPulls(c.queue...)...)
+			s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
+			s.QueueCap, s.Queue = len(c.queue), inQueue(c.queue...)
+		}
+		a := answer(s, c.edges...)
+		for key, given := range a {
+			if slices.Contains(c.base, landing{key.Below, key.Head}) {
+				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+				a[key] = given
+			}
+		}
+		return mergewindow.Evaluate(s, a)
+	}
+	peerEdges := []edge{{headOf(6), headOf(3)}, {headOf(6), headOf(5)}, {headOf(7), headOf(3)}, {headOf(7), headOf(5)}}
+	topBase, memberBase := landing{headOf(6), "hU"}, landing{headOf(7), "hU"}
+	both, one := []landing{topBase, memberBase}, []landing{topBase}
+	t.Run("a head two runs that conflict with main share, while a peer owes the read of its link", func(t *testing.T) {
+		e := shared(sharedHead{peer: owed(3), edges: peerEdges, base: both})
+		requireKind(t, e.Heads, 1, mergewindow.ConflictsWithBase, "")
+		requireKind(t, e.Heads, 4, mergewindow.ConflictsWithBase, "")
+		if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+			return a.Kind == mergewindow.Free && (a.Number == 1 || a.Number == 4)
+		}) {
+			t.Fatalf("admissions %+v free a pull request at a head whose runs conflict with main", e.Admissions)
+		}
+	})
+	t.Run("a head two runs that conflict with main share, with the peer read above them", func(t *testing.T) {
+		requireKind(t, shared(sharedHead{peer: issueAt("ACME", 10), edges: peerEdges, base: both}).Heads, 1, mergewindow.Held, "", 3)
+	})
+	t.Run("a head whose top run alone conflicts with main, while a peer owes the read of its link", func(t *testing.T) {
+		requireKind(t, shared(sharedHead{peer: owed(3), edges: peerEdges, base: one}).Heads, 4, mergewindow.NotJudged, "")
+	})
+	t.Run("a head whose top run alone conflicts with main, with the peer read above them", func(t *testing.T) {
+		requireKind(t, shared(sharedHead{peer: issueAt("ACME", 10), edges: peerEdges, base: one}).Heads, 1, mergewindow.Held, "", 3)
+	})
+	t.Run("a head whose top run alone conflicts with main, with the peer read below them and the queue cap full", func(t *testing.T) {
+		requireKind(t, shared(sharedHead{peer: issueAt("ACME", 50), queue: []int{20}, edges: peerEdges, base: one}).Heads, 4, mergewindow.WaitsForLayer, "")
+	})
+}
+
+// TestAPeersOwedLinkReadWritesOneRunAtAHeadThatConflictsWithMain: a peer's link read owed in one
+// pass and answered in the next writes one run at the head of a pull request whose change
+// conflicts with main, in the owed pass, and none after the read.
+func TestAPeersOwedLinkReadWritesOneRunAtAHeadThatConflictsWithMain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		open func(h *mergewindowtest.Harness, base string) (subject, control string)
+	}{
+		{"a layer above a lower layer whose change conflicts with the peer's", func(h *mergewindowtest.Harness, base string) (string, string) {
+			l1 := h.Commit(base, "l1 edits s", map[string]string{"s.txt": "l1\n"})
+			l2 := h.Commit(l1, "l2 adds m", map[string]string{"m.txt": "l2\n"})
+			r := h.Commit(base, "r adds r", map[string]string{"r.txt": "r\n"})
+			h.Issue("ACME-0", "ACME", 0, "0010")
+			h.Issue("ACME-1", "ACME", 1, "0020")
+			h.Issue("ACME-2", "ACME", 2, "0030")
+			h.Open(1, "ACME-1", l1, "l1", "main")
+			h.Deliver(map[string]any{"kind": "pr", "action": "opened", "number": "1", "head_sha": l1, "head_ref": "l1", "base_ref": "main", "draft": "false",
+				"issue_key": "ACME-1", "title": "feat: pull request 1", "head_repo": mergewindowtest.Repo, "stack_read": "true"})
+			h.Approve(1, l1)
+			h.Settle(1, l1)
+			h.Open(2, "ACME-2", l2, "l2", "l1")
+			h.Stack(2, 5, "main")
+			h.Approve(2, l2)
+			h.Settle(2, l2)
+			h.Open(4, "ACME-0", r, "b4", "main")
+			h.Approve(4, r)
+			h.Settle(4, r)
+			return l2, l1
+		}},
+		{"a pull request alone on main among more ranked peers than a completion places a rank between", func(h *mergewindowtest.Harness, base string) (string, string) {
+			p := h.Commit(base, "p adds m", map[string]string{"m.txt": "p\n"})
+			h.Issue("ACME-2", "ACME", 2, "0030")
+			h.Open(2, "ACME-2", p, "b2", "main")
+			h.Approve(2, p)
+			h.Settle(2, p)
+			for n := 11; n <= 14; n++ {
+				key := fmt.Sprintf("ACME-%d", n)
+				h.Issue(key, "ACME", 2, fmt.Sprintf("%04d", n-10))
+				r := h.Commit(base, key+" adds a file", map[string]string{fmt.Sprintf("r%d.txt", n): key + "\n"})
+				h.Open(n, key, r, fmt.Sprintf("b%d", n), "main")
+				h.Approve(n, r)
+				h.Settle(n, r)
+			}
+			return p, ""
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.GitHub.ServePullReads()
+			base := h.Origin.SHA("main")
+			q := h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
+			h.PushMain(base, h.Commit(base, "main adds m", map[string]string{"m.txt": "main\n"}))
+			h.Issue("ACME-3", "ACME", 3, "0040")
+			h.OpenLinked(3, "ACME-3", q, "b3", "main")
+			h.Approve(3, q)
+			h.Settle(3, q)
+			subject, control := row.open(h, base)
+			if control == "" {
+				control = q
+			}
+			h.Exec(`insert into pull_request_link_reads (repo, number, generation, due_at)
+				values (lower($1), 3, nextval('pull_request_link_read_generations'), clock_timestamp())`, mergewindowtest.Repo)
+			w := &writes{h: h}
+			h.Pass()
+			owed := w.since()
+			h.Refresh()
+			h.Pass()
+			read := w.since()
+			for _, step := range []struct {
+				name       string
+				posted     []mergewindowtest.PostedCheckRun
+				conclusion string
+			}{{"while #3's link read is owed", owed, "failure"}, {"once #3's link is read", read, "success"}} {
+				if got := writesAt(step.posted, control); len(got) != 1 || got[0].Conclusion != step.conclusion {
+					t.Fatalf("the control head %s: %+v; want one %s", step.name, got, step.conclusion)
+				}
+			}
+			if got := writesAt(owed, subject); len(got) != 1 || got[0].Method != http.MethodPost || got[0].Conclusion != "success" {
+				t.Fatalf("the head that conflicts with main while #3's link read is owed: %+v; want one passing create", got)
+			}
+			if got := writesAt(read, subject); len(got) != 0 {
+				t.Fatalf("the head that conflicts with main once #3's link is read: %+v; want no write", got)
+			}
+		})
+	}
+}
+
+func writesAt(posted []mergewindowtest.PostedCheckRun, head string) []mergewindowtest.PostedCheckRun {
+	return slices.DeleteFunc(slices.Clone(posted), func(p mergewindowtest.PostedCheckRun) bool { return p.Head != head })
+}
+
 // boundReason is why deliveryrank's loader reads no rank of an issue whose dependency closure is
 // past its bound.
 const boundReason = "the dependency closure exceeds the delivery rank issue limit"
