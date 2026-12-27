@@ -157,7 +157,9 @@ type claimRenewal struct {
 // judged (HolderStatement.JudgedBy), each role that renewal refused is answered as it refused it,
 // whether or not it is in this renewal's set, once holds is asked of it, with no read or write of
 // its claim; and every other role is weighed against the stated epoch, as above, except that the
-// claim that renewal's own write of the role sent, answered or not, is not refused.
+// claim that renewal's own write of the role sent, answered or not, is not refused. A stated role
+// whose rule cannot be read (RoleRenewal.Unjudged) is recorded as a renewal failure, unless that
+// earlier renewal judged it.
 func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds RoleRule, stated HolderStatement) (RoleRenewal, error) {
 	set, _ := r.weighedRoles(sessionID, record.Topics)
 	var renewal RoleRenewal
@@ -194,6 +196,12 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			continue
 		}
 		renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: stated.refused[role]})
+	}
+	for _, role := range renewal.Unjudged {
+		if !slices.Contains(stated.judged, role) {
+			r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
+				fmt.Errorf("renew role %s's claim held by %s: the request's rule could not be read: %w", DiagnosticName(role), sessionID, renewal.RuleErr))
+		}
 	}
 	return renewal, errors.Join(failures...)
 }
@@ -451,7 +459,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			}
 			return claim.HeldByProcess(clientInstanceID)
 		},
-		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
+		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			renewed := claim
 			adopting := claim.ClientInstanceID == "" && clientInstanceID != ""
 			renewed.ClientInstanceID = clientInstanceID
@@ -460,7 +468,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			if adopting || claim.HolderEpoch() == 0 {
 				newEpoch, _, raiseErr := r.raiseHolderEpoch(ctx, claim.epochFloor())
 				if raiseErr != nil {
-					return 0, fmt.Errorf("%w: %w", ErrRoleEpochAheadOfClock, raiseErr)
+					return nil, fmt.Errorf("%w: %w", ErrRoleEpochAheadOfClock, raiseErr)
 				}
 				applyRaisedEpoch(&renewed, newEpoch)
 			}
@@ -469,10 +477,10 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			}
 			data, err := encodeRoleClaim(renewed)
 			if err != nil {
-				return 0, err
+				return nil, err
 			}
 			sent = &renewed
-			return r.roles().UpdateWithin(ctx, role, data, claim.Revision)
+			return func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, claim.Revision) }, nil
 		},
 		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
 	})
@@ -541,22 +549,15 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 	})
 }
 
-// RecordRenewalFailures records cause against each role of sessionID whose renewal a refused
-// registration left unmade (RenewalFailedWithin). weighed is the last renewal that registration
-// made, nil where it made none. With none, that is every role a renewal would weigh. With one, it is
-// the roles that renewal could not judge (RoleRenewal.Unjudged) alone: it recorded each failure of
-// its own, and a role it renewed, dropped or refused as superseded did not fail.
-func (r *Registry) RecordRenewalFailures(sessionID string, weighed *RoleRenewal, cause error) {
-	var roles []string
-	if weighed != nil {
-		roles = weighed.Unjudged
-	} else {
-		var topics []string
-		if row, ok := r.Cached(sessionID); ok {
-			topics = row.Topics
-		}
-		roles, _ = r.weighedRoles(sessionID, topics)
+// RecordRenewalFailures records cause against each role a renewal of sessionID would weigh, for a
+// registration refused before it renewed any (RenewalFailedWithin). A renewal records its own
+// failures (RenewRoleClaims).
+func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
+	var topics []string
+	if row, ok := r.Cached(sessionID); ok {
+		topics = row.Topics
 	}
+	roles, _ := r.weighedRoles(sessionID, topics)
 	for _, role := range roles {
 		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
 			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})

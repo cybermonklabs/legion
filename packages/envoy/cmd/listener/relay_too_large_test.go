@@ -382,6 +382,13 @@ func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 			if !reflect.DeepEqual(again.item, want) {
 				t.Errorf("the second send of the notice is %+v, want %+v", again.item, want)
 			}
+			if row.older {
+				standIn.reply(again, bus.RelayReplyNak)
+				again = standIn.receive(t, 1)[0]
+				if want.IssuedAt = again.item.IssuedAt; again.seq != bandSeq || !reflect.DeepEqual(again.item, want) {
+					t.Errorf("after the session's own nak of the older form the notice is %+v at sequence %d, want %+v at %d: the relay sends no form that the edge refused", again.item, again.seq, want, bandSeq)
+				}
+			}
 			standIn.reply(again, bus.RelayReplyReceived)
 			standIn.reply(again, bus.RelayReplyDone)
 			rig.requireSettledBeforeFence(t, standIn, row.sessionID, bandSeq)

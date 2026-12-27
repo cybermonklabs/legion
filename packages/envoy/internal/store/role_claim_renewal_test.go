@@ -685,6 +685,15 @@ func TestARenewalWhoseAnswerWasLostAcceptsTheClaimItTriedToWriteAlone(t *testing
 			}
 		}
 	}
+	adoption := func(t *testing.T, reg *Registry, tried RoleClaim) {
+		t.Helper()
+		following := Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimSecondInstance, following, 0, nil, HolderStatement{})
+		standing := storedRoleClaim(t, reg, role)
+		if err != nil || len(renewal.Renewed) != 1 || standing.ClientInstanceID != roleClaimSecondInstance || !standing.sameGrant(tried) || standing.HolderEpoch() == tried.HolderEpoch() {
+			t.Fatalf("UNKNOWN: the second process's adoption answered %+v with %v and left %+v, not the grant that the first renewal tried to write, %+v, at another epoch, so the row tests nothing", renewal, err, standing, tried)
+		}
+	}
 	for _, row := range []struct {
 		name    string
 		lands   bool
@@ -699,6 +708,8 @@ func TestARenewalWhoseAnswerWasLostAcceptsTheClaimItTriedToWriteAlone(t *testing
 			then: []func(*testing.T, *Registry, RoleClaim){grantAtTheTriedEpoch(winner)}},
 		{name: "the write did not land, and the same session was granted the role again at the epoch it tried", refused: true,
 			then: []func(*testing.T, *Registry, RoleClaim){grantAtTheTriedEpoch(holder)}},
+		{name: "the write did not land, and another process of the session adopted the claim", refused: true,
+			then: []func(*testing.T, *Registry, RoleClaim){adoption}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -742,6 +753,43 @@ func TestARenewalWhoseAnswerWasLostAcceptsTheClaimItTriedToWriteAlone(t *testing
 				t.Errorf("after the second renewal the claim is %+v, want %s's process holding it, at epoch %d where the first write landed", after, holder, tried.HolderEpoch())
 			}
 		})
+	}
+}
+
+// A renewal records a failure of each stated role whose rule it could not read, but of none that the
+// request's earlier renewal judged: that one renewed or refused the claim, or recorded its failure.
+func TestARenewalRecordsAnUnreadRuleOnlyForRolesItsRequestHasNotJudged(t *testing.T) {
+	t.Parallel()
+	const holder, renewed, refused, later = "ses_unread_rule_record", "unread-rule-renewed", "unread-rule-refused", "unread-rule-later"
+	reg, _ := renewableRoleClaim(t, renewed, holder, roleClaimInstance)
+	claimRoleAs(t, reg, holder, "example-host", refused, roleClaimInstance)
+	stated := NewHolderStatement(HolderEpochs{renewed: storedRoleClaim(t, reg, renewed).HolderEpoch(), refused: 1, later: 1}, nil)
+	following := func(roles ...string) Interest {
+		topics := make([]string, len(roles))
+		for i, role := range roles {
+			topics[i] = contracts.RoleTopicPrefix + role
+		}
+		return Interest{SessionID: holder, Topics: topics}
+	}
+	unread := errors.New("the private-project list cannot be read")
+	ctx := testwait.Context(t)
+	first, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, following(refused, renewed), 0, func(string) (bool, error) { return true, nil }, stated)
+	if err != nil || !slices.Equal(first.Renewed, []string{renewed}) || !slices.Equal(first.SupersededRoles(), []string{refused}) {
+		t.Fatalf("UNKNOWN: the first renewal answered %+v with %v, want %s renewed and %s refused", first, err, renewed, refused)
+	}
+
+	second, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, following(later, refused, renewed), 0, func(string) (bool, error) { return false, unread }, stated.JudgedBy(first))
+
+	if err != nil || !slices.Equal(second.Unjudged, []string{later, refused, renewed}) {
+		t.Fatalf("UNKNOWN: the second renewal answered %+v with %v, want no role judged", second, err)
+	}
+	for _, role := range []string{refused, renewed} {
+		if failure, failed := reg.RenewalFailedWithin(role, holder, time.Hour); failed {
+			t.Errorf("%s has the renewal failure %v, want none: the request's first renewal judged it", role, failure.Err)
+		}
+	}
+	if failure, failed := reg.RenewalFailedWithin(later, holder, time.Hour); !failed || !errors.Is(failure.Err, unread) {
+		t.Errorf("%s has the renewal failure %+v, recorded %t; want the unread rule", later, failure, failed)
 	}
 }
 

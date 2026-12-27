@@ -26,8 +26,8 @@ body: |-
   claim of another session, and a free role, still get the answer of a request that states no
   epoch, so the answer tells the token nothing about them.
 
-  A registration refused after its renewal ran records a failed renewal only for the roles that
-  renewal could not judge. It used to record one for every role of the session, so for a short time
+  A registration refused after its renewal ran records a failed renewal only for the roles that no
+  renewal of the request could judge. It used to record one for every role of the session, so for a short time
   after the claim's live window a second process of the session was refused, with a wrong cause, a
   role that the first had just renewed. The listener no longer keeps a session's stated epochs in
   memory after the registration that stated them.
@@ -51,7 +51,8 @@ body: |-
   relay sends that message's notice in the earlier form. So while a relay and an edge socket run
   builds on either side of this change, in either direction or in a rollback, an edge of
   `legion-envoy-v45.0.0` or later refuses a message's notice at most once for each relay that sends
-  it, and the session's later messages are not held.
+  it, or once more where its answer comes after the relay forgot the frame, and the session's later
+  messages are not held.
 time: 2026-12-23T09:14:02Z
 custom:
     Issue: INFRA-7348

@@ -3147,7 +3147,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, nil, err)
+			d.registry.RecordRenewalFailures(body.SessionID, err)
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, err)
 			return
 		}
 		if topicRefusal != nil {
@@ -3174,14 +3175,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		epochs, statedNames, err := statedEpochs(body.HolderEpochs, hold.roleRule())
 		if err != nil {
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, nil, err)
+			d.registry.RecordRenewalFailures(body.SessionID, err)
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, err)
 			return
 		}
 		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
 		if d.consumers != nil {
 			unlock, err := d.consumers.registrationLocks.lockWithin(ctx, body.SessionID)
 			if err != nil {
-				d.registry.RecordRenewalFailures(body.SessionID, nil, err)
+				d.registry.RecordRenewalFailures(body.SessionID, err)
 				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
 				return
 			}
@@ -3232,13 +3234,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		defer notice.refused(logger)
 		move := d.consumers.registrationMove(body.SessionID)
 		defer move.refused()
-		var weighed *store.RoleRenewal
+		renewed := false
 		answerFailure := func(err error) {
+			if !renewed {
+				d.registry.RecordRenewalFailures(body.SessionID, err)
+			}
 			if holdOutage(err) {
-				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, weighed, err)
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, err)
 				return
 			}
-			d.registry.RecordRenewalFailures(body.SessionID, weighed, err)
 			var entryErr *sessionEntryWriteError
 			if errors.As(err, &entryErr) {
 				logger.Error("listener session registry put failed", slog.String("session_id", body.SessionID), slog.String("error", entryErr.cause.Error()))
@@ -3275,9 +3279,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.afterRegistrationUnlock(body.SessionID)
 			}
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
-			weighed = &renewal
+			renewed = true
 			if len(renewal.Unjudged) > 0 {
-				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, weighed, unjudgedRoles(renewal))
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, unjudgedRoles(renewal))
 				return
 			}
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
@@ -3318,9 +3322,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			d.afterRegistrationUnlock(body.SessionID)
 		}
 		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
-		weighed = &renewal
 		if len(renewal.Unjudged) > 0 {
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, weighed, unjudgedRoles(renewal))
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, unjudgedRoles(renewal))
 			return
 		}
 		verifiedPod := brokerToken && caller.PersonPod && caller.SandboxUID != ""

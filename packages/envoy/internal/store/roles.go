@@ -579,6 +579,7 @@ type HolderStatement struct {
 	shown   HolderShown
 	own     map[string]RoleClaim
 	refused map[string]uint64
+	judged  []string
 }
 
 // NewHolderStatement is the statement of epochs, weighed against the claims whose holder shown
@@ -603,7 +604,7 @@ func (s HolderStatement) Epoch(roleKey string) uint64 {
 // the request's own where it carries the session, the grant and the epoch the write sent, so a
 // claim granted after that write, to the same process too, is refused as superseded.
 func (s HolderStatement) JudgedBy(renewal RoleRenewal) HolderStatement {
-	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent}
+	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent, judged: renewal.Set}
 	if len(renewal.Superseded) > 0 {
 		judged.refused = make(map[string]uint64, len(renewal.Superseded))
 		for _, superseded := range renewal.Superseded {
@@ -668,7 +669,7 @@ type roleClaimWrite struct {
 	attempts int
 	stated   roleEpochStatement
 	writes   func(claim RoleClaim) bool
-	send     func(ctx context.Context, claim RoleClaim) (uint64, error)
+	prepare  func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error)
 	landed   func(claim RoleClaim, revision, epoch uint64)
 }
 
@@ -694,15 +695,18 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		if !w.writes(claim) {
 			return roleClaimWriteStood, claim, nil
 		}
-		at := claim
+		write, err := w.prepare(ctx, claim)
+		if err != nil {
+			return roleClaimWriteFailed, claim, err
+		}
 		epoch := r.roleViewEpoch()
-		revision, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return w.send(ctx, at) })
+		revision, answered, err := bus.BoundedOn(ctx, r.roles(), write)
 		switch {
 		case !answered:
 			return roleClaimWriteFailed, claim, err
 		case err == nil:
-			w.landed(at, revision, epoch)
-			return roleClaimWriteLanded, at, nil
+			w.landed(claim, revision, epoch)
+			return roleClaimWriteLanded, claim, nil
 		case errors.Is(err, nats.ErrKeyNotFound):
 			return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteMissing)
 		case !bus.IsCASConflict(err):

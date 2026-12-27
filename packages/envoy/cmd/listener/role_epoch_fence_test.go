@@ -130,40 +130,15 @@ func heartbeatRefusals(t *testing.T, what string, answer subscribeAnswer) []list
 }
 
 // An unchanged heartbeat whose admission fence fails runs the full path in the same request, and
-// each path renews the session's claims. The full path answers each refusal the unchanged path made
-// again, with no read of its claim, and weighs every other role the heartbeat states an epoch for
-// against the claim it reads, under the later of the stated epoch and the epoch the unchanged
-// path's renewal left that claim at (store.HolderStatement.JudgedBy): the request's own adoption
-// refuses nothing it stated, and a claim granted after the unchanged path renewed it is refused as
-// superseded. Each row keeps the session on the unchanged path and fails the fence's leader read
-// of the session's known-session record (fenceFailure.heartbeat):
-//
-//   - The request's own adoption: the session's claim names no process, at E0, and is on no row of
-//     the session, and the heartbeat states E0, so the unchanged path adopts the claim at a raised
-//     epoch. The answer refuses nothing, the claim names the process above E0, and no line says a
-//     renewal was refused, at Debug or above.
-//   - A renewal that failed: the session's process holds the claim at E, the heartbeat states E-1,
-//     and each leader read of the claim between the admission and the fence fails, so the unchanged
-//     path judged no epoch. The full path refuses the role superseded and writes nothing, and one
-//     line says so, at Info: its own.
-//   - A refusal: as above with the reads answering, so the unchanged path refuses the role. The
-//     full path answers that refusal again and writes nothing, and one line says so, at Debug: the
-//     unchanged path's, carrying the stated epoch and the epoch of the claim that refused it.
-//   - A later grant inside the fence's read: the heartbeat states E and the unchanged path renews
-//     the claim at E; inside the fence's failing read another session takes the role, then the
-//     session's own process takes it back at E2 > E. The full path refuses the role superseded and
-//     writes nothing, so the leader holds the E2 claim at its revision, and one line says so, at
-//     Info. Control: JudgedBy keying the role the unchanged path renewed by its name, so the full
-//     path does not weigh it, renews the E2 claim with no refusal.
-//   - A dropped renewal: the session follows the role's lane topic, as a client that has the lane
-//     open registers it, so each path weighs the role whoever holds it. The heartbeat states E, and
-//     between the unchanged path's read of the claim and its write the claim is written again at E,
-//     as the session's own concurrent heartbeat writes it. That write is no later epoch, so the
-//     unchanged path drops its renewal and refuses nothing. Inside the fence's failing read another
-//     session takes the role at E3 > E. The full path, which holds no epoch the unchanged path
-//     landed for the role, refuses it superseded against the claim it reads and writes nothing,
-//     and one line says so, at Info. Control: JudgedBy counting the dropped role as renewed, with a
-//     floor past any claim, refuses nothing.
+// each path renews the session's claims (store.HolderStatement.JudgedBy). The full path answers each
+// refusal the unchanged path made again, with no read of its claim. It weighs every other role the
+// heartbeat states an epoch for against the stated epoch, but never refuses the claim that the
+// unchanged path's own write sent, told by its session, grant and epoch: the request's own adoption
+// refuses nothing it stated, also where that write's answer was lost, and a claim granted after it is
+// refused as superseded. Each row keeps the session on the unchanged path and fails the fence's
+// leader read of the session's known-session record (fenceFailure.heartbeat). Controls: JudgedBy
+// keying a renewed role by its name alone renews the later grant with no refusal, and a renewal that
+// forgets the claim of a write that ended in an error refuses the adoption whose answer was lost.
 func TestAnUnchangedHeartbeatWhoseFenceFailsIsWeighedAgainOnTheFullPath(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -508,46 +483,22 @@ func fenceRowDroppedRenewal(t *testing.T) {
 	}
 }
 
-type refusingWritesWhile struct {
-	jetstream.KeyValue
-	refusing *atomic.Bool
-}
-
-var errRefusedEntryWrite = errors.New("injected failure of a session entry write")
-
-func (kv refusingWritesWhile) Put(ctx context.Context, key string, value []byte) (uint64, error) {
-	if kv.refusing.Load() {
-		return 0, errRefusedEntryWrite
-	}
-	return kv.KeyValue.Put(ctx, key, value)
-}
-
-func (kv refusingWritesWhile) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	if kv.refusing.Load() {
-		return 0, errRefusedEntryWrite
-	}
-	return kv.KeyValue.Create(ctx, key, value, opts...)
-}
-
-func (kv refusingWritesWhile) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	if kv.refusing.Load() {
-		return 0, errRefusedEntryWrite
-	}
-	return kv.KeyValue.Update(ctx, key, value, revision)
-}
-
 func fenceRowFailedFullPath(t *testing.T, name string, below uint64, superseded bool) {
 	f := newFenceFailure(t, name, "notifications.team."+strings.ReplaceAll(name, "_", "-"), strings.ReplaceAll(name, "_", "-"))
 	before := f.claimedByItsProcess(t)
-	var refusing atomic.Bool
-	swapSessionHandle(t, f.c.a.deps.consumers, f.c.a.harness.sessions, func(old bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(old.Legacy(), refusingWritesWhile{KeyValue: old.WatchHandle(), refusing: &refusing}, old.Streams())
-	})
+	entry := &causeWriteFault{}
+	swapSessionHandle(t, f.c.a.deps.consumers, f.c.a.harness.sessions, entry.wrap)
 	what := fmt.Sprintf("the heartbeat stating epoch %d for %s, whose fence fails and whose full path cannot write the session's entry", before.HolderEpoch()-below, f.role)
 
-	_, lines := f.heartbeatAnswered(t, what, before.HolderEpoch()-below, causeWant{path: causeFull, status: http.StatusServiceUnavailable}, func(n int) { refusing.Store(n >= 2) })
+	_, lines := f.heartbeatAnswered(t, what, before.HolderEpoch()-below, causeWant{path: causeFull, status: http.StatusServiceUnavailable}, func(n int) {
+		if n == 2 {
+			entry.arm(f.s.id, errors.New("injected failure of a session entry write"))
+		}
+	})
 
-	refusing.Store(false)
+	if entry.takenCount() != 1 {
+		t.Fatalf("UNKNOWN: %s met %d refused writes of the session's entry, want 1, so the row tests nothing", what, entry.takenCount())
+	}
 	after := epochLeaderClaim(t, f.registry, f.role)
 	if renewed := after.Revision != before.Revision; renewed == superseded || (len(lines) != 0) != superseded {
 		t.Fatalf("UNKNOWN: %s left the claim at revision %d from %d and wrote the lines %q, want its unchanged path to refuse it %t, so the row tests nothing", what, after.Revision, before.Revision, lines, superseded)

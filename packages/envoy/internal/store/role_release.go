@@ -95,8 +95,10 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
 		writes:   func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
-		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
-			return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
+		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
+			return func() (uint64, error) {
+				return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
+			}, nil
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
 	})
@@ -126,14 +128,14 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 			return claim.HolderSessionID == sessionID && !claim.HandedBack && claim.sameGrant(read) &&
 				(read.ClientInstanceID == "" || claim.ClientInstanceID == read.ClientInstanceID)
 		},
-		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
+		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			marked := claim
 			marked.HandedBack = true
 			data, err := encodeRoleClaim(marked)
 			if err != nil {
-				return 0, err
+				return nil, err
 			}
-			return r.roles().UpdateWithin(ctx, role, data, claim.Revision)
+			return func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, claim.Revision) }, nil
 		},
 		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
 	})
@@ -246,7 +248,7 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 			continue
 		}
 		claim := scanned.Claim
-		if stated.named {
+		if stated.named && claim.HolderSessionID == sessionID {
 			if claim, err = r.RoleClaimFromLeader(ctx, role); err != nil {
 				return nil, nil, err
 			}

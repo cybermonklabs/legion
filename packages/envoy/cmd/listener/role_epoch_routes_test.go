@@ -669,24 +669,11 @@ func runEdgeUnsubscribeOfAnotherProjectsRole(t *testing.T) {
 		})
 	}
 
-	for _, row := range []struct {
-		name, instance string
-		topics         []string
-		laterProcess   bool
-	}{
-		{name: "a release", instance: holdingProcess, topics: lanes(false, role)},
-		{name: "a hand-back stating no process", topics: lanes(false, role)},
-		{name: "a hand-back over a later process's claim", topics: lanes(false, role), laterProcess: true},
-		{name: "a deregistration", instance: holdingProcess},
-	} {
+	for _, row := range ownClaimUnsubscribes(epochLane(role)) {
 		t.Run(row.name+" of the session's own claim of another project's role stated older is refused superseded", func(t *testing.T) {
 			t.Parallel()
 			rig := newEpochRouteRig(t)
-			before := rig.seed(t, role)
-			stated := before.HolderEpoch() - 1
-			if row.laterProcess {
-				stated, before = before.HolderEpoch(), mustGrantLaterEpochProcess(t, rig.registry, before, role)
-			}
+			stated, before := row.statedOlder(t, rig.registry, rig.seed(t, role), role)
 
 			answer := rig.postOn(t, edgeHeld(t, epochRouteHolder, epochRouteEdgeProject), "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
 				SessionID:        epochRouteHolder,
@@ -1001,28 +988,38 @@ func runPrivateStatedEpochOverAHiddenHolder(t *testing.T) {
 	}
 }
 
-func runPrivateUnsubscribeOfTheSessionsOwnClaim(t *testing.T) {
-	lane := contracts.RoleTopicPrefix + privRole
-	for _, row := range []struct {
-		name, instance string
-		topics         []string
-		laterProcess   bool
-	}{
+type ownClaimUnsubscribe struct {
+	name, instance string
+	topics         []string
+	laterProcess   bool
+}
+
+func ownClaimUnsubscribes(lane string) []ownClaimUnsubscribe {
+	return []ownClaimUnsubscribe{
 		{name: "a release", instance: holdingProcess, topics: []string{lane}},
 		{name: "a hand-back stating no process", topics: []string{lane}},
 		{name: "a hand-back over a later process's claim", topics: []string{lane}, laterProcess: true},
 		{name: "a deregistration", instance: holdingProcess},
-	} {
+	}
+}
+
+func (u ownClaimUnsubscribe) statedOlder(t *testing.T, registry *store.Registry, held store.RoleClaim, role string) (stated uint64, standing store.RoleClaim) {
+	t.Helper()
+	if u.laterProcess {
+		return held.HolderEpoch(), mustGrantLaterEpochProcess(t, registry, held, role)
+	}
+	return held.HolderEpoch() - 1, held
+}
+
+func runPrivateUnsubscribeOfTheSessionsOwnClaim(t *testing.T) {
+	for _, row := range ownClaimUnsubscribes(epochLane(privRole)) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPrivateRig(t)
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the session's registration")
-			before := mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, privRole)
-			stated := before.HolderEpoch() - 1
-			if row.laterProcess {
-				stated, before = before.HolderEpoch(), mustGrantLaterEpochProcess(t, rig.deps.registry, before, privRole)
-			}
+			held := mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, privRole)
+			stated, before := row.statedOlder(t, rig.deps.registry, held, privRole)
 			rig.makePrivate(t, "PRIV")
 			body, err := json.Marshal(listenerwire.UnsubscribeRequest{
 				SessionID: privIntruder, ClientInstanceID: row.instance, Topics: row.topics,

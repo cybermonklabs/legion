@@ -373,3 +373,81 @@ func TestTheFallbackJudgesAnAbsentStatedRoleInClaimKeyOrder(t *testing.T) {
 		})
 	}
 }
+
+type leaderUnreadRoleKV struct {
+	natsgo.KeyValue
+	read bus.KeyValue
+	role string
+}
+
+func (kv leaderUnreadRoleKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.role {
+		return nil, errLeaderUnread
+	}
+	return kv.read.NewestFromLeader(ctx, key)
+}
+
+// A deregistration that scans the role bucket reads a stated role's claim from the leader only where
+// the scan found it held by the request's own session. So where that read fails, a role hidden from
+// the request answers alike whether another session holds it or it is free, and as a request that
+// states nothing: by a rule that refuses the role, or by a holder the request may not see. The
+// session's own claim still answers the failed read and stands, since its epoch was not compared.
+// Control: a read of each stated role that the scan found fails both rows of another session.
+func TestTheFallbackReadsTheLeaderForTheSessionsOwnClaimAlone(t *testing.T) {
+	t.Parallel()
+	const holder, other, hidden, before, after = "ses_scan_leader_read", "ses_scan_leader_read_other", "PRIV.lead", "AAA.lead", "ZZZ.lead"
+	ownAlone := func(_ context.Context, session string) bool { return session == holder }
+	for _, hides := range []struct {
+		name  string
+		holds bool
+		shown HolderShown
+	}{
+		{"a rule that refuses the role", false, nil},
+		{"a holder the request may not see", true, ownAlone},
+	} {
+		for _, claimant := range []struct{ name, session string }{{"free", ""}, {"held by another session", other}, {"held by the session itself", holder}} {
+			t.Run(hides.name+"/"+claimant.name, func(t *testing.T) {
+				t.Parallel()
+				deregister := func(epochs HolderEpochs) (*Registry, RoleClaim, InterestRemoval, error) {
+					t.Helper()
+					reg, raw := unreadableRoleBucketRegistry(t, holder, []string{before, after})
+					if claimant.session != "" {
+						putRenewedRoleClaim(t, raw, hidden, claimant.session, roleClaimInstance, reg.now())
+					}
+					stood, err := reg.RoleClaim(t.Context(), hidden)
+					if err != nil {
+						t.Fatal(err)
+					}
+					read := reg.roleKV
+					reg.roleKV = bus.NewKeyValue(leaderUnreadRoleKV{KeyValue: read.Legacy(), read: read, role: hidden}, read.WatchHandle(), read.Streams())
+					removal, err := reg.Remove(t.Context(), holder, nil, RoleReleaseAuthority{
+						ClientInstanceID: roleClaimInstance,
+						Stated:           NewHolderStatement(epochs, hides.shown),
+						Rule:             func(string) (bool, error) { return hides.holds, nil },
+					}, nil)
+					reg.roleKV = read
+					return reg, stood, removal, err
+				}
+
+				reg, stood, stated, err := deregister(HolderEpochs{hidden: 1})
+
+				left, readErr := reg.RoleClaim(t.Context(), hidden)
+				if readErr != nil || !reflect.DeepEqual(left, stood) {
+					t.Errorf("after the deregistration the claim of %s is %+v with %v, want %+v untouched", hidden, left, readErr, stood)
+				}
+				if claimant.session == holder {
+					if !errors.Is(err, errLeaderUnread) {
+						t.Errorf("the deregistration over the session's own claim answered %+v with %v, want the leader's failed read: the claim's epoch was not compared", stated, err)
+					}
+					return
+				}
+				_, _, unstated, unstatedErr := deregister(nil)
+				if err != nil || unstatedErr != nil || !reflect.DeepEqual(stated, unstated) {
+					t.Errorf("the deregistration answered %+v with %v stating an epoch and %+v with %v stating none, want one answer: whether %s is claimed is not the request's to learn", stated, err, unstated, unstatedErr, hidden)
+				}
+				assertClaimFreed(t, reg, before)
+				assertClaimFreed(t, reg, after)
+			})
+		}
+	}
+}
