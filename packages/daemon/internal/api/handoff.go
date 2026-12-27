@@ -158,9 +158,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return
 	}
-	_, running := s.supervisor.Machine(grant.Claim)
+	machine, running := s.supervisor.Machine(grant.Claim)
 	if !running {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
+		return
+	}
+	if req.DeliveryID != "" && !machine.Claim().OwesReportOn(req.DeliveryID) {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_TASK_NOT_CURRENT", fmt.Sprintf(
+			"This completion of %s reports the task %s, which is not your current task: it was stopped, or a newer task replaced it. Nothing was recorded. Do not send this completion again. Work on your current task.",
+			grant.Issue, req.DeliveryID))
 		return
 	}
 	var c supervise.Claim

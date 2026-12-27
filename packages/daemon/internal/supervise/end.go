@@ -107,6 +107,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
 	}
+	if !m.claim.EndKeptTask {
+		m.claim.Current = nil
+	}
 	m.awaitRecord(after)
 	write := m.persist
 	if kind == releaseEnd && m.claim.UpdateRound != "" {
