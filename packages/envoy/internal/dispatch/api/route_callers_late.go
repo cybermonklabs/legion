@@ -178,6 +178,25 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 	}
 }
 
+func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	return func(w http.ResponseWriter, r *http.Request) {
+		writer, err := s.requestWriter(r, nil)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		switch {
+		case !writer.provesReportSession():
+			s.writeHandlerError(w, r, errReportSession)
+		case keyPath != "" && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))):
+			s.refuseCaller(w, r, rule)
+		default:
+			next(w, r)
+		}
+	}
+}
+
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	wildcards := patternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {

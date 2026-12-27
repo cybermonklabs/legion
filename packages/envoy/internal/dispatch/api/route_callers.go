@@ -55,6 +55,8 @@ const (
 	callerPrivacyStore
 	callerSignInPerson
 	callerSignInApprove
+	callerReportSession
+	callerReportDaemon
 )
 
 type callerKindFacts struct {
@@ -221,6 +223,12 @@ func (kind callerKind) facts() callerKindFacts {
 				listed, named := s.privacyStoreOf(actor), r.PathValue(projectPrivacyStorePath)
 				return listed == "" || (named != "" && named != listed)
 			}}
+	case callerReportSession:
+		return callerKindFacts{name: "callerReportSession", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true,
+			message: reportSessionRefusal, lateGate: (*server).gateRunReport}
+	case callerReportDaemon:
+		return callerKindFacts{name: "callerReportDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
+			message: reportDaemonRefusal, lateGate: (*server).gateRunReport}
 	}
 	return callerKindFacts{}
 }

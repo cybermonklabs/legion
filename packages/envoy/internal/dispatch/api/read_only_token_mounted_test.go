@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -55,6 +56,10 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				if why := notTheCallerRulesRefusal(response, route); why != "" {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
 						token.name, name, why, route.Caller.refusalCode())
+				}
+			case readWalkNoSession:
+				if refusal := gateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
+					t.Errorf("%s: %s answered %d %s, want 400 %s", token.name, name, response.Code, response.Body.String(), apicode.ActorKind)
 				}
 			default:
 				if why := notTheGatesRefusal(response, want, token.cut); why != "" {

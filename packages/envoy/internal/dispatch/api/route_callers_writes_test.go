@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -57,6 +58,17 @@ func callerWrites() map[string]callerRequest {
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
+	const reportMount = "PUT /api/v2/issues/{key}/runs/{run}/report"
+	reported := callerTourWrites()[reportMount]
+	add(reportMount, func(t *testing.T, tour *routeTour) callerSend {
+		t.Helper()
+		made := reported.Setup(t, tour)
+		bound, err := tour.database.Pool.Exec(context.Background(), `update workflow_run_launches set session = $2 where run_id = $1::uuid`, made.Path["run"], tourSession)
+		if err != nil || bound.RowsAffected() != 1 {
+			t.Fatalf("bind the launch of the run %s to %s: %v (%v)", made.Path["run"], tourSession, bound, err)
+		}
+		return callerSend{target: callerFilled(t, strings.TrimPrefix(reportMount, "PUT "), made.Path, nil), body: made.Body}
+	})
 	add("POST /api/v1/comments/{id}/resolve", byID("/api/v1/comments/", "/resolve", comment, nil))
 	add("POST /api/v1/comments/{id}/reopen", byID("/api/v1/comments/", "/reopen", func(t *testing.T, tour *routeTour) string {
 		return tour.resolvedComment(t, tour.issue(t))

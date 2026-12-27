@@ -271,12 +271,25 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 			credential.Session == reader
 		return callerExpect(listed, true)
 	},
+	callerReportSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.provesReportSession(), true)
+	},
+	callerReportDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		project, _, _ := strings.Cut(call.path["key"], "-")
+		return callerExpect(call.provesReportSession() && !call.holds(model.ScopePerson) && call.holds(model.ScopeLegionStatus) &&
+			call.proves() == legionDaemonSessionPrefix+project && call.project() == project, true)
+	},
 	callerAdmin:        callerAdminRule,
 	callerAdminApprove: callerAdminRule,
 	callerSettings:     func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
 	callerSettingsOrController: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.holds(model.ScopeSettings), true)
 	},
+}
+
+func (call callerCall) provesReportSession() bool {
+	credential := call.credential()
+	return call.proves() != "" && call.actor.Proven && !credential.Delegated && credential.Session == call.actor.ID
 }
 
 func callerAdminRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {

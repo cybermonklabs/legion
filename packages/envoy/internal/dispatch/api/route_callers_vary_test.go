@@ -153,6 +153,27 @@ var callerValueChecks = []callerValueCheck{
 				}
 			}), built.target)
 		}},
+	{code: apicode.RunReportForbidden, check: "the hold of a report to its launch's worker, or to the issue's daemon forwarding that worker's report (reportSubmitter, readRunReport)",
+		value: "the launch the path or the body names, and the session a forwarding daemon's body names",
+		why:   "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
+		mounts: []string{"PUT /api/v2/issues/{key}/runs/{run}/report", "GET /api/v2/issues/{key}/runs/{run}/report",
+			"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/runs/{run}/report"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			session, run := v.credentialActor(t, built).ID, v.mount.pathValue(built.send.target, "{run}")
+			var bound string
+			if err := v.w.database.Pool.QueryRow(context.Background(), `select session from workflow_run_launches where run_id = $1::uuid`, run).Scan(&bound); err != nil {
+				t.Fatalf("read the session the launch of %s binds: %v", run, err)
+			}
+			if v.mount.method != http.MethodGet && strings.HasPrefix(session, legionDaemonSessionPrefix) {
+				return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) { body["session"] = bound }), built.target)
+			}
+			const bind = `update workflow_run_launches set session = $2 where run_id = $1::uuid`
+			v.exec(t, bind, run, session)
+			defer v.exec(t, bind, run, bound)
+			return v.send(t, built.send, built.target)
+		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
 		func(t *testing.T, v callerVary) callerReply {
 			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("include") }), v.built.target)

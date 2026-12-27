@@ -251,6 +251,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	seedPeople(t, raw, drivePerson)
 	drive.mintTokens(t)
 	drive.seed(t)
+	drive.seedReportReads(t)
 	awaitSettledDocuments(t, raw)
 	fillCoverageCounts(t, raw)
 	drainSearchItems(t, t.Context(), raw)

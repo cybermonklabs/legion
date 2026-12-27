@@ -56,6 +56,8 @@ var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
 
 const readWalkRuleRefusal = "the caller rule's own refusal"
 
+const readWalkNoSession = "the caller rule's 400 of a bearer that proves no session"
+
 func gateRefusalOf(response *httptest.ResponseRecorder) refusalAnswer {
 	var refusal refusalAnswer
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
@@ -202,6 +204,10 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 		if !token.personal && token.actor.Project != nil && *token.actor.Project != "" {
 			return readWalkRuleRefusal
 		}
+	case callerReportSession:
+		if token.personal {
+			return readWalkNoSession
+		}
 	}
 	probe := &v2Request{}
 	for _, rule := range route.Authorities {
@@ -259,7 +265,7 @@ func (tally *readOnlyTally) count(want string) {
 		tally.cut++
 	case readWalkScopeCode:
 		tally.scopes++
-	case readWalkRuleRefusal:
+	case readWalkRuleRefusal, readWalkNoSession:
 		tally.rule++
 	case "":
 		tally.served++
@@ -304,6 +310,11 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				if why := notTheCallerRulesRefusal(response, route); why != "" {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
 						token.name, name, why, route.Caller.refusalCode())
+				}
+			case readWalkNoSession:
+				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
+					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want 400 %s and no handler",
+						token.name, name, ran, response.Code, response.Body.String(), apicode.ActorKind)
 				}
 			default:
 				if ran != 0 {

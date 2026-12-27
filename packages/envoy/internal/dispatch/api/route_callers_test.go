@@ -278,6 +278,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}
 		return resolvedCaller{actor: model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project, Project: new(project), Proven: true, Credential: credential}}
 	}
+	delegatedTo := func(caller resolvedCaller) resolvedCaller {
+		credential := *caller.actor.Credential
+		credential.Delegated, credential.ActingSession = true, "legion-daemon:ACME"
+		caller.actor.Credential = &credential
+		return caller
+	}
 	daemonBody := `{"actor":{"kind":"session","id":"legion-daemon:ACME"}}`
 	const listedReader = "system:serviceaccount:broker:broker"
 	const listedAccessAccount = "system:serviceaccount:broker:access"
@@ -315,6 +321,30 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: service}}}
 	}
 
+	reportCases := func(daemonAlone bool) []callerCase {
+		issue := map[string]string{"key": "ACME-1"}
+		otherSession := callerCase{why: "a session's broker token, which the handler holds to the launch's worker", caller: session("s-1"), dpop: true, path: issue, admitted: true}
+		otherDaemon := callerCase{why: "another project's daemon, a proven session the handler holds to the launch's worker", caller: daemonToken("OTHER", true), dpop: true, path: issue, admitted: true}
+		noStatus := callerCase{why: "the project's daemon session on a token without legion-status, a proven session", caller: daemonToken("ACME", false), dpop: true, path: issue, admitted: true}
+		if daemonAlone {
+			otherSession = callerCase{why: "a session's broker token", caller: session("s-1"), dpop: true, path: issue, refusal: apicode.RunReportForbidden}
+			otherDaemon = callerCase{why: "another project's daemon", caller: daemonToken("OTHER", true), dpop: true, path: issue, refusal: apicode.RunReportForbidden}
+			noStatus = callerCase{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: issue, refusal: apicode.RunReportForbidden}
+		}
+		return []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, path: issue, refusal: apicode.Code{}},
+			{why: "a person at a browser", caller: person, path: issue, refusal: apicode.RunReportForbidden},
+			{why: "the shared token, which proves no session, told so before the rule judges it, as the handler did", caller: shared, path: issue, refusal: apicode.ActorKind},
+			{why: "a personal token that holds person, which proves no session, told so first", caller: personToken, path: issue, refusal: apicode.ActorKind},
+			{why: "a session the credential does not prove", caller: resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-1", Credential: &model.Credential{Session: "s-1"}}},
+				dpop: true, path: issue, refusal: apicode.RunReportForbidden},
+			{why: "a credential of another session", caller: resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-1", Proven: true, Credential: &model.Credential{Session: "s-2"}}},
+				dpop: true, path: issue, refusal: apicode.RunReportForbidden},
+			{why: "a delegated credential of the project's daemon session", caller: delegatedTo(daemonToken("ACME", true)), dpop: true, path: issue, refusal: apicode.RunReportForbidden},
+			otherSession, otherDaemon, noStatus,
+			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: issue, admitted: true},
+		}
+	}
 	privacyAckCases := []callerCase{
 		{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"store": "archive"}, refusal: apicode.Code{}},
 		{why: "a person at a browser", caller: person, path: map[string]string{"store": "archive"}, refusal: apicode.PrivacyStoreRequired},
@@ -506,6 +536,13 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
 			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
 		}},
+		{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
+		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
+		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
+		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
+		{"PUT /api/v2/issues/{key}/runs/{run}/report", reportCases(false)},
+		{"GET /api/v2/issues/{key}/runs/{run}/report", reportCases(false)},
+		{"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}", reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
