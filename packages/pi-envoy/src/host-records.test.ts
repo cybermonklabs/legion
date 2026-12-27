@@ -464,6 +464,10 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const cwd = workDirectory();
       const runs = join(cwd, "runs");
       const topic = "notifications.team.alpha";
+      const earliest = sessionMail("from-the-release-before");
+      const journal = new ConfirmedJournal(shownByEarlierBuild(earliest, Date.now() - 2 * HOUR));
+      const older = await bootRecordedHost("unconfirmed-before", journal, { confirms: false, cwd });
+      await older.follow(topic);
       const mail = [
         sessionMail("before-the-upgrade"),
         personMail({
@@ -473,10 +477,6 @@ describe("a handled message stays handled while its conversation lasts", () => {
         }),
         personMail({ event: "dispatch-command", body: "!echo run >> runs" }),
       ];
-      const earliest = sessionMail("from-the-release-before");
-      const journal = new ConfirmedJournal(shownByEarlierBuild(earliest, Date.now() - 2 * HOUR));
-      const older = await bootRecordedHost("unconfirmed-before", journal, { confirms: false, cwd });
-      await older.follow(topic);
       for (const [index, raw] of mail.entries()) {
         const inbox = older.relay(index + 1, raw);
         await settlement(older, inbox);
@@ -1898,9 +1898,11 @@ describe("a start keeps what the session follows", () => {
     })
   );
 
-  test(
-    "one event that reaches two sessions of one process shows once in each, and its repeat to the first shows nothing",
-    inRow(async () => {
+  test.each([
+    ["that confirms its entries", true],
+    ["that confirms nothing", false],
+  ] as const)("on an Oh My Pi %s, one event that reaches two sessions of one process shows once in each, and its repeat to the first shows nothing", async (_host, confirms) =>
+    await inRow(async () => {
       const topic = "notifications.github.acme.widgets.pull_request.7";
       const event = sessionMail("for both sessions", {
         source: "github",
@@ -1909,7 +1911,7 @@ describe("a start keeps what the session follows", () => {
         topic,
       });
       const first = new ConfirmedJournal(history());
-      const host = await bootRecordedHost("two-sessions", first);
+      const host = await bootRecordedHost(`two-sessions-${confirms}`, first, { confirms });
       const receive = async (sequence: number): Promise<readonly string[]> => {
         await host.follow(topic);
         const inbox = host.relay(sequence, event, { subject: topic });
@@ -1924,11 +1926,47 @@ describe("a start keeps what the session follows", () => {
       expect(await receive(2)).toEqual(["done"]);
       expect(host.shown("words for both sessions")).toHaveLength(2);
 
-      const resumed = first.reopened();
+      const resumed = first.reopened(confirms ? "confirmed" : "all");
       await host.switchTo(resumed, "resume");
       expect(await receive(3)).toEqual(["done"]);
       expect(host.shown("words for both sessions")).toHaveLength(2);
-    })
+    })()
+  );
+
+  test.each([
+    ["that confirms its entries", true],
+    ["that confirms nothing", false],
+  ] as const)("on an Oh My Pi %s, an event for a role's holder that also owns the issue shows once after a stop before its first copy had shown", async (_host, confirms) =>
+    await inRow(async () => {
+      const issue = "notifications.dispatch.issue.ACME.ACME-7.comment.created";
+      const followedAtListener = [RECORDED_AGENT, issue];
+      const event = sessionMail("for the holder", { dedupe_key: "dispatch-77" });
+      const journal = new ConfirmedJournal(history());
+      const stopped = await bootRecordedHost(`holder-stopped-${confirms}`, journal, {
+        confirms,
+        followedAtListener,
+      });
+      await stopped.startTurn();
+      if (confirms) journal.hold((row) => row.type === "custom_message");
+      stopped.relay(1, event);
+      await settle();
+      expect(stopped.shown("words for the holder")).toEqual([]);
+      const kept = journal.reopened(confirms ? "confirmed" : "all");
+      await stopped.kill();
+      expect(kept.cards("words for the holder")).toEqual([]);
+
+      const restarted = await bootRecordedHost(`holder-restarted-${confirms}`, kept, {
+        confirms,
+        followedAtListener,
+      });
+      const inboxes = [
+        restarted.relay(2, event, { subject: issue }),
+        restarted.relay(1, event, { delivered: 2 }),
+      ];
+      for (const inbox of inboxes) await settlement(restarted, inbox);
+      expect(inboxes.map((inbox) => restarted.settled(inbox))).toEqual([["done"], ["done"]]);
+      expect(restarted.shown("words for the holder")).toHaveLength(1);
+    })()
   );
 
   test(
