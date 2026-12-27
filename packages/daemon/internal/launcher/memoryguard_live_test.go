@@ -2172,7 +2172,7 @@ const (
 	issueLiveSandbox             = "legion-legion-legion-208"
 )
 
-//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process, and it changes the process's working directory (t.Chdir).
+//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
@@ -3481,6 +3481,10 @@ func issueLiveWarmUp() error {
 
 func issueLiveWarmUpChild() error {
 	dir := os.Getenv(issueLiveDirEnv)
+	release, err := heldFIFO(filepath.Join(dir, "warmupchild.go"))
+	if err != nil {
+		return err
+	}
 	if err := issueLiveOwnPID(dir, "warmupchild"); err != nil {
 		return err
 	}
@@ -3492,8 +3496,7 @@ func issueLiveWarmUpChild() error {
 	if err := controllerLiveWrite(filepath.Join(dir, "warmupchild.held"), fmt.Sprintf("%d\n", len(held))); err != nil {
 		return err
 	}
-	time.Sleep(controllerLiveKillBound + controllerLiveStartBound)
-	return nil
+	return awaitFIFO(release)
 }
 
 func issueLiveWarmUpAgent() error {
