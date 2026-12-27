@@ -23,20 +23,14 @@ const HOUR_MS = 60 * 60 * 1000;
 /** Whether a record names the message of a delivery, by its event or by the person's message id. */
 export function names(identity: Json | undefined, delivery: Json): boolean {
   if (identity === undefined) return false;
-  if (identity.person) return delivery.data.includes(identity.person.id);
   const envelope = JSON.parse(delivery.data);
-  if (identity.eventId !== envelope.event_id || identity.source !== envelope.source) return false;
+  // Another source can carry a person's message id, for example in a copy of its keys.
+  if (identity.source !== envelope.source) return false;
+  if (identity.person) return delivery.data.includes(identity.person.id);
+  if (identity.eventId !== envelope.event_id) return false;
   // Session mail alone is told apart by its sender and its words.
   return identity.source !== "agent" ||
     (identity.sender === undefined || identity.sender === envelope.source_session) && (identity.words === undefined || identity.words === envelope.payload_summary);
-}
-
-/** The message as a later attempt of it, which a Retry in the same mode brings under an event of its own. */
-export function laterAttempt(sent: Sent, attempt: number): string {
-  const envelope = JSON.parse(sent.delivery.data);
-  const payload = JSON.parse(envelope.payload);
-  payload.delivery.attempt = attempt;
-  return JSON.stringify({ ...envelope, payload: JSON.stringify(payload) });
 }
 
 export async function openCodexScenarios(context: CodexContext): Promise<CodexScenarios> {
@@ -253,7 +247,7 @@ export class CodexScenarios {
     await host.resume();
     for (const [sent, expected] of [[early, 1], [late, 2]] as const) {
       const { attempt } = await this.relay.retryPerson(sent.id);
-      await this.handed(host, laterAttempt(sent, attempt), sent.words, expected);
+      await this.handed(host, this.relay.laterAttempt(sent.delivery.data, attempt), sent.words, expected);
     }
     await host.capture("later-attempts");
   }
@@ -371,7 +365,9 @@ export class CodexScenarios {
         case "handled/hook-context": { const host = await this.started(dir); await this.crash(host, "after-confirmRow", "card", "hook"); await this.crash(host, "after-confirmRow", "person", "hook"); break; }
         case "handled/spilled-message": {
           const host = await this.started(dir);
-          for (const sort of ["card", "person"] as const) await this.crash(host, "after-confirmRow", sort, "queue", `\n${"long words ".repeat(11_000)}`);
+          // Dispatch takes at most 32,000 characters in one paragraph.
+          const long = Array.from({ length: 5 }, () => "long words ".repeat(2_200)).join("\n\n");
+          for (const sort of ["card", "person"] as const) await this.crash(host, "after-confirmRow", sort, "queue", `\n\n${long}`);
           assert(readdirSync(join(host.stateDir, "codex-long-messages")).length > 0, "No message was long enough to be saved in a file");
           break;
         }

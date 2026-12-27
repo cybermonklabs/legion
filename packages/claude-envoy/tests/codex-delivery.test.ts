@@ -10,6 +10,9 @@ import {
   writeSync,
 } from "node:fs"
 import { join } from "node:path"
+import { legacyAgentSubject } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import { addCardMark, mark } from "@legion/envoy-client/host/card-correlation"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline } from "@legion/test-fixtures/wait"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
@@ -88,6 +91,31 @@ describe("the Codex inbox", () => {
       "x".repeat(HOOK_CONTEXT_MAX_BYTES),
       "short two",
     ])
+  })
+
+  test("a hook takes a burst of 16 marked cards, so the agent's next step holds each of them", async () => {
+    const directory = inbox()
+    const sessionId = crypto.randomUUID()
+    const sender = crypto.randomUUID()
+    const subject = legacyAgentSubject(sessionId)
+    const cards = Array.from({ length: 16 }, (_, index) => {
+      const eventId = crypto.randomUUID()
+      const payload = JSON.stringify({
+        event_id: eventId,
+        source: "agent",
+        source_session: sender,
+        topic: subject,
+        issued_at: 1_760_000_000_000,
+        payload_summary: `Card ${index} of a burst that comes while the agent works`,
+      })
+      return addCardMark(
+        renderInbound(payload, sessionId, subject).content,
+        mark({ sessionId, source: "agent", sender, words: `${index}`, eventId }, "secret"),
+      )
+    })
+    for (const content of cards) await putInbox(directory, { content })
+    const hook = await takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES)
+    expect(hook.map(({ item }) => item.content)).toEqual(cards)
   })
 
   test("a server that binds drops the lines an earlier one left, except those it waits on", async () => {

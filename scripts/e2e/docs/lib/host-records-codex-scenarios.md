@@ -12,6 +12,7 @@ Neither is operator replay.
 
 `run(schedule, dir)` dispatches every selected Codex row, including capture and transition helpers, and captures active hosts in `finally`.
 Generic schedules cover crash boundaries, unavailable stores, queue and hook routes, long messages, server modes, bursts, collisions, side questions and stream restore.
+The long message has several paragraphs, because Dispatch takes at most 32,000 characters in one.
 The record-count load and 71/73-hour cases explicitly mutate isolated saved records; the messages under test remain real.
 Unknown runners are refused.
 

@@ -167,6 +167,24 @@ test.each(Object.keys(DAMAGE))(
   },
 )
 
+test("a fork takes mail once a broken row behind it is put right in the same file", async () => {
+  const run = open(FORK)
+  const inherited = run.mail("evt-inherited", "shown to the source before the fork")
+  const source = run.rollout({ thread: THREAD, made: 1 })
+  source.append(...inputRows(run.card(inherited)))
+  // The broken row stands far before the end, where a look at the last bytes cannot tell the repair.
+  source.append(...typedRows("Go on. ".repeat(1_000)))
+  const fork = run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD })
+  const whole = readFileSync(source.path)
+  DAMAGE["holds a row that is not JSON"]?.(source.path, whole)
+  await run.start(fork)
+  expect(run.takesNoMail()).toBe(true)
+
+  writeFileSync(source.path, whole)
+  await run.until("the session to take mail once its history can be read", run.subscribed)
+  expect(await run.relay(inherited)).toBe("done")
+})
+
 type Conversation = ReturnType<typeof open>
 
 /** Hands a card to `codex queue`, and gives the rows Codex writes once it takes the card. */

@@ -26,7 +26,9 @@ export class Relay {
       if (message.reply) relay.replySubjects.add(message.reply);
       record(evidence, { kind: "delivery", ...row });
     } });
-    for (const subject of ["notifications.envoy.relayreply.>", "_INBOX.>"]) relay.connection.subscribe(subject, { callback(error, message) {
+    // NATS gives the next message to an ended pull's request for as long as anyone listens on that pull's inbox,
+    // `_INBOX.<id>`. These subjects reach every reply, `_INBOX.<id>.<session>.<token>`, and no such inbox.
+    for (const subject of ["notifications.envoy.relayreply.>", "_INBOX.*.*.>"]) relay.connection.subscribe(subject, { callback(error, message) {
       if (error) { relay.failure = error; return; }
       if (!relay.receiptObserver && !relay.replySubjects.has(message.subject)) return;
       const row = { at: Date.now(), subject: message.subject, data: codec.decode(message.data) };
@@ -73,14 +75,14 @@ export class Relay {
   retryPerson(messageId: string, mode = "steer"): Promise<Json> {
     return this.post(this.rig.dispatch, `/api/v1/messages/${messageId}/deliveries`, { delivery: mode }, true);
   }
-  /** Builds a later attempt's frame with the first attempt's ids unchanged, matching Dispatch's resend shape. */
+  /** Builds a later attempt's frame. Once the stream takes a Retry, the frame keeps the key but has an event of its own. */
   laterAttempt(rawEnvelope: string, attempt: number): string {
     const envelope = JSON.parse(rawEnvelope) as Json;
     const encoded = typeof envelope.payload === "string";
     const payload = encoded ? JSON.parse(envelope.payload) as Json : envelope.payload as Json;
     assert(payload?.delivery, "The person's frame carries no delivery to number");
     payload.delivery.attempt = attempt;
-    return JSON.stringify({ ...envelope, payload: encoded ? JSON.stringify(payload) : payload });
+    return JSON.stringify({ ...envelope, event_id: randomUUID(), source_event_id: randomUUID(), payload: encoded ? JSON.stringify(payload) : payload });
   }
   /** Creates a Retry attempt on Dispatch and hands its frame directly to the host when JetStream's duplicate window drops it. */
   async retryDirectly(session: string, messageId: string, delivery: Json, mode = "steer"): Promise<{ attempt: number; delivery: Json }> {
@@ -116,7 +118,8 @@ export class Relay {
     return { envelope, ack };
   }
   async deliverDirectly(session: string, rawEnvelope: string, options: { subject?: string; streamId?: string; streamSeq?: number; storedAt?: string } = {}): Promise<Json> {
-    const reply = `_INBOX.hostrecords.${randomUUID()}`;
+    // A session's NATS grant lets it answer only on a reply subject of its own.
+    const reply = `_INBOX.hostrecords.${session}.${randomUUID()}`;
     this.replySubjects.add(reply);
     const hdr = natsHeaders();
     hdr.set("Envoy-Subject", options.subject ?? `notifications.agent.${session}`);

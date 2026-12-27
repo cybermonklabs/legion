@@ -57,6 +57,7 @@ Codex writes the client id in a second row. If it stops between the two, the fir
 In that one case, the same words typed at the terminal also count as the message.
 Every rollout of the thread counts, with the rows that going back or `/compact` took out of the conversation. A fork also counts what its source showed up to the fork.
 While a rollout behind the thread is missing or unreadable, or the rollouts have lost a row that the records name, the session registers nothing and takes no messages.
+A row that is put right in the file counts again at the next read, without a restart.
 A rollout that is archived or deleted while the session runs is still read, because the server keeps its file open. An archived one still counts at its new place.
 A deleted one no longer proves a take: new messages still reach Codex, but one that it shows gets no `done`.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal

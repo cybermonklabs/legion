@@ -16,6 +16,29 @@ export class StartupFailure extends Error {
   override readonly name = "StartupFailure";
   constructor(readonly reason: StartupFailureReason, message: string, readonly log: string | undefined, options: ErrorOptions) { super(message, options); }
 }
+type Registration = { status: number; instance?: string };
+async function registration(listener: string, session: string): Promise<Registration> {
+  const answer = await fetch(`${listener}/v1/registry/${session}?view=registration`, { signal: AbortSignal.timeout(3_000) });
+  return { status: answer.status, instance: answer.ok ? ((await answer.json()) as Json).client_instance_id : undefined };
+}
+/** The plugin process that the listener lists for a session. It goes on listing one that was killed, as if it still ran. */
+export async function registeredProcess(listener: string, session: string): Promise<string | undefined> {
+  let last: Registration | undefined;
+  // A listener that has just started is healthy before it serves the registry, and answers 503 until then.
+  const { instance } = await until(`the listener's answer for the registration of ${session}`, async () => {
+    last = await registration(listener, session);
+    return last.status === 200 || last.status === 404 ? last : undefined;
+  }, 30_000, () => last);
+  return instance;
+}
+/** Waits until a process other than `ended` has registered. Before that a frame for the session reaches nobody. */
+export async function newRegistration(listener: string, session: string, ended: string | undefined, what: string, ms: number): Promise<void> {
+  let last: Registration | undefined;
+  await until(what, async () => {
+    last = await registration(listener, session);
+    return last.instance !== undefined && last.instance !== ended ? true : undefined;
+  }, ms, () => ({ ...last, ended }));
+}
 export class Host {
   readonly id: string;
   readonly run: string;
@@ -84,6 +107,7 @@ export class Host {
   }
   async start(resume = false, plugin = this.rig.plugin, waitForRegistration = true): Promise<void> {
     this.generation += 1;
+    const ended = waitForRegistration ? await registeredProcess(this.rig.listener, this.id) : undefined;
     try {
       if (this.placement === "local") {
         const agent = this.localKeeper ? await this.startLocalLauncher(resume, plugin) : new Process([process.execPath, join(this.rig.root, this.agentFile)], join(this.dir, `launch-${this.generation}`), cleanEnvironment({ HOST_RECORDS_LAUNCH_JSON: JSON.stringify(this.launch(resume, plugin)), HOST_RECORDS_RUN: this.run }));
@@ -108,7 +132,7 @@ export class Host {
     let last: unknown = "no state read yet";
     if (this.terminal) await until(`the actual terminal prompt of ${this.where()}`, async () => { const state = await this.state(); last = state; return state.prompt ? true : undefined; }, 120_000, () => last);
     if (!waitForRegistration) return;
-    await this.awaitRegistered();
+    await this.awaitRegistered(ended);
   }
   /** Sends a prompt, and returns the wait for the end of the turn that it starts. */
   async promptStarted(content: string): Promise<() => Promise<void>> {
@@ -121,15 +145,10 @@ export class Host {
       }, 120_000);
     };
   }
-  async awaitRegistered(): Promise<void> {
+  async awaitRegistered(ended?: string): Promise<void> {
     const done = await this.promptStarted(`HOST-RECORDS-START-${this.generation}`);
-    let last: unknown = "no answer yet";
-    await until(`the packed plugin registration of ${this.where()}`, async () => {
-      const answer = await fetch(`${this.rig.listener}/v1/registry/${this.id}`, { signal: AbortSignal.timeout(3000) });
-      last = { registry: answer.status };
-      return answer.ok ? true : undefined;
-    }, 120_000, () => last);
-    last = "no transcript read yet";
+    await newRegistration(this.rig.listener, this.id, ended, `the packed plugin registration of ${this.where()}`, 120_000);
+    let last: unknown = "no transcript read yet";
     await until(`the completed real startup row of ${this.where()}`, async () => {
       const rows = jsonl(await this.file("transcript"));
       last = { transcriptRows: rows.length, lastType: rows.at(-1)?.type };
@@ -263,6 +282,14 @@ export class Host {
     return fetch(`${this.url}${path}`, { method: body === undefined ? "GET" : "POST", headers: { "x-host-records-run": this.run, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(90_000) });
   }
   async state(): Promise<Json> { const response = await this.request("/state"); assert(response.ok); return response.json(); }
+  /** Fails with the host's exit code and its last words. In a pod each read costs a `kubectl exec`, so only a local host is asked. */
+  private async assertHostRuns(): Promise<void> {
+    if (this.placement === "pod") return;
+    const { exited } = await this.state();
+    if (exited === null) return;
+    const last = readFileSync(join(this.root, "host-stderr.log"), "utf8").trimEnd().split("\n").slice(-20).join("\n");
+    throw new Error(`The host of ${this.where()} ended with code ${exited}. Last lines of its host-stderr.log:\n${last}`);
+  }
   /**
    * Gives the harness a prompt. The Claude bridge refuses one while a turn runs, and mail can start a turn at any
    * time, so a refused prompt goes again once that turn has ended. Returns the bridge's id of the prompt it took.
@@ -277,7 +304,7 @@ export class Host {
         const rows = jsonl(await this.file("output"));
         const taken = rows.findIndex((row) => row.type === "response" && row.id === id);
         const next = taken < 0 ? undefined : rows[taken + 1];
-        if (next === undefined) return undefined;
+        if (next === undefined) { await this.assertHostRuns(); return undefined; }
         const refused = next.type === "response" && next.id === id;
         assert(!refused || next.code === "session_busy", `The bridge refused a prompt: ${JSON.stringify(next)}`);
         if (!refused) return { started: true };
@@ -288,7 +315,6 @@ export class Host {
   }
   async control(operation: string, action = "hold", eventId?: string): Promise<void> { assert((await this.request("/control", { operation, action, ...(eventId ? { eventId } : {}) })).ok); }
   async clearControl(): Promise<void> { assert((await this.request("/clear-control", {})).ok); }
-  async signal(signal: "SIGSTOP" | "SIGCONT"): Promise<void> { const answer = await this.request("/signal", { signal }); assert(answer.ok, await answer.clone().text()); }
   async periodicOnly(): Promise<void> { assert((await this.request("/keeper-control", { requestedSave: "periodic-only" })).ok); }
   async socket(kind: string, body: Json): Promise<Json> { const answer = await this.request("/socket", { kind, body }); assert(answer.ok, await answer.clone().text()); return answer.json(); }
   async file(name: string): Promise<string> { const answer = await this.request(`/files?name=${encodeURIComponent(name)}`); if (answer.status === 404) return ""; assert(answer.ok); return answer.text(); }
@@ -427,7 +453,7 @@ export class Host {
     const step = async (work: () => Promise<unknown>): Promise<void> => { try { await work(); } catch (error) { failures.push(error); } };
     if (this.placement === "local") {
       await step(() => this.killExecutables());
-      if (this.localKeeper) for (const name of ["host-output.log", "host-stderr.log"]) await step(async () => {
+      for (const name of ["host-stderr.log", ...(this.localKeeper ? ["host-output.log"] : [])]) await step(async () => {
         const path = join(this.root, name);
         if (existsSync(path)) copyFileSync(path, join(this.dir, `launch-${this.generation}`, name));
       });

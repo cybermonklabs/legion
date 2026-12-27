@@ -41,7 +41,13 @@ async function earlierRuns(
     })
 }
 
-/** Imports what an earlier release kept of the conversation, and what its rollouts already show. */
+/**
+ * Imports what an earlier release kept of the conversation, and what its rollouts already show.
+ *
+ * One look is enough for a fork too. Codex waits until the fork's own rollout holds its history, or
+ * the reference to it, before it queues the SessionStart hook, and only that hook opens these records:
+ * https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/session.rs#L2162-L2179
+ */
 export async function takeOverCodexRecords(
   options: CodexTakeoverOptions,
 ): Promise<HostRead<RecordView>> {

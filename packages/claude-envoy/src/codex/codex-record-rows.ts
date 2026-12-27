@@ -128,8 +128,10 @@ export function createCodexRecordRows(options: {
     const stamp = await file.stat()
     const known = rollout.content
     if (known?.stamp.size === stamp.size && known.stamp.mtimeMs === stamp.mtimeMs) return known
+    // The end of a file cannot tell whether a broken row before it was put right.
     const grown =
       known !== undefined &&
+      known.firstUnread === undefined &&
       stamp.size >= known.complete &&
       (await readExactly(file, known.complete - known.anchor.length, known.anchor.length)).equals(
         known.anchor,
@@ -144,7 +146,7 @@ export function createCodexRecordRows(options: {
     const ordinals = grown?.ordinals ?? []
     const inputs = grown?.inputs ?? []
     let head = grown?.head
-    let firstUnread = grown?.firstUnread
+    let firstUnread: number | undefined
     let start = 0
     for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, start)) {
       const line = bytes.subarray(start, end + 1)

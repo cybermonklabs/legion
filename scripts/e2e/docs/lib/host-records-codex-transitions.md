@@ -6,6 +6,7 @@ There is no [pod proof](../host-records-pod-kind.md) placement.
 
 `legacyTakeover` runs the packed base plugin, seeds interrupted attempts and command states in its stopped private files, then requires candidate takeover without old writers or command re-execution.
 `forkedCards` uses real forks after a terminal step back and checks ancestor cutoffs, missing or corrupt ancestors, and controls that read only own files or past the cutoff.
+It damages an ancestor between Codex's start and the first prompt, because a running plugin holds its ancestors open and knows their rows.
 `recordDeleted` rebuilds from queued and hook card rows; `quotedNative` requires quoted card/native-looking text to remain ordinary text.
 
 `follows` preserves backlog when host or listener state alone retains the topic.

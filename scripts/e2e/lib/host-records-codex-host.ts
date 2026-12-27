@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import type { Rig } from "./host-records-host";
+import { newRegistration, registeredProcess, type Rig } from "./host-records-host";
 import type { CodexModel } from "./host-records-codex-model";
 import { freeze, inspect, killOwned, owned, QueueWatch, type ProcessInfo } from "./host-records-codex-process";
 import { conversation, readRollouts, shownRows, turnEnded, type Rollout, type ShownRow } from "./host-records-codex-rollout";
@@ -16,6 +16,21 @@ export type CodexInstall = { binary: string; version: string; sha256: string; he
 export type QueueExit = { code: number | null; signal: string | null; stdout: string; stderr: string };
 
 const INSTALLER = join(import.meta.dir, "host-records-codex-install.sh");
+/**
+ * Runs Codex as the terminal's foreground job, in a process group of its own. tmux continues a pane's own process as
+ * soon as it is stopped, and gVisor hangs up a stopped group that has no parent outside it in the session.
+ */
+const PANE = `
+import os, signal, sys
+child = os.fork()
+if child == 0:
+    os.setpgid(0, 0)
+    signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    os.tcsetpgrp(0, os.getpid())
+    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+    os.execv(sys.argv[1], sys.argv[1:])
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+`;
 
 /** Installs the pinned Codex binary and packs the head plugin, and the base plugin where the stack holds its tree. */
 export async function prepareCodex(rig: Rig, baseCommit?: string): Promise<CodexInstall> {
@@ -239,7 +254,7 @@ export class CodexHost {
     const modeArgs = this.mode === "no-daemon" ? ["--no-daemon"] : this.mode === "custom" ? ["--remote", `unix://${this.remoteSocket}`] : [];
     const argv = [this.install.binary, ...args, ...modeArgs];
     writeFileSync(join(this.dir, `launch-${this.generation}-argv.json`), JSON.stringify({ mode: this.mode, argv }, null, 2));
-    await command(["tmux", "-S", this.tmux, "-f", "/dev/null", "new-session", "-d", "-s", "codex", "-x", "200", "-y", "50", "-c", this.cwd, ...argv], this.cwd, this.env());
+    await command(["tmux", "-S", this.tmux, "-f", "/dev/null", "new-session", "-d", "-s", "codex", "-x", "200", "-y", "50", "-c", this.cwd, "python3", "-c", PANE, ...argv], this.cwd, this.env());
     await this.runTmux(["set-option", "-w", "-t", "codex", "remain-on-exit", "on"]);
     this.active = true;
     this.group.add(this);
@@ -263,12 +278,19 @@ export class CodexHost {
     await this.launchTerminal(["fork", from]);
     await this.begin(known, waitForRegistration);
   }
-  async resume(waitForRegistration = true): Promise<void> {
+  /** Codex reads its own history before the first prompt, and the plugin reads it after, so `between` can change it for the plugin alone. */
+  async resume(waitForRegistration = true, between?: () => void): Promise<void> {
     assert(this.id !== "", "Cannot resume before a thread id exists");
+    const ended = waitForRegistration ? await registeredProcess(this.rig.listener, this.id) : undefined;
     await this.launchTerminal(["resume", this.id]);
+    if (between !== undefined) {
+      // Codex shows its prompt before it has read the conversation, and ends if a file of that is gone.
+      await until("the resumed conversation on the terminal", async () => (await this.screen()).includes("HOST-RECORDS-MODEL-ACK") ? true : undefined);
+      between();
+    }
     const marker = `HOST-RECORDS-CODEX-RESUME-${this.generation}-${randomUUID().slice(0, 8)}`;
     await this.prompt(marker);
-    if (waitForRegistration) await this.awaitRegistered();
+    if (waitForRegistration) await this.awaitRegistered(ended);
   }
   private async begin(known: ReadonlySet<string>, waitForRegistration: boolean): Promise<void> {
     const marker = `HOST-RECORDS-CODEX-START-${this.generation}-${randomUUID().slice(0, 8)}`;
@@ -280,11 +302,8 @@ export class CodexHost {
     await until("the first turn to complete", () => turnEnded(this.rollouts(), this.id) ? true : undefined, 60_000);
     if (waitForRegistration) await this.awaitRegistered();
   }
-  async awaitRegistered(): Promise<void> {
-    await until(`Codex plugin registration for ${this.id}`, async () => {
-      const answer = await fetch(`${this.rig.listener}/v1/registry/${this.id}`, { signal: AbortSignal.timeout(3_000) });
-      return answer.ok ? true : undefined;
-    }, 90_000);
+  async awaitRegistered(ended?: string): Promise<void> {
+    await newRegistration(this.rig.listener, this.id, ended, `Codex plugin registration for ${this.id}`, 90_000);
     const plugin = await until(`the live plugin server for ${this.id}`, () => this.pluginProcesses()[0], 30_000);
     const engine = inspect(plugin.parent);
     assert(engine, `The Codex process ${plugin.parent} of the plugin ended`);
@@ -374,7 +393,7 @@ export class CodexHost {
     return created;
   }
   rollouts(): Rollout[] {
-    return readRollouts(this.codexHome).filter((rollout) => rollout.thread === this.id);
+    return readRollouts(this.codexHome, this.id).filter((rollout) => rollout.thread === this.id);
   }
   allRollouts(): Rollout[] {
     return readRollouts(this.codexHome);
@@ -395,18 +414,25 @@ export class CodexHost {
   }
   /** Takes the id and the mark out of a card's rows, byte for byte, so a control can show what they decide. */
   hideCard(eventId: string, rollouts: readonly Rollout[] = this.rollouts()): void {
+    const digest = (line: string) => new Bun.CryptoHasher("sha256").update(`${line}\n`).digest("hex");
+    const kept = present(this.recordsPath);
+    let records = kept;
     let hidden = 0;
     for (const { path } of rollouts) {
       const before = readFileSync(path, "utf8");
       const after = before.split("\n").map((line) => {
         if (!line.includes(eventId)) return line;
         hidden += 1;
-        return line.replaceAll(eventId, randomUUID()).replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
+        const plain = line.replaceAll(eventId, randomUUID()).replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
+        // Codex never rewrites a row, so the plugin takes no mail while a row that a record names is gone.
+        records = records.replaceAll(digest(line), digest(plain));
+        return plain;
       }).join("\n");
       assert.equal(Buffer.byteLength(after), Buffer.byteLength(before));
       if (after !== before) writeFileSync(path, after);
     }
     assert(hidden > 0, `No rollout row names ${eventId}`);
+    if (records !== kept) writeFileSync(this.recordsPath, records);
     record(join(this.dir, "negative-controls.jsonl"), { at: Date.now(), control: "card-id-hidden", eventId, rows: hidden, files: rollouts.map(({ path }) => basename(path)) });
   }
   shown(words: string): ShownRow[] {
