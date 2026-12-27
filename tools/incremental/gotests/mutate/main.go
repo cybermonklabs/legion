@@ -5,13 +5,14 @@
 //	mutate -tree <checkout> -package <pattern> -marks <dir> -seed <n> -n <changes> [-part <i>/<k>] -out <file>
 //
 // The seed alone chooses the changes. A change counts only where the engine keeps a test that testkeys
-// would run, and runs another one, because a change that touches nothing shows nothing. The tests that the
-// engine would run are run as well, in a process of their own, so that the count of changes that broke
-// one of them says whether the changes bite.
+// would run, because the engine's finer answers show nowhere else. The tests that the engine would run are
+// run as well, apart from the others, so that the count of changes that broke one of them says whether the
+// changes bite. With -alone each test has a process of its own, as in the marks.
 package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
@@ -51,7 +53,8 @@ type report struct {
 type bench struct {
 	tree, pkg, dir, work string
 	was                  *analysis.Binary
-	process              marks.Process
+	processes            []marks.Process
+	alone                bool
 	base                 string
 	options              analysis.Options
 }
@@ -75,6 +78,7 @@ func run() error {
 	flag.Uint64Var(&seed, "seed", 1, "what chooses the changes")
 	flag.IntVar(&n, "n", 100, "how many changes to make")
 	flag.StringVar(&part, "part", "0/1", "which of the changes this program makes, as <i>/<k>")
+	flag.BoolVar(&b.alone, "alone", false, "the marks are of a run with one process for each test")
 	flag.StringVar(&out, "out", "", "the file that gets one line of JSON for each change")
 	flag.Parse()
 	var mine, parts int
@@ -92,16 +96,16 @@ func run() error {
 	if b.was.Unknown != "" {
 		return fmt.Errorf("nothing can be kept: %s", b.was.Unknown)
 	}
-	processes, err := marks.ReadDir(dir)
-	if err != nil {
+	if b.processes, err = marks.ReadDir(dir); err != nil {
 		return err
 	}
-	if len(processes) != 1 {
-		return fmt.Errorf("%s holds %d processes, and this program compares one", dir, len(processes))
+	if !b.alone && len(b.processes) != 1 {
+		return fmt.Errorf("%s holds %d processes, and without -alone this program compares one", dir, len(b.processes))
 	}
-	b.process = processes[0]
-	if verdicts, whole := uses.Verdicts(b.process, b.was, b.was); whole != "" || slices.ContainsFunc(verdicts, func(v uses.Verdict) bool { return v.Runs }) {
+	if verdicts, whole := b.verdicts(b.was); whole != "" || slices.ContainsFunc(verdicts, func(v uses.Verdict) bool { return v.Runs }) {
 		return errors.New("the marks are not of this tree: a test would run with no change")
+	} else if len(verdicts) == 0 {
+		return errors.New("the marks name no test")
 	}
 	for _, p := range b.was.Packages {
 		if p.Path == b.was.Path {
@@ -121,7 +125,7 @@ func run() error {
 		return err
 	}
 	defer log.Close()
-	all, err := changes(b.was, b.process)
+	all, err := changes(b.was, b.processes)
 	if err != nil {
 		return err
 	}
@@ -162,6 +166,20 @@ func run() error {
 	return nil
 }
 
+// verdicts says what the engine would do with each top-level test once the tree is as now says.
+func (b *bench) verdicts(now *analysis.Binary) (all []uses.Verdict, whole string) {
+	for _, p := range b.processes {
+		some, why := uses.Verdicts(p, b.was, now)
+		whole = why
+		for _, v := range some {
+			if !strings.Contains(v.Name, "/") {
+				all = append(all, v)
+			}
+		}
+	}
+	return all, whole
+}
+
 func (b *bench) compile(ctx context.Context, to string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-vet=off", "-o", to, b.pkg)
 	cmd.Dir = b.tree
@@ -188,9 +206,10 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 	}
 	now, err := analysis.Load(ctx, b.tree, b.pkg, b.options)
 	if err != nil {
-		return r, err
+		r.Skipped = "it cannot be analysed: " + err.Error()
+		return r, nil
 	}
-	verdicts, whole := uses.Verdicts(b.process, b.was, now)
+	verdicts, whole := b.verdicts(now)
 	if whole != "" {
 		r.Skipped = "every test runs: " + whole
 		return r, nil
@@ -198,7 +217,6 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 	var kept, stale []string
 	for _, v := range verdicts {
 		switch {
-		case strings.Contains(v.Name, "/"):
 		case v.Runs:
 			stale = append(stale, v.Name)
 		default:
@@ -209,8 +227,8 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 		}
 	}
 	r.Kept, r.Runs = len(kept), len(stale)
-	if r.Finer == 0 || len(stale) == 0 {
-		r.Skipped = fmt.Sprintf("it tells nothing: %d tests are kept against testkeys and %d run", r.Finer, len(stale))
+	if r.Finer == 0 {
+		r.Skipped = fmt.Sprintf("it tells nothing: no test is kept against testkeys, and %d run", len(stale))
 		return r, nil
 	}
 	binary := filepath.Join(b.work, "changed.test")
@@ -241,6 +259,9 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 			r.Flaky = append(r.Flaky, fmt.Sprintf("%s: alone it fails %d of 3 with the change and passes %d of 3 without", name, failures, passes))
 		}
 	}
+	if len(stale) == 0 {
+		return r, nil
+	}
 	passed, last := b.tests(ctx, binary, stale)
 	if r.Bites = len(passed) < len(stale); r.Bites {
 		r.Broke = fmt.Sprintf("%d of %d do not pass; %s", len(stale)-len(passed), len(stale), last)
@@ -250,9 +271,30 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 
 var ended = regexp.MustCompile(`(?m)^\x16--- (PASS|FAIL|SKIP): (\S+)`)
 
-// tests runs these tests in one process, and gives those that passed or skipped themselves, and the first
-// line that says what went wrong.
+// tests runs these tests, and gives those that passed or skipped themselves, and the first line that says
+// what went wrong.
 func (b *bench) tests(ctx context.Context, binary string, names []string) (passed []string, wrong string) {
+	if !b.alone {
+		return b.together(ctx, binary, names)
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for _, name := range names {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			one, why := b.together(ctx, binary, []string{name})
+			mu.Lock()
+			defer mu.Unlock()
+			passed, wrong = append(passed, one...), cmp.Or(wrong, why)
+		})
+	}
+	wg.Wait()
+	return passed, wrong
+}
+
+func (b *bench) together(ctx context.Context, binary string, names []string) (passed []string, wrong string) {
 	quoted := make([]string, len(names))
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)
@@ -267,9 +309,12 @@ func (b *bench) tests(ctx context.Context, binary string, names []string) (passe
 			passed = append(passed, m[2])
 		}
 	}
+	if len(passed) == len(names) {
+		return passed, ""
+	}
 	for line := range strings.Lines(out.String()) {
-		if strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:") || strings.Contains(line, "_test.go:") {
-			wrong = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:") || strings.Contains(line, "\x16--- FAIL") {
+			wrong = strings.TrimSpace(strings.Trim(line, "\x16"))
 			break
 		}
 	}

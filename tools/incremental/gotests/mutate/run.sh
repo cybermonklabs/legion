@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# run.sh <package> <changes> <seed> <parts>: records the tests of a package of this checkout once, then
+# run.sh <package> <changes> <seed> <parts> [-alone]: records the tests of a package of this checkout once, then
 # lets <parts> copies of mutate look for a wrong keep, each in a worktree of its own, and sums up.
 # The package is a directory from the repository's root, such as ./packages/envoy/internal/cistore.
 set -euo pipefail
-package=$1 changes=$2 seed=$3 parts=$4
+package=$1 changes=$2 seed=$3 parts=$4 alone=${5:-}
 root=$(git rev-parse --show-toplevel)
 work=$(mktemp -d)
 mkdir -p "$work/bin" "$work/out"
@@ -13,10 +13,10 @@ for i in $(seq 0 $((parts - 1))); do
 done
 trap 'for i in $(seq 0 $((parts - 1))); do git -C "$root" worktree remove --force "$work/tree$i" || true; done; rm -rf "$work"' EXIT
 
-python3 - "$work" "$package" <<'PY'
+python3 - "$work" "$package" "$alone" <<'PY'
 import json, os, subprocess, sys
-work, package = sys.argv[1:]
-plug = subprocess.Popen([f"{work}/bin/gotests", "-rewrite", f"{work}/bin/rewrite", "-keep", f"{work}/keep", "-marks", f"{work}/kept", package],
+work, package, alone = sys.argv[1:]
+plug = subprocess.Popen([f"{work}/bin/gotests", "-rewrite", f"{work}/bin/rewrite", "-keep", f"{work}/keep", "-marks", f"{work}/kept", *([alone] if alone else []), package],
                         cwd=f"{work}/tree0", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{work}/record.log", "w"), text=True)
 def say(what):
     plug.stdin.write(json.dumps(what) + "\n"); plug.stdin.flush()
@@ -38,17 +38,25 @@ plug.stdin.close()
 print("recorded", len(units), "tests:", ends, complete, flush=True)
 if set(ends) != {"done"}: sys.exit("a test of the unchanged tree has no pass, so nothing can be compared")
 PY
-marks=$(dirname "$(ls "$work"/kept/1/marks-*/*.jsonl)")
+marks=$work/marks
+mkdir "$marks"
+for file in "$work"/kept/1/marks-*/*.jsonl; do
+  cp "$file" "$marks/$(basename "$(dirname "$file")")-$(basename "$file")"
+done
 pids=()
 for i in $(seq 0 $((parts - 1))); do
-  "$work/bin/mutate" -tree "$work/tree$i" -package "$package" -marks "$marks" -store "$work/keep" \
+  "$work/bin/mutate" -tree "$work/tree$i" -package "$package" -marks "$marks" ${alone:+"$alone"} -store "$work/keep" \
     -seed "$seed" -n "$changes" -part "$i/$parts" -out "$work/out/$i.jsonl" >"$work/out/$i.log" 2>&1 &
   pids+=($!)
 done
+# What is found so far, for a person who follows a long run.
+(while sleep 120; do cat "$work"/out/*.jsonl | grep -vc '"skipped"' || true; grep -h 'wrong_keeps' "$work"/out/*.jsonl || true; done) &
+follower=$!
 code=0
 for pid in "${pids[@]}"; do wait "$pid" || code=1; done
+kill $follower
 grep -h 'places for' "$work/out/0.log" || true
-[ $code = 0 ] || { tail -n 5 "$work"/out/*.log; exit 1; }
+[ $code = 0 ] || tail -n 5 "$work"/out/*.log
 python3 - "$work"/out/*.jsonl <<'PY'
 import collections, json, sys
 rows = [json.loads(l) for f in sys.argv[1:] for l in open(f)]
@@ -62,3 +70,4 @@ print("not made:", dict(collections.Counter(r["skipped"].split(":")[0] for r in 
 for r in made:
     print(json.dumps(r))
 PY
+exit $code

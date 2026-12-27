@@ -52,13 +52,17 @@ const (
 
 // changes lists every change to a declaration that at least one test can reach by mention and that the
 // marks of at least one such test do not hold.
-func changes(b *analysis.Binary, p marks.Process) (map[string][]change, error) {
+func changes(b *analysis.Binary, processes []marks.Process) (map[string][]change, error) {
 	at := map[string]int32{}
 	for i, u := range b.Uses {
 		at[u.ID] = int32(i)
 	}
 	reached, ran := map[int32]int{}, map[int32]int{}
-	for _, t := range p.Tests {
+	var tests []marks.Test
+	for _, p := range processes {
+		tests = append(tests, p.Tests...)
+	}
+	for _, t := range tests {
 		if strings.Contains(t.Name, "/") {
 			continue
 		}

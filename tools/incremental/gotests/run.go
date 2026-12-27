@@ -123,6 +123,9 @@ func (p *process) read(raw, main string) string {
 				one.SharedSeen = append(one.SharedSeen, t.Seen...)
 			}
 		}
+		if p.marks.Starts == nil {
+			p.marks.Starts = one.Starts
+		}
 		p.marks.Shared = append(p.marks.Shared, one.Shared...)
 		p.marks.SharedSeen = append(p.marks.SharedSeen, one.SharedSeen...)
 		p.marks.Why = cmp.Or(p.marks.Why, one.Why)
@@ -211,6 +214,9 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 	for _, i := range run.Shared {
 		shared.Asked = append(shared.Asked, decl(i))
 	}
+	for _, q := range runtimeReads {
+		shared.Asked = append(shared.Asked, f.alone(q))
+	}
 	for _, s := range p.marks.SharedSeen {
 		shared.Asked = append(shared.Asked, p.outside(f, root, s)...)
 	}
@@ -234,6 +240,8 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 			r.Complete = "no mark names it"
 		case t.Unknown != "":
 			r.Complete = "the analysis does not hold " + t.Unknown + ", which it ran"
+		case started(p, b, run.Shared, t) != "":
+			r.Complete = started(p, b, run.Shared, t) + " starts a program, and what that one looked at is not recorded"
 		case t.Shares != "" && !isolated:
 			r.Complete = "another test can have changed " + t.Shares
 		default:
@@ -266,6 +274,23 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 		}
 	}
 	return nil
+}
+
+// runtimeReads is what the Go runtime and the time package look at in every process with no word to the test
+// logger, and what changes how a program runs.
+var runtimeReads = []question{
+	{kind: "variable", of: "GODEBUG"}, {kind: "variable", of: "GOGC"}, {kind: "variable", of: "GOMEMLIMIT"}, {kind: "variable", of: "GOMAXPROCS"},
+	{kind: "variable", of: "TZ"}, {kind: "variable", of: "ZONEINFO"}, {kind: "file", of: "/etc/localtime"},
+}
+
+// started names a declaration of the test, or of what its process shares, that starts a program.
+func started(p *process, b *analysis.Binary, shared []int32, t uses.Test) string {
+	for _, i := range slices.Concat(t.Own, t.Left, shared) {
+		if p.marks.Starts[b.Uses[i].ID] {
+			return b.Uses[i].ID
+		}
+	}
+	return ""
 }
 
 // outside turns something that the process looked at into the engine's question about it. What stands in

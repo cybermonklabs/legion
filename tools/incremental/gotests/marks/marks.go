@@ -25,7 +25,9 @@ type Process struct {
 	Tests      []Test
 	Shared     []string
 	SharedSeen []Seen
-	Why        string
+	// Starts are the declarations whose own code starts a program.
+	Starts map[string]bool
+	Why    string
 }
 
 // Seen is something outside the process that code looked at: "open" or "stat" with a path, or "getenv"
@@ -51,6 +53,7 @@ type line struct {
 	Result  string   `json:"result"`
 	IDs     string   `json:"ids"`
 	Seen    []Seen   `json:"seen"`
+	Unseen  []string `json:"unseen"`
 }
 
 // ReadDir reads every process of a run. A run that wrote no file is an error, because nothing can tell
@@ -82,7 +85,7 @@ func Read(path string) (Process, error) {
 		return Process{}, err
 	}
 	defer file.Close()
-	var p Process
+	p := Process{Starts: map[string]bool{}}
 	var tests []line
 	var shared []uint64
 	names := map[uint64]string{}
@@ -108,6 +111,9 @@ func Read(path string) (Process, error) {
 			}
 			for i, name := range l.Decls {
 				names[l.Base+uint64(i)] = name
+				if i < len(l.Unseen) && slices.Contains(strings.Split(l.Unseen[i], ","), "program") {
+					p.Starts[name] = true
+				}
 			}
 		case "unattributed":
 			ids, err := decode(l.IDs)
