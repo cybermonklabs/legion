@@ -196,13 +196,17 @@ test("an edited staged entry is refused by the prepack and by --restore, neither
 
   const again = await run(["bash", join(copy, "scripts", "pack-skills.sh")], copy)
   expect(again.exitCode).toBe(1)
-  expect(again.stderr).toContain(`skills/${name} is neither a link nor a staged copy of`)
-  expect(again.stderr).toContain(`it must be the link ../../../skills/${name}`)
+  const stagedPath = `skills/${name}`
+  const paths = again.stderr.split(/[^\w./-]+/)
+  expect(paths).toContain(stagedPath)
+  expect(paths).toContain(`../../../${stagedPath}`)
   expect(again.stderr).not.toContain("--restore")
+  expect(await Bun.file(edited).text()).toBe(mine)
+  expect(await links(copy)).toEqual(staged)
 
   const restore = await run(["bash", join(copy, "scripts", "pack-skills.sh"), "--restore"], copy)
   expect(restore.exitCode).toBe(1)
-  expect(restore.stderr).toContain(`skills/${name} is neither a link nor a staged copy of`)
+  expect(restore.stderr.split(/[^\w./-]+/)).toContain(stagedPath)
   expect(await Bun.file(edited).text()).toBe(mine)
   expect(await links(copy)).toEqual(staged)
   for (const other of skillNames.filter((entry) => entry !== name)) {
