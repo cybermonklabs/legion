@@ -70,7 +70,7 @@ def World.below (w : World) (m : Name) : IO Below := do
   let some h := held[m]? | throw <| IO.userError s!"no record of {m}"
   w.graph.imported nodes (({} : Enc).str "leanplug" |>.str "graph" |>.bool h.loaded.contrib.isModule) h.loaded.contrib.imports
 
-def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
+def World.closure (w : World) (m : Name) : IO Closure := do
   let some h := w.headers[m]? | throw <| IO.userError s!"no module {m}"
   let some held := (← w.records.held.get)[m]? | throw <| IO.userError s!"no record of {m}"
   let isModule := held.loaded.contrib.isModule
@@ -80,8 +80,10 @@ def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
     match (← w.records.held.get)[n]? with
     | some held => return held.loaded
     | none => w.tool.record arts n
-  let c ← Closure.ofSetup setup source h.imports isModule
-  w.records.answerer c githash w.tool.exact?
+  Closure.ofSetup setup source h.imports isModule
+
+def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
+  w.records.answerer (← w.closure m) githash w.tool.exact?
 
 /-- The toolchain at `root` with its index from `cache`, its githash, and what keeps the index for the next run. -/
 def openTool (root cache : FilePath) : IO (Tool × String × IO Unit) := do

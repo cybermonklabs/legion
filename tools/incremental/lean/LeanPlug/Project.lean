@@ -23,10 +23,12 @@ structure Source where
   imports : Array Import
   isModule : Bool
 
-/-- All that answers for one module. -/
+/-- What one module sees, and how it is compiled. -/
 structure Seen where
   spec : CompileSpec
-  answerer : Answerer
+  closure : Closure
+  /-- `Closure.outside?` of it. -/
+  outside? : Option Digest
 
 structure Project where
   ws : Workspace
@@ -45,6 +47,7 @@ structure Project where
   sources : IO.Ref (Std.HashMap Name Source)
   graph : Graph
   recent : Recent (Except Reason Seen)
+  answerers : Recent (Except Reason (CompileSpec × Answerer))
 
 def Project.lean (p : Project) : LeanInstall := p.ws.lakeEnv.lean
 
@@ -200,13 +203,16 @@ def Project.mayKeep (p : Project) (s : Source) : IO (Except Reason Below) := do
   | some r => return .error r
   | none => return .ok below
 
-/-- What answers for `s`: its closure, by Lake's walk, with the setup that `lake build` gives its compile
-(`Lake.mkModuleSetup`). This is the one step that takes time for each module below. -/
+/-- What changes whenever what `s` sees does, or what the modules that it sees give. -/
+def Project.key (p : Project) (s : Source) : IO (Except Reason Digest) := do
+  return (← p.mayKeep s).map fun below => ((({} : Enc).str s.sha256.hex).digest below.deep).finish
+
+/-- What `s` sees: its closure, by Lake's walk, with the setup that `lake build` gives its compile
+(`Lake.mkModuleSetup`). This takes time for each module below. -/
 def Project.seen (p : Project) (s : Source) : IO (Except Reason Seen) := do
-  let below ← match ← p.mayKeep s with
-    | .ok below => pure below
+  let key ← match ← p.key s with
+    | .ok key => pure key
     | .error r => return .error r
-  let key := ((({} : Enc).str s.sha256.hex).digest below.deep).finish
   p.recent.get s.module.name key do
     let sources ← p.sources.get
     let inputs := p.inputs s
@@ -219,7 +225,17 @@ def Project.seen (p : Project) (s : Source) : IO (Except Reason Seen) := do
       | none => p.tool.record arts n
     match ← (Closure.ofSetup spec.setup source spec.imports spec.isModule).toBaseIO with
     | .error e => return .error {rule := .binding, detail := toString e}
-    | .ok c => return .ok {spec, answerer := ← p.records.answerer c spec.toolchainGithash p.tool.exact?}
+    | .ok c => return .ok {spec, closure := c, outside? := c.outside? p.tool.exact?}
+
+/-- What answers for `s`. For this Lake looks at each module that `s` sees once more. -/
+def Project.answerer (p : Project) (s : Source) : IO (Except Reason (CompileSpec × Answerer)) := do
+  let key ← match ← p.key s with
+    | .ok key => pure key
+    | .error r => return .error r
+  p.answerers.get s.module.name key do
+    match ← p.seen s with
+    | .error r => return .error r
+    | .ok seen => return .ok (seen.spec, ← p.records.answerer seen.closure seen.spec.toolchainGithash p.tool.exact?)
 
 /-- Loads the project in the current directory, and admits its toolchain, once. `cache` is where the toolchain's index
 and its verification are kept between runs. -/
@@ -253,6 +269,6 @@ def Project.load (cache : FilePath) : IO Project := do
     records := ← Records.new store.memo tool.records
     coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?
     runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
-    toolchain, index, sources := ← IO.mkRef {}, graph := ← Graph.new, recent := ← IO.mkRef #[] }
+    toolchain, index, sources := ← IO.mkRef {}, graph := ← Graph.new, recent := ← IO.mkRef #[], answerers := ← IO.mkRef #[] }
 
 end LeanPlug

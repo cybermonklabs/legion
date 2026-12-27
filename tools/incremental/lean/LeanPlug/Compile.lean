@@ -69,7 +69,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let start ← IO.monoMsNow
   let s ← p.current m
   let mod := s.module
-  let ⟨spec, answerer⟩ ← match ← p.seen s with
+  let (spec, answerer) ← match ← p.answerer s with
     | .ok r => pure r
     | .error r => return {failed? := some r.render}
   let stage := mod.pkg.buildDir / "leanplug" / m.toString

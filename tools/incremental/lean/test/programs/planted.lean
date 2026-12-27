@@ -25,9 +25,9 @@ def main (args : List String) : IO UInt32 := do
   | "still" => LeanPlug.serve {backend with graph := fun m => return (← backend.graph m).map fun _ => .absent}
   | "shared" =>
     let first ← IO.mkRef none
-    LeanPlug.serve {backend with seen := fun m => do
+    LeanPlug.serve {backend with answerer := fun m => do
       if let some a ← first.get then return .ok a
-      let seen ← backend.seen m
-      if let .ok a := seen then first.set (some a)
-      return seen}
+      let a? ← backend.answerer m
+      if let .ok a := a? then first.set (some a)
+      return a?}
   | _ => IO.eprintln s!"no fault is named {fault}"; return 2

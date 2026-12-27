@@ -57,10 +57,14 @@ structure Backend where
   asks : Name → IO (Array Json)
   /-- The inputs of a module's compile besides its imports' contents, if they are known. -/
   identity : Name → IO (Option String)
+  /-- The files that say what a module imports. -/
+  sources : Name → IO (Array String)
   /-- `Below.graph` of what a module imports, or why it may not be kept. -/
   graph : Name → IO (Except String Digest)
+  /-- What a module sees, with `Closure.outside?` of it, or why it may not be kept. -/
+  sees : Name → IO (Except String (Closure × Option Digest))
   /-- What answers for a module, or why it may not be kept. -/
-  seen : Name → IO (Except String Answerer)
+  answerer : Name → IO (Except String Answerer)
   run : Name → IO Compiled
   finish : IO Unit := pure ()
 
@@ -90,8 +94,8 @@ def Server.timed (s : Server) (add : Counts → Nat → Counts) (act : IO α) : 
   s.counts.modify (add · took)
   return a
 
-def Server.seen (s : Server) (m : Name) : IO (Except String Answerer) :=
-  s.timed (fun n t => {n with seeing := n.seeing + t}) (s.backend.seen m)
+/-- What takes time for each module that `act` finds below another. -/
+def Server.seeing (s : Server) (act : IO α) : IO α := s.timed (fun n t => {n with seeing := n.seeing + t}) act
 
 def Server.units (s : Server) : IO Json := do
   let units ← s.timed (fun n t => {n with units := n.units + t}) s.backend.units
@@ -101,6 +105,12 @@ def Server.units (s : Server) : IO Json := do
 
 /-- What is known of a module before it compiles. -/
 def Server.known (s : Server) (act : IO α) : IO α := s.timed (fun n t => {n with before := n.before + t}) act
+
+/-- An answer that changes only when one of these files does, or when a unit ends: it is read from the records of modules,
+which a build writes and nobody else. -/
+def restsOnMade (answer : List (String × Json)) (files : Array String := #[]) : Json :=
+  Json.mkObj <| answer ++ [("complete", .bool true),
+    ("rests_on", .arr <| files.map (fun f => Json.mkObj [("file", .str f)]) |>.push (Json.mkObj [("made", .null)]))]
 
 /-- The answer to `q` of the module `asker?`, for whom `seen` answers. -/
 def Server.answer (s : Server) (asker? : Option Name) (seen : IO (Except String Answerer)) (q : Json) : IO Json := do
@@ -121,25 +131,25 @@ def Server.answer (s : Server) (asker? : Option Name) (seen : IO (Except String 
     | .error _ => return .null
   | "own", .arr #[.str "compile", .str m] => return ((← s.known (s.backend.identity m.toName)).map Json.str).getD .null
   | "own", .arr #[.str "sees", .str m] =>
-    match ← s.seen m.toName with
-    | .ok a =>
-      return Json.mkObj [("answer", .str (s.view a.closure a.outside?).hex), ("rests_on", .arr #[own "graph" m]),
+    match ← s.seeing (s.backend.sees m.toName) with
+    | .ok (c, outside?) =>
+      return Json.mkObj [("answer", .str (s.view c outside?).hex), ("rests_on", .arr #[own "graph" m]),
         ("complete", .bool true)]
     | .error _ => return .null
   | "own", .arr #[.str "graph", .str m] =>
     match ← s.known (s.backend.graph m.toName) with
-    | .ok d => return .str d.hex
+    | .ok d => return restsOnMade [("answer", .str d.hex)] (← s.backend.sources m.toName)
     | .error _ => return .null
   | "own", .arr #[.str kind, .str key] =>
     let some q := ofText? kind key | return .null
     if asker?.isNone then
         let d ← s.timed (fun n t => {n with answeringAll := n.answeringAll + t}) (s.forAll q)
-        return Json.mkObj [("by_asker", .bool true), ("answer", digestJson d)]
+        return restsOnMade [("by_asker", .bool true), ("answer", digestJson d)]
     let .ok a ← seen | return .null
     let (d?, text) ← s.timed (fun n t =>
       let (k, ns) := n.byKind.getD kind (0, 0)
       {n with answeringOne := n.answeringOne + t, byKind := n.byKind.insert kind (k + 1, ns + t)}) (answerFor a q)
-    return Json.mkObj [("answer", d?.elim .null digestJson), ("text", .str text)]
+    return restsOnMade [("answer", d?.elim .null digestJson), ("text", .str text)]
   | _, _ => return .null
 
 /-- The numbers of these facts. What has none yet is said first, in the order of the numbers. -/
@@ -216,8 +226,10 @@ def Project.backend (p : Project) : Backend := {
   asks := fun m => do
     return #[Json.mkObj [("file", .str (p.name (← p.current m).module.leanFile))], own "compile" m.toString]
   identity := fun m => return some (compileIdentity (p.inputs (← p.current m))).hex
+  sources := fun m => return #[p.name (← p.current m).module.leanFile]
   graph := fun m => return (← p.mayKeep (← p.current m)).map (·.graph) |>.mapError (·.render)
-  seen := fun m => return (← p.seen (← p.current m)).map (·.answerer) |>.mapError (·.render) }
+  sees := fun m => return (← p.seen (← p.current m)).map (fun s => (s.closure, s.outside?)) |>.mapError (·.render)
+  answerer := fun m => return (← p.answerer (← p.current m)).map (·.2) |>.mapError (·.render) }
 
 /-- Answers requests until the input ends. -/
 def serve (backend : Backend) (view : Closure → Option Digest → Digest := standpoint)
@@ -226,7 +238,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     backend, view, forAll, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[] }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"3, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
+    ("version", .str s!"4, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
   let stdin ← IO.getStdin
   let mut running : Array (Task (Except IO.Error Unit)) := #[]
   repeat
@@ -245,7 +257,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
         let seen : IO (Except String Answerer) := do
           if let some a ← made.get then return a
           let a ← match asker? with
-            | some m => s.seen m
+            | some m => s.seeing (s.backend.answerer m)
             | none => pure (.error "nobody asks")
           made.set (some a)
           return a

@@ -22,7 +22,9 @@ def main (args : List String) : IO UInt32 := do
   let file (m : Name) : FilePath := FilePath.mk traces / s!"{(tree.getD m {}).trace}.qtrace"
   let units ← named.toArray.filterM fun m => do return tree.contains m && (← (file m).pathExists)
   let known : Std.HashSet Name := units.foldl (·.insert ·) {}
-  let recent : Recent Answerer ← IO.mkRef #[]
+  let recent : Recent Closure ← IO.mkRef #[]
+  let answerers : Recent Answerer ← IO.mkRef #[]
+  let closure (m : Name) : IO Closure := do recent.get m (← w.below m).deep (w.closure m)
   let identity (m : Name) : IO String := do
     match ← decodeFileHead (file m) Trace.decodeHead? with
     | .ok h => return hexOfBytes h.identity
@@ -33,7 +35,10 @@ def main (args : List String) : IO UInt32 := do
     asks := fun m => return #[own "compile" m.toString]
     identity := fun m => some <$> identity m
     graph := fun m => return .ok (← w.below m).graph
-    seen := fun m => return .ok (← recent.get m (← w.below m).deep (w.answerer m githash))
+    sources := fun _ => return #[]
+    sees := fun m => do let c ← closure m; return .ok (c, c.outside? tool.exact?)
+    answerer := fun m => do
+      return .ok (← answerers.get m (← w.below m).deep do w.records.answerer (← closure m) githash tool.exact?)
     run := fun m => do
       let t ← ofExcept s!"the trace of {m}" (Trace.decode? (← IO.FS.readBinFile (file m)))
       return {
