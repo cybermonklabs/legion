@@ -84,7 +84,7 @@ func putHeadGatedRecord(t *testing.T, s *Store, h head, lastEventAt int64, edit 
 			"build": {Name: "build", CheckRunID: 700, URL: "https://example-host/runs/700", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z", NoRuns: true},
+			"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z", LatestRuns: countedNoRuns},
 		},
 		LastEventAt: lastEventAt,
 		Generation:  2,

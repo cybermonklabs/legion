@@ -160,7 +160,7 @@ func putRecord(t *testing.T, s *Store, h head, edit func(st *State)) {
 			"test":  {Name: "test", CheckRunID: 802, URL: "https://example-host/runs/802", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z", NoRuns: true},
+			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z", LatestRuns: countedNoRuns},
 		},
 		Generation: 1,
 		Schema:     recordSchema,

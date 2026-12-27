@@ -60,7 +60,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		runsWhole:        st.RunsWhole,
 		owesCensus:       st.Webhook && !st.RunsWhole && !st.Overflowed,
 		owesCount:        st.Webhook && !st.SettledEmitted && !st.Overflowed && owesCount(st, verdictApp, gaps),
-		settledTogether:  st.SettledEvidence != "",
+		settledTogether:  st.SettledTogether != nil,
 		snapshot:         snapshot,
 	}
 }

@@ -151,7 +151,8 @@ A fact passes through one pipeline:
   One with readable details keeps its runs as it lists them, and each held run it does not account for stays beside them, unresolved, because the listener's record of a head expires and one that began again lists only what ran since.
   A settlement accounts for a held run only by listing its id in `check_run_details` or by naming it in `superseded_run_ids`.
   The listener alone decides what replaced a run: that needs suite membership and execution starts which a settlement does not carry, so the daemon keeps no replacement rule of its own.
-  A run that the settlement's own name-level fields give and neither list accounts for is kept the same way.
+  A run that the settlement's own name-level fields give is kept the same way, unless that settlement lists it or it or an earlier one of the head named it as replaced.
+  Of one run's outcomes the latest that a settlement gave stands.
   A mention in a name-level field, a higher check-run or workflow-run id, a newer generation, and `superseded_settlement` prove no replacement.
   A failed or cancelled check that a settlement gives no run id for is kept by name alone and qualifies each later readable report of the head.
   Notice counts come from complete readable nonempty details, not supplied counters or green legacy groups.

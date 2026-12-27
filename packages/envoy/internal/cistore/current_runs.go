@@ -110,16 +110,11 @@ func observedRuns(st State, runs []projectedRun) []projectedRun {
 	if st.RunsWhole {
 		return runs
 	}
-	loose := looseRuns(st)
-	observed := make([]projectedRun, 0, len(runs)+len(loose))
-	for _, run := range runs {
-		observed = append(observed, projectedRun{Check: run.Check, unresolved: true})
+	runs = slices.Clip(runs)
+	for _, run := range looseRuns(st) {
+		runs = append(runs, projectedRun{Check: run})
 	}
-	for _, run := range loose {
-		observed = append(observed, projectedRun{Check: run, unresolved: true})
-	}
-	sortRuns(observed)
-	return observed
+	return runs
 }
 
 func looseRuns(st State) []Check {

@@ -528,7 +528,7 @@ func TestAHeadThatLacksOnlyASuitesRunCountAsksForItOnTheHeldReadBackoff(t *testi
 		{"no recorded attempt", func(st *State) { st.SuiteFacts = nil }, false},
 		{"a count of zero beside its run", func(st *State) {
 			suite := st.Suites["501"]
-			suite.NoRuns = true
+			suite.LatestRuns = countedNoRuns
 			st.Suites["501"] = suite
 		}, false},
 		{"a count", func(st *State) {

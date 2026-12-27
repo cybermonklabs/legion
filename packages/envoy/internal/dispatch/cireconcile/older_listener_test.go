@@ -1178,7 +1178,7 @@ func TestAHeadWhoseSuiteCameWithNoRunCountSettlesOnceTheReadItAsksForGivesOne(t 
 	h.post("check_run", webhookBody("check_run", run), "uncounted-run")
 	h.post("check_suite", webhookBody("check_suite", uncounted), "uncounted-suite")
 	held, _, ok := h.record()
-	if !ok || held.Suites["900"].LatestRuns != 0 || held.Suites["900"].NoRuns || len(held.SuiteFacts["900"].Attempts) != 1 {
+	if !ok || held.Suites["900"].LatestRuns != 0 || len(held.SuiteFacts["900"].Attempts) != 1 {
 		t.Fatalf("the record holds suite %+v with facts %+v (held %t), want its first attempt and no run count", held.Suites["900"], held.SuiteFacts["900"], ok)
 	}
 	h.noSettlement(settlements, "while the run count of its suite is not known")

@@ -325,14 +325,15 @@ This case is apart from the missing Actions attempt or workflow facts above, and
 A later full-head listing settles the commit again with its complete, current runs at a newer `generation`.
 Dispatch reads that listing only until `ci-lane serve`; after it, the settlements of such a record stay incomplete.
 
-A changed current result, newly known membership, and a run recorded late that was already replaced each settle the commit again at a newer `generation`; `snapshot` changes only where a current or unresolved result does.
-Unchanged redelivery, label-only improvements, and news of a superseded run that no name-level field shows create no new settlement.
+A changed current result, newly known membership, and a run recorded late that was already replaced each settle the commit again at a newer `generation`; the last two, and a refreshed name-level field, can leave `snapshot` as it was.
+Unchanged redelivery, label-only improvements, and later news of a superseded run that the record already holds and no name-level field shows create no new settlement.
 A superseded run that a name-level field still shows, such as the newest id of its name, refreshes that field in a settlement whose `check_run_details` are unchanged.
 A settlement lists what its record holds, and a record of a commit expires a week after its last write, so one that began again can leave out a run an earlier settlement listed.
 A consumer that holds such a run keeps it, unresolved, until a readable settlement lists its id or names it in `superseded_run_ids`; leaving it out, a higher id, and `superseded_settlement` prove no replacement.
 A settlement without readable details shows none of these runs, and accounts for none.
 The existing record and settlement bounds refuse overflow rather than truncating `check_run_details` or `superseded_run_ids`.
 A settlement reports the runs of each record that a commit has, one per case spelling of its repository's name, and lists every run as unresolved while one of those records cannot be read or overflowed.
+The expiry of one of them settles the commit again only where the last settlement was incomplete.
 `fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure.
 
 `check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.

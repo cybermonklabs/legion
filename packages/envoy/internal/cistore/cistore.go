@@ -142,7 +142,9 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 // it holds such a head too; NoPullRequest alone it drops at its next write, and it would settle the
 // head green. A record written before the listener stopped taking a suite before
 // it completes (contracts.GithubCIObservations) may hold a run_count field of its suites, which
-// this release no longer reads and the next write of the record drops.
+// this release no longer reads and the next write of the record drops. LatestRuns is GitHub's count
+// of the suite's newest runs, and countedNoRuns where GitHub counted none: an absent field is a
+// count GitHub never gave, and a build that knows no such value keeps it and holds nothing on it.
 type Suite struct {
 	ID               string `json:"id"`
 	AppID            string `json:"app_id"`
@@ -151,7 +153,6 @@ type Suite struct {
 	ObservedAt       string `json:"observed_at"`
 	NoPullRequest    bool   `json:"no_pull_request,omitempty"`
 	LatestRuns       int    `json:"latest_runs,omitempty"`
-	NoRuns           bool   `json:"no_runs,omitempty"`
 	CompletedAttempt int    `json:"completed_attempt,omitempty"`
 }
 
@@ -265,7 +266,7 @@ type State struct {
 	VerifyRetryAt    int64                        `json:"verify_retry_at,omitempty"`
 	SettledHash      string                       `json:"settled_hash,omitempty"`
 	SettledRunsHash  string                       `json:"settled_runs_hash,omitempty"`
-	SettledEvidence  string                       `json:"settled_evidence,omitempty"`
+	SettledTogether  *SettledTogether             `json:"settled_together,omitempty"`
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
@@ -501,6 +502,7 @@ type Store struct {
 	watcher *kvwatch.Watcher
 	commits map[string]map[string]struct{}
 	unread  map[string]map[string]int64
+	loaded  bool
 
 	kv func() bus.KeyValue
 
@@ -1225,6 +1227,7 @@ func (c ciCache) BeginRead(read kvwatch.Read) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cache.BeginRead(read)
+	s.loaded = s.loaded && !read.Recreated
 	if read.Recreated && s.feedAttached {
 		s.cacheReset = true
 		s.changed = nil
@@ -1244,9 +1247,10 @@ func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	s := c.s
 	s.mu.Lock()
 	moved := s.movedLocked(read.Epoch, entry.Key, entry.Revision)
+	newer := entry.Revision > s.cache.FenceFor(read.Epoch, entry.Key)
 	malformed := s.cache.Delivered(entry)
 	s.markStoredLocked(entry.Key, moved)
-	if moved && entry.Op != kvwatch.OpPut {
+	if newer && entry.Op != kvwatch.OpPut {
 		s.forgetUnreadLocked(entry.Key)
 	}
 	s.mu.Unlock()
@@ -1260,12 +1264,26 @@ func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 }
 
 // CompleteRead removes every record and fence entry the read found no evidence of: the bucket no
-// longer holds it.
-func (c ciCache) CompleteRead(kvwatch.Read) {
+// longer holds it. The first one of a bucket starts the summary loop's passes, which read a head
+// against its other records and so wait until the copy holds them all.
+func (c ciCache) CompleteRead(read kvwatch.Read) {
 	s := c.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cache.CompleteRead()
+	for _, keys := range s.unread {
+		for key := range keys {
+			if s.cache.FenceFor(read.Epoch, key) == 0 {
+				s.forgetUnreadLocked(key)
+			}
+		}
+	}
+	if !s.loaded {
+		s.loaded = true
+		if s.feedAttached {
+			s.wakeSummary()
+		}
+	}
 }
 
 func (s *Store) decodeLocked(entry kvwatch.Entry) (cachedRecord, bool, error) {
@@ -1414,12 +1432,15 @@ func (s *Store) detachSummary() {
 	s.mu.Unlock()
 }
 
-func (s *Store) takeChanges() (keys map[string]struct{}, reset bool) {
+func (s *Store) takeChanges() (keys map[string]struct{}, reset, loaded bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.loaded {
+		return nil, false, false
+	}
 	keys, s.changed = s.changed, nil
 	reset, s.cacheReset = s.cacheReset, false
-	return keys, reset
+	return keys, reset, true
 }
 
 const maxAgeNone = -1
@@ -2013,7 +2034,9 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 		ObservedAt:    observation.ObservedAt,
 		NoPullRequest: observation.SuiteListsNoPullRequest,
 		LatestRuns:    observation.SuiteLatestRuns,
-		NoRuns:        observation.SuiteNoRuns,
+	}
+	if observation.SuiteNoRuns {
+		next.LatestRuns = countedNoRuns
 	}
 	if awaitsApproval(next) {
 		next.Status = approvalWaitStatus
@@ -2028,7 +2051,7 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 			return false
 		}
 		relisted := current
-		relisted.NoPullRequest, relisted.LatestRuns, relisted.NoRuns, relisted.CompletedAttempt = next.NoPullRequest, next.LatestRuns, next.NoRuns, next.CompletedAttempt
+		relisted.NoPullRequest, relisted.LatestRuns, relisted.CompletedAttempt = next.NoPullRequest, next.LatestRuns, next.CompletedAttempt
 		if relisted == next {
 			st.Suites[observation.SuiteID] = next
 			return true
@@ -2440,8 +2463,8 @@ func suiteOrder(a, b Suite) int {
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.AppID, b.AppID),
 		boolOrder(a.NoPullRequest, b.NoPullRequest),
+		boolOrder(a.LatestRuns != 0, b.LatestRuns != 0),
 		cmp.Compare(a.LatestRuns, b.LatestRuns),
-		boolOrder(a.NoRuns, b.NoRuns),
 		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt))
 }
 
@@ -2827,7 +2850,7 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // Every other publication clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
-// published's SettledEvidence is what the settlement reported of the head's records together
+// published's SettledTogether is what the settlement reported of the head's records together
 // (headReport), so a later change to another of them settles this one again (rearmOnSiblingNews).
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
@@ -2840,7 +2863,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 		}
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
-			state.SettledEmitted, state.SettledEvidence = true, published.SettledEvidence
+			state.SettledEmitted, state.SettledTogether = true, published.SettledTogether
 			if state.Claim.Verify || state.resettles(state.Claim.Hash) {
 				state.verifiedAt(state.Claim.Hash)
 			} else {

@@ -15,8 +15,9 @@ body: |-
   both records and waits for a run that either still runs.
   Settlements name the runs that others replaced in superseded_run_ids. A head whose
   completed suite has no run count from GitHub waits for one, held as "suite's run
-  count unknown", asks for it through the held-head backoff, and the reconciler's
-  listing now records that count. A record keeps the name-level hash of its verified
+  count unknown". A webhook-owned head asks for it through the held-head backoff
+  where the suite has a recorded attempt, and the reconciler's listing now records
+  that count. A record keeps the name-level hash of its verified
   settlement, so the listener and Dispatch deploy in either order.
   The NATS auth-callout expiry test declares its pinned container image, so it
   runs on the isolated test Docker instead of pulling an undeclared image.

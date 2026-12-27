@@ -37,12 +37,20 @@ func acceptedReport(pr record.PullRequest, in SettlementCandidate) *record.Check
 		accounted[id] = true
 	}
 	var held []record.CheckRunDetail
+	at := map[int64]int{}
 	for _, run := range slices.Concat(heldRuns(pr), nameLevelRuns(stampedRuns(in))) {
-		if !accounted[run.ID] {
-			accounted[run.ID] = true
-			run.Disposition = record.DispositionUnresolved
-			held = append(held, run)
+		if accounted[run.ID] {
+			continue
 		}
+		if i, repeated := at[run.ID]; repeated {
+			if run.Conclusion != "" {
+				held[i].Status, held[i].Conclusion, held[i].Group = "completed", run.Conclusion, run.Group
+			}
+			continue
+		}
+		at[run.ID] = len(held)
+		run.Disposition = record.DispositionUnresolved
+		held = append(held, run)
 	}
 	if report.Unknown {
 		report.Hidden = byNameAndID(held)

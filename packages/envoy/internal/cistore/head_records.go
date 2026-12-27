@@ -91,10 +91,24 @@ func namesHead(key string, st State, head contracts.CIHead) error {
 	return fmt.Errorf("%w: the one under %s names another head (%s/%s#%s@%s)", errUnreadRecord, key, st.Owner, st.Repo, st.Number, st.SHA)
 }
 
+// SettledTogether is what a head's last settlement said where other records of the head had a part in it: the keys of
+// those records, whether they and the head's own record held every run, and a digest of the report.
+type SettledTogether struct {
+	Records []string `json:"records"`
+	Whole   bool     `json:"whole,omitempty"`
+	Digest  string   `json:"digest"`
+}
+
 type headReport struct {
-	state State
-	view  runView
-	waits bool
+	state     State
+	view      runView
+	records   []string
+	waits     bool
+	owesCount bool
+}
+
+func (r headReport) settled() *SettledTogether {
+	return &SettledTogether{Records: r.records, Whole: r.state.RunsWhole, Digest: r.digest()}
 }
 
 func (r headReport) digest() string {
@@ -137,6 +151,7 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 		st, held, err := s.headRecord(ctx, sibling, own.head())
 		if errors.Is(err, errUnreadRecord) {
 			shared, whole = true, false
+			report.records = append(report.records, sibling)
 			continue
 		}
 		if err != nil {
@@ -149,6 +164,7 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 			continue
 		}
 		shared = true
+		report.records = append(report.records, sibling)
 		if st.Overflowed {
 			whole, st.Overflowed = false, false
 			all = append(all, withLooseRuns(st))
@@ -160,7 +176,8 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 		return headReport{}, false, nil
 	}
 	running := MergeStates(live...)
-	report.waits = waitsOnAnEnd(running) || len(membershipGaps(running, s.verdictApp)) > 0
+	gaps := membershipGaps(running, s.verdictApp)
+	report.waits, report.owesCount = waitsOnAnEnd(running) || len(gaps) > 0, owesCount(running, s.verdictApp, gaps)
 	report.state = MergeStates(all...)
 	report.state.RunsWhole = report.state.RunsWhole && whole
 	report.view = viewOf(report.state)
@@ -182,16 +199,16 @@ func withLooseRuns(st State) State {
 	return st
 }
 
-func (s *Store) headWaits(key string, head contracts.CIHead) (bool, error) {
+func (s *Store) headWaits(key string, head contracts.CIHead) (waits, owesCount bool, err error) {
 	if len(s.siblings(key, head)) == 0 {
-		return false, nil
+		return false, false, nil
 	}
 	own, _, _, held, err := leaderRecord(context.Background(), s.kv(), key)
 	if err != nil || !held {
-		return false, err
+		return false, false, err
 	}
-	report, shared, err := s.headReport(key, own)
-	return shared && report.waits, err
+	report, _, err := s.headReport(key, own)
+	return report.waits, report.owesCount, err
 }
 
 func (s *Store) rearmOnSiblingNews(key string, row cachedRecord) error {
@@ -210,7 +227,9 @@ func (s *Store) rearmOnSiblingNews(key string, row cachedRecord) error {
 	if !shared {
 		report = alone
 	}
-	if report.digest() == cmp.Or(own.SettledEvidence, alone.digest()) {
+	told := cmp.Or(own.SettledTogether, alone.settled())
+	lost := slices.ContainsFunc(told.Records, func(record string) bool { return !slices.Contains(report.records, record) })
+	if report.digest() == told.Digest || told.Whole && lost {
 		return nil
 	}
 	_, _, err = s.casState(key, func(st *State) (bool, error) {

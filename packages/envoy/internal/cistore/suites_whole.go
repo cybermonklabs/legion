@@ -18,6 +18,8 @@ const (
 	heldSuiteUnknown heldReason = "suite's run count unknown"
 )
 
+const countedNoRuns = -1
+
 type suiteGap struct {
 	suite  string
 	reason heldReason
@@ -26,10 +28,10 @@ type suiteGap struct {
 // SettlementReady reports whether st can settle: every check it holds is terminal, one check has
 // a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
 // and the record holds every check of its commit, which an overflowed one does not. It is exported
-// for a reader of the bucket in another package, which tells a record the listener will settle
-// from one it will not by the listener's own rule, read with no verdict App: where the listener's
-// verdict App is GitHub Actions (WithVerdictApp), it calls some records not ready that the
-// listener settles.
+// for a reader of the bucket in another package, and reads one run of each name and no verdict App.
+// The listener's own rule differs both ways: it also holds a head for a run of a repeated name, for
+// a finished suite whose run count GitHub never gave and for the head's other records, and where its
+// verdict App is GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
 func SettlementReady(st State) bool {
 	return namesReady(st) && suitesWhole(st, "")
 }
@@ -80,7 +82,7 @@ func membershipGaps(st State, verdictApp string) []suiteGap {
 		if short[id] || suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp {
 			continue
 		}
-		if suite.LatestRuns == 0 && !(suite.NoRuns && heldInAttempt(st, id, newestAttemptOf(st, id, runs[id]), runs[id]) == 0) {
+		if suite.LatestRuns == 0 || suite.LatestRuns == countedNoRuns && heldInAttempt(st, id, newestAttemptOf(st, id, runs[id]), runs[id]) > 0 {
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteUnknown})
 		}
 	}
@@ -91,7 +93,7 @@ func membershipGaps(st State, verdictApp string) []suiteGap {
 func owesCount(st State, verdictApp string, gaps []suiteGap) bool {
 	runs := suiteRuns(st, verdictApp)
 	return slices.ContainsFunc(gaps, func(gap suiteGap) bool {
-		return gap.reason == heldSuiteUnknown && !st.Suites[gap.suite].NoRuns &&
+		return gap.reason == heldSuiteUnknown && st.Suites[gap.suite].LatestRuns == 0 &&
 			(len(st.SuiteFacts[gap.suite].Attempts) > 0 || slices.ContainsFunc(runs[gap.suite], func(run Check) bool { return placedAttempt(st, run) > 0 }))
 	})
 }
@@ -155,9 +157,7 @@ func keepSuiteCounts(next *Suite, current Suite) {
 	if current.ObservedAt != next.ObservedAt {
 		return
 	}
-	if next.LatestRuns == 0 && !next.NoRuns {
-		next.LatestRuns, next.NoRuns = current.LatestRuns, current.NoRuns
-	}
+	next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
 	next.CompletedAttempt = max(next.CompletedAttempt, current.CompletedAttempt)
 }
 

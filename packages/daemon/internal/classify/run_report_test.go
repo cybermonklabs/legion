@@ -415,3 +415,37 @@ func TestRunReportDetailOnlyChangeIsNews(t *testing.T) {
 		t.Fatal("a judgement that differs in its run report alone must read as changed, and an equal one must not")
 	}
 }
+
+func TestARunKeepsItsLatestKnownOutcome(t *testing.T) {
+	t.Parallel()
+	pr, _ := ApplyCheckSettlement(record.PullRequest{HeadSHA: "head"}, reportedCandidate("head", 1, "success"))
+	changed := reportedCandidate("head", 2, "success")
+	changed.Report.Details, changed.Report.Unknown = nil, true
+	changed.CheckRuns, changed.Failing = []record.AttemptRun{{Name: "test", ID: 102, GitHubConclusion: "failure"}}, []string{"test"}
+	pr, _ = ApplyCheckSettlement(restartedReport(t, pr), changed)
+	later := reportedCandidate("head", 3, "success")
+	later.Report.Details[1].ID, later.CheckRuns = 103, []record.AttemptRun{{Name: "test", ID: 103, GitHubConclusion: "success"}}
+	pr, _ = ApplyCheckSettlement(restartedReport(t, pr), later)
+	if got, want := runStandings(pr.Report), map[int64]string{101: "current passed", 102: "unresolved failed", 103: "current passed"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("run 102 passed, then failed in a settlement without details, and is left out of the next: %v, want %v", got, want)
+	}
+}
+
+func TestAReplacedRunThatIsListedAgainIsHeldAgain(t *testing.T) {
+	t.Parallel()
+	replaced := reportedCandidate("head", 1, "failure")
+	replaced.Report.Details, replaced.Report.Superseded = replaced.Report.Details[1:], []int64{101}
+	pr, _ := ApplyCheckSettlement(record.PullRequest{HeadSHA: "head"}, replaced)
+	if pr.Report.Incomplete() {
+		t.Fatalf("a run named as replaced left the report incomplete: %+v", pr.Report)
+	}
+	pr, _ = ApplyCheckSettlement(restartedReport(t, pr), reportedCandidate("head", 2, "failure"))
+	if runStandings(pr.Report)[101] != "current failed" {
+		t.Fatalf("run 101 is listed again and stands as %v", runStandings(pr.Report))
+	}
+	silent := reportedCandidate("head", 3, "success")
+	silent.Report.Details = silent.Report.Details[1:]
+	if pr, _ = ApplyCheckSettlement(restartedReport(t, pr), silent); runStandings(pr.Report)[101] != "unresolved failed" {
+		t.Fatalf("a settlement that leaves out a run listed since it was replaced holds %v, want its failure unresolved", runStandings(pr.Report))
+	}
+}

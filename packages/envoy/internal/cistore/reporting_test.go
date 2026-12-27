@@ -1,9 +1,11 @@
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -11,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1950,5 +1954,197 @@ func TestAnIncompleteCensusReportsTheRunTheCIOKEvidenceEndLeftBelowItsCheck(t *t
 	if len(sum.CheckRunDetails) != 2 || sum.CheckRunDetails[0].ID != 90 || sum.CheckRunDetails[0].Conclusion != "failure" ||
 		sum.CheckRunDetails[0].Disposition != dispositionUnresolved {
 		t.Fatalf("the incomplete census reports %+v, want the failed run 90 below its check too", sum.CheckRunDetails)
+	}
+}
+
+func siblingOf(t *testing.T, r *missedRig, edit func(*State)) (State, uint64) {
+	t.Helper()
+	held, revision := putRunCensusAlias(t, r.store, func(st *State) {
+		st.RunsWhole, st.Webhook, st.WebhookAt = true, false, 0
+		st.Checks = map[string]Check{"test": {Name: "test", CheckRunID: 101, AppID: "57789", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:35:00Z"}}
+		if edit != nil {
+			edit(st)
+		}
+	})
+	awaitRowAtStored(t, r.store, head{held.Owner, held.Repo, held.Number, held.SHA})
+	return held, revision
+}
+
+func passedAppRun(h head) contracts.CIObservation {
+	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	passed.AppID = "271000"
+	return passed
+}
+
+func TestARecordThatExpiresTakesNoReportedFailureWithIt(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	other, _ := siblingOf(t, r, nil)
+	r.settle(h)
+	told := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+	if !reflect.DeepEqual(told.RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+		t.Fatalf("the head settled as %+v, want the failure its other record holds beside its own success", told.RunCounts)
+	}
+	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), Key(other.Owner, other.Repo, other.Number, other.SHA)); err != nil {
+		t.Fatal(err)
+	}
+	waitCacheStateMissing(t, r.store, other.Owner, other.Repo, other.Number, other.SHA)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	r.settle(h)
+	if after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; after.Generation != told.Generation {
+		t.Fatalf("the loss of a record, no news of a check, settled the head again as %+v", after.RunCounts)
+	}
+}
+
+func TestAHeadIsNotReadAgainstRecordsTheCopyHasNotLoaded(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	other, revision := siblingOf(t, r, nil)
+	awaitRowAtStored(t, r.store, h)
+	loaded := make([]kvwatch.Entry, 0, 2)
+	for _, key := range []string{h.key(), Key(other.Owner, other.Repo, other.Number, other.SHA)} {
+		entry, err := r.store.watcher.KV().WatchHandle().Get(testnats.Context(t), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded = append(loaded, kvwatch.Entry{Key: key, Value: entry.Value(), Revision: entry.Revision(), Op: kvwatch.OpPut})
+	}
+	read := kvwatch.Read{Epoch: r.store.watcher.Epoch() + 1, Recreated: true, LastSeq: revision}
+	r.store.mu.Lock()
+	r.store.dropExpiredLocked(loaded[1].Key)
+	r.store.mu.Unlock()
+	into := ciCache{r.store}
+	into.BeginRead(read)
+	into.Apply(loaded[0], read)
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("a head whose other record is not loaded yet published %d settlements", got)
+	}
+	into.Apply(loaded[1], read)
+	into.CompleteRead(read)
+	r.settle(h)
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+		t.Fatalf("once the copy holds every record the head settled as %+v, want both runs", sum.RunCounts)
+	}
+}
+
+func TestADamagedRecordStaysKnownUntilItIsGone(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	damaged := Key("Example-Org", "Example-Repo", h.number, h.sha)
+	revision, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), damaged, []byte(`{"checks":[`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the copy to note the damaged record", func() ([]string, bool) {
+		siblings := r.store.siblings(h.key(), listed)
+		return siblings, slices.Equal(siblings, []string{damaged})
+	})
+	read := kvwatch.Read{Epoch: r.store.watcher.Epoch()}
+	into := ciCache{r.store}
+	into.Apply(kvwatch.Entry{Key: damaged, Revision: revision - 1, Op: kvwatch.OpDelete}, read)
+	if siblings := r.store.siblings(h.key(), listed); !slices.Equal(siblings, []string{damaged}) {
+		t.Fatalf("a delete older than the damaged record left the head's other records as %v", siblings)
+	}
+	into.BeginRead(read)
+	into.CompleteRead(read)
+	if siblings := r.store.siblings(h.key(), listed); len(siblings) != 0 {
+		t.Fatalf("a whole read of the bucket that holds no damaged record left %v", siblings)
+	}
+}
+
+func TestAHeadHeldByItsOtherRecordsMissingCountSaysSoAndAsksForIt(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	siblingOf(t, r, func(st *State) {
+		st.Checks = map[string]Check{"build": {Name: "build", CheckRunID: 101, AppID: contracts.GithubActionsAppID, SuiteID: "501", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:35:00Z"}}
+		st.Suites = map[string]Suite{"501": {ID: "501", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:37:00Z"}}
+		st.SuiteFacts = map[string]SuiteFacts{"501": {Attempts: []Attempt{{Number: 1, StartedAt: "2026-11-19T15:29:00Z"}}}}
+	})
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("a head whose other record lacks a suite's run count published %d settlements", got)
+	}
+	r.fake.Advance(heldBound)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	if _, asked := readRequestOf(t, r.store, h); !asked {
+		t.Fatal("at the held-head bound the head asked for no read of the missing count")
+	}
+	if logged := r.logs.String(); !strings.Contains(logged, "checks held a head") || !strings.Contains(logged, "501 "+string(heldSuiteUnknown)) {
+		t.Fatalf("the held head's log line does not name the suite that holds it: %s", logged)
+	}
+	listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	build := actionsRun(h, "build", 101, "501", "", "2026-11-19T15:35:00Z")
+	build.Conclusion = "failure"
+	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), listed, HeadListing{Runs: []contracts.CIObservation{build, passedAppRun(h)},
+		Suites: []contracts.CIObservation{completedSuite(h, "501", 1, "2026-11-19T15:37:00Z")}}); err != nil {
+		t.Fatal(err)
+	}
+	r.settle(h)
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+		t.Fatalf("once the count is known the head settled as %+v, want both runs", sum.RunCounts)
+	}
+}
+
+func TestASuiteCountedAtZeroSurvivesAnEarlierBuildsWrite(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	empty := completedSuite(h, "502", 0, "2026-11-19T15:37:00Z")
+	empty.SuiteNoRuns = true
+	r.record(passedAppRun(h), empty)
+	raw, err := json.Marshal(getState(t, r.store, h.owner, h.repo, h.number, h.sha))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var earlier map[string]any
+	if err := json.Unmarshal(raw, &earlier); err != nil {
+		t.Fatal(err)
+	}
+	fields := []string{"id", "app_id", "status", "conclusion", "observed_at", "no_pull_request", "latest_runs", "completed_attempt"}
+	maps.DeleteFunc(earlier["suites"].(map[string]any)["502"].(map[string]any), func(field string, _ any) bool { return !slices.Contains(fields, field) })
+	if raw, err = json.Marshal(earlier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
+		t.Fatal(err)
+	}
+	awaitRowAtStored(t, r.store, h)
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("after an earlier build wrote the record again the head published %d settlements, want 1", got)
+	}
+}
+
+type unansweredLeaderKV struct{ nats.KeyValue }
+
+func (unansweredLeaderKV) NewestFromLeader(context.Context, string) (nats.KeyValueEntry, error) {
+	return nil, errors.New("the leader did not answer")
+}
+
+func TestNewsOfAnotherRecordOutlivesAFailedRead(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the head alone published %d settlements, want 1", got)
+	}
+	base := r.store.kv
+	siblingOf(t, r, nil)
+	r.store.kv = func() bus.KeyValue {
+		return bus.NewKeyValue(unansweredLeaderKV{base().Legacy()}, base().WatchHandle(), base().Streams())
+	}
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	r.store.kv = base
+	if logged := r.logs.String(); !strings.Contains(logged, "checks head's other records unread") {
+		t.Fatalf("the failed read is not logged, so the case tested nothing: %s", logged)
+	}
+	r.fake.Advance(readAskRetry)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	awaitRowAtStored(t, r.store, h)
+	r.settle(h)
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+		t.Fatalf("after a failed read of the head's other record it last settled as %+v, want the failure that record holds", sum.RunCounts)
 	}
 }
