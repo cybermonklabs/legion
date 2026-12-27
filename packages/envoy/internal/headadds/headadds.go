@@ -43,7 +43,8 @@
 // session's stand-in answers every frame at once, as the listener run's do, and a run in which the
 // companion paused a relay or its stand-in got a probe fails.
 //
-// The daemon serves /metrics only on its GitHub quota exporter. Each daemon run sets
+// The daemon serves /metrics only on its GitHub quota exporter: its API answers /metrics 404, and
+// a daemon run whose API answers otherwise fails. Each daemon run sets
 // LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR=127.0.0.1:0, reads the address the daemon logs, a port
 // apart from its API's, and waits there for a quota sample. The daemon's stand-in GitHub answers
 // every request with the same quota headers in each run, so the exporter serves samples for the
@@ -176,7 +177,7 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 	p.provision(t, r)
 	r.before = r.state(t)
 	process, metrics := p.drive(t, r, binary)
-	o := r.observe(t, p, process, metrics, r.before, started)
+	o := r.observe(t, p, process, metrics, started)
 	t.Logf("%s, %s: %s; %d series; made %q; %d request subjects, %d stored-message gets of the stream by sequence alone, %d direct gets of it; census keys %q; %d marks; /metrics answered %d",
 		p.name, kind.label, o.took.Round(time.Second), len(o.series), o.made, len(o.requests), o.sequenceGets, o.directGets, o.censusKeys, len(o.marks), o.status)
 	t.Logf("%s, %s: after exit, made %q; held %q; census keys %q",

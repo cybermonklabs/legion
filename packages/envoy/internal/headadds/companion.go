@@ -1,15 +1,12 @@
 package main
 
 import (
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,17 +37,6 @@ func (b *companionBuild) start(t *testing.T, r *run) {
 	listenertest.Provision(t, r.uri, nil)
 	bustest.ProvisionStream(t, []string{r.uri}, testnatsstream.Settings{})
 	provisioned := r.state(t)
-	held := cmdtest.HoldPort(t)
-	url := "http://127.0.0.1:" + strconv.Itoa(held.Port)
-	cmd := exec.Command(b.binary)
-	cmd.Env = []string{
-		"PORT=" + strconv.Itoa(held.Port),
-		"ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=" + companionMachine,
-		"NATS_URLS=" + r.uri,
-		"ENVOY_API_TOKEN=" + listenerToken,
-	}
-	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	var p *process
 	t.Cleanup(func() {
 		if p != nil {
@@ -58,8 +44,7 @@ func (b *companionBuild) start(t *testing.T, r *run) {
 				r.kind.label, p.cmd.ProcessState, p.stdout.String(), p.stderr.String())
 		}
 	})
-	p = startProcess(t, "the companion listener", cmd)
-	p.awaitHealthy(t, url+"/healthz", "healthy")
+	p, url := launchListener(t, "the companion listener", b.binary, companionMachine, r.uri)
 	conn := testnats.Connect(t, r.uri)
 	t.Cleanup(conn.Close)
 	holder := listenertest.StartStandIn(t, conn, listenerKeptHolder, listenertest.Done)
