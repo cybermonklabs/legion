@@ -2,12 +2,19 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -240,5 +247,121 @@ func TestOnlyACallerThatNamesAnOperationReadsALaunchsDecisionAsForeign(t *testin
 					mark, err, applied, runtime.AlreadyMarked)
 			}
 		})
+	}
+}
+
+// lagRig is a rig whose Sandbox store, from the first event that carries a round mark, hears
+// nothing more until letGo is called, as an informer that lags behind the API server does.
+func lagRig(t *testing.T, options ...rigOption) (g *rig, sandboxName, recorded string, letGo func()) {
+	t.Helper()
+	release := make(chan struct{})
+	letGo = sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	var holding atomic.Bool
+	g = newRig(t, nil, append(options, withHeldSandboxEvents(release, func(event watch.Event) bool {
+		u, ok := event.Object.(*unstructured.Unstructured)
+		return ok && holding.Load() && u.GetAnnotations()[roundDisplacedAnnotation] != ""
+	}))...)
+	loc := g.spawn(workerSpec(t))
+	g.connectEveryRole(loc.Sandbox.Name)
+	g.clearActions()
+	holding.Store(true)
+	return g, loc.Sandbox.Name, loc.Sandbox.PodUID, letGo
+}
+
+func markWrites(g *rig, name string) int {
+	n := 0
+	for _, w := range g.writes() {
+		if w.resource == "sandboxes" && w.name == name && strings.Contains(w.patch, roundDisplacedAnnotation) {
+			n++
+		}
+	}
+	return n
+}
+
+func writeTheMark(_ context.Context, write func() error, _ bool) error { return write() }
+
+func TestACallInTheStoresLagStillFindsTheRoundsMark(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		op       runtime.RoundOperation
+		want     runtime.RoundMark
+		replayed bool
+	}{
+		"another operation is refused as foreign": {op: secondOperation, want: runtime.AlreadyMarked},
+		"the same operation replays":              {op: firstOperation, want: runtime.Marked, replayed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, sandboxName, recorded, letGo := lagRig(t)
+			first := make(chan error, 1)
+			go func() {
+				mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, writeTheMark)
+				if err == nil && mark != runtime.Marked {
+					err = fmt.Errorf("answered %s, want %s", mark, runtime.Marked)
+				}
+				first <- err
+			}()
+			g.eventually("the API server to hold the first call's mark", func() bool {
+				return g.sandbox(sandboxName).Annotations[roundDisplacedAnnotation] == recorded
+			})
+			type answer struct {
+				mark              runtime.RoundMark
+				err               error
+				applied, replayed bool
+			}
+			second := make(chan answer, 1)
+			go func() {
+				var a answer
+				a.mark, a.err = g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, tc.op, func(_ context.Context, write func() error, replay bool) error {
+					a.applied, a.replayed = true, replay
+					return write()
+				})
+				second <- a
+			}()
+			// The second call either answers while the store still lacks the mark, or waits for the
+			// pod's turn; the store hears the mark only once the first call's write is let go.
+			var got answer
+			select {
+			case got = <-second:
+			case <-time.After(300 * time.Millisecond):
+				letGo()
+				got = testwait.Receive(t, "the second call", second)
+			}
+			letGo()
+			if err := testwait.Receive(t, "the first call", first); err != nil {
+				t.Fatalf("the first call over pod %s: %v", recorded, err)
+			}
+			if got.err != nil || got.mark != tc.want || got.applied != tc.replayed || got.replayed != tc.replayed {
+				t.Fatalf("the call with operation %s right after the first call's mark = %s, %v, applied %t, replay %t; want %s, applied and replayed %t",
+					tc.op, got.mark, got.err, got.applied, got.replayed, tc.want, tc.replayed)
+			}
+			if writes := markWrites(g, sandboxName); writes != 1 {
+				t.Fatalf("the two calls wrote the round's mark %d times, want once: the second finds the first's", writes)
+			}
+		})
+	}
+}
+
+func TestARoundWhoseMarkTheStoreDoesNotHoldWaitsAndItsRetryReplays(t *testing.T) {
+	t.Parallel()
+	g, sandboxName, recorded, letGo := lagRig(t, withTestBootTimeout())
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, writeTheMark)
+	var awaiting *runtime.AwaitingPodRound
+	if mark != runtime.Marked || !errors.As(err, &awaiting) {
+		t.Fatalf("the round whose mark the store does not hold = %s, %v; want %s with the wait for its pod's round, so it fails closed", mark, err, runtime.Marked)
+	}
+	letGo()
+	markStored(g, g.r, sandboxName, roundDisplacedAnnotation, recorded)
+	replayed := false
+	mark, err = g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, replay bool) error {
+		replayed = replay
+		return write()
+	})
+	if err != nil || mark != runtime.Marked || !replayed {
+		t.Fatalf("the retry under the same operation = %s, %v, replay %t; want %s and a replay", mark, err, replayed, runtime.Marked)
+	}
+	if writes := markWrites(g, sandboxName); writes != 1 {
+		t.Fatalf("the round and its retry wrote the mark %d times, want once", writes)
 	}
 }
