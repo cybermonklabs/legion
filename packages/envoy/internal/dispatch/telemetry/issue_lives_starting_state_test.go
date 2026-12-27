@@ -146,7 +146,7 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	holdTreeFactsRefresh(t, store)
 	startingStates(t).send(store)
 	backdateTimelineChanges(t, store)
-	settleTimeline(t, store)
+	refreshUntilStored(t, store)
 	refreshTreeFacts(t, store)
 	before := "day\t2026-12-19\t6\nweek\t2026-12-14\t6"
 	if got := timelineRows(t, store, startingFinishedQuery); got != before {
@@ -226,6 +226,8 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 
 func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	const rows = "SELECT count() FROM events.timeline_changes"
+	before := count(t, store, rows)
 	first := store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes")
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range []string{
@@ -236,5 +238,8 @@ func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	if after := count(t, store, rows); after != before {
+		t.Fatalf("moving the timeline changes one hour back left %d of %d", after, before)
 	}
 }
