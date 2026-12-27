@@ -121,18 +121,16 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	}
 }
 
-// Targeted (model.SessionAnswer.Targeted) marks every post of no issue and no document the
-// session's own delivery reached, since no route, claim or author copy reaches such a post: a
-// person's direct post the listener sent, the session's broadcast copy, a post sent to a role the
-// session holds (role:<name>) on no issue, with a person's reply in its thread, and a post to
-// another session that a delivery to this one lists all the same. A post on an issue is never
-// marked, however it reached the session, since release 1 writes it as a comment of the issue,
-// whose creation routes as every comment's does: a post on the issue sent to the session, one sent
-// to a role the session holds with a person's reply in its thread, one routed to the session that
-// names no target, and a comment. The base writes each of these posts but the comment as a
-// message, which the mirror carries to the comment of the same id. Each session's list marks its
-// own: the other recipient's copy is marked in that recipient's list and is in none of the
-// reader's. The read at a cut marks each item as the read of the present does.
+// A reader that does not declare targetedComments is given each message the base delivered to the
+// session as the base gives it, a message marked targeted (model.SessionAnswer.Targeted), whatever
+// its target names: a person's direct message, the session's broadcast copy, a message to another
+// session that a delivery to this one lists all the same, and one on an issue; each sent to the
+// session or to a role the session holds, with a person's reply in the role's thread. A message
+// that reached the session through its issue's route alone, and a comment, come as comments with
+// no mark. The base writes each of these posts but the comment as a message, which the mirror
+// carries to the comment of the same id, and each delivery's receipt as a message.delivery. Each
+// session's list marks its own: the other recipient's copy is marked in that recipient's list and
+// is in none of the reader's. The read at a cut marks each item as the read of the present does.
 func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -141,13 +139,8 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
 	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "Routed to the reader", "status": "backlog"}, at.Add(-time.Second))
-	// deliver writes the listener's attempt of m to session in state, with the receipt that dates
-	// that state for a read at a cut.
 	deliver := func(m *writtenMessage, session, state string) {
-		f.messageDelivery(m, session, "btw", state, m.CreatedAt)
-		f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{
-			MessageID: m.ID, Attempt: 1, Delivery: "btw", SessionID: session, State: state,
-		}, m.CreatedAt)
+		f.baseDelivery(m, session, "btw", state, m.CreatedAt)
 	}
 	written := func(m fixtureMessage, topics ...string) *writtenMessage {
 		message := f.message(m)
@@ -185,7 +178,7 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 
 	readerMarks := map[string]bool{
 		direct.ID: true, readerCopy.ID: true, elsewhere.ID: true, roleDirect.ID: true, roleDirectReply.ID: true,
-		onIssue.ID: false, roleOnIssue.ID: false, roleReplyOnIssue.ID: false, routed.ID: false, comment.ID: false,
+		onIssue.ID: true, roleOnIssue.ID: true, roleReplyOnIssue.ID: true, routed.ID: false, comment.ID: false,
 	}
 	cut := asof.CutAt(at.Add(10 * time.Second))
 	for _, read := range []struct {
@@ -207,6 +200,9 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 			got := make(map[string]bool, len(items))
 			for _, item := range items {
 				got[item.ID] = item.Targeted
+				if (item.Kind == model.SessionAnswerKindMessage) != item.Targeted {
+					t.Errorf("%s comes as kind %s with targeted %t, want the mark on a message alone", item.ID, item.Kind, item.Targeted)
+				}
 				wire, err := json.Marshal(item)
 				if err != nil {
 					t.Fatal(err)
@@ -231,7 +227,8 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 // which the mirror carried and whose attempt release 1's relay sent to the session. A second post
 // to the role, whose attempt the relay sent to another holder, is in that holder's list alone. A
 // person's comment on the private project's issue reached the session too, and only the project's
-// member is shown it. Each list marks the posts targeted, at the present and at a cut.
+// member is shown it. Release 1's relay sent each as a comment, so a reader that does not declare
+// targetedComments is told of comments with no mark, at the present and at a cut.
 func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -259,8 +256,8 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 		if broadcast != nil {
 			position = new(0)
 		}
-		f.exec(`insert into comments (id, direct_session_id, broadcast_id, broadcast_position, author, body, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7)`, post.ID, answersReader, broadcast, position, f.encode(alice), body, at)
+		f.exec(`insert into comments (id, direct_session_id, broadcast_id, broadcast_position, author, body, created_at, send_key_form)
+			values ($1, $2, $3, $4, $5, $6, $7, 'message')`, post.ID, answersReader, broadcast, position, f.encode(alice), body, at)
 		f.event(eventOwner{}, "comment.created", alice, model.CommentEventPayload{Comment: post}, at)
 		target := "session:" + answersReader
 		f.attempt(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
@@ -310,11 +307,11 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 			want    map[string]bool
 		}{
 			{"the reader's list to a viewer that reads no project", noProject, answersReader,
-				map[string]bool{toReader: true, readerCopy: true, toRole: true}},
+				map[string]bool{toReader: false, readerCopy: false, toRole: false}},
 			{"the reader's list to the private project's member", member, answersReader,
-				map[string]bool{toReader: true, readerCopy: true, toRole: true, private.ID: false}},
+				map[string]bool{toReader: false, readerCopy: false, toRole: false, private.ID: false}},
 			{"the other holder's list to a viewer that reads no project", noProject, holder,
-				map[string]bool{toHolder: true}},
+				map[string]bool{toHolder: false}},
 		} {
 			t.Run(read.name+" "+when.name, func(t *testing.T) {
 				items, err := List(when.ctx, f.database.Pool, read.viewer, read.session, when.since, false, false)
@@ -754,8 +751,8 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 	ctx := context.Background()
 	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 		with posts as (
-			insert into comments (author, body, direct_session_id, created_at)
-			select '{"kind":"user","id":"alice"}', 'Broadcast.', 'session-' || n % 20, now() - n * interval '1 hour'
+			insert into comments (author, body, direct_session_id, created_at, send_key_form)
+			select '{"kind":"user","id":"alice"}', 'Broadcast.', 'session-' || n % 20, now() - n * interval '1 hour', 'message'
 			from generate_series(1, 4000) n
 			returning id, direct_session_id, created_at
 		)
@@ -819,8 +816,8 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 
 // requireCommentDeliveryPlan permits only window scans of the session's comment deliveries, each
 // through comment_deliveries_session under both the session and the window's start, its own index
-// condition or its bitmap's, and the two command probes keyed by the post's ID, not a window scan
-// for each command.
+// condition or its bitmap's, and three probes keyed by the post's ID, two of a command's attempts
+// and one of the attempt that reached the session, not a window scan for each post.
 func requireCommentDeliveryPlan(t testing.TB, plan json.RawMessage, windows int, subject string) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -846,7 +843,7 @@ func requireCommentDeliveryPlan(t testing.TB, plan json.RawMessage, windows int,
 				subject, node, node.Alias, cond, plan)
 		}
 	}
-	if windowScans != windows || probes != 2 {
-		t.Errorf("%s: %d window scans, %d post ID probes; want %d and 2:\n%s", subject, windowScans, probes, windows, plan)
+	if windowScans != windows || probes != 3 {
+		t.Errorf("%s: %d window scans, %d post ID probes; want %d and 3:\n%s", subject, windowScans, probes, windows, plan)
 	}
 }

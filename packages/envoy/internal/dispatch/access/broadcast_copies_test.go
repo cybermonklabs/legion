@@ -23,8 +23,8 @@ func TestARestrictedViewerSeesNoBroadcastWhoseCopiesItCannotSee(t *testing.T) {
 	}
 	const bobActor = `{"kind":"user","id":"bob@other.example"}`
 	writes := map[string]string{
-		"release 1": `insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position)
-			values ($1, 'Stand down.', $2, $3, $4)`,
+		"release 1": `insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position, send_key_form)
+			values ($1, 'Stand down.', $2, $3, $4, 'message')`,
 		"the base": `insert into messages (author, body, target, broadcast_id, broadcast_position)
 			values ($1, 'Stand down.', 'session:' || $2, $3, $4)`,
 	}

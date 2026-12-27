@@ -21,10 +21,10 @@ func TestTheShadowsDateADirectPostsSessionAndItsAttemptsActs(t *testing.T) {
 		direct  = "7b2e3d4c-5f6a-4b7c-9d8e-1f2a3b4c5d6e"
 	)
 	at := func(clock string) time.Time { return when(t, "2026-11-10T"+clock+":00Z") }
-	w.exec(`insert into comments (id, direct_session_id, carried_role, author, body, created_at)
-		values ($1, 's1', 'role:reviewer', $2, 'A post to a role.', $3)`, carried, w.encode(alice), at("09:00"))
-	w.exec(`insert into comments (id, direct_session_id, author, body, created_at)
-		values ($1, 's1', $2, 'A direct post.', $3)`, direct, w.encode(alice), at("09:00"))
+	w.exec(`insert into comments (id, direct_session_id, carried_role, author, body, created_at, send_key_form)
+		values ($1, 's1', 'role:reviewer', $2, 'A post to a role.', $3, 'message')`, carried, w.encode(alice), at("09:00"))
+	w.exec(`insert into comments (id, direct_session_id, author, body, created_at, send_key_form)
+		values ($1, 's1', $2, 'A direct post.', $3, 'message')`, direct, w.encode(alice), at("09:00"))
 	for _, id := range []string{carried, direct} {
 		w.event(owner{}, "comment.created", alice, map[string]any{"id": id, "body": "A post."}, at("09:00"))
 	}

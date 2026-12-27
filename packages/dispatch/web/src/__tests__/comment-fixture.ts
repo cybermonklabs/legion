@@ -7,7 +7,6 @@ import type {
 
 import type { Comment, CommentWithTrees, MessageRead, MessageWithTrees } from "../api/types";
 import { rootOf } from "../features/conversation/conversation-model";
-import type { KeyFormedPost } from "../features/conversation/delivery";
 import { compareTimestamps } from "../lib/timestamps";
 
 export function commentDeliveryFields(): Pick<
@@ -21,6 +20,7 @@ export function commentDeliveryFields(): Pick<
   | "direct_session_id"
   | "mentions"
   | "reply_block"
+  | "send_key_form"
 > {
   return {
     answers: null,
@@ -32,6 +32,7 @@ export function commentDeliveryFields(): Pick<
     direct_session_id: null,
     mentions: [],
     reply_block: null,
+    send_key_form: null,
   };
 }
 
@@ -68,7 +69,7 @@ export function commentThreadPage(comments: readonly Comment[]): CommentThreadPa
 export function movedMessage(
   message: MessageWithTrees,
   root: MessageWithTrees = message
-): CommentWithTrees & KeyFormedPost {
+): CommentWithTrees {
   const isRoot = message.id === root.id;
   const target = root.target;
   const firstMode = root.deliveries?.[0]?.delivery ?? "steer";

@@ -2968,7 +2968,7 @@ type SessionAnswer struct {
 	Ref            *string                     `json:"ref"`
 	Href           string                      `json:"href"`
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                        `json:"targeted,omitempty" description:"With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on a comment with no issue and no document. Omitted on every other item."`
+	Targeted       bool                        `json:"targeted,omitempty" description:"With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on an item of kind message, which a message frame brought to the session. Omitted on every other item."`
 }
 
 // SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer
@@ -3519,13 +3519,23 @@ type CommentDeliveryEventPayload struct {
 	SessionID *string `json:"session_id"`
 	State     string  `json:"state"`
 	Duplicate bool    `json:"duplicate,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	ReplyID   *string `json:"reply_id"`
+	// DeliveredAsMessage is set where the send repeated one the release before this one made of the
+	// same post as a message, so the session holds a message frame of it and no comment frame.
+	DeliveredAsMessage bool    `json:"delivered_as_message,omitempty"`
+	Error              string  `json:"error,omitempty"`
+	ReplyID            *string `json:"reply_id"`
 	// DirectSessionID is the session of the direct conversation the comment is a post of, which
 	// owns the event where no issue and no document does (events' agent lane); absent on a receipt
 	// of an issue's or a document's comment.
 	DirectSessionID *string `json:"direct_session_id,omitempty"`
 }
+
+// The values of Comment.SendKeyForm: a post whose sends go under a message's keys
+// (MessageIdempotencyKey), and one whose sends go under a mention's.
+const (
+	SendKeyFormMessage = "message"
+	SendKeyFormComment = "comment"
+)
 
 type Comment struct {
 	ID         string  `json:"id"`
@@ -3540,6 +3550,11 @@ type Comment struct {
 	// BroadcastID is the broadcast a copy was made from, null on every other comment. A frame is
 	// untrusted, so a reader uses it only to rule a take out.
 	BroadcastID *string `json:"broadcast_id"`
+	// SendKeyForm names the keys the sends of the comment's attempts go under
+	// (comments.send_key_form): SendKeyFormMessage, SendKeyFormComment, or null on a comment written
+	// before the column stood, whose attempts share one key per mention. A direct post's frame holds
+	// no form.
+	SendKeyForm *string `json:"send_key_form" enum:"message,comment"`
 	Author      Actor   `json:"author"`
 	Body        string  `json:"body"`
 	Anchor      *Anchor `json:"anchor"`

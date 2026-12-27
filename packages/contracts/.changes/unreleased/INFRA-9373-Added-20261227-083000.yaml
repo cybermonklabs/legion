@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `CommentSchema` and the comment event payload carry `send_key_form`, `message`, `comment` or null,
+  the form of the keys the comment's sends go under. `CommentDeliveryEventPayloadSchema` carries
+  `delivered_as_message`, set where a send repeated the message frame of the release before. An older
+  Dispatch sends neither.
+time: 2026-12-27T08:30:00Z
+custom:
+    Issue: INFRA-9373

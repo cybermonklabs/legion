@@ -55,7 +55,6 @@ import {
   failureGuidance,
   guidanceSurface,
   isSafeRetry,
-  type KeyFormedPost,
   keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
@@ -196,7 +195,7 @@ function CommentDeliveryList({
   replies,
   retrying,
 }: {
-  comment: KeyFormedPost & Pick<CommentWithTrees, "body" | "body_tree">;
+  comment: Pick<CommentWithTrees, "body" | "body_tree" | "id" | "send_key_form">;
   deleted: PostDeletion | null;
   deliveries: readonly CommentDeliveryAttempt[];
   onRetry: (delivery: CommentDeliveryAttempt, recipient: AgentPart) => void;

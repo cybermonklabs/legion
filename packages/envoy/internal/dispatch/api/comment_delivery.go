@@ -1266,13 +1266,15 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if !plan.stored.unprojected {
 			graphstore.QueueNodes(b, plan.stored.written)
 		}
+		_, onMessageRoute := messageRouteOf(r)
 		b.Queue("", `
 			insert into comments (id, issue_key, artifact_id, direct_session_id, author, body, reply_to, ask_id, turn, replies_to_block,
-			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at, send_key_form)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 			returning `+inboxsql.CommentColumns+`
 		`, plan.id, comment.IssueKey, comment.ArtifactID, comment.DirectSessionID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
-			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
+			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt,
+			sendKeyFormOf(comment, onMessageRoute)).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanComment(row)
 			return err

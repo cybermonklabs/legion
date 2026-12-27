@@ -8,7 +8,10 @@
 -- whose reply_to or answers names a marked comment, so a reply that this release writes in a moved
 -- thread, which the mirror carries to the message side, is marked at its own insert, and the
 -- mirror's carry reads that one mark. A comment that starts a conversation in this release is not
--- marked. The trigger runs under the mirroring guard as outside it.
+-- marked. The trigger runs under the mirroring guard as outside it. It gives the comment it marks
+-- the message form (comments.send_key_form), since the mark gives the comment a message side, so a
+-- reply in a moved thread goes under the message's keys from its first send, whichever build writes
+-- it.
 --
 -- The mark and its trigger are committed before the first mirror migration that can insert a
 -- comment from a message, so every comment of a moved post, whichever writer makes it after that,
@@ -32,6 +35,7 @@ create function comments_moved_mark() returns trigger language plpgsql as $$
 begin
   if exists (select from public.comments c where c.id in (new.reply_to, new.answers) and c.moved) then
     new.moved := true;
+    new.send_key_form := 'message';
   end if;
   return new;
 end $$;

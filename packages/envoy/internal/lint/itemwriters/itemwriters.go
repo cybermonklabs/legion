@@ -107,7 +107,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"is comment_deliveries, no item row",
 	},
 	"internal/dispatch/api/relay_intent.go": {
-		"intentClaimMirrorSQL": relayClaimException,
+		"intentClaimSQL": relayClaimException,
 	},
 	"internal/dispatch/api/reviews.go": {
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",

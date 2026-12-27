@@ -30,8 +30,9 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
 
 const targetedCommentsText = "targeted_comments=true gives each item the session's own attempt reached, sent or queued to the session " +
-	"or, with command_outcomes, a failed accepted command, as a comment marked targeted. Without it, each post comes as a comment, " +
-	"marked targeted only where it has no issue and no document. " +
+	"or, with command_outcomes, a failed accepted command, as a comment marked targeted. Without it, a post that reached the session " +
+	"in a message frame, as Dispatch sent posts before it stored messages as comments, comes as a message marked targeted, " +
+	"and every other post as a comment with no mark. " +
 	"A value other than one true or false is 400 INVALID_QUERY."
 
 func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {

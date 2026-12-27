@@ -465,8 +465,8 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 			values ('{"kind":"user","id":"alice"}', 'For the sizer.', 'role:sizer')
 			returning id, author, body, created_at
 		)
-		insert into comments (id, author, body, created_at, carried_role, moved)
-		select id, author, body, created_at, 'role:sizer', true from carried;
+		insert into comments (id, author, body, created_at, carried_role, moved, send_key_form)
+		select id, author, body, created_at, 'role:sizer', true, 'message' from carried;
 	`); err != nil {
 		t.Fatalf("write the message to a role and the post the copy carried from it: %v", err)
 	}
@@ -1490,11 +1490,11 @@ func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
 	exec("write alice's dismissal of the moved direct message", `
 		insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1::uuid, now())`, moved)
 	post := id("write alice's direct post", `
-		insert into comments (author, body, direct_session_id)
-		values ('{"kind":"user","id":"alice"}', 'A direct post.', 'ses_sized_direct') returning id::text`)
+		insert into comments (author, body, direct_session_id, send_key_form)
+		values ('{"kind":"user","id":"alice"}', 'A direct post.', 'ses_sized_direct', 'message') returning id::text`)
 	reply := id("write the session's reply", `
-		insert into comments (author, body, direct_session_id, reply_to, answers)
-		values ('{"kind":"session","id":"ses_sized_direct"}', 'The reply.', 'ses_sized_direct', $1::uuid, $1::uuid) returning id::text`,
+		insert into comments (author, body, direct_session_id, reply_to, answers, send_key_form)
+		values ('{"kind":"session","id":"ses_sized_direct"}', 'The reply.', 'ses_sized_direct', $1::uuid, $1::uuid, 'message') returning id::text`,
 		post)
 	exec("write alice's dismissal of her direct post", `
 		insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1::uuid, 'alice', now())`, post)

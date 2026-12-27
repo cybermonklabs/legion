@@ -72,7 +72,7 @@ import { messageDeliveryFields } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
-import { type KeyFormedPost, safeRetryGuidance } from "../conversation/delivery";
+import { safeRetryGuidance } from "../conversation/delivery";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -224,7 +224,7 @@ function renderAgents({
   listedAgents?: Agent[];
   issues?: IssueSummary[];
   messages?: AgentConversationRead[];
-  rows?: (AgentCommentRow & KeyFormedPost)[];
+  rows?: AgentCommentRow[];
   pods?: AgentPodRow[];
   queryClient?: QueryClient;
 } = {}) {

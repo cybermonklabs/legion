@@ -84,6 +84,7 @@ function comment(overrides: Partial<Comment> & Pick<Comment, "id" | "created_at"
     artifact_id: null,
     direct_session_id: null,
     broadcast_id: null,
+    send_key_form: null,
     reply_block: null,
     ask_id: null,
     author: bob,

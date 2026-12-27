@@ -148,8 +148,8 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		root := decodeBody[model.Message](t, response)
 		roots[login] = root.ID
 		seedExec(t, deps.Store, "the session's reply to "+login, `
-			insert into comments (direct_session_id, reply_to, answers, author, body)
-			select direct_session_id, id, id, '{"kind":"session","id":"s1"}'::jsonb, $2::text from comments where id = $1`,
+			insert into comments (direct_session_id, reply_to, answers, author, body, send_key_form)
+			select direct_session_id, id, id, '{"kind":"session","id":"s1"}'::jsonb, $2::text, 'message' from comments where id = $1`,
 			root.ID, "The server is ready.")
 	}
 

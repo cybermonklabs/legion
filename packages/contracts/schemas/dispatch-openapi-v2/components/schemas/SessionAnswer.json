@@ -88,7 +88,7 @@
       "type": "array"
     },
     "targeted": {
-      "description": "With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on a comment with no issue and no document. Omitted on every other item.",
+      "description": "With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on an item of kind message, which a message frame brought to the session. Omitted on every other item.",
       "type": "boolean"
     },
     "text": {

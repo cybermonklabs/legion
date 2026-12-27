@@ -52,6 +52,7 @@ const CHANGES: readonly Comment[] = changesBody.map((change) => ({
   ...change,
   direct_session_id: null,
   broadcast_id: null,
+  send_key_form: null,
 }));
 const COVERAGE: IssueCoverage = coverageBody;
 const REPLIES: MyRepliesResponse = {

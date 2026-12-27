@@ -9,7 +9,7 @@ import (
 )
 
 // CommentColumns is the comments select list scanComment reads, in scan order.
-const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by, direct_session_id, broadcast_id::text`
+const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by, direct_session_id, broadcast_id::text, send_key_form`
 
 // CommentThreadColumns is CommentColumns without the ::text casts, qualified to the comments
 // alias `c`. A recursive walk joins c.reply_to to the visited row's id, so those columns have
@@ -17,7 +17,7 @@ const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, an
 // is a tsvector, which has no hash operator.
 const CommentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body, c.anchor, c.reply_to,
 		c.ask_id, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at, c.replies_to_block,
-		c.answers, c.deleted_at, c.deleted_by, c.direct_session_id, c.broadcast_id`
+		c.answers, c.deleted_at, c.deleted_by, c.direct_session_id, c.broadcast_id, c.send_key_form`
 
 // AskReplyChains hydrates every Inbox card's thread in one walk: the same recursion
 // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a

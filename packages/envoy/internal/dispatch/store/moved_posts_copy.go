@@ -147,11 +147,13 @@ var movedPostsCopySteps = []copyStep{
 		written as (
 		  insert into comments as c (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
 		                             broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
-		                             replies_to_quote, replies_to_occurrence, moved, attempt_import_target, attempt_import_through)
+		                             replies_to_quote, replies_to_occurrence, moved, send_key_form, attempt_import_target,
+		                             attempt_import_through)
 		  select s.id, s.issue_key, s.author, s.body, s.created_at, s.in_reply_to, nullif(s.head, s.id),
 		         mirror_message_owner(s.head), mirror_message_carried_role(s.head),
 		         s.broadcast_id, s.broadcast_position, regexp_replace(s.replies_to_block, '^message/', 'comment/'),
-		         s.edited_at, s.deleted_at, s.deleted_by, s.replies_to_quote, s.replies_to_occurrence, true, s.target,
+		         s.edited_at, s.deleted_at, s.deleted_by, s.replies_to_quote, s.replies_to_occurrence, true, 'message',
+		         s.target,
 		         coalesce((select max(d.attempt) from message_deliveries d where d.message_id = s.id), 0)
 		  from source s
 		  order by s.depth, s.created_at, s.id

@@ -210,11 +210,11 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 		select set_config('dispatch.mirroring', 'on', true);
 		insert into comments (id, issue_key, author, body, created_at, moved)
 		values ('`+seeded.issueMessage+`', 'BACK-1', '`+alice+`', 'On the issue.', '2026-11-01 12:00:00+00', true);
-		insert into comments (id, author, body, direct_session_id, created_at, moved)
-		values ('`+seeded.direct+`', '`+alice+`', 'Directly.', '`+seeded.session+`', '2026-11-01 12:00:00+00', true);
-		insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at, moved)
+		insert into comments (id, author, body, direct_session_id, created_at, moved, send_key_form)
+		values ('`+seeded.direct+`', '`+alice+`', 'Directly.', '`+seeded.session+`', '2026-11-01 12:00:00+00', true, 'message');
+		insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at, moved, send_key_form)
 		values ('`+seeded.reply+`', jsonb_build_object('kind', 'session', 'id', '`+seeded.session+`'), 'Answered.',
-		        '`+seeded.session+`', '`+seeded.direct+`', '`+seeded.direct+`', '2026-11-01 12:01:00+00', true);
+		        '`+seeded.session+`', '`+seeded.direct+`', '`+seeded.direct+`', '2026-11-01 12:01:00+00', true, 'message');
 	`); err != nil {
 		t.Fatalf("seed the comments the copy carried from the messages: %v", err)
 	}

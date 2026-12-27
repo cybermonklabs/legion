@@ -1368,7 +1368,7 @@ func TestTheOwnerCheckRefusesAnUnmarkedCommentWithNoOwner(t *testing.T) {
 		defer roll.logActions(t)
 		readings.readRoll(t, roll.database)
 		_, err := roll.database.Pool.Exec(context.Background(),
-			`insert into comments (author, body) values ('{"kind":"user","id":"alice"}', 'A comment with no owner and no mark.')`)
+			`insert into comments (author, body, send_key_form) values ('{"kind":"user","id":"alice"}', 'A comment with no owner and no mark.', 'message')`)
 		if err == nil {
 			t.Errorf("an unmarked comment with no owner was stored: the owner check took it")
 		}

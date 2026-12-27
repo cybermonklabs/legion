@@ -457,8 +457,8 @@ func TestPostAttemptMirrorRoleOwnerUsesTheHeadTargetWitness(t *testing.T) {
 	postAttemptExec(t, tx, `update public.mirror_carry_armed set armed = false`)
 	postAttemptExec(t, tx, `insert into public.messages (id, author, body, target)
 		values ($1, '{"kind":"user","id":"alice"}', 'A direct role thread.', 'role:head')`, postAttemptPost)
-	postAttemptExec(t, tx, `insert into public.comments (id, author, body, moved, carried_role)
-		values ($1, '{"kind":"user","id":"alice"}', 'A direct role thread.', true, 'role:head')`, postAttemptPost)
+	postAttemptExec(t, tx, `insert into public.comments (id, author, body, moved, carried_role, send_key_form)
+		values ($1, '{"kind":"user","id":"alice"}', 'A direct role thread.', true, 'role:head', 'message')`, postAttemptPost)
 	postAttemptExec(t, tx, `insert into public.message_deliveries
 		(message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
 		values ($1, 1, 'role:other', 1, 'steer', 'wrong-owner', 'sent'),

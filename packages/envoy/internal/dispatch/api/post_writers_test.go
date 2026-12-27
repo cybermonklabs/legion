@@ -372,6 +372,11 @@ func servedRoutes() map[string]bool {
 // every one, and on an entry that names a route the table does not serve or names one twice.
 func TestEveryPostWriterIsInTheReleaseOneCapture(t *testing.T) {
 	t.Parallel()
+	requireEveryPostRouteDriven(t)
+}
+
+func requireEveryPostRouteDriven(t *testing.T) {
+	t.Helper()
 	served := servedRoutes()
 	listed := map[string]int{}
 	for _, writer := range postWriters {

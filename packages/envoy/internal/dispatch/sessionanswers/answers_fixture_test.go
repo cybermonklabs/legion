@@ -222,10 +222,10 @@ func (f *answersFixture) writeItems() answersItems {
 	f.messageCreated(items.onIssueMessage, toReader)
 	items.aimed = f.message(fixtureMessage{issue: "AN-2", author: alice, body: "Please resize the pool.", target: new("session:" + answersReader), at: minutes(28)})
 	f.messageCreated(items.aimed)
-	f.messageDelivery(items.aimed, answersReader, "steer", "sent", minutes(28))
+	f.baseDelivery(items.aimed, answersReader, "steer", "sent", minutes(28))
 	direct := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: minutes(26)})
 	f.messageCreated(direct)
-	f.messageDelivery(direct, answersReader, "btw", "queued", minutes(26))
+	f.baseDelivery(direct, answersReader, "btw", "queued", minutes(26))
 	asked := f.message(fixtureMessage{issue: "AN-1", author: reader, body: "Shall I ship it?", at: minutes(25)})
 	f.messageCreated(asked)
 	f.messageCreated(f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Yes.", inReplyTo: asked, at: minutes(24)}), toReader)
@@ -233,7 +233,7 @@ func (f *answersFixture) writeItems() answersItems {
 	f.messageCreated(answer)
 	followUp := f.message(fixtureMessage{author: alice, body: "Then resize the pool.", target: new("session:" + answersReader), inReplyTo: answer, at: minutes(22)})
 	f.messageCreated(followUp)
-	f.messageDelivery(followUp, answersReader, "btw", "sent", minutes(22))
+	f.baseDelivery(followUp, answersReader, "btw", "sent", minutes(22))
 	return items
 }
 
@@ -366,6 +366,15 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	`, owner.issueKey, owner.artifactID, seq, eventType, f.encode(actor), f.encode(payload), actor.Kind == "user", at, publishedAt, destinations)
 	f.events = append(f.events, fixtureEvent{eventType: eventType, actor: actor, at: at, topics: destinations})
+}
+
+// sendReceipt writes the settled intent of attempt 1 of post to target, whose receipt is the event
+// written last: a relay's settle appends the receipt and names it on the intent in one transaction.
+func (f *answersFixture) sendReceipt(kind, post, target string, at time.Time) {
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state, created_at, settled_at, receipt_event_id)
+		values ($1, $2, $3, 1, $3, 'direct', 'steer', $2::uuid::text || ':steer', 'sent', $4, $4, (select max(id) from events))
+	`, kind, post, target, at)
 }
 
 type fixtureAsk struct {
@@ -529,6 +538,16 @@ func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, s
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		values ($1, 1, $2, $3, $4, $5)
 	`, m.ID, delivery, session, state, at)
+}
+
+// baseDelivery is messageDelivery with the receipt that the base's relay appends as it settles the
+// attempt's intent.
+func (f *answersFixture) baseDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
+	f.messageDelivery(m, session, delivery, state, at)
+	f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{
+		MessageID: m.ID, Attempt: 1, Delivery: delivery, SessionID: session, Target: *m.Target, State: state,
+	}, at)
+	f.sendReceipt(model.IntentPostMessage, m.ID, *m.Target, at)
 }
 
 func newCommandAnswersFixture(t *testing.T) *answersFixture {

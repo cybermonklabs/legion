@@ -308,11 +308,11 @@ func reachStatement(reader readerFlags) string {
 	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where ` + readablePost("$7", false) + `
 	union all
-	select 'comment', x.id
+	select ` + postKind(reader) + `, x.id
 	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
 	where c.author->>'kind' = 'user' and ` + readableComment("$7", false) + `
 	union all
-	select 'comment', s.id
+	select ` + postKind(reader) + `, s.id
 	from failed_receipt_ids s join comments c on c.id::text = s.id` + postOwnerJoins("c", false) + `
 	where c.author->>'kind' = 'user' and ` + readableComment("$7", false)
 }

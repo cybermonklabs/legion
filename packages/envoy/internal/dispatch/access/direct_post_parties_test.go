@@ -44,8 +44,8 @@ func TestDirectPostPartiesSQLMatchesThreadParties(t *testing.T) {
 	roots := map[string]post{}
 	for _, row := range posts {
 		if _, err := database.Pool.Exec(ctx, `
-			insert into comments (id, direct_session_id, carried_role, reply_to, author, body)
-			values ($1, $2, $3, $4, $5::jsonb, 'A post of a conversation of no issue.')`,
+			insert into comments (id, direct_session_id, carried_role, reply_to, author, body, send_key_form)
+			values ($1, $2, $3, $4, $5::jsonb, 'A post of a conversation of no issue.', 'message')`,
 			row.id, row.session, row.role, row.replyTo, row.author); err != nil {
 			t.Fatalf("write %s: %v", row.what, err)
 		}

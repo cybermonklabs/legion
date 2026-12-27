@@ -130,18 +130,18 @@ func TestTheCopyMakesARowAnEarlierTriggerCarriedEqual(t *testing.T) {
 
 	carried := func(id string) guardedStatement {
 		return guardedStatement{"carry the comment of message " + id, `
-			insert into comments (id, issue_key, author, body, created_at, direct_session_id, moved,
+			insert into comments (id, issue_key, author, body, created_at, direct_session_id, moved, send_key_form,
 			                      attempt_import_target, attempt_import_through)
 			select m.id, m.issue_key, m.author, m.body, m.created_at,
-			       case when m.issue_key is null then substring(m.target from 9) end, true, m.target,
+			       case when m.issue_key is null then substring(m.target from 9) end, true, 'message', m.target,
 			       coalesce((select max(d.attempt) from message_deliveries d where d.message_id = m.id), 0)
 			from messages m where m.id = $1
 			on conflict (id) do nothing`, []any{id}}
 	}
 	execUnderTheGuard(t, ctx, database,
 		guardedStatement{"carry the issue message before its edit", `
-			insert into comments (id, issue_key, author, body, created_at, moved)
-			select id, issue_key, author, 'The body before its edit.', created_at, false from messages where id = $1`,
+			insert into comments (id, issue_key, author, body, created_at, moved, send_key_form)
+			select id, issue_key, author, 'The body before its edit.', created_at, false, 'message' from messages where id = $1`,
 			[]any{issueMessage}},
 		carried(targeted),
 		guardedStatement{"carry the original attempt's fixed pair", `

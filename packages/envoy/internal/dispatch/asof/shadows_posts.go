@@ -206,7 +206,7 @@ func CommentHistoryRowsAtCut(cut string) string {
 // author, reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
 // replies_to_block and no edit changes, 20261125133328, and broadcast_id, broadcast_position,
-// carried_role, moved, attempt_import_target and attempt_import_through).
+// carried_role, moved, send_key_form, attempt_import_target and attempt_import_through).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -258,6 +258,7 @@ func commentsShadow(cut string) string {
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
 		c.replies_to_occurrence as replies_to_occurrence,
+		c.send_key_form as send_key_form,
 		c.direct_session_id as direct_session_id,
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,

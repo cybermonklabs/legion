@@ -796,7 +796,7 @@ func mirrorPlanRows() []mirrorStep {
 			}},
 		{name: "a release-1 answer to a carried attempt", pairs: []string{messages, deliveries}, side: "comment", source: "comments", twin: "messages", writes: 1,
 			sql: []string{
-				`insert into comments (id, author, body, reply_to, answers, direct_session_id) values ('{RA}', '{s1}', 'Answered.', '{DM}', '{DM}', 's1')`,
+				`insert into comments (id, author, body, reply_to, answers, direct_session_id, send_key_form) values ('{RA}', '{s1}', 'Answered.', '{DM}', '{DM}', 's1', 'message')`,
 				`update comment_deliveries set reply_id = '{RA}' where comment_id = '{DM}' and attempt = 1`,
 			},
 			check: func(t *testing.T, w *mirrorWorld) {
@@ -805,7 +805,7 @@ func mirrorPlanRows() []mirrorStep {
 			}},
 		{name: "a release-1 follow-up in the moved direct conversation", pairs: []string{messages}, side: "comment", source: "comments",
 			twin: "messages", writes: 1,
-			sql: []string{`insert into comments (id, author, body, reply_to, direct_session_id) values ('{RF}', '{s1}', 'And one more #b-1 thing.', '{DM}', 's1')`},
+			sql: []string{`insert into comments (id, author, body, reply_to, direct_session_id, send_key_form) values ('{RF}', '{s1}', 'And one more #b-1 thing.', '{DM}', 's1', 'message')`},
 			check: func(t *testing.T, w *mirrorWorld) {
 				w.expect(t, "the follow-up's message", `select target || ' ' || in_reply_to::text from messages where id = '{RF}'`, "session:s1 "+w.ids["DM"])
 				w.expect(t, "the follow-up's reference queues", `select string_agg(kind, ' ' order by kind) from refs_grammar_owed where id = '{RF}'`, "comment")

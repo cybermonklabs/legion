@@ -750,7 +750,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   It rolls out only over an earlier build whose writers reserve each new attempt's address (`store.EnterPostAttemptWrite` and `public.reserve_post_attempt`): once the migrations arm the mirror, the database refuses an attempt written without one (`23514`), so any other earlier build answers an error to each new message, mention and Retry.
   While the two serve, or after a rollback, each sees the other's posts with these costs:
 
-  - A page of the earlier build lists each moved issue post twice, once from its message list and once from its comment list, until it reloads, and its agents' answers view can list a moved post twice while a carried attempt is sent or queued.
+  - A page of the earlier build lists each moved issue post twice, once from its message list and once from its comment list, until it reloads.
+    Where a process of this build answers it, the page lists each issue comment on no text twice, since this build's message list holds them all (`listIssueMessageRootsQuery`).
+    The earlier build's agents' answers view can list a moved post twice while a carried attempt is sent or queued.
 
   - On a page of the earlier build, Retry on a carried post's comment card answers `404` and writes nothing, since that build finds no `comment.created` event of a carried post (`retryCommentMention`).
     The Retry on its message card works, and so does a Retry from a page of this build.

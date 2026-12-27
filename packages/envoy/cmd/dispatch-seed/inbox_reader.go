@@ -245,9 +245,9 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into comments (id, direct_session_id, author, body, created_at, reply_to, node_kind, node_address)
-			values ($1, $5, $2::jsonb, $3, $4, null, $10, $11),
-			       ($6, $5, $7::jsonb, $8, $9, $1::uuid, $10, $12)
+			insert into comments (id, direct_session_id, author, body, created_at, reply_to, node_kind, node_address, send_key_form)
+			values ($1, $5, $2::jsonb, $3, $4, null, $10, $11, 'message'),
+			       ($6, $5, $7::jsonb, $8, $9, $1::uuid, $10, $12, 'message')
 		`, root, string(author), r.plan.vocabulary.phrase(r.random, 8)+".", at, session,
 			reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute),
 			graphstore.KindComment, root, reply); err != nil {

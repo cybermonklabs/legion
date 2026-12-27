@@ -39,8 +39,8 @@ func seedAliasRelayIntent(t *testing.T, rig *intentRig, kind, target string, num
 	}
 	exec(`set local session_replication_role = replica`)
 	if direct {
-		exec(`insert into comments (id, direct_session_id, author, body)
-			values ($1, 's-alias', '{"kind":"user","id":"alice"}', 'An aliased direct post.')`, post)
+		exec(`insert into comments (id, direct_session_id, author, body, send_key_form)
+			values ($1, 's-alias', '{"kind":"user","id":"alice"}', 'An aliased direct post.', 'message')`, post)
 	} else {
 		exec(`insert into comments (id, issue_key, author, body)
 			values ($1, $2, '{"kind":"user","id":"alice"}', 'An aliased issue post.')`, post, rig.issue)

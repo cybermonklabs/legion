@@ -188,6 +188,7 @@ var MovedPairs = append([]MovedPair{
 			{"replies_to_quote", "replies_to_quote", Same},
 			{"replies_to_occurrence", "replies_to_occurrence", Same},
 			{"", "moved", Excluded(movedMark)},
+			{"", "send_key_form", Derived("the message form, whose key a message's send goes under", `c.send_key_form = 'message'`)},
 			{"", "attempt_import_target", Excluded("comment-owned fixed original target, with no mutable message-column twin")},
 			{"", "attempt_import_through", Excluded("comment-owned fixed original range, with no mutable message-column twin")},
 			{"", "anchor", Excluded(movedPlainPost)},

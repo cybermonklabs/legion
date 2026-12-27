@@ -372,7 +372,7 @@ func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (
 	places := make(map[string]anchorArtifactPlace, len(ids))
 	rows, err := tx.Query(ctx, `
 		select c.id::text, c.issue_key, c.artifact_id::text, c.author, c.body, c.anchor, c.reply_to::text, c.ask_id::text, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at,
-			c.deleted_at, c.deleted_by,
+			c.deleted_at, c.deleted_by, c.send_key_form,
 			aa.name, coalesce(aa.project_key, ''), aa.slug
 		from comments c
 		left join artifacts aa on aa.id = `+store.CastableUUID(`c.anchor->>'artifact_id'`)+`
@@ -391,7 +391,7 @@ func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (
 		if err := rows.Scan(
 			&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 			&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &deletedAt, &deletedBy,
-			&anchorName, &anchorProject, &anchorSlug,
+			&comment.SendKeyForm, &anchorName, &anchorProject, &anchorSlug,
 		); err != nil {
 			return nil, nil, fmt.Errorf("load refreshed comments: %w", err)
 		}

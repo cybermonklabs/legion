@@ -704,9 +704,9 @@ func TestSessionAnswersListsATargetedMessage(t *testing.T) {
 		t.Fatalf("issue message item = %+v, want the issue comment that mentioned the session, not targeted", item)
 	}
 	f.issuePlace(t, listed.Items[0], "comment")
-	if item := listed.Items[1]; item.Relation != model.SessionAnswerRelationSentYouMessage || !item.Targeted || item.Text != "Status, please." ||
+	if item := listed.Items[1]; item.Relation != model.SessionAnswerRelationSentYouMessage || item.Targeted || item.Text != "Status, please." ||
 		item.Owner != nil || item.Ref != nil || item.Href != "/agents/"+answersSession+"/live" {
-		t.Fatalf("direct message item = %+v, want the targeted message alice sent, with no owner, no ref and the session's conversation link", item)
+		t.Fatalf("direct message item = %+v, want the direct post alice sent, not targeted, with no owner, no ref and the session's conversation link", item)
 	}
 	f.empty(t, answersOther)
 }
@@ -740,9 +740,9 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	}
 }
 
-// The list marks a message targeted (model.SessionAnswer.Targeted) where the session's own
+// The list marks a post targeted (model.SessionAnswer.Targeted) where the session's own
 // delivery reached it, whatever its target names, read as a host reads it, through both answers
-// routes with command_outcomes=true, over what the API and the real outbox recorded: a person's
+// routes with command_outcomes=true and targeted_comments=true, over what the API and the real outbox recorded: a person's
 // direct Send, a message on the issue routed to the session that names the session as its target,
 // the session's broadcast copy, a targeted message both sources hold, a Send to a role the session
 // holds on the issue and a person's reply in its thread, which takes its root's target, the same
@@ -818,11 +818,11 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	cases["a direct Send"] = targetedCase{ID: direct("Status, please.", "steer"), Targeted: true}
 	cases["a message on the routed issue sent to the session"] = targetedCase{ID: f.message(t, map[string]any{
 		"body": "Pick this up.", "target": "session:" + answersSession, "delivery": "btw",
-	}, "alice")}
+	}, "alice"), Targeted: true}
 	bothSources := f.message(t, map[string]any{
 		"body": "Read the queue's notes.", "target": "session:" + answersSession, "delivery": "btw",
 	}, "alice")
-	cases["a message sent to the session that both sources hold"] = targetedCase{ID: bothSources}
+	cases["a message sent to the session that both sources hold"] = targetedCase{ID: bothSources, Targeted: true}
 	broadcast := postBroadcast(t, f.handler, map[string]any{
 		"body": "Stand down and report status.", "delivery": "btw", "session_ids": []string{answersSession, answersOther},
 	}, "alice")
@@ -846,10 +846,10 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	toRole := "role:" + role
 	roleRoot := f.message(t, map[string]any{"body": "Review the pool change.", "target": toRole, "delivery": "btw"}, "alice")
 	sentToSession(roleRoot)
-	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot}
+	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot, Targeted: true}
 	roleReply := f.message(t, map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot}, "alice")
 	sentToSession(roleReply)
-	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply}
+	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply, Targeted: true}
 	issueless := func(statement, from string) string {
 		t.Helper()
 		var id string
@@ -947,7 +947,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	}
 
 	for _, version := range []int{1, 2} {
-		path := fmt.Sprintf("/api/v%d/agents/%s/answers?command_outcomes=true", version, answersSession)
+		path := fmt.Sprintf("/api/v%d/agents/%s/answers?command_outcomes=true&targeted_comments=true", version, answersSession)
 		response := dispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
@@ -987,7 +987,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 			}
 		}
 	}
-	other := f.list(t, answersOther, "").Items
+	other := f.list(t, answersOther, "?targeted_comments=true").Items
 	if !slices.ContainsFunc(other, func(item displaymodel.SessionAnswerWithTrees) bool {
 		return item.ID == copies[answersOther] && item.Targeted
 	}) {

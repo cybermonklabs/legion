@@ -15,10 +15,11 @@ const movedRootlessComments = movedThreadWalk + `,
 		written as (
 		  insert into comments as c (id, issue_key, author, body, created_at, direct_session_id, carried_role, broadcast_id,
 		                             broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by, replies_to_quote,
-		                             replies_to_occurrence, moved, attempt_import_target, attempt_import_through)
+		                             replies_to_occurrence, moved, send_key_form, attempt_import_target, attempt_import_through)
 		  select m.id, m.issue_key, m.author, m.body, m.created_at, mirror_message_owner(m.id), mirror_message_carried_role(m.id),
 		         m.broadcast_id, m.broadcast_position, regexp_replace(m.replies_to_block, '^message/', 'comment/'),
-		         m.edited_at, m.deleted_at, m.deleted_by, m.replies_to_quote, m.replies_to_occurrence, true, m.target,
+		         m.edited_at, m.deleted_at, m.deleted_by, m.replies_to_quote, m.replies_to_occurrence, true, 'message',
+		         m.target,
 		         coalesce((select max(d.attempt) from message_deliveries d where d.message_id = m.id), 0)
 		  from source m
 		  on conflict (id) do update set

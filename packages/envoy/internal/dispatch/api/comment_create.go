@@ -738,6 +738,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		reads.project, reads.parties = graphstore.CommentScope("", "", *owner.SessionID, "", head)
 	}
 	_, onMessageRoute := messageRouteOf(r)
+	comment.SendKeyForm = new(sendKeyFormOf(comment, onMessageRoute || reads.inMovedThread))
 	keepsMessageMark := onMessageRoute && actor.Kind == "user" && owner.SessionID == nil
 	var priorMark *time.Time
 	if keepsMessageMark {
@@ -973,7 +974,7 @@ func (s *server) queueIssueCommentAs(
 	}
 	owner := issueOwner(key)
 	comment := model.Comment{
-		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
+		ID: id, IssueKey: owner.IssueKey, SendKeyForm: new(model.SendKeyFormComment), Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := readNewComment(ctx, tx, comment)
@@ -996,12 +997,25 @@ func commentRowID() string {
 	return uuid.NewString()
 }
 
+// sendKeyFormOf is the form comment's row stores as it is written (model.Comment.SendKeyForm): the
+// message form on a post with no issue and no document, and on one that messageSide says has a
+// message side or came through a message route, and the comment form on every other.
+func sendKeyFormOf(comment model.Comment, messageSide bool) string {
+	if messageSide || comment.IssueKey == nil && comment.ArtifactID == nil {
+		return model.SendKeyFormMessage
+	}
+	return model.SendKeyFormComment
+}
+
 type commentReads struct {
 	createdAt time.Time
-	project   string
-	parties   []string
-	item      itemReads
-	followers []model.AskFollower
+	// inMovedThread is whether the comment replies to or answers a moved post, which gives it a
+	// message side as it is inserted (comments_moved_mark).
+	inMovedThread bool
+	project       string
+	parties       []string
+	item          itemReads
+	followers     []model.AskFollower
 }
 
 func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (commentReads, error) {
@@ -1018,6 +1032,10 @@ func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 	refs.QueueHeldTargets(b, string(refs.ItemComment), comment.ID, &reads.item.held)
 	if comment.AskID != nil {
 		asks.QueueFollowers(b, *comment.AskID, &reads.followers)
+	}
+	if comment.ReplyTo != nil || comment.Answers != nil {
+		b.Queue(`select exists (select from comments where id in ($1::uuid, $2::uuid) and moved)`, comment.ReplyTo, comment.Answers).
+			QueryRow(func(row pgx.Row) error { return row.Scan(&reads.inMovedThread) })
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return commentReads{}, err
@@ -1065,11 +1083,11 @@ func queueCommentRow(
 	if err := queueExec(ledger, `
 		insert into comments (id, issue_key, artifact_id, direct_session_id, broadcast_id, broadcast_position, author, body, anchor, reply_to,
 		                      ask_id, turn, suggestion, replies_to_block, replies_to_quote, replies_to_occurrence, answers, node_kind,
-		                      node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+		                      node_address, created_at, send_key_form)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, comment.DirectSessionID, comment.BroadcastID, comment.BroadcastPosition, author,
 		comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn, suggestion, comment.RepliesToBlock, quote, occurrence,
-		comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
+		comment.Answers, nodeKind, nodeAddress, comment.CreatedAt, *comment.SendKeyForm); err != nil {
 		return commentStoreWrite{}, err
 	}
 	return stored, nil

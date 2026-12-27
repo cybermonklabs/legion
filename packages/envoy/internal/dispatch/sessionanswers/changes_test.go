@@ -464,8 +464,8 @@ var touchedItemIndexes = []string{
 }
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
-// events only by the ids of the touched items (touchedItemIndexes), never the session's window
-// through its topic, and every relation under an index condition. Each failure names subject and
+// events only by the ids of the touched items (touchedItemIndexes) and of their sends' receipts
+// (readsAReceipt), never the session's window through its topic, and every relation under an index condition. Each failure names subject and
 // prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
@@ -475,7 +475,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 		if node.Index == "" || !onEvents {
 			continue
 		}
-		if !slices.Contains(touchedItemIndexes, node.Index) {
+		if !slices.Contains(touchedItemIndexes, node.Index) && !readsAReceipt(node) {
 			t.Errorf("%s reads events by %s, want a read by the touched items' ids through one of %v:\n%s",
 				subject, node, touchedItemIndexes, plan)
 		}

@@ -26,7 +26,7 @@ type SessionAnswerWithTrees struct {
 	Ref            *string                           `json:"ref"`
 	Href           string                            `json:"href"`
 	CommandOutcome model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                              `json:"targeted,omitempty" description:"With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on a comment with no issue and no document. Omitted on every other item."`
+	Targeted       bool                              `json:"targeted,omitempty" description:"With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on an item of kind message, which a message frame brought to the session. Omitted on every other item."`
 }
 
 type SessionAnswerAskWithTree struct {

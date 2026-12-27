@@ -704,10 +704,11 @@ begin
   if not found then
     insert into public.comments (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
                                  broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
-                                 replies_to_quote, replies_to_occurrence, moved, attempt_import_target, attempt_import_through)
+                                 replies_to_quote, replies_to_occurrence, moved, send_key_form, attempt_import_target,
+                                 attempt_import_through)
     select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(v_head, m.id), v_owner, v_role,
            m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
-           m.replies_to_quote, m.replies_to_occurrence, true, original.target,
+           m.replies_to_quote, m.replies_to_occurrence, true, 'message', original.target,
            coalesce((select pg_catalog.max(d.attempt) from public.message_deliveries d where d.message_id = original.id), 0)
     from public.messages original where original.id = m.id
     on conflict (id) do nothing;

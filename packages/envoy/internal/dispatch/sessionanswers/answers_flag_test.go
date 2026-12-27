@@ -30,7 +30,11 @@ type answerShape struct {
 // (1) Every reader gets each seed with no issue and no document whose attempt reached S, a viewer
 // that reads no project included, and the issue's post only where it reads the project; H's post
 // is in H's list and not in S's. (2) A reader that declares targetedComments gets each item S's
-// attempt reached as a comment marked targeted, with its relation and command outcome. Each read
+// attempt reached as a comment marked targeted, with its relation and command outcome. (3) A
+// reader that does not declare it gets a message marked targeted, with its relation and command
+// outcome, where a message frame reached S: an attempt whose send receipt is a message.delivery, and
+// one release 1 sent again after the base, whose receipt says so. It gets every other item as a
+// comment with no mark, one whose send repeated the base's send of a mention among them. Each read
 // is made at the present and at a cut.
 func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	t.Parallel()
@@ -52,6 +56,16 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 			State: state, DirectSessionID: direct,
 		}, at)
 	}
+	repeated := func(owner eventOwner, post string, asMessage bool, at time.Time) {
+		payload := model.CommentDeliveryEventPayload{
+			CommentID: post, Target: toReader, Attempt: 1, Delivery: "steer", SessionID: new(answersReader),
+			State: "sent", Duplicate: true, DeliveredAsMessage: asMessage,
+		}
+		if owner.key == "" {
+			payload.DirectSessionID = new(answersReader)
+		}
+		f.event(owner, "comment.delivery", alice, payload, at)
+	}
 	// carried is a post the base wrote to the role, which the mirror carried with its attempt;
 	// release 1's relay sent that attempt to session, which then owns the post.
 	carried := func(body, session string, at time.Time) string {
@@ -64,11 +78,12 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 			where comment_id = $1 and target = $2 and attempt = 1`, m.ID, role, session)
 		f.exec(`select mirror_move_owner($1::uuid, $2)`, m.ID, session)
 		commentReceipt(eventOwner{}, m.ID, role, session, "sent", at.Add(time.Second))
+		f.sendReceipt(model.IntentPostMessage, m.ID, role, at)
 		return m.ID
 	}
 
 	direct := uuid.NewString()
-	f.exec(`insert into comments (id, direct_session_id, author, body, created_at) values ($1, $2, $3, 'Are you free?', $4)`,
+	f.exec(`insert into comments (id, direct_session_id, author, body, created_at, send_key_form) values ($1, $2, $3, 'Are you free?', $4, 'message')`,
 		direct, answersReader, f.encode(alice), at)
 	f.event(eventOwner{}, "comment.created", alice, model.CommentEventPayload{Comment: model.Comment{
 		ID: direct, DirectSessionID: new(answersReader), Author: alice, Body: "Are you free?", CreatedAt: at,
@@ -77,6 +92,7 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	f.attempt(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 		values ($1, $2, 1, 'steer', $3, 'sent', $4)`, direct, toReader, answersReader, at)
 	commentReceipt(eventOwner{}, direct, toReader, answersReader, "sent", at)
+	f.sendReceipt(model.IntentPostComment, direct, toReader, at)
 
 	broadcastCopy := f.message(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(time.Second)})
 	f.messageCreated(broadcastCopy)
@@ -88,14 +104,12 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	`, f.encode(alice), broadcastCopy.ID)
 	f.messageDelivery(broadcastCopy, answersReader, "steer", "queued", broadcastCopy.CreatedAt)
 	commentReceipt(eventOwner{}, broadcastCopy.ID, toReader, answersReader, "queued", broadcastCopy.CreatedAt)
+	f.sendReceipt(model.IntentPostBroadcast, broadcastCopy.ID, toReader, broadcastCopy.CreatedAt)
 
 	own := f.message(fixtureMessage{author: reader, body: "The queue is done.", target: &toReader, at: at.Add(2 * time.Second)})
 	reply := f.message(fixtureMessage{author: alice, body: "Thanks, now the pool.", target: &toReader, inReplyTo: own, at: at.Add(3 * time.Second)})
 	f.messageCreated(reply)
-	f.messageDelivery(reply, answersReader, "steer", "sent", reply.CreatedAt)
-	f.event(eventOwner{}, "message.delivery", alice, model.MessageDeliveryEventPayload{
-		MessageID: reply.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, Target: toReader, State: "sent",
-	}, reply.CreatedAt)
+	f.baseDelivery(reply, answersReader, "steer", "sent", reply.CreatedAt)
 
 	toRole := carried("Review the queue.", answersReader, at.Add(4*time.Second))
 
@@ -103,6 +117,19 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	f.commentCreated(mention)
 	f.commentDelivery(mention, answersReader, "sent", mention.CreatedAt)
 	commentReceipt(issueOwner("AN-1"), mention.ID, toReader, answersReader, "sent", mention.CreatedAt)
+	f.sendReceipt(model.IntentPostComment, mention.ID, toReader, mention.CreatedAt)
+
+	repeatedMention := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The base sent this mention.", at: at.Add(6 * time.Second)})
+	f.commentCreated(repeatedMention)
+	f.commentDelivery(repeatedMention, answersReader, "sent", repeatedMention.CreatedAt)
+	repeated(issueOwner("AN-1"), repeatedMention.ID, false, repeatedMention.CreatedAt)
+	f.sendReceipt(model.IntentPostComment, repeatedMention.ID, toReader, repeatedMention.CreatedAt)
+
+	repeatedMessage := f.message(fixtureMessage{author: alice, body: "The base sent this message.", target: &toReader, at: at.Add(7 * time.Second)})
+	f.messageCreated(repeatedMessage)
+	f.messageDelivery(repeatedMessage, answersReader, "steer", "sent", repeatedMessage.CreatedAt)
+	repeated(eventOwner{}, repeatedMessage.ID, true, repeatedMessage.CreatedAt)
+	f.sendReceipt(model.IntentPostMessage, repeatedMessage.ID, toReader, repeatedMessage.CreatedAt)
 
 	toHolder := carried("Review the pool.", holder, at.Add(7*time.Second))
 
@@ -117,11 +144,12 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 		MessageID: command.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader,
 		Target: toReader, State: "failed", Error: stoppedBeforeCommand,
 	}, at.Add(10*time.Second))
+	f.sendReceipt(model.IntentPostMessage, command.ID, toReader, at.Add(10*time.Second))
 	f.send()
 
 	noProject := model.Viewer{Person: "bob", Open: true, AnyPrivate: true}
 	member := model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}
-	directPosts := []string{direct, broadcastCopy.ID, reply.ID, toRole, command.ID}
+	directPosts := []string{direct, broadcastCopy.ID, reply.ID, toRole, repeatedMessage.ID, command.ID}
 	flagged := map[string]answerShape{
 		direct:           {model.SessionAnswerKindComment, model.SessionAnswerRelationSentYouMessage, true, ""},
 		broadcastCopy.ID: {model.SessionAnswerKindComment, model.SessionAnswerRelationSentYouMessage, true, ""},
@@ -129,6 +157,17 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 		toRole:           {model.SessionAnswerKindComment, model.SessionAnswerRelationSentYouMessage, true, ""},
 		mention.ID:       {model.SessionAnswerKindComment, model.SessionAnswerRelationMentionedYou, true, ""},
 		command.ID:       {model.SessionAnswerKindComment, model.SessionAnswerRelationSentYouMessage, true, model.SessionAnswerCommandNotSent},
+
+		repeatedMention.ID: {model.SessionAnswerKindComment, model.SessionAnswerRelationMentionedYou, true, ""},
+		repeatedMessage.ID: {model.SessionAnswerKindComment, model.SessionAnswerRelationSentYouMessage, true, ""},
+	}
+	unflagged := map[string]answerShape{}
+	for id, shape := range flagged {
+		shape.targeted = false
+		if id == reply.ID || id == repeatedMessage.ID || id == command.ID {
+			shape.kind, shape.targeted = model.SessionAnswerKindMessage, true
+		}
+		unflagged[id] = shape
 	}
 	cut := asof.CutAt(at.Add(12 * time.Second))
 	for _, when := range []struct {
@@ -164,7 +203,7 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 					want    []string
 				}{
 					{"S's list to a viewer that reads no project", noProject, answersReader, directPosts},
-					{"S's list to the private project's member", member, answersReader, append([]string{mention.ID}, directPosts...)},
+					{"S's list to the private project's member", member, answersReader, append([]string{mention.ID, repeatedMention.ID}, directPosts...)},
 					{"H's list to a viewer that reads no project", noProject, holder, []string{toHolder}},
 				} {
 					got := list(t, read.viewer, read.session, targetedComments)
@@ -185,6 +224,11 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 		t.Run("step 2 "+when.name, func(t *testing.T) {
 			if got := list(t, member, answersReader, true); !maps.Equal(got, flagged) {
 				t.Errorf("a reader that sends targeted_comments is told %v, want %v", got, flagged)
+			}
+		})
+		t.Run("step 3 "+when.name, func(t *testing.T) {
+			if got := list(t, member, answersReader, false); !maps.Equal(got, unflagged) {
+				t.Errorf("a reader that sends no targeted_comments is told %v, want %v", got, unflagged)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import {
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
+import type { Comment } from "../../api/types";
 import type { AgentPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 
@@ -96,14 +97,9 @@ export function rowAnsweredWithError(row: {
   return row.state === "failed" && row.envelope_id !== null;
 }
 
-export interface KeyFormedPost {
-  readonly id: string;
-  readonly send_key_form?: "comment" | "message" | null;
-}
-
 export type GuidanceSurface = "card" | "mention";
 
-export function guidanceSurface(post: KeyFormedPost): GuidanceSurface {
+export function guidanceSurface(post: Pick<Comment, "send_key_form">): GuidanceSurface {
   return post.send_key_form == null ? "mention" : "card";
 }
 

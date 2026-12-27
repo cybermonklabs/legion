@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A comment records the form of the keys its sends go under in `comments.send_key_form`, which each
+  comment read and comment event gives as `send_key_form`: `message` for a post with no issue and no
+  document, one a message route wrote and one in a thread carried from messages, `comment` for every
+  other comment written from this release on, and null for an earlier one. A `comment.delivery`
+  receipt says `delivered_as_message: true` where the send repeated one a process of the release
+  before this one made of the same post as a message.
+time: 2026-12-27T08:30:00Z
+custom:
+    Issue: INFRA-9373

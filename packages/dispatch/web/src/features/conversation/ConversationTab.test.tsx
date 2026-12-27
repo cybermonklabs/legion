@@ -84,7 +84,7 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
-import { answeredWithErrorGuidance, type KeyFormedPost, safeRetryGuidance } from "./delivery";
+import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -105,10 +105,7 @@ function issueState(dismissed: string[] = [], lastReadSeq = 0): UserIssueState {
   return { dismissed, last_read_seq: lastReadSeq, pinned: false, seq: 0 };
 }
 
-function comment(
-  id: string,
-  overrides: Partial<Comment> & Partial<KeyFormedPost> = {}
-): Comment & KeyFormedPost {
+function comment(id: string, overrides: Partial<Comment> = {}): Comment {
   return {
     ...commentDeliveryFields(),
     anchor: null,

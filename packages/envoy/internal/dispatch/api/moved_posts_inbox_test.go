@@ -241,14 +241,14 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	})
 	var begun string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into comments (direct_session_id, author, body, created_at)
-		values ('s1', '{"kind":"user","id":"alice"}', 'A question this release sent.', now() - interval '1 minute')
+		insert into comments (direct_session_id, author, body, created_at, send_key_form)
+		values ('s1', '{"kind":"user","id":"alice"}', 'A question this release sent.', now() - interval '1 minute', 'message')
 		returning id::text`).Scan(&begun); err != nil {
 		t.Fatalf("write this release's direct post: %v", err)
 	}
 	execAll(t, database, "answer and dismiss this release's conversation",
-		[]any{`insert into comments (direct_session_id, reply_to, author, body)
-		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.')`, begun},
+		[]any{`insert into comments (direct_session_id, reply_to, author, body, send_key_form)
+		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.', 'message')`, begun},
 		[]any{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, begun},
 	)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database})
@@ -280,10 +280,10 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 
 // GET /api/v1/issues/{key}/comments?order=activity&person=none answers the agents' threads: each
 // thread in which no person wrote and that is on no text, a thread the release before this one
-// wrote as messages among them, and none whose root the issue project's daemon wrote. person=in
-// answers the threads a person wrote in, so each thread but the daemon's is on one of the two
-// pages. Production change that fails it: the route refusing person=none (parseThreadPage taking
-// "in" alone), which answers 400 INVALID_QUERY.
+// wrote as messages among them. person=in answers the threads a person wrote in. Neither answers a
+// thread whose root the issue project's daemon wrote on no text, also once a person replied in it,
+// so each other thread is on one of the two pages. Production change that fails it: the route
+// refusing person=none (parseThreadPage taking "in" alone), which answers 400 INVALID_QUERY.
 func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -316,6 +316,7 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	agents := thread(session("s-alpha"), session("s-beta"))
 	people := thread(session("s-alpha"), model.Actor{Kind: "user", ID: "alice"})
 	daemon := thread(session(legionDaemonSessionOf(key)), session("s-alpha"))
+	answeredDaemon := thread(session(legionDaemonSessionOf(key)), model.Actor{Kind: "user", ID: "alice"})
 	execAll(t, database, "write the base's thread of agents' messages",
 		[]any{`insert into messages (id, issue_key, author, body, created_at)
 		       values ($1, $2, '{"kind":"session","id":"s-alpha"}', 'The base''s root.', now() - interval '2 minutes')`, movedIssueRoot, key},
@@ -350,8 +351,8 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	} {
 		slices.Sort(page.want)
 		if got := listed(page.person); !slices.Equal(got, page.want) {
-			t.Errorf("person=%s lists %v, want %v (the agents' thread %s, the base's %s, the person's %s, the daemon's %s)",
-				page.person, got, page.want, agents, movedIssueRoot, people, daemon)
+			t.Errorf("person=%s lists %v, want %v (the agents' thread %s, the base's %s, the person's %s, the daemon's %s and %s, which a person answered)",
+				page.person, got, page.want, agents, movedIssueRoot, people, daemon, answeredDaemon)
 		}
 	}
 }

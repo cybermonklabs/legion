@@ -175,8 +175,8 @@ func TestTheWindowArmOfADirectPostWaitsForItsRow(t *testing.T) {
 	ctx := context.Background()
 	var id string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (author, body, direct_session_id)
-		values ('{"kind":"user","id":"alice"}', 'The first paragraph.' || E'\n\n' || 'The second paragraph.', 'ses_windows')
+		insert into comments (author, body, direct_session_id, send_key_form)
+		values ('{"kind":"user","id":"alice"}', 'The first paragraph.' || E'\n\n' || 'The second paragraph.', 'ses_windows', 'message')
 		returning id::text
 	`).Scan(&id); err != nil {
 		t.Fatalf("insert the direct post: %v", err)

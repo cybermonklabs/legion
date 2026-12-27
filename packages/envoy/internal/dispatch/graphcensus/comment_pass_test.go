@@ -39,8 +39,8 @@ func insertMovedPost(ctx context.Context, tx pgx.Tx, post movedPost) error {
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, created_at, moved, direct_session_id, carried_role, reply_to, answers)
-		values ($1, $2, $3, 'A post the copy carried.', $4, true, $5, $6, $7, $7)
+		insert into comments (id, issue_key, author, body, created_at, moved, direct_session_id, carried_role, reply_to, answers, send_key_form)
+		values ($1, $2, $3, 'A post the copy carried.', $4, true, $5, $6, $7, $7, 'message')
 	`, post.id, post.issueKey, author, post.createdAt, post.directSession, post.carriedRole, post.replyTo)
 	return err
 }

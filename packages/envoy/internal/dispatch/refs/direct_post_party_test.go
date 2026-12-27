@@ -44,8 +44,8 @@ func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 		{id: ownerless, author: `{"kind":"user","id":"alice"}`, role: new("role:r-party")},
 	} {
 		if _, err := tx.Exec(ctx, `
-			insert into comments (id, issue_key, direct_session_id, carried_role, reply_to, author, body)
-			values ($1, $2, $3, $4, $5, $6::jsonb, 'A post the reference reads resolve.')`,
+			insert into comments (id, issue_key, direct_session_id, carried_role, reply_to, author, body, send_key_form)
+			values ($1, $2, $3, $4, $5, $6::jsonb, 'A post the reference reads resolve.', 'message')`,
 			row.id, row.issue, row.session, row.role, row.replyTo, row.author); err != nil {
 			t.Fatalf("write comment %s: %v", row.id, err)
 		}

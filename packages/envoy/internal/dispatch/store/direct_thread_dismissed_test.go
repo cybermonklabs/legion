@@ -57,7 +57,7 @@ func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 	}
 	post := func(what, id, author string, replyTo *string) {
 		t.Helper()
-		exec(what, `insert into comments (id, direct_session_id, author, body, reply_to, answers) values ($1, 'sess-1', $2, $3, $4, $4)`,
+		exec(what, `insert into comments (id, direct_session_id, author, body, reply_to, answers, send_key_form) values ($1, 'sess-1', $2, $3, $4, $4, 'message')`,
 			id, author, what, replyTo)
 	}
 

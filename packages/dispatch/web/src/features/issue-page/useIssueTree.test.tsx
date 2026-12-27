@@ -132,6 +132,7 @@ const comment: Comment = {
   artifact_id: null,
   direct_session_id: null,
   broadcast_id: null,
+  send_key_form: null,
   ask_id: null,
   author: { id: "alice", kind: "user" },
   body: "One more turn of the conversation.",

@@ -41,15 +41,15 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 		searched bool
 	}{
 		{"a session's direct post", direct,
-			`insert into comments (id, direct_session_id, author, body) values ($1, 'sess-1', $2, 'A direct post about tables.')`,
+			`insert into comments (id, direct_session_id, author, body, send_key_form) values ($1, 'sess-1', $2, 'A direct post about tables.', 'message')`,
 			[]any{direct, searchItemsAlice}, false},
 		{"the direct post's edit", direct,
 			`update comments set body = 'A direct post about tables, edited.', edited_at = now() where id = $1`, []any{direct}, false},
 		{"a carried post to a role with no owner", carried,
-			`insert into comments (id, carried_role, author, body) values ($1, 'role:reviewer', $2, 'A post to a role about tables.')`,
+			`insert into comments (id, carried_role, author, body, send_key_form) values ($1, 'role:reviewer', $2, 'A post to a role about tables.', 'message')`,
 			[]any{carried, searchItemsAlice}, false},
 		{"a carried post to a role whose owner is set later", ownedLater,
-			`insert into comments (id, carried_role, author, body) values ($1, 'role:reviewer', $2, 'Another post to a role about tables.')`,
+			`insert into comments (id, carried_role, author, body, send_key_form) values ($1, 'role:reviewer', $2, 'Another post to a role about tables.', 'message')`,
 			[]any{ownedLater, searchItemsAlice}, false},
 		{"its owner set", ownedLater,
 			`update comments set direct_session_id = 'sess-2' where id = $1`, []any{ownedLater}, false},
@@ -119,7 +119,7 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 		issue := seedSearchItemsIssue(t, before, 1, "The comments' issue")
 		direct, onIssue := uuid.NewString(), uuid.NewString()
 		seedSearchItemsExec(t, before, "a session's direct post",
-			`insert into comments (id, direct_session_id, author, body) values ($1, 'sess-1', $2, 'A direct post.')`, direct, searchItemsAlice)
+			`insert into comments (id, direct_session_id, author, body, send_key_form) values ($1, 'sess-1', $2, 'A direct post.', 'message')`, direct, searchItemsAlice)
 		seedSearchItemsExec(t, before, "an issue's comment",
 			`insert into comments (id, issue_key, author, body) values ($1, $2, $3, 'A comment on the issue.')`, onIssue, issue, searchItemsAlice)
 		for _, id := range []string{direct, onIssue} {

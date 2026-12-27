@@ -36,8 +36,8 @@ func seedAttemptMappingPost(t *testing.T, database *store.Store, issue *string, 
 	}
 	post := uuid.NewString()
 	seed(`select set_config('dispatch.mirroring', 'on', true)`)
-	seed(`insert into comments (id, issue_key, direct_session_id, author, body)
-		values ($1, $2, $3, '{"kind":"user","id":"alice"}', 'The same stored payload.')`, post, issue, owner)
+	seed(`insert into comments (id, issue_key, direct_session_id, author, body, send_key_form)
+		values ($1, $2, $3, '{"kind":"user","id":"alice"}', 'The same stored payload.', 'message')`, post, issue, owner)
 	seed(`insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 		values ($1, $2, 'steer', $3)`, post, targetA, sessionA)
 	if err := storetest.AttemptHistoryIn(t.Context(), tx, func(pgx.Tx) error {

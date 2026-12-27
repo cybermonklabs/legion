@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -15,7 +16,9 @@ import (
 // after read and its v2 row list a person's new direct post to S, which S took, and a person's
 // moved direct message to S, whose attempt to S, copied with it, S had taken, each with its body,
 // to the person and to a credential that names another session, as main lists a direct message
-// (readableMessage). A reader that sends targeted_comments gets both as comments marked targeted.
+// (readableMessage). A reader that sends targeted_comments gets both as comments marked targeted. One
+// that does not gets the moved message, which the base's message frame brought to S, as a message
+// marked targeted, and the direct post, like a mention of S, as a comment with no mark.
 // A flag value other than one true or false is 400 INVALID_QUERY on each read.
 func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T) {
 	t.Parallel()
@@ -37,10 +40,15 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 	seedExec(t, rig.database, "the base's take of the moved message's attempt", `
 		update message_deliveries set accepted_at = now(), accepted_as = 'user_turn' where message_id = $1`, moved)
 	seedExec(t, rig.database, "the base's send receipt of the moved message's attempt", `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		values (0, 'message.delivery', '{"kind":"user","id":"alice"}',
-		        jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'steer', 'session_id', $2::text,
-		                           'target', 'session:' || $2, 'state', 'sent'), false, now())`,
+		with receipt as (
+			insert into events (seq, type, actor, payload, notify, published_at)
+			values (0, 'message.delivery', '{"kind":"user","id":"alice"}',
+			        jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'steer', 'session_id', $2::text,
+			                           'target', 'session:' || $2, 'state', 'sent'), false, now())
+			returning id
+		)
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state, settled_at, receipt_event_id)
+		select 'message', $1::uuid, 'session:' || $2, 1, $2, 'direct', 'steer', $1::text || ':steer', 'sent', now(), id from receipt`,
 		moved, directSession)
 	mentionText := directText("An issue post sent to S.")
 	mention := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
@@ -65,13 +73,19 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 			return rig.asSession(t, other, http.MethodGet, path, nil)
 		}},
 	} {
-		want := map[string]shape{post: {model.SessionAnswerKindComment, true}, moved: {model.SessionAnswerKindComment, true}}
+		flagged := map[string]shape{post: {model.SessionAnswerKindComment, true}, moved: {model.SessionAnswerKindComment, true}}
+		unflagged := map[string]shape{post: {model.SessionAnswerKindComment, false}, moved: {model.SessionAnswerKindMessage, true}}
 		if caller.name == "the person" {
-			want[mention.ID] = shape{model.SessionAnswerKindComment, true}
+			flagged[mention.ID] = shape{model.SessionAnswerKindComment, true}
+			unflagged[mention.ID] = shape{model.SessionAnswerKindComment, false}
 		}
-		for _, read := range []string{"v1", "v1 after", "v2"} {
+		for _, read := range []string{"v1", "v1 after", "v2", "v1 with no flag", "v1 after with no flag", "v2 with no flag"} {
 			t.Run(fmt.Sprintf("%s, %s", caller.name, read), func(t *testing.T) {
-				query := url.Values{"targeted_comments": {"true"}}
+				query, want := url.Values{"targeted_comments": {"true"}}, flagged
+				read, noFlag := strings.CutSuffix(read, " with no flag")
+				if noFlag {
+					query, want = url.Values{}, unflagged
+				}
 				path := "/api/v1/agents/" + directSession + "/answers"
 				switch read {
 				case "v1 after":

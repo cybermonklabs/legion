@@ -283,6 +283,7 @@ var checkKinds = map[string]checkClass{
 	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,
 	"comment_thread_follows.comment_thread_follows_session_id_check":                  canonicalText,
 	"comment_watermarks.comment_watermarks_one_owner":                                 rowInvariant,
+	"comments.comments_send_key_form_check":                                           rowInvariant,
 	"comments.comments_one_owner_or_session":                                          rowInvariant,
 	"comments.comments_turn_requires_ask":                                             rowInvariant,
 	"comments.comments_turn_value":                                                    onlySQL("writers choose the turn literal from the author; no Go set for the persisted turn"),

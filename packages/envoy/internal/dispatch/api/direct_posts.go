@@ -198,7 +198,7 @@ func (s *server) queueDirectPost(
 	mentions := []model.Mention{mentionForTarget("session:"+post.session, post.delivery)}
 	comment := model.Comment{
 		ID: post.id, DirectSessionID: &post.session, BroadcastID: post.broadcastID, BroadcastPosition: post.broadcastPosition,
-		Author: post.author, Body: post.body, Mentions: mentions, Deliveries: []model.CommentDelivery{},
+		SendKeyForm: new(model.SendKeyFormMessage), Author: post.author, Body: post.body, Mentions: mentions, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := readNewComment(ctx, tx, comment)
 	if err != nil {

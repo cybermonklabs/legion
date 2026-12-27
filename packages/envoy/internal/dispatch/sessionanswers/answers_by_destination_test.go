@@ -26,8 +26,15 @@ import (
 const destinationsIndex = "events_person_words_destinations"
 
 // askPayloadIndex is the index answer_events reads the listed asks' ask.answered events through,
-// by their payload id. It is the one other read of events the statement makes.
+// by their payload id. The one other read of events the statement makes is of the receipt of a
+// send, by its id (readsAReceipt).
 const askPayloadIndex = "events_ask_payload_id"
+
+// readsAReceipt is whether node reads events by the id of the receipt of one attempt's send
+// (deliveredAsMessage).
+func readsAReceipt(node explaintest.Node) bool {
+	return node.Type == "Index Scan" && strings.HasPrefix(node.Alias, "sent") && node.Index == "events_pkey" && strings.Contains(node.IndexCond, "(id = ")
+}
 
 // TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
 // (mainQuery) answers over the answers fixture, as release 1 departs from them on purpose: every
@@ -56,7 +63,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		relations[item.Relation] = true
 	}
 	for _, kind := range []string{
-		model.SessionAnswerKindAnswer, model.SessionAnswerKindComment, model.SessionAnswerKindDeclined,
+		model.SessionAnswerKindAnswer, model.SessionAnswerKindComment, model.SessionAnswerKindDeclined, model.SessionAnswerKindMessage,
 	} {
 		if !kinds[kind] {
 			t.Errorf("no item of the reader's list over the fixture is of kind %s", kind)
@@ -147,7 +154,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		}, func(listed func(kind, id string) model.SessionAnswer) {
 			for _, deleted := range []struct{ kind, id string }{
 				{model.SessionAnswerKindComment, items.inOpenThread.ID},
-				{model.SessionAnswerKindComment, items.aimed.ID},
+				{model.SessionAnswerKindMessage, items.aimed.ID},
 			} {
 				if item := listed(deleted.kind, deleted.id); item.DeletedAt == nil || item.DeletedBy == nil || *item.DeletedBy != alice || item.Text != "" {
 					t.Errorf("the reader's list holds the %s %s as %+v, want it marked deleted by %+v with no text", deleted.kind, deleted.id, item, alice)
@@ -314,14 +321,15 @@ type releaseOneRow struct {
 	set  map[string]any
 }
 
-// releaseOneRows is main's rows, want, as release 1 answers them. Every message the base writes is
-// a comment with the same id, which the read lists once, as a comment. Where main's read answers
-// that id as a comment too, which its mention arm reads through the attempts the mirror carried to
-// the comment, that row stands for both; otherwise the message's row turns into its comment's,
-// which no mention delivered and which is in a comment thread where the message replies to another
-// (replies, messageReplies). A post of no issue and no document is direct and targeted, and it
-// replies to the session where its message replies to a message the session wrote; no other row is
-// either.
+// releaseOneRows is main's rows, want, as release 1 answers them to a reader that does not declare
+// targetedComments. Every message the base writes is a comment with the same id, which the read
+// lists once. Where main's read answers that id as a comment too, which its mention arm reads
+// through the attempts the mirror carried to the comment, the base delivered the message to the
+// session, and that row stands for both: a message, targeted, which replies to the session where
+// its message replies to one the session wrote. Otherwise the message's row turns into its
+// comment's, which no mention delivered and which is in a comment thread where the message replies
+// to another (replies, messageReplies). A post of no issue and no document is direct, and no other
+// row is targeted or replies to the session.
 func releaseOneRows(want answerRows, replies map[string]bool) []releaseOneRow {
 	kind, id := want.column("kind"), want.column("id")
 	issue, project, repliesToSession := want.column("issue_key"), want.column("project_key"), want.column("replies_to_session")
@@ -339,16 +347,17 @@ func releaseOneRows(want answerRows, replies map[string]bool) []releaseOneRow {
 		postKind, postID := string(want.raw[row][kind]), string(want.raw[row][id])
 		post := (postKind == model.SessionAnswerKindMessage || postKind == model.SessionAnswerKindComment) &&
 			want.raw[row][issue] == nil && want.raw[row][project] == nil
-		set := map[string]any{"direct": post, "targeted": post}
+		set := map[string]any{"direct": post, "targeted": false, "replies_to_session": false}
 		switch postKind {
 		case model.SessionAnswerKindMessage:
 			if twinned[postID] {
 				continue
 			}
 			set["kind"], set["mentioned"], set["in_comment_thread"] = model.SessionAnswerKindComment, false, replies[postID]
-			set["replies_to_session"] = post && messageRepliesToSession[postID]
 		case model.SessionAnswerKindComment:
-			set["replies_to_session"] = post && messageRepliesToSession[postID]
+			if replied, delivered := messageRepliesToSession[postID]; delivered {
+				set["kind"], set["targeted"], set["replies_to_session"] = model.SessionAnswerKindMessage, true, replied
+			}
 		}
 		rows = append(rows, releaseOneRow{main: row, set: set})
 	}
@@ -600,7 +609,7 @@ func explainedUnder(t testing.TB, ctx context.Context, db explaintest.Beginner, 
 // of events, by each node's type, relation, index and index condition alone.
 // The destination arm is one Bitmap Heap Scan through destinationsIndex, whose Index Cond
 // names both published_destinations and created_at. The other event reads are answer_events'
-// per-ask probes. It returns the one destination scan, or nil if the plan holds none or more than
+// per-ask probes and the reads of a receipt by its id. It returns the one destination scan, or nil if the plan holds none or more than
 // one. Each failure names subject and prints the plan through t.Errorf, which is what a control
 // reads (explaintest.RequireControlFails).
 func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) *explaintest.BitmapHeapScan {
@@ -609,10 +618,10 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
-		if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex {
+		if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex || readsAReceipt(node) {
 			continue
 		}
-		t.Errorf("%s reads events by %s, want a Bitmap Heap Scan through %s or an indexed read by ask:\n%s",
+		t.Errorf("%s reads events by %s, want a Bitmap Heap Scan through %s, an indexed read by ask or a receipt's read by its id:\n%s",
 			subject, node, destinationsIndex, plan)
 	}
 	var reads []explaintest.BitmapHeapScan

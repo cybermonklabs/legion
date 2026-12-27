@@ -34,8 +34,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	const login = "marks@example.test"
 	var post string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (author, body, direct_session_id)
-		values (jsonb_build_object('kind', 'user', 'id', $1::text), 'Held.', 'ses_lock_waits')
+		insert into comments (author, body, direct_session_id, send_key_form)
+		values (jsonb_build_object('kind', 'user', 'id', $1::text), 'Held.', 'ses_lock_waits', 'message')
 		returning id::text
 	`, login).Scan(&post); err != nil {
 		t.Fatalf("write a direct post: %v", err)

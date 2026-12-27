@@ -167,6 +167,17 @@
         }
       ]
     },
+    "send_key_form": {
+      "enum": [
+        "message",
+        "comment",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "suggestion": {
       "anyOf": [
         {
@@ -190,6 +201,7 @@
     "artifact_id",
     "direct_session_id",
     "broadcast_id",
+    "send_key_form",
     "author",
     "body",
     "anchor",

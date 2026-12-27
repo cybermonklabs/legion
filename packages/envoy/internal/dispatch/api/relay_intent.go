@@ -511,6 +511,21 @@ func (s *server) recordIntentRetry(
 }
 
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {
+	return intentClaimSQL(table, setMore, where, columns, intentParam, "") + `
+		select * from att`
+}
+
+// intentSendClaimSQL is intentClaimMirrorSQL for the last claim before the send: it dates the
+// first try of this relay on the intent (delivery_intents.comment_relay_first_tried_at), and
+// answers, after columns, whether that try is the first.
+func intentSendClaimSQL(table, setMore, where, columns, intentParam string) string {
+	return intentClaimSQL(table, setMore, where, columns, intentParam, `,
+			    comment_relay_first_tried_at = coalesce(comment_relay_first_tried_at, (select claimed_at from att))`) + `
+		select att.*, tried.comment_relay_first_tried_at is null
+		from att, (select comment_relay_first_tried_at from delivery_intents where id = ` + intentParam + `) tried`
+}
+
+func intentClaimSQL(table, setMore, where, columns, intentParam, setIntentMore string) string {
 	return `
 		with stamp as (select now() as at),
 		att as (
@@ -522,10 +537,9 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 		upd as (
 			update delivery_intents
 			set claimed_at = (select claimed_at from att),
-			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))
+			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))` + setIntentMore + `
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
-		)
-		select * from att`
+		)`
 }
 
 func intentClaimHeldHere(intentParam string) string {

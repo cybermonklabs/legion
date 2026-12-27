@@ -1140,8 +1140,8 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	}
 	for round := range rounds {
 		seeded, err := database.Pool.Query(context.Background(), `
-			insert into comments (direct_session_id, reply_to, answers, author, body)
-			select 's1', $1::uuid, $1::uuid, '{"kind":"session","id":"s1"}'::jsonb, 'Batch answer ' || n
+			insert into comments (direct_session_id, reply_to, answers, author, body, send_key_form)
+			select 's1', $1::uuid, $1::uuid, '{"kind":"session","id":"s1"}'::jsonb, 'Batch answer ' || n, 'message'
 			from generate_series(1, $2::int) as n
 			returning id::text
 		`, root.ID, size)

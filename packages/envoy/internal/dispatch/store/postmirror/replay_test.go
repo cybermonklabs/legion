@@ -203,7 +203,7 @@ func writeReleaseOneRows(ctx context.Context, pool *store.Pool) error {
 		return fmt.Errorf("enter release 1's attempt: active %t, %v", active, err)
 	}
 	for _, statement := range []string{
-		`insert into comments (id, author, body, direct_session_id) values ('` + d + `', '` + alice + `', 'body-0', 's1')`,
+		`insert into comments (id, author, body, direct_session_id, send_key_form) values ('` + d + `', '` + alice + `', 'body-0', 's1', 'message')`,
 		`with reserved as materialized (
 		   select post_attempt, comment_attempt from public.reserve_post_attempt('` + d + `', '` + attemptTarget + `')
 		 ), returned as (

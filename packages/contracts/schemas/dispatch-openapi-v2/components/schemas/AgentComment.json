@@ -155,6 +155,17 @@
         }
       ]
     },
+    "send_key_form": {
+      "enum": [
+        "message",
+        "comment",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "send_request_key": {
       "description": "The request key of a direct Send, returned only to its author acting as themselves.",
       "type": "string"
@@ -182,6 +193,7 @@
     "artifact_id",
     "direct_session_id",
     "broadcast_id",
+    "send_key_form",
     "author",
     "body",
     "anchor",

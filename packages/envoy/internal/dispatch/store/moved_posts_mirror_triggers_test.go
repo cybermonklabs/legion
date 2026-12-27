@@ -137,7 +137,7 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 		fire:   `insert into messages (author, body, target, in_reply_to) values ('{"kind":"session","id":"s-moved-two"}', 'Back.', 'session:s-moved-two', '{dismissed}')`,
 		effect: `select count(*)::text from user_agent_thread_dismissed where message_id = '{dismissed}'`},
 	"comments.user_agent_comment_thread_dismissed_clear": {sort: sortedReturns,
-		fire:   `insert into comments (author, body, reply_to, answers, direct_session_id) values ('{"kind":"session","id":"s-moved-two"}', 'Back.', '{dismissed}', '{dismissed}', 's-moved-two')`,
+		fire:   `insert into comments (author, body, reply_to, answers, direct_session_id, send_key_form) values ('{"kind":"session","id":"s-moved-two"}', 'Back.', '{dismissed}', '{dismissed}', 's-moved-two', 'message')`,
 		effect: `select count(*)::text from user_agent_comment_thread_dismissed where comment_id = '{dismissed}'`},
 	"embeddings.embeddings_owner_key": {sort: sortedReturns,
 		fire:   `update embeddings set text_snapshot = text_snapshot where kind = 'message_block' and id like 'message/{cited}#%'`,

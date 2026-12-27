@@ -85,6 +85,7 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
     artifact_id: null,
     direct_session_id: null,
     broadcast_id: null,
+    send_key_form: null,
     ask_id: null,
     author: { id: "alice", kind: "user" },
     body,

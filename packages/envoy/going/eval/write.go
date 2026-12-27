@@ -603,7 +603,7 @@ func (w *seedWriter) writeComment(ctx context.Context, id string, comment Commen
 	body, truncated := model.EventBody(comment.Body)
 	created := model.CommentEventPayload{
 		Comment: model.Comment{
-			ID: id, IssueKey: where.issue, ArtifactID: where.artifact, Author: w.actor(comment.Author),
+			ID: id, IssueKey: where.issue, ArtifactID: where.artifact, SendKeyForm: new(model.SendKeyFormComment), Author: w.actor(comment.Author),
 			Body: body, CreatedAt: comment.CreatedAt, Mentions: mentions,
 		},
 		BodyTruncated: truncated,

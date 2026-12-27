@@ -187,7 +187,7 @@ var commentThreadPageQuery = `
    and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
    and ($7 = '' or ($7 = 'in') = bool_or(author->>'kind' = 'user' or
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
-   and ($7 <> 'none' or not bool_or(reply_to is null and author->>'kind' = 'session' and author->>'id' = $8))
+   and ($7 = '' or not bool_or(reply_to is null and anchor is null and author->>'kind' = 'session' and author->>'id' = $8))
  )` + selectThreadPage
 
 // Historical replies can point to other replies. Walk only the descendants

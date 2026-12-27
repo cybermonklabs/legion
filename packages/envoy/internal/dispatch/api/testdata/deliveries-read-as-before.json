@@ -2483,6 +2483,7 @@
       "artifact_id": null,
       "direct_session_id": null,
       "broadcast_id": null,
+      "send_key_form": "comment",
       "author": {
         "kind": "user",
         "id": "alice",
@@ -2576,6 +2577,7 @@
       "resolved_by": null,
       "broadcast_id": null,
       "artifact_name": "",
+      "send_key_form": "comment",
       "thread_logins": [
         "alice"
       ],
@@ -2619,6 +2621,7 @@
       "resolved_by": null,
       "broadcast_id": null,
       "artifact_name": "",
+      "send_key_form": "comment",
       "thread_logins": [
         "alice"
       ],
@@ -2634,6 +2637,7 @@
       "artifact_id": null,
       "direct_session_id": null,
       "broadcast_id": null,
+      "send_key_form": "comment",
       "author": {
         "kind": "user",
         "id": "alice",

@@ -54,12 +54,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import {
-  type KeyFormedPost,
-  keptForRoleWait,
-  queuedWait,
-  safeRetryGuidance,
-} from "../conversation/delivery";
+import { keptForRoleWait, queuedWait, safeRetryGuidance } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -1258,10 +1253,7 @@ test("a failed read of the focused question says so in its facts, with Retry", a
   }
 });
 
-function bobsComment(
-  id: string,
-  over: Partial<Comment> & Partial<KeyFormedPost> = {}
-): Comment & KeyFormedPost {
+function bobsComment(id: string, over: Partial<Comment> = {}): Comment {
   return {
     ...commentDeliveryFields(),
     anchor: null,
@@ -1835,10 +1827,8 @@ test("the facts of a comment word each mention's Retry and offer its other modes
     );
     expect(buttons().at(-1), "an answered mention offers a mode").toEqual([]);
 
-    for (const unformed of [
-      { ...formed, send_key_form: null },
-      { ...formed, send_key_form: undefined },
-    ]) {
+    const { send_key_form: _, ...earlierBuilds } = formed;
+    for (const unformed of [{ ...formed, send_key_form: null }, earlierBuilds as Comment]) {
       facts.read(unformed);
       expect(buttons()).toEqual([[CONTROL_LABELS.retry], [CONTROL_LABELS.retry], [], []]);
       expect(rows()[1]?.text).toContain(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE));

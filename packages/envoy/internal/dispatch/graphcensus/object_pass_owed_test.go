@@ -72,8 +72,8 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 			executeStatements(t, database, `
 				select set_config('dispatch.mirroring', 'on', true);
 				with post as (
-					insert into comments (author, body, direct_session_id, moved)
-					values ('{"kind":"user","id":"alice"}', 'Owed.', 'ses_owed', true)
+					insert into comments (author, body, direct_session_id, moved, send_key_form)
+					values ('{"kind":"user","id":"alice"}', 'Owed.', 'ses_owed', true, 'message')
 					returning id
 				)
 				insert into events (seq, type, actor, payload, notify)
@@ -85,8 +85,8 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 			executeStatements(t, database, `
 				select set_config('dispatch.mirroring', 'on', true);
 				with reply as (
-					insert into comments (author, body, direct_session_id, moved, reply_to, answers)
-					select '{"kind":"session","id":"ses_owed"}', 'Answered.', direct_session_id, true, id, id
+					insert into comments (author, body, direct_session_id, moved, reply_to, answers, send_key_form)
+					select '{"kind":"session","id":"ses_owed"}', 'Answered.', direct_session_id, true, id, id, 'message'
 					from comments where body = 'Owed.'
 					returning id
 				)

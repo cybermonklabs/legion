@@ -1338,8 +1338,8 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 		t.Fatalf("a direct message after the cut: status=%d body=%s", later.Code, later.Body.String())
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comments (direct_session_id, reply_to, answers, author, body)
-		values ('s1', $1, $1, '{"kind":"session","id":"s2"}', 'S2 joins after the cut.')
+		insert into comments (direct_session_id, reply_to, answers, author, body, send_key_form)
+		values ('s1', $1, $1, '{"kind":"session","id":"s2"}', 'S2 joins after the cut.', 'message')
 	`, root.ID); err != nil {
 		t.Fatalf("store s2's reply in the conversation: %v", err)
 	}

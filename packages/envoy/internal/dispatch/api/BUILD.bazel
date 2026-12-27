@@ -211,6 +211,7 @@ RELEASE_ONE_PARTS = {
         "TestASwitchToAStoppedSessionFailsAndIsNotQueued",
     ],
     "legacy_reply_delivery": [
+        "TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt",
         "TestAnOlderPluginsMessageReplyToADirectPostIsStored",
         "TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment",
         "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
@@ -254,6 +255,10 @@ RELEASE_ONE_PARTS = {
         "TestTheCommentThreadsListTakesPersonNone",
         "TestTheCoveredBlockPickJudgesEachBlockByItsRevision",
         "TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer",
+    ],
+    "key_forms": [
+        "TestEachReleaseOneWriterRecordsItsKeyForm",
+        "TestTheMigrationGivesNoFormToAnEarlierComment",
     ],
     "direct_reply_credentials": [
         "TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays",

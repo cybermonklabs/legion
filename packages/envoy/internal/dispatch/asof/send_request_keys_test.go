@@ -73,7 +73,7 @@ func TestTheAsOfReadOfADirectPostGivesItsSendRequestKey(t *testing.T) {
 	)
 	made := when(t, "2026-11-10T09:00:00Z")
 	w := newWorld(t)
-	w.exec(`insert into comments (id, direct_session_id, author, body, created_at) values ($1, 's1', $2, 'Where is the dashboard?', $3)`,
+	w.exec(`insert into comments (id, direct_session_id, author, body, created_at, send_key_form) values ($1, 's1', $2, 'Where is the dashboard?', $3, 'message')`,
 		id, w.encode(alice), made)
 	w.exec(`insert into comment_send_request_keys (comment_id, send_request_key) values ($1, $2)`, id, key)
 	w.event(owner{}, "comment.created", alice, map[string]any{"id": id, "body": "Where is the dashboard?"}, made)

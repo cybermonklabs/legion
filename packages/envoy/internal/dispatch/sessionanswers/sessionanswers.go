@@ -336,12 +336,43 @@ func readableComment(viewer string, atCut bool) string {
 	return `(c.issue_key is null and c.artifact_id is null or ` + readablePost(viewer, atCut) + `)`
 }
 
+// deliveredAsMessage is the SQL expression that holds where a message frame brought the comment c to
+// the session $1: the receipt of the send of the session's latest attempt of it is a
+// message.delivery, which only a build before release 1 appends, or says that the send repeated
+// that build's (model.CommentDeliveryEventPayload.DeliveredAsMessage). The receipt's id is a value of
+// its own rather than a join, so the planner reads events by that one id.
+var deliveredAsMessage = `coalesce((
+		select sent.type = 'message.delivery' or coalesce((sent.payload->>'delivered_as_message')::boolean, false)
+		from events sent
+		where sent.id = (
+			select max(i.receipt_event_id)
+			from (
+				select d.comment_id, d.target, d.attempt, d.post_attempt
+				from comment_deliveries d
+				where d.comment_id = c.id and d.session_id = $1
+				  and (d.state in ` + model.DeliveryTakenStatesSQL + ` or d.state = 'failed' and d.accepted_at is not null)
+				order by d.created_at desc, d.post_attempt desc nulls last limit 1
+			) reached
+			join delivery_intents i on i.post_kind in ('comment', 'message', 'broadcast') and ` + model.IntentAttemptSQL("i", "reached") + `
+		)
+	), false)`
+
+// postKind is the SQL expression of the kind reader is told of the comment c, a post of the
+// session's list: a comment, but a message to a reader that does not declare targetedComments
+// where a message frame brought it.
+func postKind(reader readerFlags) string {
+	if reader.targetedComments {
+		return `'` + model.SessionAnswerKindComment + `'`
+	}
+	return `case when ` + deliveredAsMessage + ` then '` + model.SessionAnswerKindMessage + `' else '` + model.SessionAnswerKindComment + `' end`
+}
+
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
 // the answer that the ask's newest state event at the cut carries. A comment's targeted mark
 // depends on the reader (queries).
 func itemRows(viewer string, atCut bool, reader readerFlags) string {
-	targeted := `c.issue_key is null and c.artifact_id is null`
+	targeted := `post.kind = '` + model.SessionAnswerKindMessage + `'`
 	if reader.targetedComments {
 		targeted = `coalesce(x.mentioned, false) or coalesce(s.id is not null and accepted.session_id = $1
 		       and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped), false)`
@@ -366,13 +397,13 @@ func itemRows(viewer string, atCut bool, reader readerFlags) string {
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
-	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
+	select post.kind, c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       coalesce(x.mentioned, false),
 	       c.reply_to is not null,
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
-	       c.issue_key is null and c.artifact_id is null
+	       (c.issue_key is null and c.artifact_id is null or post.kind = '` + model.SessionAnswerKindMessage + `')
 	       and exists (select 1 from comments p where p.id = c.answers
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
 	       ` + ownsAsk + `,
@@ -389,6 +420,8 @@ func itemRows(viewer string, atCut bool, reader readerFlags) string {
 	full join failed_receipt_ids s on s.id = x.id
 	join comments c on c.id::text = coalesce(x.id, s.id)
 	left join asks a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
+	-- offset 0 keeps the planner from repeating the receipt's read at each use of the kind.
+	cross join lateral (select ` + postKind(reader) + ` as kind offset 0) post
 	cross join lateral (
 		select case when c.direct_session_id = $1 and c.carried_role is null and c.broadcast_id is null
 			and not (c.author ? 'act')
@@ -489,14 +522,15 @@ const Window = 72 * time.Hour
 // Readers that declare commandOutcomes also receive failed accepted commands with a recorded
 // outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
 // A reader that declares targetedComments gets each item the session's own attempt reached as a
-// comment marked Targeted. Without it, a comment with no issue and no document is marked Targeted,
-// at the present and at a cut alike (model.SessionAnswer.Targeted).
+// comment marked Targeted. Without it, an item that a message frame brought to the session
+// (deliveredAsMessage) comes as a build before release 1 gives it, a message marked Targeted, and
+// every other post as a comment with no mark, since the session saw it as a mention.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
 // only an owner is told that an ask is its own. A comment is replied_on_your_ask when it is in the
-// thread of an ask the session owns. Else a comment with no issue and no document, a post of a
-// direct conversation, is replied_to_your_message when it answers a post the session wrote and
+// thread of an ask the session owns. Else a message, or a comment with no issue and no document (a
+// post of a direct conversation), is replied_to_your_message when it answers a post the session wrote and
 // sent_you_a_message otherwise, as a direct message is. Else a comment is mentioned_you when a
 // mention delivered it to the session (it named this session in particular), else
 // replied_in_a_comment_thread when it replies to another comment, else commented_on_a_document
@@ -616,12 +650,14 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 				item.DispatchWords = *dispatchWords
 			}
 		}
-	case model.SessionAnswerKindComment:
+	case model.SessionAnswerKindComment, model.SessionAnswerKindMessage:
 		if err := json.Unmarshal(author, &item.Author); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode %s %s author: %w", item.Kind, item.ID, err)
 		}
 		item.Text = *body
 		switch {
+		case item.Kind == model.SessionAnswerKindMessage && !repliesToSession:
+			item.Relation = model.SessionAnswerRelationSentYouMessage
 		// A reply in the thread of an ask the session owns outranks a mention: it is a reply on
 		// the session's own ask however it arrived. owns is false for a comment outside an ask's
 		// thread, whose ask the comment arm's left join leaves null (ownsAsk), so owns alone says
@@ -664,7 +700,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 // post of the session's direct conversation: it has no owner and no address, and links to the
 // session's conversation.
 func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName *string) (*model.OpenAskOwner, *string, string) {
-	segment := "comment"
+	segment := kind
 	// A decline is about an ask, as an answer is, so it lives at that ask's address.
 	if kind == model.SessionAnswerKindAnswer || kind == model.SessionAnswerKindDeclined {
 		segment = "ask"

@@ -176,8 +176,9 @@ func (p *mirrorPosts) embedWindow(kind, id, model string, value float32) {
 func (p *mirrorPosts) releaseOnePost(id, issue, session, parent, body string) {
 	p.t.Helper()
 	p.exec("release 1's post "+id, `
-		insert into comments (id, issue_key, direct_session_id, author, body, reply_to, answers, created_at)
-		values ($1, nullif($2, ''), nullif($3, ''), $4, $5, nullif($6, '')::uuid, nullif($6, '')::uuid, now())`,
+		insert into comments (id, issue_key, direct_session_id, author, body, reply_to, answers, created_at, send_key_form)
+		values ($1, nullif($2, ''), nullif($3, ''), $4, $5, nullif($6, '')::uuid, nullif($6, '')::uuid, now(),
+		        case when $2 = '' then 'message' else 'comment' end)`,
 		id, issue, session, mirrorBob, body, parent)
 }
 

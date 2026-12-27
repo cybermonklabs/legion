@@ -442,7 +442,7 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			}
 			twin := post[:8] + "-" + digits + "-4000-8000-000000000000"
 			if _, err := rig.database.Pool.Exec(ctx, `
-				insert into comments (id, direct_session_id, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', $3)`,
+				insert into comments (id, direct_session_id, author, body, send_key_form) values ($1, $2, '{"kind":"user","id":"alice"}', $3, 'message')`,
 				twin, directSession, directText("Another direct post to S")); err != nil {
 				t.Fatalf("write the post %s beside %s: %v", twin, post, err)
 			}
