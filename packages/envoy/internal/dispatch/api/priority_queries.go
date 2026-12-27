@@ -1,3 +1,31 @@
+// priority_queries.go is the read behind GET /api/v1/priorities and GET /api/v2/priorities: every
+// live priority with the work that advances it, and the two faults. It is the query half of
+// priorities.go, as issue_queries.go is of the issue routes. It writes neither `priority_nodes` nor
+// `priority_tuples`, which prioritystore alone writes, nor `priority_members`, whose rows
+// `priority_members_recompute` alone writes and whose stored issue values the triggers on `issues`
+// and the fill of the fields update too (migrations 20261203101732 to 20261203101734 and
+// 20261206010100 to 20261206010102); it reads them through prioritystore.List and through the SQL below, which reads
+// the stored membership or splices prioritystore.AdvancesTupleRead, the one reading of the
+// `advances` relation, and joins either to the issues it counts. The rows of the second fault carry
+// their `advances` entries through issueAdvancesTerms, the inheritance walk every issue read climbs.
+//
+// The body is two statements in two round trips. The priorities are prioritystore.List; then one
+// statement (priorityReadQuery) counts the rows of priority_members that advance each of those
+// priorities, with the issue fields that table stores on each row, through the table's partial
+// indexes (migrations 20261218171512 to 20261218171516), one priority at a time
+// (priorityStoredFaultTerms), and answers the counts, the newest event under each priority and the
+// two fault lists from those rows, as four jsonb columns of one row. Until the fill of those fields
+// has recorded itself done, the statement reads the fields from issues (priorityReadIssuesQuery);
+// until the fill of priority_members has, and at a cut, it reads the `advances` relations of those
+// priorities and walks the issues that advance each of them once (priorityReadWalkQuery,
+// priorityMemberTerms) instead: readPriorities says which.
+//
+// A summary, /api/v1's `?summary=true` and /api/v2's limit=0 with no include=fault_issues
+// (listPrioritiesV2), answers the two fault counts alone, so its one statement
+// (prioritySummaryQuery, or prioritySummaryIssuesQuery or prioritySummaryWalkQuery where the full
+// read sends its own of those) counts the first fault from the open issues that stand in flight and
+// the second from the relations' own issues in backlog or icebox, and reads nothing that fills a
+// priority's row.
 package api
 
 import (
@@ -118,55 +146,110 @@ var priorityReadIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `,
 		where not i.member
 	), ` + priorityReadParts
 
-var priorityStoredFieldTerms = `members as materialized (
-		select m.issue_key as key, m.priority_id as priority, m.own, m.inherited,
-		       m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq
-		from priority_members m
-		where m.priority_id = any($1::text[])
-			and ` + priorityProjectFilterOn("m") + `
-	)`
-
-var priorityStoredOriginTerms = `backlog_origins as (
-		select m.key, m.priority
-		from members m
-		where m.own and not m.inherited
-			and m.closed_at is null
-			and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
-	)`
-
-var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityNewestEventTerm + ` as materialized (
-		select probed.key, probed.last_seq,
-		       (select last_seq_event.created_at
-		        from events last_seq_event
-		        where last_seq_event.issue_key = probed.key and last_seq_event.seq = probed.last_seq) as created_at
-		from (
-			select distinct m.key, m.last_seq
-			from members m
-			where m.last_seq > 0 and m.last_event_at_seq is distinct from m.last_seq
-		) probed
+var priorityStoredFaultTerms = `live_priorities as (
+		select unnest($1::text[]) as id
 	), unplaced as (
-		select i.key, i.project_key, i.updated_at` + priorityUnplacedFrom + `
-	), member_counts as materialized (
-		select m.priority, m.status,
-		       count(*) filter (where m.closed_at is null) as open,
-		       count(*) filter (where m.closed_at is null and m.claimed) as claimed,
-		       coalesce(sum(open_asks.total) filter (where m.closed_at is null), 0)::bigint as asks,
-		       count(*) filter (where m.closed_at >= now() - interval '` + priorityClosedWindow + `') as closed,
-		       max(case when m.last_event_at_seq = m.last_seq then m.last_event_at
-		                else ` + priorityNewestEventTerm + `.created_at
-		           end) filter (where m.last_seq > 0) as newest_at,
-		       bool_or(m.last_seq > 0) as evented
-		from members m
-		left join ` + priorityNewestEventTerm + ` on ` + priorityNewestEventTerm + `.key = m.key
-			and ` + priorityNewestEventTerm + `.last_seq = m.last_seq
+		select i.key, i.project_key, i.updated_at
+		from issues i
+		where i.closed_at is null
+			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
+			and ` + priorityProjectFilter + `
+			and not exists (
+				select 1
+				from live_priorities p
+				cross join lateral (
+					select m.issue_key
+					from priority_members m
+					where m.priority_id = p.id and m.closed_at is null
+						and m.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
+						and ` + priorityProjectFilterOn("m") + `
+					offset 0
+				) placed
+				where placed.issue_key = i.key
+			)
+	), backlog_origins as (
+		select o.issue_key as key, p.id as priority
+		from live_priorities p
+		cross join lateral (
+			select m.issue_key
+			from priority_members m
+			where m.priority_id = p.id and m.own and not m.inherited and m.closed_at is null
+				and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) o
+	)`
+
+var priorityReadQuery = `with recursive ` + priorityStoredFaultTerms + `, counts_by_state as (
+		select p.id as priority, m.status, count(*) as open, count(*) filter (where m.claimed) as claimed,
+		       coalesce(sum(open_asks.total), 0)::bigint as asks, 0::bigint as closed
+		from live_priorities p
+		cross join lateral (
+			select m.issue_key, m.status, m.claimed
+			from priority_members m
+			where m.priority_id = p.id and m.closed_at is null
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) m
 		left join (
 			select a.issue_key, count(*) as total
 			from asks a
 			where a.state = 'open'
 			group by a.issue_key
-		) open_asks on open_asks.issue_key = m.key
-		group by m.priority, m.status
-	), ` + priorityStoredOriginTerms + `, in_backlog as (
+		) open_asks on open_asks.issue_key = m.issue_key
+		group by p.id, m.status
+		union all
+		select p.id, m.status, 0, 0, 0, count(*)
+		from live_priorities p
+		cross join lateral (
+			select m.status
+			from priority_members m
+			where m.priority_id = p.id and m.closed_at >= now() - interval '` + priorityClosedWindow + `'
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) m
+		group by p.id, m.status
+	), newest_by_project as (
+		select p.id as priority, n.project_key, n.last_event_at
+		from live_priorities p
+		cross join lateral (
+			select m.project_key, m.last_event_at
+			from priority_members m
+			where m.priority_id = p.id and m.last_seq > 0 and m.last_event_at_seq = m.last_seq
+			order by m.project_key, m.last_event_at desc nulls last
+			limit 1
+		) n
+		union all
+		select previous.priority, n.project_key, n.last_event_at
+		from newest_by_project previous
+		cross join lateral (
+			select m.project_key, m.last_event_at
+			from priority_members m
+			where m.priority_id = previous.priority and m.last_seq > 0 and m.last_event_at_seq = m.last_seq
+				and m.project_key > previous.project_key
+			order by m.project_key, m.last_event_at desc nulls last
+			limit 1
+		) n
+	), member_unpaired as materialized (
+		select p.id as priority, u.issue_key as key, u.last_seq
+		from live_priorities p
+		cross join lateral (
+			select m.issue_key, m.last_seq
+			from priority_members m
+			where m.priority_id = p.id and m.last_seq > 0 and m.last_event_at_seq is distinct from m.last_seq
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) u
+	), ` + priorityNewestEventTerm + ` as materialized (
+		select probed.key, probed.last_seq,
+		       (select last_seq_event.created_at
+		        from events last_seq_event
+		        where last_seq_event.issue_key = probed.key and last_seq_event.seq = probed.last_seq) as created_at
+		from (
+			select distinct u.key, u.last_seq
+			from member_unpaired u
+		) probed
+	), in_backlog as (
 		select distinct o.key from backlog_origins o
 	), ` + priorityBacklogListTerm + ` as (
 		select p.key, moved.created_at as moved_at, moved.actor as moved_by
@@ -177,12 +260,21 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 	), subjects as (
 		select key from backlog_listed
 	), ` + issueAdvancesTerms + priorityReadSelect(
-	`member_counts counted`,
+	`counts_by_state counted`,
 	`
-			select counted.priority, max(counted.newest_at) as newest_at
-			from member_counts counted
-			where counted.evented
-			group by counted.priority`,
+			select dated.priority, max(dated.at) as newest_at
+			from (
+				select n.priority, n.last_event_at as at
+				from newest_by_project n
+				where `+priorityProjectFilterOn("n")+`
+				union all
+				select u.priority, `+priorityNewestEventTerm+`.created_at
+				from member_unpaired u
+				join `+priorityNewestEventTerm+` on `+priorityNewestEventTerm+`.key = u.key
+					and `+priorityNewestEventTerm+`.last_seq = u.last_seq
+			) dated
+			where dated.at is not null
+			group by dated.priority`,
 	`(
 			           select listed.key from unplaced listed
 			           order by listed.updated_at desc, listed.key collate "C" asc
@@ -200,15 +292,13 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
 	), ` + priorityNewestEventTerms(``) + `, unplaced as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
-	), ` + priorityReadParts
-
-var priorityUnplacedFrom = `
+		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
 		from issues i
 		where i.closed_at is null
 			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
 			and ` + priorityProjectFilter + `
-			and not exists (select 1 from members m where m.key = i.key)`
+			and not exists (select 1 from members m where m.key = i.key)
+	), ` + priorityReadParts
 
 func priorityNewestEventTerms(member string) string {
 	return priorityNewestEventTerm + ` as materialized (
@@ -297,9 +387,7 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 }
 
 var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
-	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
-
-var prioritySummaryCounts = `
+	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + `
 	select count(*) filter (where member_key.key is null),
 	       (select count(distinct key) from backlog_origins)
 	from issues i
@@ -321,7 +409,9 @@ var prioritySummaryIssuesQuery = `with recursive ` + priorityStoredMemberTerms +
 	left join (select distinct key from members) member_key on member_key.key = i.key
 	where i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)`
 
-var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityStoredOriginTerms + prioritySummaryCounts
+var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `
+	select (select count(*) from unplaced),
+	       (select count(distinct key) from backlog_origins)`
 
 func backlogMoveLateral(issue, gate string) string {
 	if gate != "" {
