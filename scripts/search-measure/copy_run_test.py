@@ -1803,6 +1803,8 @@ class ScoringJoinTest(CommandTest):
         setting = "synthetic private row setting"
         diagnostic = "synthetic private worker diagnostic"
         title = "synthetic private manifest title"
+        worker = "synthetic-private-placement"
+        self.profile["cluster"] = self.runner.placed_cluster = self.runner.local_cluster = worker
         primary = {"issue": "ACME-9", "aim": ["short"], "change": hidden,
                    "steps": {"synthetic-private-step": "extra"}}
         builds = [build(hidden, rows=AZURE | {"FUTURE_SETTING": setting}, production_model=True),
@@ -1829,7 +1831,10 @@ class ScoringJoinTest(CommandTest):
         manifest = self.runner.manifests[-1]
         self.assertEqual(manifest["metadata"]["annotations"][annotation], title)
         self.assertEqual(manifest["spec"]["template"]["metadata"]["annotations"][annotation], title)
-        self.assert_private_text_absent(hidden, setting, diagnostic, title, "synthetic-private-step")
+        annotations = manifest["spec"]["template"]["metadata"]["annotations"]
+        [placement_key] = [key for key, value in annotations.items() if value == worker]
+        self.assert_private_text_absent(hidden, setting, diagnostic, title, "synthetic-private-step",
+                                        placement_key, worker)
         plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
         self.assertEqual([(row["name"], row["slot"], row["commit"]) for row in plan["builds"]],
                          [("build 2", 2, MAIN), ("build 1", 1, HEAD), ("build 3", 3, HEAD)])
@@ -1847,7 +1852,7 @@ class ScoringJoinTest(CommandTest):
         self.assertIs(receipt["placement"]["matches_profile"], True)
         self.assertIs(receipt["placement"]["matches_local_worker"], True)
         pod_template = receipt["manifest"]["spec"]["template"]
-        self.assertEqual(pod_template["metadata"]["annotations"]["theorem.dev/cluster"],
+        self.assertEqual(pod_template["metadata"]["annotations"]["requested_worker"],
                          receipt["placement"]["cluster"])
         self.assertNotIn("args", pod_template["spec"]["containers"][0])
         keyword = receipt["keyword_control"].copy()

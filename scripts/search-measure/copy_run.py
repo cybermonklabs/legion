@@ -1323,15 +1323,18 @@ def _public_manifest(manifest, job):
     template = spec["template"]
     pod = template["spec"]
     container, = pod["containers"]
-    cluster = phrase("theorem.dev/cluster")
-    placement = fingerprint(template["metadata"]["annotations"][cluster], "requested worker")
+    annotations = template["metadata"]["annotations"]
+    placement_keys = annotations.keys() - manifest["metadata"]["annotations"].keys()
+    if len(placement_keys) != 1:
+        raise PublicRefused(phrase("expected one pod-only placement annotation"))
+    placement = fingerprint(annotations[placement_keys.pop()], "requested worker")
     public_container = fields(name=phrase("copy-run"), image=fingerprint(container["image"]),
                               environment_parts=len(container["env"]), volumes=len(pod["volumes"]))
     public_pod = fields(automountServiceAccountToken=pod["automountServiceAccountToken"],
                         serviceAccountName=fingerprint(pod["serviceAccountName"]),
                         runtimeClassName=fingerprint(pod["runtimeClassName"]),
                         nodeSelector=fingerprint(pod["nodeSelector"]), containers=[public_container])
-    public_template = fields(metadata=fields(annotations={cluster: placement}), spec=public_pod)
+    public_template = fields(metadata=fields(annotations=fields(requested_worker=placement)), spec=public_pod)
     return fields(fingerprint=fingerprint(manifest, "Job manifest"),
                   metadata=fields(name=job, namespace=fingerprint(manifest["metadata"]["namespace"])),
                   spec=fields(activeDeadlineSeconds=spec["activeDeadlineSeconds"], backoffLimit=spec["backoffLimit"],
