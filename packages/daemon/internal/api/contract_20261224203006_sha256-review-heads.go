@@ -13,9 +13,8 @@ package api
 // LegionReviewSubmitRequest take it; a daemon below this entry answers an assignment of one 400
 // INVALID_HEAD. No other route, request, key or value moves. A pod made below this entry runs a
 // role-init that refuses a 64-digit review head, so a review launch at one into such a pod waits
-// for the pod's update round (DaemonAPISHA256ReviewHeads). Why: Legion works issues of a SHA-256
-// repository (theorem-labs/verified-software-internal), whose reviewers were refused at
-// assignment and whose review reader could not read the commits.
+// for the pod's update round (DaemonAPISHA256ReviewHeads). This lets reviewers handle repositories
+// using either supported object format through the same assignment and review reader.
 const sha256ReviewHeadsContract = 20261224203006
 
 // DaemonAPISHA256ReviewHeads is the first contract whose pods' role-init prepares a review of a
