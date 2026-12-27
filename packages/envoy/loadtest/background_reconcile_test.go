@@ -182,31 +182,23 @@ func TestTheBlockIndexReconciliationOwesTheEventsAfterTheLiveBuildsCursor(t *tes
 	}
 }
 
-// TestTheDeliveryReconcileIsCountedByPart: the delivery reconcile, a re-mark loop, is counted by
-// part with the server's own predicates: the heads a write left unread and those a read stamped
-// below this build's attribution rule, which together are what the server's pass lists
-// (delivery.ListStalePullRequestHeads); the heads of a fork's parent's pull requests the same pass
-// reads (delivery.ParentHeadDue), an open one unread or last read over an hour ago and a merged one
-// unread; the deliveries the intake could not store; and the stored pull requests whose attribution
-// inputs the pass reads (delivery.ListUnreadAttributionPullRequests), with the one it holds back
-// for its back-off after a gone pull request. A closed head is none of them, nor is an open
-// parent's head read within the hour or a merged one a read stamped, and nor is a partial or an
-// unfetchable pull request, or one whose inputs are read.
 func TestTheDeliveryReconcileIsCountedByPart(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
-	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule, read_via) values
-		('acme/app', 1, repeat('1', 40), 'open', null, 0, null),
-		('acme/app', 2, repeat('2', 40), 'merged', now(), 0, null),
-		('acme/app', 3, repeat('3', 40), 'open', now(), $1, null),
-		('acme/app', 4, repeat('4', 40), 'open', null, 0, 'acme/fork'),
-		('acme/app', 5, repeat('5', 40), 'closed', null, 0, null),
-		('acme/app', 6, repeat('6', 40), 'merged', null, $1, 'acme/fork'),
-		('acme/app', 7, repeat('7', 40), 'open', now() - interval '2 hours', $1, 'acme/fork'),
-		('acme/app', 8, repeat('8', 40), 'open', now() - interval '30 minutes', $1, 'acme/fork'),
-		('acme/app', 9, repeat('9', 40), 'merged', now() - interval '2 hours', $1, 'acme/fork'),
-		('acme/app', 10, repeat('a', 40), 'closed', null, $1, 'acme/fork')`, delivery.AttributionRuleVersion)
+	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule, read_via, read_inputs_digest) values
+		('acme/app', 1, repeat('1', 40), 'open', null, 0, null, null),
+		('acme/app', 2, repeat('2', 40), 'merged', now(), 0, null, ''),
+		('acme/app', 3, repeat('3', 40), 'open', now(), $1, null, ''),
+		('acme/app', 4, repeat('4', 40), 'open', null, 0, 'acme/fork', null),
+		('acme/app', 5, repeat('5', 40), 'closed', null, 0, null, null),
+		('acme/app', 6, repeat('6', 40), 'merged', null, $1, 'acme/fork', null),
+		('acme/app', 7, repeat('7', 40), 'open', now() - interval '2 hours', $1, 'acme/fork', ''),
+		('acme/app', 8, repeat('8', 40), 'open', now() - interval '30 minutes', $1, 'acme/fork', ''),
+		('acme/app', 9, repeat('9', 40), 'merged', now() - interval '2 hours', $1, 'acme/fork', ''),
+		('acme/app', 10, repeat('a', 40), 'closed', null, $1, 'acme/fork', null)`, delivery.AttributionRuleVersion)
+	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule, read_inputs_digest) values
+		('acme/app', 11, repeat('b', 40), 'open', now(), $1, null)`, delivery.AttributionRuleVersion)
 	c.exec(t, `insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action) values ('guid-1', 'notifications.github.acme.app.pr', '{}', 'pr', 'opened')`)
 	c.insertDeliveryPullRequests(t, 10, 1, "read")
 	c.insertDeliveryPullRequests(t, 11, 1, "stale")
@@ -228,11 +220,11 @@ func TestTheDeliveryReconcileIsCountedByPart(t *testing.T) {
 	for _, p := range got.Parts {
 		parts[p.Name] = p.Owed
 	}
-	if got.Class != classReMark.String() || got.Owed != 9 || parts["unread heads"] != 1 || parts["heads below the rule"] != 1 || parts["due parent heads"] != 3 ||
+	if got.Class != classReMark.String() || got.Owed != 10 || parts["unread heads"] != 1 || parts["heads below the rule"] != 2 || parts["due parent heads"] != 3 ||
 		parts["owed deliveries"] != 1 || parts["stale attribution inputs"] != 3 ||
 		int64(len(stale)) != parts["unread heads"]+parts["heads below the rule"] || int64(len(inputs))+1 != parts["stale attribution inputs"] {
 		t.Errorf("the delivery reconcile is %+v; the server's pass lists %d stale heads and %d pull requests whose inputs it reads; want it re-marked, owing 1 unread head, "+
-			"1 below the rule, 3 parent heads due a read (#4, #6 and #7), 1 delivery and 3 stale inputs: the heads as many as the pass lists, "+
+			"2 below the rule (#2's old rule and #11's missing inputs), 3 parent heads due a read (#4, #6 and #7), 1 delivery and 3 stale inputs: the heads as many as the pass lists, "+
 			"and the inputs those it lists and the one backing off", got, len(stale), len(inputs))
 	}
 }
@@ -258,25 +250,14 @@ func (c backgroundCopy) insertDeliveryPullRequests(t *testing.T, first, n int, s
 		from generate_series($1::int, $1::int + $2::int - 1) g`, first, n, stale, partial)
 }
 
-// TestTheDeliveryReconcileIsRaisedPartByPart: at the window's start the delivery reconcile is raised
-// part by part, each part by M × max(B, R) − R of its own counts: heads a read stamped at this
-// build's attribution rule are left unread and others stamped below it, which the server's pass then
-// lists (delivery.ListStalePullRequestHeads); heads of a fork's parent's pull requests a read stamped
-// within the hour are left unread, as an issue write that changes a link leaves them, which the
-// pass's parent reader then reads (delivery.ParentHeadDue); the deliveries the intake could not store
-// are copied, each under a delivery id of its own; and read attribution inputs are marked stale,
-// which the server's pass then reads (delivery.ListUnreadAttributionPullRequests). A partial or an
-// unfetchable pull request is not counted when its inputs are stale, nor marked when they are read.
-// A part whose B the copy holds no done work to raise to stops the raise, naming the loop and the
-// part, and marks nothing.
 func TestTheDeliveryReconcileIsRaisedPartByPart(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	c.exec(t, `delete from embeddings`)
 	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
-	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule)
-		select 'acme/app', g, repeat('a', 40), case when g % 2 = 0 then 'open' else 'merged' end, now(), $1 from generate_series(1, 30) g`, delivery.AttributionRuleVersion)
+	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule, read_inputs_digest)
+		select 'acme/app', g, repeat('a', 40), case when g % 2 = 0 then 'open' else 'merged' end, now(), $1, '' from generate_series(1, 30) g`, delivery.AttributionRuleVersion)
 	c.exec(t, `update pull_request_heads set checked_at = null where number = 1`)
 	c.exec(t, `update pull_request_heads set attribution_rule = 0 where number = 2`)
 	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule, read_via)
@@ -338,8 +319,8 @@ func TestTheDeliveryReconcileIsRaisedPartByPart(t *testing.T) {
 	short := openBackgroundCopy(t)
 	short.exec(t, `delete from embeddings`)
 	short.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
-	short.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule)
-		select 'acme/app', g, repeat('a', 40), 'open', now(), $1 from generate_series(1, 5) g`, delivery.AttributionRuleVersion)
+	short.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule, read_inputs_digest)
+		select 'acme/app', g, repeat('a', 40), 'open', now(), $1, '' from generate_series(1, 5) g`, delivery.AttributionRuleVersion)
 	short.exec(t, `update pull_request_heads set checked_at = null where number = 1`)
 	short.exec(t, `insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action) values ('guid-1', 'notifications.github.acme.app.pr', '{}', 'pr', 'closed')`)
 	short.run(t, backgroundPhaseBefore, "2", "-copy", copyFile(t, 10))

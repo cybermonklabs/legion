@@ -105,22 +105,18 @@ func TestAReadWhoseSubjectIsInItsQuerySendsIt(t *testing.T) {
 	}
 }
 
-// An id the copy keeps once (a broadcast, a delivery run) goes out as production named it, an id
-// it multiplies (an ask) as one of its replicas, and an id of a table the copy leaves out (a
-// definition) is left out by name, not sent.
 func TestAnIDTheCopyKeepsOnceIsSentAsItself(t *testing.T) {
 	t.Parallel()
-	const broadcast, run, ask, definition = "6b0c1a1e-1f2a-4c55-9b6d-1a2b3c4d5e6f", "123456789", "2f6d4a90-77aa-4c1b-8c3e-0a1b2c3d4e5f", "0d1e2f3a-4b5c-4d6e-8f70-1a2b3c4d5e6f"
+	const broadcast, ask, definition = "6b0c1a1e-1f2a-4c55-9b6d-1a2b3c4d5e6f", "2f6d4a90-77aa-4c1b-8c3e-0a1b2c3d4e5f", "0d1e2f3a-4b5c-4d6e-8f70-1a2b3c4d5e6f"
 	spread := func(key string) []mixKeySpread {
 		return []mixKeySpread{{Hole: "id", Top: []mixKeyWeight{{Key: key, Weight: 1}}, Distinct: 1}}
 	}
 	doc := serverRoutesMix([]dispatchapi.MountedRoute{
 		{Method: http.MethodGet, Pattern: "/api/v1/broadcasts/{id}"},
-		{Method: http.MethodGet, Pattern: "/api/v1/delivery/runs/{id}"},
 		{Method: http.MethodGet, Pattern: "/api/v1/asks/{id}"},
 		{Method: http.MethodGet, Pattern: "/api/v1/definitions/{id}"},
 	}, mixRefuseAbove)
-	for i, key := range []string{broadcast, run, ask, definition} {
+	for i, key := range []string{broadcast, ask, definition} {
 		doc.Routes[i].Keys = spread(key)
 	}
 	s := planServerMix(t, doc)
@@ -132,18 +128,15 @@ func TestAnIDTheCopyKeepsOnceIsSentAsItself(t *testing.T) {
 	}
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(5, 7))
-	replicas := 0
+	broadcasts, replicas := 0, 0
 	for range 2000 {
 		req, _ := d.draw(r)
 		id := req.path[strings.LastIndex(req.path, "/")+1:]
 		switch req.entry.Route {
 		case "/api/v1/broadcasts/{id}":
+			broadcasts++
 			if id != broadcast {
 				t.Fatalf("GET /api/v1/broadcasts/{id} named %s, and the copy keeps broadcast %s once, under its own id", id, broadcast)
-			}
-		case "/api/v1/delivery/runs/{id}":
-			if id != run {
-				t.Fatalf("GET /api/v1/delivery/runs/{id} named %s, and the copy keeps run %s once, under its own id", id, run)
 			}
 		case "/api/v1/asks/{id}":
 			if id != ask {
@@ -152,6 +145,9 @@ func TestAnIDTheCopyKeepsOnceIsSentAsItself(t *testing.T) {
 		case "/api/v1/definitions/{id}":
 			t.Fatalf("the replay sent %s, a definition the copy omits", req.path)
 		}
+	}
+	if broadcasts == 0 {
+		t.Error("the replay sent no broadcast read")
 	}
 	if replicas == 0 {
 		t.Errorf("GET /api/v1/asks/{id} named ask %s itself every time, and the copy holds it under each replica's id", ask)

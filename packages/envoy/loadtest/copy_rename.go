@@ -109,7 +109,7 @@ func repoValueSQL(c copyRepoColumn, fold bool) (set, changed string, ok bool) {
 	case c.category != "S" && c.typ != "json" && c.typ != "jsonb" && c.typ != "bytea":
 		return "", "", false
 	case c.array:
-		set = fmt.Sprintf("array(select %s from unnest(%s) with ordinality u(x, o) order by o)::%s[]", elem("x"), col, quoteIdent(c.typ))
+		set = fmt.Sprintf("case when %[1]s is null then null else array(select %[2]s from unnest(%[1]s) with ordinality u(x, o) order by o)::%[3]s[] end", col, elem("x"), quoteIdent(c.typ))
 		held = fmt.Sprintf("exists (select 1 from unnest(%s) x where %s like any($1::text[]))", col, text("x"))
 		before, after = col+"::text", set+"::text"
 	default:
@@ -180,12 +180,26 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 		if err := tx.QueryRow(ctx, fmt.Sprintf("select %s from %s where %s", strings.Join(probe, ", "), quoteIdent(table), strings.Join(helds, " or ")), likes).Scan(dest...); err != nil {
 			return nil, fmt.Errorf("find the names %s holds: %w", table, err)
 		}
-		var sets, where []string
+		var sets, where, inputsChanged []string
 		for i, c := range cols {
 			if holds[i] {
 				set, held, _ := repoValueSQL(c, form.fold)
+				if (table == "pull_request_heads" && (c.name == "repo" || c.name == "title" || c.name == "head_ref" || c.name == "head_sha" || c.name == "base_ref")) ||
+					(table == "pull_request_texts" && (c.name == "repo" || c.name == "title" || c.name == "body" || c.name == "head_ref")) {
+					inputsChanged = append(inputsChanged, fmt.Sprintf("%s is distinct from %s", quoteIdent(c.name), set))
+				}
 				sets = append(sets, fmt.Sprintf("%s = %s", quoteIdent(c.name), set))
 				where = append(where, held)
+			}
+		}
+		if len(inputsChanged) > 0 {
+			changed := strings.Join(inputsChanged, " or ")
+			if table == "pull_request_heads" {
+				sets = append(sets, "read_inputs_digest = case when read_inputs_digest is not null and ("+changed+") then '' else read_inputs_digest end")
+			} else if _, err := tx.Exec(ctx, `update pull_request_heads h set read_inputs_digest = ''
+				where h.read_inputs_digest is not null and exists (
+					select 1 from pull_request_texts where repo = h.repo and number = h.number and (`+changed+`))`); err != nil {
+				return nil, fmt.Errorf("invalidate the read inputs of renamed pull request texts: %w", err)
 			}
 		}
 		if len(sets) == 0 {

@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -916,6 +918,7 @@ var unreadSites = map[string]string{
 		"each path made by the func of its backfillLists row, a value the reading does not follow; the fake answers all three",
 	"internal/dispatch/api.checkStatesCIAt":               ciRecordRead,
 	"internal/dispatch/api.server.readCIRecordAt":         ciRecordRead,
+	"internal/dispatch/api.server.requireCIAbsence":       ciRecordRead,
 	"internal/dispatch/delivery.CIIntake.recordWindow":    ciRecordRead,
 	"internal/dispatch/delivery.WindowReconcile.readPull": ciRecordRead,
 }
@@ -1370,5 +1373,177 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 		if _, err := githubfake.ParseCommand(t.Context(), args); err == nil {
 			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, a repository that is not owner/name, or a -pg-file it cannot read", args)
 		}
+	}
+}
+
+func sha256Hex(text string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+}
+
+func syntheticPricingCommand(t *testing.T, table string) githubfake.Command {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "synthetic-graphql-costs.json")
+	if err := os.WriteFile(path, []byte(table), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command, err := githubfake.ParseCommand(t.Context(), []string{"-repos", "acme/widgets", "-latency", "0", "-graphql-costs", path})
+	if err != nil {
+		t.Fatalf("ParseCommand with a SYNTHETIC cost table: %v", err)
+	}
+	command.Options.Sample = sampleOf(nil, 1)
+	return command
+}
+
+type pricingSnapshot struct {
+	TableSHA256 string         `json:"table_sha256"`
+	Priced      map[string]int `json:"priced"`
+	Unpriced    map[string]int `json:"unpriced"`
+}
+
+func pricingOf(t *testing.T, base string) pricingSnapshot {
+	t.Helper()
+	response, body := call(t, http.MethodGet, base+githubfake.CountsPath, "", nil, nil)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s answered %d %s", githubfake.CountsPath, response.StatusCode, body)
+	}
+	counts := decode[struct {
+		Pricing *pricingSnapshot `json:"graphql_pricing"`
+	}](t, body)
+	if counts.Pricing == nil {
+		t.Fatalf("counts %s hold no graphql_pricing object", body)
+	}
+	return *counts.Pricing
+}
+
+func TestGraphQLPricingCommandRejectsInvalidTables(t *testing.T) {
+	t.Parallel()
+	valid := fmt.Sprintf(`{"kind":"SYNTHETIC.repository","query_sha256":%q,"cost":7,"source":"SYNTHETIC test fixture, not a GitHub measurement"}`, sha256Hex("{ rateLimit { cost } }"))
+	_ = syntheticPricingCommand(t, "["+valid+"]")
+	for _, row := range []struct {
+		name, table string
+	}{
+		{"malformed", "["},
+		{"object", "{}"},
+		{"null", "null"},
+		{"empty", ""},
+		{"trailing JSON", "[" + valid + "] []"},
+		{"trailing garbage", "[" + valid + "] trailing"},
+		{"missing kind", "[" + strings.Replace(valid, `"kind":"SYNTHETIC.repository",`, "", 1) + "]"},
+		{"blank kind", "[" + strings.Replace(valid, "SYNTHETIC.repository", " ", 1) + "]"},
+		{"missing hash", "[" + strings.Replace(valid, `"query_sha256":"`+sha256Hex("{ rateLimit { cost } }")+`",`, "", 1) + "]"},
+		{"uppercase hash", "[" + strings.Replace(valid, sha256Hex("{ rateLimit { cost } }"), strings.ToUpper(sha256Hex("{ rateLimit { cost } }")), 1) + "]"},
+		{"short hash", "[" + strings.Replace(valid, sha256Hex("{ rateLimit { cost } }"), "abc", 1) + "]"},
+		{"nonhex hash", "[" + strings.Replace(valid, sha256Hex("{ rateLimit { cost } }"), strings.Repeat("g", 64), 1) + "]"},
+		{"missing cost", "[" + strings.Replace(valid, `"cost":7,`, "", 1) + "]"},
+		{"zero cost", "[" + strings.Replace(valid, `"cost":7`, `"cost":0`, 1) + "]"},
+		{"negative cost", "[" + strings.Replace(valid, `"cost":7`, `"cost":-1`, 1) + "]"},
+		{"fractional cost", "[" + strings.Replace(valid, `"cost":7`, `"cost":1.5`, 1) + "]"},
+		{"string cost", "[" + strings.Replace(valid, `"cost":7`, `"cost":"7"`, 1) + "]"},
+		{"missing source", "[" + strings.Replace(valid, `,"source":"SYNTHETIC test fixture, not a GitHub measurement"`, "", 1) + "]"},
+		{"blank source", "[" + strings.Replace(valid, "SYNTHETIC test fixture, not a GitHub measurement", " ", 1) + "]"},
+		{"nonobject variables", "[" + strings.TrimSuffix(valid, "}") + `,"variables":[]}]`},
+		{"duplicate", "[" + valid + "," + valid + "]"},
+		{"reordered variable keys", "[" + strings.TrimSuffix(valid, "}") + `,"variables":{"owner":"acme","page":2}},` + strings.TrimSuffix(valid, "}") + `,"variables":{"page":2,"owner":"acme"}}]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "synthetic-invalid-costs.json")
+			if err := os.WriteFile(path, []byte(row.table), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := githubfake.ParseCommand(t.Context(), []string{"-repos", "acme/widgets", "-latency", "0", "-graphql-costs", path}); err == nil || !strings.Contains(err.Error(), "-graphql-costs") {
+				t.Errorf("ParseCommand with %s returned %v; want a -graphql-costs refusal", row.table, err)
+			}
+		})
+	}
+	for _, path := range []string{filepath.Join(t.TempDir(), "absent"), t.TempDir()} {
+		if _, err := githubfake.ParseCommand(t.Context(), []string{"-repos", "acme/widgets", "-graphql-costs", path}); err == nil || !strings.Contains(err.Error(), "-graphql-costs") {
+			t.Errorf("ParseCommand with unreadable %s returned %v; want a -graphql-costs refusal", path, err)
+		}
+	}
+}
+
+func TestGraphQLPricingNewRejectsInvalidEntries(t *testing.T) {
+	t.Parallel()
+	valid := map[string]any{
+		"kind": "SYNTHETIC.repository", "query_sha256": sha256Hex("{ rateLimit { cost } }"),
+		"cost": 7, "source": "SYNTHETIC test fixture, not a GitHub measurement",
+	}
+	optionsOf := func(entries []map[string]any) githubfake.Options {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"GraphQLCosts": entries})
+		if err != nil {
+			t.Fatal(err)
+		}
+		options := githubfake.Options{Repositories: []string{"acme/widgets"}, Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 1)}
+		if err := json.Unmarshal(raw, &options); err != nil {
+			t.Fatal(err)
+		}
+		return options
+	}
+	if _, err := githubfake.New(optionsOf([]map[string]any{valid})); err != nil {
+		t.Fatalf("New refused the valid SYNTHETIC table: %v", err)
+	}
+	for _, row := range []struct {
+		field string
+		value any
+	}{
+		{"kind", ""}, {"kind", " "}, {"query_sha256", ""}, {"query_sha256", strings.Repeat("A", 64)},
+		{"query_sha256", "abc"}, {"query_sha256", strings.Repeat("g", 64)}, {"cost", 0}, {"cost", -1}, {"source", ""}, {"source", " "},
+	} {
+		entry := maps.Clone(valid)
+		entry[row.field] = row.value
+		if _, err := githubfake.New(optionsOf([]map[string]any{entry})); err == nil {
+			t.Errorf("New took %s=%v; want an invalid GraphQL cost refusal", row.field, row.value)
+		}
+	}
+	if _, err := githubfake.New(optionsOf([]map[string]any{valid, maps.Clone(valid)})); err == nil {
+		t.Error("New took two identical GraphQL cost entries")
+	}
+}
+
+func TestGraphQLPricingDistinguishesNoTableFromEmptyTable(t *testing.T) {
+	t.Parallel()
+	const query = "{ rateLimit { cost } }"
+	canonical := fmt.Sprintf(`[{"kind":"SYNTHETIC.repository","query_sha256":%q,"cost":7,"source":"SYNTHETIC test fixture, not a GitHub measurement"}]`, sha256Hex(query))
+	direct := githubfake.Options{Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 1)}
+	if err := json.Unmarshal([]byte(`{"GraphQLCosts":`+canonical+`}`), &direct); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name    string
+		options githubfake.Options
+		hash    string
+		cost    int
+	}{
+		{"no file", githubfake.Options{Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 1)}, "", 1},
+		{"explicit empty file", syntheticPricingCommand(t, " [ ]\n").Options, sha256Hex(" [ ]\n"), 1},
+		{"direct ordered table", direct, sha256Hex(canonical), 7},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := serve(t, row.options)
+			before := pricingOf(t, base)
+			if before.TableSHA256 != row.hash || len(before.Priced) != 0 || len(before.Unpriced) != 0 {
+				t.Errorf("initial pricing %+v; want hash %q and no requests", before, row.hash)
+			}
+			response, body := call(t, http.MethodPost, base+"/graphql", "", map[string]string{"query": query}, nil)
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("query answered %d %s", response.StatusCode, body)
+			}
+			answered := decode[struct {
+				Data struct {
+					RateLimit struct{ Cost int } `json:"rateLimit"`
+				} `json:"data"`
+			}](t, body)
+			if answered.Data.RateLimit.Cost != row.cost {
+				t.Errorf("rateLimit.cost = %d; want %d", answered.Data.RateLimit.Cost, row.cost)
+			}
+			after := pricingOf(t, base)
+			if row.cost == 1 && (after.Unpriced[sha256Hex(query)] != 1 || len(after.Priced) != 0) {
+				t.Errorf("unpriced query counted %+v; want one unpriced fingerprint", after)
+			}
+			if row.cost == 7 && (after.Priced["SYNTHETIC.repository"] != 1 || len(after.Unpriced) != 0) {
+				t.Errorf("priced query counted %+v; want one priced kind", after)
+			}
+		})
 	}
 }

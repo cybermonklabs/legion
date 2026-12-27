@@ -94,6 +94,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	finalLog, err := finalMetricsLog(env)
 	problems.invalid("DISPATCH_FINAL_METRICS_LOG", err)
 	boot.FinalMetricsLog = finalLog
+	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", boot.TestHooksEnabled, &boot.OIDCGiveUp))
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
 		problems.invalid("DISPATCH_TEST_COVERAGE_FILL_BACKOFF", fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff))

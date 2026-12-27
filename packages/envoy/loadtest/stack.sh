@@ -296,6 +296,10 @@ psql_db() {
 
 sql() { psql_db "$1" -At -c "$2"; }
 
+maintenance_sql() {
+  psql_db "$1" -At -c "set statement_timeout = 0; set client_connection_check_interval = '1s'" -c "$2"
+}
+
 install_commit_trigger() {
   local text
   text=$(loadgen trigger-sql) || die "loadgen trigger-sql failed, so commit-trigger.sql cannot go on $1"
@@ -505,7 +509,7 @@ port_holder() {
 
 port_holder_walk() (
   local proc=${proc_root:-/proc} hex file inode link pid cmd
-  local listing err status=0 complaint= line rest
+  local listing err status=0 complaint='' line rest
   local tcp_root=$proc
   [ -r "$tcp_root/net/tcp" ] || [ -r "$tcp_root/net/tcp6" ] || tcp_root=/proc
   local -a names=() inodes=()
@@ -647,7 +651,7 @@ listener_up() {
     curl -fsS --max-time 2 -H @- "http://127.0.0.1:$(port listener)/v1/sessions"
 }
 
-ISSUER_AUDIENCE=envoy-listener-loadtest
+ISSUER_AUDIENCE='envoy-listener-loadtest'
 ISSUER_PRINCIPAL=system:serviceaccount:loadtest:dispatch
 issuer_url() { grep -o 'issuer listening url=[^ ]*' "$LOGS/issuer.out" | tail -n1 | cut -d= -f2-; }
 start_listener() {
@@ -1059,7 +1063,7 @@ cmd_seed() {
     note "extending the seed's event log from $have to $min_events rows (comment.created clones)"
     local added
     added=$(extend_events dispatch_seed "$min_events")
-    sql dispatch_seed 'vacuum analyze events' >/dev/null
+    maintenance_sql dispatch_seed 'vacuum analyze events' >/dev/null
     local tmp
     tmp=$(mktemp "$SEED_META.XXXXXX")
     jq --argjson counts "$(seed_counts dispatch_seed)" --argjson min "$min_events" --argjson added "$added" \
@@ -1114,7 +1118,7 @@ cmd_seed() {
     note "extending the event log to $min_events rows (comment.created clones)"
     extension=$(jq -n --argjson min "$min_events" --argjson added "$(extend_events dispatch "$min_events")" \
       '{min_events: $min, cloned_comment_events: $added}')
-    sql dispatch 'vacuum analyze' >/dev/null
+    maintenance_sql dispatch 'vacuum analyze' >/dev/null
   fi
 
   local migration migrations

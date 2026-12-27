@@ -134,8 +134,8 @@ var (
 		"issue_resolved":         "issue_resolved_recompute writes what an issue resolves from its chain and its component, whether issues' or issue_components' trigger calls it",
 	}
 	copyKeptCounters = map[string]string{
-		"comment_list_marks":          "comment_list_mark stores each affected comment at the watermark it raises in the same transaction; comment inserts mark themselves, and a copied list starts with no process-local cache (api/comment_list_rows.go)",
-		"comment_watermarks":          "comment_list_mark raises a list's watermark above its prior value and every mark, independent of how many scope writes find existing comments; readers compare only that list's watermark and marks (api/comment_list_rows.go)",
+		"comment_list_marks":          "comment_list_mark stamps each comment with its list's advancing watermark in the same transaction; a kept list reads only marks past its own watermark (api/comment_list_rows.go)",
+		"comment_watermarks":          "comment_list_mark advances a list's watermark with its comment marks; validators compare only that list's own write history (api/comment_queries.go)",
 		"question_document_revisions": "a revision is a counter each write of a document's keys moves, compared only with itself (api/question_map_etag.go)",
 		"question_owner_revisions":    "a revision is a counter each write of an owner's keys moves, compared only with itself (api/question_map_etag.go)",
 		"question_version_revisions":  "a stamp each write of a version moves, compared only with itself (refs/question_blocks_cache.go)",

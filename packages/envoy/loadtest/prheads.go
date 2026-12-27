@@ -47,7 +47,9 @@ const seedCloneHeadsQuery = `
 
 const seedHeadsColumnQuery = `
 	select exists (select 1 from information_schema.columns
-		where table_name = 'pull_request_heads' and column_name = 'attribution_complete')`
+			where table_schema = 'public' and table_name = 'pull_request_heads' and column_name = 'attribution_complete'),
+		exists (select 1 from information_schema.columns
+			where table_schema = 'public' and table_name = 'pull_request_heads' and column_name = 'read_inputs_digest')`
 
 func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan, repos []string) (int, error) {
 	var held bool
@@ -60,16 +62,21 @@ func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan
 	if len(repos) == 0 {
 		return 0, errors.New("a seed's copy holds no pull request head: -seed-repos names the repositories its clone heads are in")
 	}
-	var complete bool
-	if err := tx.QueryRow(ctx, seedHeadsColumnQuery).Scan(&complete); err != nil {
+	var complete, inputs bool
+	if err := tx.QueryRow(ctx, seedHeadsColumnQuery).Scan(&complete, &inputs); err != nil {
 		return 0, fmt.Errorf("read pull_request_heads' columns: %w", err)
 	}
-	insert := `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_rule)
-		values ($1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now(), ` + strconv.Itoa(delivery.AttributionRuleVersion) + `)`
+	columns := `repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_rule`
+	values := `$1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now(), ` + strconv.Itoa(delivery.AttributionRuleVersion)
 	if complete {
-		insert = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_rule, attribution_complete)
-		values ($1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now(), ` + strconv.Itoa(delivery.AttributionRuleVersion) + `, true)`
+		columns += `, attribution_complete`
+		values += `, true`
 	}
+	if inputs {
+		columns += `, read_inputs_digest`
+		values += `, ''`
+	}
+	insert := `insert into pull_request_heads (` + columns + `) values (` + values + `)`
 	numbers := make(map[string]int, len(repos))
 	written := 0
 	for _, span := range spans {
@@ -119,6 +126,8 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	var heads []copyHeadRow
 	largest := map[string]int{}
 	seeded := false
+	heldKeys := map[string]bool{}
+	var candidateKeys []string
 	for rows.Next() {
 		var h copyHeadRow
 		var raw []byte
@@ -129,6 +138,17 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 		if err := json.Unmarshal(raw, &h.row); err != nil {
 			rows.Close()
 			return seededHeads{}, fmt.Errorf("read pull_request_heads %s#%d: %w", h.head.Repo, h.head.Number, err)
+		}
+		for _, column := range copyRules["pull_request_heads"].KeyCols {
+			keys, _ := h.row[column].([]any)
+			for _, value := range keys {
+				if key, ok := value.(string); ok {
+					if _, seen := heldKeys[key]; !seen {
+						heldKeys[key] = false
+						candidateKeys = append(candidateKeys, key)
+					}
+				}
+			}
 		}
 		h.seededAlready = h.head.SHA == githubfake.HeadSHA(h.head.Repo, h.head.Number)
 		seeded = seeded || h.seededAlready
@@ -148,8 +168,21 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	for _, h := range heads {
 		list(h.head, h.seededAlready)
 	}
-	if seeded {
+	if seeded || multiple <= 1 {
 		return out, nil
+	}
+	if len(candidateKeys) > 0 {
+		rows, err := tx.Query(ctx, `select key from issues where key = any($1::text[])`, candidateKeys)
+		if err != nil {
+			return seededHeads{}, fmt.Errorf("read the issues named by commit keys: %w", err)
+		}
+		var key string
+		if _, err := pgx.ForEachRow(rows, []any{&key}, func() error {
+			heldKeys[key] = true
+			return nil
+		}); err != nil {
+			return seededHeads{}, fmt.Errorf("read the issues named by commit keys: %w", err)
+		}
 	}
 
 	var batch []map[string]any
@@ -192,6 +225,40 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 			}
 			if source.row["ci_read_sha"] == source.head.SHA {
 				row["ci_read_sha"] = sha
+			}
+			if source.row["commit_keys_head"] == source.head.SHA {
+				row["commit_keys_head"] = sha
+			}
+			for _, column := range copyRules["pull_request_heads"].KeyCols {
+				keys, ok := source.row[column].([]any)
+				if !ok {
+					continue
+				}
+				mapped := keys
+				copied := false
+				for i, value := range keys {
+					key, ok := value.(string)
+					if !ok {
+						continue
+					}
+					project, suffix, ok := strings.Cut(key, "-")
+					if !ok {
+						continue
+					}
+					span, held := spans[project]
+					n, err := strconv.Atoi(suffix)
+					if held && heldKeys[key] && err == nil && n > 0 && n <= span && strconv.Itoa(n) == suffix {
+						if !copied {
+							mapped = append([]any(nil), keys...)
+							copied = true
+						}
+						mapped[i] = project + "-" + strconv.Itoa(n+r*span)
+					}
+				}
+				row[column] = mapped
+			}
+			if row["read_inputs_digest"] != nil {
+				row["read_inputs_digest"] = ""
 			}
 			head := prHead{Repo: source.head.Repo, Number: number, SHA: sha, State: source.head.State}
 			if replicaKey != "" {

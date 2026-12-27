@@ -588,6 +588,10 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "the rows of the omitted going_plans",
 	},
+	"going_plan_landings": {
+		Table: copyRuleOmit,
+		Why:   "the committed answers, effects and reversals of the omitted going_plan_rows, read by goingplan.Landings and the run's reversal route",
+	},
 	"task_progress_owed": {
 		Table: copyRuleOmit,
 		Why:   "the task progress loop's owed issues: the copy empties what the triggers owed while it wrote, and its rebuild owes each issue whose task count is drift (docs.TaskProgressDrift), the rule migration 20261222175309 owed by, so each replica of an owed issue is owed as its source is",
@@ -850,13 +854,15 @@ var copyRules = map[string]copyTableRule{
 	"pull_request_heads": {
 		Table:             copyRuleGlobal,
 		MetaTextCols:      []string{"state", "attribution_source"},
-		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_gave_up_sha", "head_before_sha"},
+		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base"},
 		RepoCols:          []string{"repo", "url", "read_via"},
+		KeyCols:           []string{"commit_keys", "commit_trailer_keys"},
 		IssueKeyCol:       "issue_key",
-		TextCols:          []string{"head_ref", "base_ref", "title"},
+		TextCols:          []string{"head_ref", "title"},
+		KeptCols:          map[string]copyKeptField{"read_inputs_digest": {Why: "a server-written proof of the attribution inputs, not prose; a copy writer that changes those inputs replaces a non-NULL proof with the empty no-input sentinel"}},
 		PKCols:            []string{"repo", "number"},
 		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
-		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key",
+		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key; commit keys retain their parser version and nullable arrays, and their head and base use the same identity mapping as the row they prove",
 	},
 	"merge_bot_pull_request_claims": {
 		Table:             copyRuleGlobal,
@@ -883,6 +889,7 @@ var copyRules = map[string]copyTableRule{
 		Table:             copyRuleGlobal,
 		ProjectKeyCol:     "project",
 		MetaTextCols:      []string{"author"},
+		IDCols:            []string{"card_person"},
 		TextCols:          []string{"words"},
 		PKCols:            []string{"id"},
 		PrivateScrubWhere: `true`,
@@ -894,7 +901,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:          []string{"data"},
 		PKCols:            []string{"request_id", "sequence"},
 		PrivateScrubWhere: `true`,
-		Why:               "the going request streams, read by GET /api/v1/going/requests/{id}/stream by the run's author alone, so every frame is replaced",
+		Why:               "the going request streams, read by GET /api/v2/going-requests/{id}/stream by the run's author alone, so every frame is replaced",
 		KeptJSONFields: map[string]copyKeptField{
 			"kind":  {Why: "an item frame's item kind or a block frame's kind (packages/contracts' going.ts)"},
 			"state": {Why: "an end frame's run state or a plan frame's state (goingrun's endRun, goingplan.Plan)"},
@@ -904,6 +911,14 @@ var copyRules = map[string]copyTableRule{
 	"going_request_posts": {
 		Table: copyRuleGlobal,
 		Why:   "the posts a going request made, read by the going routes",
+	},
+	"going_request_sources": {
+		Table:             copyRuleGlobal,
+		MetaTextCols:      []string{"kind"},
+		IDCols:            []string{"item_id"},
+		PKCols:            []string{"request_id", "kind", "item_id"},
+		PrivateScrubWhere: `true`,
+		Why:               "the search-hit identities recordGoingSources stores before a short card's model call; canReplayShortCard checks each kind and item_id before streaming its going_requests row, kept once with that author-only request",
 	},
 	"legion_event_parts": {
 		Table:             copyRuleGlobal,
@@ -1323,6 +1338,7 @@ var copyRules = map[string]copyTableRule{
 	"artifact_version_forms": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"version_id"},
+		IDCols:       []string{"task_run_starts"},
 		TextCols:     []string{"delta"},
 		MetaTextCols: []string{"text_sha256"},
 		PKCols:       []string{"version_id"},
@@ -1336,7 +1352,8 @@ var copyRules = map[string]copyTableRule{
 		)`,
 		Why: "the stored form of each version, keyed by the id of its artifact_versions row, which the copy maps as it maps artifact_versions.id; " +
 			"a delta row's inserted strings are its version's text, replaced in a private document's versions as their markdown is, " +
-			"and the scrub then records the SHA-256 of the text each replaced delta builds (rehashPrivateVersionForms), which a read of the version checks",
+			"and the scrub then records the SHA-256 of the text each replaced delta builds (rehashPrivateVersionForms), which a read of the version checks; " +
+			"task_run_starts maps saved plan-task block ids to their first continuous version number (versions.ReadTaskRunStarts), so ids are renamed consistently and version numbers stay numbers",
 	},
 	"artifact_reviews": {
 		Table:        copyRuleReplicate,
@@ -1747,14 +1764,17 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"check_block_id", "session"},
 		TextCols:     []string{"run", "observed", "negative_control", "screenshots", "check_subject", "check_program"},
 		RepoCols:     []string{"commit_repo"},
-		MetaTextCols: []string{"check_sha256", "surface", "commit_sha", "verdict", "actor"},
+		MetaTextCols: []string{"check_sha256", "surface", "commit_sha", "carried_from", "verdict", "actor"},
 		KeptCols:     map[string]copyKeptField{"role": copyRoleKept},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key in (t.issue_key, t.check_issue_key) and i.project_key = any($1::text[]))
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id in (t.issue_key, t.check_issue_key) and gn.visibility = 'author')
 		)`,
-		NoEventIDCols: map[string]string{"event_seq": "the seq of the result.recorded event on the check's issue (events.seq), which each replica's events keep as their source's"},
+		NoEventIDCols: map[string]string{
+			"event_seq":             "the seq of the result.recorded event on the check's issue (events.seq), which each replica's events keep as their source's",
+			"ci_superseding_run_id": "the GitHub run id whose counted CI evidence permanently superseded an absent-job result (api.markCISupersession), not a Dispatch event id",
+		},
 	},
 	"check_result_retractions": {
 		Table:        copyRuleReplicate,
@@ -2498,7 +2518,7 @@ var copyRules = map[string]copyTableRule{
 		Table:    copyRuleGlobal,
 		IDCols:   []string{"head_sha"},
 		RepoCols: []string{"repo"},
-		Why:      "the former heads of each open pull request, by repo and number, which goes with pull_request_heads; a replica holds no pull request of its own",
+		Why:      "the former heads of each open or merged pull request, by repo and number, which goes with pull_request_heads and proves a carried result's source (api.prepareResultCarry); a replica holds no pull request of its own",
 	},
 	"server_process_rank_lock_order": {
 		Table: copyRuleOmit,

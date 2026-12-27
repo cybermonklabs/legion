@@ -227,6 +227,7 @@ var copyPayloadKeysNotEventIDs = map[string]string{
 	"AckFloorStreamSeq":  "the stream sequence below which a NATS consumer has every delivered message acknowledged (internal/bus/ci_pull.go)",
 	"ConsumerSeq":        "a NATS consumer's own delivery sequence (internal/bus/ci_pull.go)",
 	"DeliveredStreamSeq": "the stream sequence of the last message a NATS consumer delivered (internal/bus/ci_pull.go)",
+	"EndSeq":             "the sequence in envoy_session_ends of the end key an answered key records (listenerwire/native)",
 	"EventSeq":           "an event's position among its owner's events, events.seq (textversions)",
 	"Events":             "a count of events (docs' block index pass, issuerecords)",
 	"EventsLimit":        "the most events a page lists (api/v2_event_pages.go)",

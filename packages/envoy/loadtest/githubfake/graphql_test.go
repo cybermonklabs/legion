@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -762,4 +763,87 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func TestGraphQLPricingMatchesExactQueriesAndNamedVariablesInFileOrder(t *testing.T) {
+	t.Parallel()
+	const query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } rateLimit { cost } }"
+	table := fmt.Sprintf(`[
+  {"kind":"SYNTHETIC.first","query_sha256":%q,"variables":{"owner":"acme","selector":{"page":2,"active":true,"labels":["ready",null]}},"cost":7,"source":"SYNTHETIC test fixture, not a GitHub measurement"},
+  {"kind":"SYNTHETIC.same-match","query_sha256":%q,"variables":{"owner":"acme","selector":{"page":2,"active":true,"labels":["ready",null]}},"cost":13,"source":"SYNTHETIC alternative fixture, not a GitHub measurement"},
+  {"kind":"SYNTHETIC.later","query_sha256":%q,"variables":{"owner":"acme","name":"widgets","selector":{"page":2,"active":true,"labels":["ready",null]}},"cost":11,"source":"SYNTHETIC test fixture, not a GitHub measurement"},
+  {"kind":"SYNTHETIC.other-owner","query_sha256":%q,"variables":{"owner":"globex"},"cost":3,"source":"SYNTHETIC test fixture, not a GitHub measurement"},
+  {"kind":"SYNTHETIC.null-variable","query_sha256":%q,"variables":{"nullable":null},"cost":5,"source":"SYNTHETIC test fixture, not a GitHub measurement"}
+]`, sha256Hex(query), sha256Hex(query), sha256Hex(query), sha256Hex(query), sha256Hex(query))
+	base := serve(t, syntheticPricingCommand(t, table).Options)
+	token := mint(t, base, "acme/widgets")
+	for _, row := range []struct {
+		name, document, variables, kind string
+		cost                            int
+	}{
+		{"first overlapping subset wins", query, `{"owner":"acme","name":"widgets","selector":{"labels":["ready",null],"active":true,"page":2}}`, "SYNTHETIC.first", 7},
+		{"unnamed values do not restrict matching", query, `{"owner":"acme","name":"gadgets","extra":"ignored","selector":{"page":2,"active":true,"labels":["ready",null]}}`, "SYNTHETIC.first", 7},
+		{"another named value", query, `{"owner":"globex","name":"plant"}`, "SYNTHETIC.other-owner", 3},
+		{"explicit null matches", query, `{"owner":"elsewhere","name":"widgets","nullable":null}`, "SYNTHETIC.null-variable", 5},
+		{"absent is not null", query, `{"owner":"elsewhere","name":"widgets"}`, "", 1},
+		{"wrong owner", query, `{"owner":"elsewhere","name":"widgets","selector":{"page":2,"active":true,"labels":["ready",null]}}`, "", 1},
+		{"wrong nested value", query, `{"owner":"acme","name":"widgets","selector":{"page":3,"active":true,"labels":["ready",null]}}`, "", 1},
+		{"wrong JSON type", query, `{"owner":"acme","name":"widgets","selector":{"page":"2","active":true,"labels":["ready",null]}}`, "", 1},
+		{"missing named variable", query, `{"owner":"acme","name":"widgets"}`, "", 1},
+		{"same operation different exact bytes", query + "\n", `{"owner":"acme","name":"widgets","selector":{"page":2,"active":true,"labels":["ready",null]}}`, "", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			variables := decode[map[string]any](t, []byte(row.variables))
+			before, pricingBefore := countsOf(t, base), pricingOf(t, base)
+			response, body := call(t, http.MethodPost, base+"/graphql", token, map[string]any{"query": row.document, "variables": variables}, nil)
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("query answered %d %s", response.StatusCode, body)
+			}
+			answered := decode[struct {
+				Data struct {
+					Repository struct {
+						NameWithOwner string `json:"nameWithOwner"`
+					} `json:"repository"`
+					RateLimit struct{ Cost int } `json:"rateLimit"`
+				} `json:"data"`
+			}](t, body)
+			if answered.Data.RateLimit.Cost != row.cost || answered.Data.Repository.NameWithOwner != variables["owner"].(string)+"/"+variables["name"].(string) {
+				t.Errorf("query answered %s; want its repository and rateLimit.cost %d", body, row.cost)
+			}
+			after, pricingAfter := countsOf(t, base), pricingOf(t, base)
+			if total(after)-total(before) != 1 || after.Requests["POST /graphql"][githubfake.TokenInstallation]-before.Requests["POST /graphql"][githubfake.TokenInstallation] != 1 {
+				t.Errorf("request counts rose from %v to %v; want exactly one installation GraphQL request", before.Requests, after.Requests)
+			}
+			if after.Unhandled != before.Unhandled {
+				t.Errorf("query changed Unhandled from %d to %d; want no unhandled request", before.Unhandled, after.Unhandled)
+			}
+			wantPriced, wantUnpriced := maps.Clone(pricingBefore.Priced), maps.Clone(pricingBefore.Unpriced)
+			if wantPriced == nil {
+				wantPriced = map[string]int{}
+			}
+			if wantUnpriced == nil {
+				wantUnpriced = map[string]int{}
+			}
+			if row.kind != "" {
+				wantPriced[row.kind]++
+			} else {
+				wantUnpriced[sha256Hex(row.document)]++
+			}
+			if pricingAfter.TableSHA256 != sha256Hex(table) || !maps.Equal(pricingAfter.Priced, wantPriced) || !maps.Equal(pricingAfter.Unpriced, wantUnpriced) {
+				t.Errorf("pricing %+v; want raw-file hash %s, priced %v, unpriced %v", pricingAfter, sha256Hex(table), wantPriced, wantUnpriced)
+			}
+			budgetBefore, budgetAfter := before.Installations["inst-1"].GraphQL, after.Installations["inst-1"].GraphQL
+			if budgetAfter.Charged-budgetBefore.Charged != row.cost || response.Header.Get("X-RateLimit-Used") != strconv.Itoa(budgetAfter.Charged) {
+				t.Errorf("query charged %d points with headers %v; want %d points", budgetAfter.Charged-budgetBefore.Charged, response.Header, row.cost)
+			}
+		})
+	}
+	before, pricingBefore := countsOf(t, base), pricingOf(t, base)
+	response, _ := call(t, http.MethodPost, base+"/graphql", token, map[string]string{"query": "{ unknownPricingField }"}, nil)
+	after, pricingAfter := countsOf(t, base), pricingOf(t, base)
+	if response.StatusCode != http.StatusNotImplemented || after.Unhandled-before.Unhandled != 1 || total(after)-total(before) != 1 ||
+		after.Installations["inst-1"].GraphQL.Charged != before.Installations["inst-1"].GraphQL.Charged ||
+		!maps.Equal(pricingAfter.Priced, pricingBefore.Priced) || !maps.Equal(pricingAfter.Unpriced, pricingBefore.Unpriced) {
+		t.Errorf("unhandled query answered %d and changed counts from %+v to %+v, pricing from %+v to %+v; want one unhandled request without a charge or pricing count", response.StatusCode, before, after, pricingBefore, pricingAfter)
+	}
 }

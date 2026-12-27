@@ -227,9 +227,13 @@ BASH
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
       'select datname from pg_database '*) : ;;
-      'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
+      'drop database '* | 'create database '* | 'alter database '*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
+  }
+  maintenance_sql() {
+    [[ $2 == 'vacuum analyze' && ($1 == "$REPLAY_DB" || $1 == "dispatch_replay_${sha:0:16}") ]] ||
+      fail "unexpected maintenance SQL: $*"
   }
   loadgen() {
     case $1 in

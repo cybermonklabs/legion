@@ -171,7 +171,7 @@ cmd_replay_seed() {
   trap - EXIT
 
   note "vacuum analyze"
-  sql "$REPLAY_DB" 'vacuum analyze' >/dev/null
+  maintenance_sql "$REPLAY_DB" 'vacuum analyze' >/dev/null
   local migration
   migration=$(sql "$REPLAY_DB" 'select max(version) from public.schema_migrations')
   [ "$migration" = "$REPLAY_MIGRATION" ] ||
@@ -496,7 +496,7 @@ cmd_replay_prepare() {
   stop_one dispatch
   trap - EXIT
   note "vacuum analyze $db"
-  sql "$db" 'vacuum analyze' >/dev/null
+  maintenance_sql "$db" 'vacuum analyze' >/dev/null
   local migration_after at
   migration_after=$(sql "$db" 'select max(version) from public.schema_migrations')
   at=$(now_ns)

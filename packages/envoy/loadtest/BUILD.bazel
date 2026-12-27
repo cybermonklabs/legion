@@ -4,6 +4,69 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 load(":cluster_part_lists.bzl", "CLUSTER_PART_LISTS")  # keep
 
+_COPY_PROTOCOL_CASES = [
+    "TestH26PrivateRetroRatingEventIsScrubbed",
+    "TestH26GoingFrameCopyPreservesConsumerReadback",
+    "TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity",
+    "TestH26HolderCopiesKeepTheCompleteProvedSessionSet",
+    "TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation",
+]
+
+_MIX_TARGET_IDENTITY_CASES = [
+    "TestReplayResultsExcludeDetachedAncestors",
+    "TestReplayAnswerFamiliesSurviveSpentOriginals",
+    "TestReplayDismissesEachParticipantOfOneThread",
+    "TestReplayFedRetrosKeepTheirLogicalReplicaFamilies",
+    "TestReplayMissingPinnedRefusalStaysUnsent",
+    "TestReplayMissingRefusalDoesNotSpendSuccess",
+    "TestReplayMissingAuthorKindStaysUnsent",
+    "TestReplayAuthorWritesKeepTheirWireCallerKind",
+    "TestReplayReadMarksAndPlainWritesExcludeInvisibleItems",
+    "TestReplayPinnedTargetsDoNotChangeFamily",
+    "TestReplayPinnedArrivalsUseOtherUnspentFamilies",
+    "TestReplayPinnedArrivalDoesNotRedrawAfterItsOnlyMemberIsSpent",
+    "TestReplayBrokerAuthorMismatchKeepsItsWireCredential",
+    "TestReplayFedRetroFamiliesSurviveReload",
+]
+
+_SEED_CASES = [
+    "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
+]
+
+_SEED_PHASE_CASES = [
+    "TestThePhasesCopiesWriteTheReplicasOfOneItem",
+]
+
+_SEED_ROUTE_CASES = [
+    "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
+    "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
+]
+
+_SEED_WRITE_CASES = [
+    "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
+    "TestTheMergesDriverStartsOnACopyOfTheSeed",
+]
+
+_SEED_DOCUMENT_CASES = [
+    "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
+    "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
+]
+
+_DURABLE_PROBE_CASES = [
+    "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+]
+
+_PART_CASES = (
+    _COPY_PROTOCOL_CASES +
+    _MIX_TARGET_IDENTITY_CASES +
+    _SEED_CASES +
+    _SEED_PHASE_CASES +
+    _SEED_ROUTE_CASES +
+    _SEED_WRITE_CASES +
+    _SEED_DOCUMENT_CASES +
+    _DURABLE_PROBE_CASES
+)
+
 # gazelle:build_tags bazel
 # gazelle:exclude loopseed_db_test.go
 # gazelle:exclude replay_seed_db_test.go
@@ -504,7 +567,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(_PART_CASES),
     ],  # keep
     data = glob([
         "testdata/**",
@@ -526,6 +589,7 @@ go_test(
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
         "//packages/envoy/infra/core:go_files",  # keep
         "//packages/envoy/infra/gcp:go_files",  # keep
     ],
@@ -534,10 +598,19 @@ go_test(
         "ENVOY_TEST_BINARIES": json.encode([
             {
                 "command": "envoy-listener",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                }],
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                    },
+                    {
+                        "flags": [
+                            "-ldflags",
+                            "-X main.identityGiveUpBuild=none",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                    },
+                ],
             },
         ]),
         "WIRECHECK_EXPORTS": "$(rlocationpath :loadtest_exports)",
@@ -986,6 +1059,7 @@ go_test(
 # gazelle:exclude copy_event_ids_test.go
 # gazelle:exclude copy_event_payloads_test.go
 # gazelle:exclude copy_payload_keys_test.go
+# gazelle:exclude copy_scope_marks_test.go
 # gazelle:exclude copy_trigger_owners_test.go
 # gazelle:exclude copy_vectors_test.go
 # keep
@@ -996,6 +1070,7 @@ go_test(
         "copy_event_ids_test.go",
         "copy_event_payloads_test.go",
         "copy_payload_keys_test.go",
+        "copy_scope_marks_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_trigger_owners_test.go",
@@ -1090,20 +1165,12 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored([
-            "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
-            "TestThePhasesCopiesWriteTheReplicasOfOneItem",
-            "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
-            "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
-            "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
-            "TestTheMergesDriverStartsOnACopyOfTheSeed",
-            "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
-            "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
-        ]),
+        anchored(_PART_CASES),
     ],
     data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    shared_inner = True,
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/ciphertoken",
@@ -1151,11 +1218,35 @@ go_test(
 
 # keep
 go_test_part(
+    name = "loadtest_copy_protocol_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_PROTOCOL_CASES),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_identity_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_TARGET_IDENTITY_CASES),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "loadtest_seed_test",
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored(["TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal"]),
+        anchored(_SEED_CASES),
     ],
 )
 
@@ -1165,7 +1256,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored(["TestThePhasesCopiesWriteTheReplicasOfOneItem"]),
+        anchored(_SEED_PHASE_CASES),
     ],
 )
 
@@ -1175,10 +1266,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
-            "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
-        ]),
+        anchored(_SEED_ROUTE_CASES),
     ],
 )
 
@@ -1188,10 +1276,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
-            "TestTheMergesDriverStartsOnACopyOfTheSeed",
-        ]),
+        anchored(_SEED_WRITE_CASES),
     ],
 )
 
@@ -1201,10 +1286,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored([
-            "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
-            "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
-        ]),
+        anchored(_SEED_DOCUMENT_CASES),
     ],
 )
 
@@ -1421,7 +1503,7 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(_DURABLE_PROBE_CASES),
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
@@ -1590,6 +1672,21 @@ harness_test(
     ],
 )
 
+# keep
+tool_harness_test(
+    name = "stack_maintenance_test",
+    size = "small",
+    src = "stack-maintenance.test.sh",
+    data = [
+        ":cluster_harness_data",
+        ":common_scripts",
+        "//packages/envoy/internal/dispatch/store:all_files",
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
 # gazelle:exclude copymeta_test.go
 # keep
 go_test(
@@ -1637,7 +1734,7 @@ filegroup(
         "open-docs-2026-11-30.json",
         "replay-2026-10-26.json",
         ":common_scripts",
-        "//packages/envoy:docker/Dockerfile",
+        "//packages/envoy:docker/loadtest.Dockerfile",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
 )

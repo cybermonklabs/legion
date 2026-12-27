@@ -18,8 +18,6 @@ const backfillShare = 40
 
 const backfillPausedAt = 60
 
-const backfillSpacingSetting = "DISPATCH_TEST_CI_BACKFILL_SPACING"
-
 type backfillWindow struct {
 	start, end int
 	all        bool

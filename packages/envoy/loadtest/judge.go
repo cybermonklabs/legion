@@ -1791,6 +1791,17 @@ func atMostMeasure(id string, value, limit float64, unit string) measure {
 func renderReportMarkdown(r report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Load test report\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
+	if r.Run.MixMode != "" {
+		fmt.Fprintf(&b, "Mix mode `%s`", r.Run.MixMode)
+		if r.Run.CreateProject != "" {
+			fmt.Fprintf(&b, ", create project `%s`", r.Run.CreateProject)
+		}
+		fmt.Fprintln(&b, ".")
+		for _, project := range sortedKeys(r.Run.CreatesByProject) {
+			fmt.Fprintf(&b, "\nCreates sent to `%s`: %d.\n", project, r.Run.CreatesByProject[project])
+		}
+		fmt.Fprintln(&b)
+	}
 	renderNamedChangesMarkdown(&b, r.Run.NamedChanges)
 	fmt.Fprintln(&b, "| measure | state | value | limit | basis | reason |")
 	fmt.Fprintln(&b, "| --- | --- | --- | --- | --- | --- |")
@@ -1812,6 +1823,7 @@ func renderReportMarkdown(r report) string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
 	}
+	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
 	renderArtifactsMarkdown(&b, r.Measures)

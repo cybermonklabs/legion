@@ -173,6 +173,13 @@
 #       stub-merge-window (Deployment and Service stub-merge-window) in place of its worker, and
 #       the copy's listener runs production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway
 #       webhook secret.
+#   cluster.sh up ... --github-fake sample|0 --github-fake-graphql-costs FILE
+#       Carries FILE unchanged in ConfigMap github-fake-graphql-costs, mounted read-only at
+#       /etc/github-fake/graphql-costs.json, and starts the fake with -graphql-costs at that path.
+#       FILE must be a readable, nonempty regular file of at most 1 MiB (1048576 bytes), the
+#       ConfigMap data limit. The fake validates the JSON table at startup (loadgen github-fake -h).
+#       state.json records its sha256 as github_fake.graphql_costs.sha256. tenfold takes this up
+#       flag too; without it, the fake starts with no cost table and GraphQL budgets are unmeasured.
 #   cluster.sh up ... --bus-allow-batched
 #       The copy's ENVOY_NOTIFICATIONS takes JetStream fast batch publishes: each time the listener
 #       has made the stream (up, and each reset of NATS after it), before Dispatch starts, up sets
@@ -369,6 +376,7 @@
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--warmup 30s] [--probe both|one]
 #                 [--hot-set-relations FILE] [--graph-bound KIND>N|KIND>=N]...
+#                 [--create-project KEY]
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -448,6 +456,9 @@
 #       (the migrate step, above), a failed step stopping the run before the window, and --drain-at
 #       scales the build of --drain's SHA to 0 at its offset;
 #       --mix-change is loadgen run's -mix-change, the run's own change of the saved mix.
+#       --create-project KEY passes -mix-create-project KEY to the measured mix runner.
+#       Only issue creates move to KEY. Provision that copy project and its memberships before
+#       the window. Empty keeps the original spread. The pre-window phase is unchanged.
 #       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run, with its own
 #       probe, migrate step, setting and readiness (a failed step stops the run), and reports
 #       whether it serves (its /readyz or /healthz answer, or the refusal it logged). images.json
@@ -691,7 +702,7 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --bus-allow-batched, --merge-window-sample,
+#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --merge-window-sample,
 #                  --merge-window-no-record, --mix and --db-empty> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
@@ -730,6 +741,7 @@
 #                     --private-projects KEYS|none [copy's flags]))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--warmup 30s] [--probe both|one] [--hot-set-relations FILE] [--mix-change C] [--name tenfold]
+#                  [--create-project KEY]
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE]
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
@@ -1426,16 +1438,17 @@
 #       args name a local
 #       --mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
-#       --file-store-sample),
+#       --file-store-sample), --github-fake-graphql-costs,
 #       --webhook-rates, --background-base, --hot-set-relations, --embed-query-delays,
 #       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
 #       --prepare-record, --mark-sql, --guard-sql and --before-multiply-sql
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
-#       ConfigMap holding them, mounted read-only. The gzip --neighbour-schema goes in binaryData
-#       as base64; other inputs go in data. Files over 1 MiB, alone or together before base64
-#       encoding, are refused, since Kubernetes holds one ConfigMap's decoded data to 1 MiB.
+#       ConfigMap holding them, mounted read-only. The gzip --neighbour-schema and
+#       --github-fake-graphql-costs go in binaryData as base64; other inputs go in data. Files over
+#       1 MiB, alone or together before base64 encoding, are refused, since Kubernetes holds one
+#       ConfigMap's decoded data to 1 MiB.
 #       Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
 #       LOADTEST_CLUSTER_LOADGEN; in-cluster it uses the baked loadgen. Raw inputs stay unchanged;
 #       only filtered timing/window fields enter the ConfigMap, and its cap applies after filtering.
@@ -1457,7 +1470,7 @@
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
-#       built from packages/envoy/docker/Dockerfile's loadtest stage) carrying cluster.sh,
+#       built from packages/envoy/docker/loadtest.Dockerfile) carrying cluster.sh,
 #       its manifests, kubectl, jq, a static loadgen and fixturebuckets, resources for cluster.sh
 #       alone, and the command cluster.sh <args...> in
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with the --image as LOADTEST_IMAGE. The
@@ -1479,7 +1492,7 @@
 # Outside in-cluster mode, up resolves --dispatch-commit to
 # ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest, or else to envoy:test-<full sha>.
 # These listener images do not supply run-job's loadtest image: give --image a separately built
-# digest from packages/envoy/docker/Dockerfile's loadtest stage, containing cluster.sh, its
+# digest from packages/envoy/docker/loadtest.Dockerfile, containing cluster.sh, its
 # manifests, kubectl, jq, loadgen and fixturebuckets. A listener candidate tag does not imply
 # a corresponding loadtest tag.
 # If neither envoy image is available, up refuses before creating anything and looks for the
@@ -2258,6 +2271,7 @@ SSA=(apply --server-side --force-conflicts --field-manager=dispatch-loadtest -f 
 NATS_BOX_POD=""
 TRANSIENT_RE='^(Error from server: error dialing backend: |The connection to the server .* was refused|Unable to connect to the server: |error: .*(connect: connection refused|connection reset by peer))'
 TRANSIENT_RETRY_SECONDS=5
+COPY_EXEC_SECONDS=300
 
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 utc_ms() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
@@ -2609,22 +2623,23 @@ OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS RECALL_STORAGE_CLASS "
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|graphqlcosts|nographqlcosts)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
 
 render_manifest() {
-  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" values v
+  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" graphql_costs="" values v
   shift
   if [ -f "${STATE:-}" ]; then
     values=$(jq -r '(.database // "incluster"), (if .github_fake then .github_fake.latency else "" end),
-      (if .stub_embed then .stub_embed | tojson else "" end)' "$STATE") ||
+      (if .stub_embed then .stub_embed | tojson else "" end),
+      (.github_fake.graphql_costs.sha256 // "")' "$STATE") ||
       die "render: reading the run's database, GitHub fake and stub embedder from state.json failed"
     mapfile -t v <<<"$values"
-    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-}
+    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @graphqlcosts/# @nographqlcosts marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -2633,7 +2648,12 @@ render_manifest() {
   [ -n "$fake_latency" ] && [ -z "$RENDER_WITHOUT_GITHUB_FAKE" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|end\)$/d'$'\n'
+  if [ -n "$graphql_costs" ]; then
+    script+='/^[[:space:]]*# @nographqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
+  else
+    script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
+  fi
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|graphqlcosts\|nographqlcosts\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
@@ -3337,9 +3357,13 @@ psql_at() {
 psql_write() {
   postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
+psql_maintenance() {
+  postgres_exec -t "$COPY_EXEC_SECONDS" psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At \
+    -c "set statement_timeout = '${COPY_EXEC_SECONDS}s'" -c "$2"
+}
 
 copy_exec() {
-  local pod=$1 container=$2 what=$3 seconds=300 stdin=()
+  local pod=$1 container=$2 what=$3 seconds=$COPY_EXEC_SECONDS stdin=()
   shift 3
   while :; do
     case ${1:-} in
@@ -3721,9 +3745,9 @@ wait_dispatch_healthy() {
 }
 
 wait_notification_stream() {
-  local deadline=$((EPOCHSECONDS + 180)) given=${NATS_BOX_POD:-} NATS_BOX_POD
+  local deadline=$((EPOCHSECONDS + 180)) given_pod=${NATS_BOX_POD:-} NATS_BOX_POD
   while :; do
-    NATS_BOX_POD=$given
+    NATS_BOX_POD=$given_pod
     if [ -z "$NATS_BOX_POD" ]; then
       NATS_BOX_POD=$(find_pod nats-box) || die "kubectl could not list the nats-box pod"
       [ -n "$NATS_BOX_POD" ] || die "no running nats-box pod in $NS"
@@ -4802,9 +4826,10 @@ mint_identity() {
   state_set '.oidc_key = ($key | {kid, x, y}) | .secrets.account_token = $t | .secrets.service_token = $s' \
     --argjson key "$key" --rawfile t "$token" --rawfile s "$service_token"
   rm -f -- "$token" "$service_token"
-  valid b64url256 "$(state '.oidc_key.kid // empty')" && valid b64url256 "$(state '.oidc_key.x // empty')" &&
-    valid b64url256 "$(state '.oidc_key.y // empty')" && valid jwt "$(state '.secrets.account_token // empty')" ||
+  if ! { valid b64url256 "$(state '.oidc_key.kid // empty')" && valid b64url256 "$(state '.oidc_key.x // empty')" &&
+    valid b64url256 "$(state '.oidc_key.y // empty')" && valid jwt "$(state '.secrets.account_token // empty')"; }; then
     die "up: loadgen oidc-mint answered no P-256 key id, point and token of the shapes the copy's issuer serves"
+  fi
   note "minted the copy's token issuer $(state .oidc_issuer) (key $(state .oidc_key.kid)) and Dispatch's token of it for system:serviceaccount:$NS:default, audience $ACCOUNT_TOKEN_AUDIENCE, living $ACCOUNT_TOKEN_LIFETIME"
 }
 
@@ -6414,7 +6439,7 @@ replay_checksum() {
 
 # shellcheck disable=SC2016 # jq's variables
 QUIET_JQ='def secs: (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + ((capture("\\.(?<f>[0-9]+)Z$").f // "0") | "0." + . | tonumber);
-  [inputs | fromjson? | select(.role == "dispatch" and .pod == $pod and .error == "" and .usage_usec != null)
+  [inputs | fromjson? | objects | select(.role == "dispatch" and .pod == $pod and .error == "" and .usage_usec != null)
     | {t: (.at | secs), u: .usage_usec} | select(.t >= $since)] | sort_by(.t)
   | (last // empty) as $l | (map(select(.t <= $l.t - 30)) | last // empty) as $f
   | map(select(.t >= $f.t)) as $s
@@ -6578,7 +6603,7 @@ replay_prepare_run() {
   stop_copy
 
   t0=$EPOCHREALTIME
-  psql_write dispatch 'vacuum analyze' >/dev/null || die "vacuum analyze of database dispatch failed"
+  psql_maintenance dispatch 'vacuum analyze' >/dev/null || die "vacuum analyze of database dispatch failed"
   s_vacuum=$(elapsed_since "$t0")
   local after checksum
   after=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the migrated seed's migration failed"
@@ -6906,9 +6931,9 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration schedule schedule-start-minute warmup probe hot-set-relations fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -7226,6 +7251,12 @@ up_run() {
       --rawfile ck <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) --rawfile w <(random_hex 32)
     [ "$(state '.secrets.github_app_pem_b64 | length')" -gt 100 ] && [ "$(state '.secrets.cancel_app_pem_b64 | length')" -gt 100 ] ||
       die "up: openssl genpkey made no App key for the GitHub fake"
+    if [ -n "$GITHUB_FAKE_GRAPHQL_COSTS" ]; then
+      install -m 600 -- "$GITHUB_FAKE_GRAPHQL_COSTS" "$RUN_DIR/tmp/github-fake-graphql-costs.json" ||
+        die "up: copying --github-fake-graphql-costs into $RUN_DIR/tmp failed"
+      # shellcheck disable=SC2016
+      state_set '.github_fake.graphql_costs = {sha256: $s}' --arg s "$(sha256_of "$RUN_DIR/tmp/github-fake-graphql-costs.json")"
+    fi
   fi
   if [ -n "$legion_answer" ]; then
     # shellcheck disable=SC2016 # $a and $t are jq's variables
@@ -7568,6 +7599,7 @@ replay_mix_schedule_check() {
     return 0
   fi
   [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
+  [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
   out=$("$loadgen" replay-plan -source mix "${args[@]}" -copy "$copy" \
     -rate-multiple "${OPT[rate-multiple]}" -session-multiple "${OPT[session-multiple]}" 2>&1 >/dev/null) ||
     die "$cmd: loadgen replay-plan -source mix refused --schedule '${OPT[schedule]}' with the copy's record $copy; nothing was started: $out"
@@ -8450,6 +8482,7 @@ replay_mix_run() {
     note "replay-mix $name: the run stages $ATTRIBUTION_STAGE_ROWS stored pull requests for delivery reconcile's next attribution pass as its window opens (loadgen run -attribution-stage)"
   fi
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
+  [ -z "${OPT[create-project]:-}" ] || probe_args+=(-mix-create-project "${OPT[create-project]}")
   [ -z "$schedule_path" ] || probe_args+=(-schedule "$schedule_path" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
@@ -8824,7 +8857,7 @@ cmd_run_job() {
     die "run-job: --name '$name' is not a Kubernetes object name (a DNS label: at most 63 characters, lowercase letters, digits and '-', beginning and ending with a letter or digit)"
   [ -z "$own" ] || ((${#name} <= RUN_NAME_MAX)) ||
     die "run-job: --own-names takes a --name of at most $RUN_NAME_MAX characters, which each object of the run's copy takes ahead of its own name, so the longest stays a DNS label: '$name' is ${#name}"
-  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: a digest of packages/envoy/docker/Dockerfile's loadtest stage carrying cluster.sh, kubectl, jq, loadgen and fixturebuckets"
+  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: a digest of packages/envoy/docker/loadtest.Dockerfile carrying cluster.sh, kubectl, jq, loadgen and fixturebuckets"
   valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
   [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "run-job: --active-deadline-seconds '$deadline' is not a whole number of seconds"
@@ -8846,7 +8879,7 @@ cmd_run_job() {
       --check-binary)
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
-      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --webhook-rates | --background-base | \
+      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --ci-backfill-check)
         flag=${inner[i]#--}
@@ -8935,7 +8968,7 @@ cmd_run_job() {
     local cm_data='{"data":{}}' idx cm
     for idx in "${!found_flags[@]}"; do
       case ${found_flags[idx]} in
-        neighbour-schema | neighbour-schema-*)
+        neighbour-schema | neighbour-schema-* | github-fake-graphql-costs)
           cm_data=$(base64 -w0 <"${found_files[idx]}" | jq -Rs --arg k "${found_flags[idx]}" \
             --slurpfile cm <(printf '%s\n' "$cm_data") '. as $v | $cm[0] | .binaryData[$k] = $v') ||
             die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"

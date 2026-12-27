@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The load test's saved-mix replay can send its issue creates to one project.
+  `loadgen run -source mix` and `loadgen replay-plan -source mix` take `-mix-create-project KEY`,
+  and `cluster.sh replay-mix` and `tenfold` take `--create-project KEY`. Only the create's project
+  changes: every random draw, other write target, actor, body, force share, spec, schedule and
+  session stays as the empty option sends them. The plan, `summary.json`'s `mix`, `report.json`
+  and `REPORT.md` record `mix_mode` (`original` or `one-project-creates`), `create_project` and
+  `creates_by_project`, counted from the planned creates offline and from the creates the
+  transport wrote in the window at runtime.
+time: 2026-12-26T04:00:00Z
+custom:
+    Issue: loadtest-one-project-creates

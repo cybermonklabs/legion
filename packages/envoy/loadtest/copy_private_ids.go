@@ -757,7 +757,7 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 		defs := []string{"rel oid", "tid text"}
 		names := []string{"rel", "tid"}
 		selects := []string{"t.tableoid", "t.ctid::text"}
-		var sets []string
+		var sets, inputsChanged []string
 		for i, c := range t.columns {
 			col := fmt.Sprintf("c%d", i)
 			typ, read := "text", "t."+quoteIdent(c.name)+"::text"
@@ -775,6 +775,12 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 				target += "[]"
 			}
 			sets = append(sets, fmt.Sprintf("%s = x.%s::%s", quoteIdent(c.name), col, target))
+			if t.name == "pull_request_heads" && (c.name == "head_sha" || c.name == "base_ref") {
+				inputsChanged = append(inputsChanged, fmt.Sprintf("t.%s is distinct from x.%s::%s", quoteIdent(c.name), col, target))
+			}
+		}
+		if len(inputsChanged) > 0 {
+			sets = append(sets, "read_inputs_digest = case when t.read_inputs_digest is not null and ("+strings.Join(inputsChanged, " or ")+") then '' else t.read_inputs_digest end")
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s (%s) on commit drop", temp, strings.Join(defs, ", "))); err != nil {
 			return err

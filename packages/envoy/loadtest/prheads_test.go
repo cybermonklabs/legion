@@ -121,12 +121,6 @@ func fakeCheckRuns(t *testing.T, fake *githubfake.Fake, repository, sha string) 
 	return *page.TotalCount
 }
 
-// The seed of heads writes, for each replica issue of the copy, the heads its clone issue holds,
-// in the same states, so the copy keeps the clone's share of issues with an open or merged head and
-// of open, closed and merged heads, at multiple 1 and at multiple 10. Each new head is a number past
-// its repository's largest at the sha githubfake.HeadSHA gives, every other column as its source
-// holds it; each head lists the check runs a fake of the same sample answers a read of them; no head
-// is written twice, and a second seed writes nothing.
 func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 	t.Parallel()
 	sample, err := githubfake.DefaultSample()
@@ -200,13 +194,100 @@ func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 	}
 }
 
-// A seed holds no pull request head, since no GitHub intake ran on it, so the copy of a seed gets
-// its clone heads before the replica seed: one for each clone issue, in the named repositories in
-// turn, six of each ten open, three merged and one closed, at no githubfake.HeadSHA, which would
-// mark the copy seeded already. Each is a head a read attributed by this build's rule, as one the
-// server stored, so the delivery reconcile owes none of them, the replicas included, a read or a
-// re-judge. The replica seed then holds them at the multiple, and a copy that already holds heads
-// gets none. A copy with no head at all lists [] rather than null.
+func TestTheHeadSeedRemapsCommitKeysWithoutReusingReadInputs(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsFixture(t, tx, 2)
+	for _, stmt := range []string{
+		`update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref,
+			commit_keys = '{PRH-1,PRH-3,PRH-99,OTHER-1,PRH-1,PRH-5}', commit_trailer_keys = '{PRH-3,PRH-1}',
+			commit_keys_version = 1, read_inputs_digest = repeat('a', 64) where repo = 'acme/widgets' and number = 101`,
+		`update pull_request_heads set commit_keys_head = repeat('f', 40), commit_keys_base = 'old-main',
+			commit_keys = '{}', commit_trailer_keys = null, commit_keys_version = 0, read_inputs_digest = ''
+			where repo = 'acme/widgets' and number = 102`,
+		`update issues set key = 'PRH-500', number = 500 where key = 'PRH-5'`,
+		`update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref,
+			commit_keys = '{}', commit_trailer_keys = '{}', commit_keys_version = 1, read_inputs_digest = repeat('b', 64)
+			where issue_key is null`,
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	before := map[string]string{}
+	rows, err := tx.Query(ctx, `select head_ref, to_jsonb(h)::text from pull_request_heads h`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref, raw string
+	if _, err := pgx.ForEachRow(rows, []any{&ref, &raw}, func() error {
+		before[ref] = raw
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 2, sample)
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if seeded.Written != 7 {
+		t.Fatalf("the seed wrote %d replica heads, want 7", seeded.Written)
+	}
+	check := func() {
+		t.Helper()
+		var joined, current, stale, missing, noInputs, unattributed int
+		if err := tx.QueryRow(ctx, `
+			select count(*),
+				count(*) filter (where s.repo = 'acme/widgets' and s.number = 101 and r.commit_keys_head = r.head_sha
+					and r.commit_keys_base = r.base_ref and r.commit_keys = '{PRH-11,PRH-13,PRH-99,OTHER-1,PRH-11,PRH-5}'
+					and r.commit_trailer_keys = '{PRH-13,PRH-11}' and r.commit_keys_version = 1 and r.read_inputs_digest = ''),
+				count(*) filter (where s.repo = 'acme/widgets' and s.number = 102 and r.commit_keys_head = repeat('f', 40)
+					and r.commit_keys_head <> r.head_sha and r.commit_keys_base = 'old-main' and r.commit_keys_base <> r.base_ref
+					and r.commit_keys = '{}' and r.commit_trailer_keys is null and r.commit_keys_version = 0 and r.read_inputs_digest = ''),
+				count(*) filter (where s.repo = 'acme/gears' and r.commit_keys_head is null and r.commit_keys_base is null
+					and r.commit_keys is null and r.commit_trailer_keys is null and r.commit_keys_version is null and r.read_inputs_digest is null),
+				count(*) filter (where r.read_inputs_digest = ''),
+				count(*) filter (where s.issue_key is null and r.issue_key is null and r.commit_keys_head = r.head_sha
+					and r.commit_keys_base = r.base_ref and r.commit_keys = '{}' and r.commit_trailer_keys = '{}')
+			from pull_request_heads s join pull_request_heads r on r.repo = s.repo and r.head_ref = s.head_ref || '-r1'
+		`).Scan(&joined, &current, &stale, &missing, &noInputs, &unattributed); err != nil {
+			t.Fatal(err)
+		}
+		if joined != 7 || current != 1 || stale != 1 || missing != 3 || noInputs != 3 || unattributed != 1 {
+			t.Errorf("replica heads: joined %d, current keys %d, stale keys %d, NULL inputs %d, no-input stamps %d, unattributed %d; want 7, 1, 1, 3, 3, 1",
+				joined, current, stale, missing, noInputs, unattributed)
+		}
+		rows, err := tx.Query(ctx, `select head_ref, to_jsonb(h)::text from pull_request_heads h where head_ref not like '%-r1'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pgx.ForEachRow(rows, []any{&ref, &raw}, func() error {
+			if raw != before[ref] {
+				t.Errorf("the seed changed source %s:\nbefore %s\nafter %s", ref, before[ref], raw)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	again, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 2, sample)
+	if err != nil || again.Written != 0 {
+		t.Fatalf("a second seed wrote %d heads (%v), want none", again.Written, err)
+	}
+	check()
+}
+
 func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	t.Parallel()
 	sample, err := githubfake.DefaultSample()
@@ -289,6 +370,17 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	if got := readPRHeadShares(t, tx); got.issuesWithOpenOrMerged != 9*multiple {
 		t.Errorf("%d issues hold an open or merged head, want %d", got.issuesWithOpenOrMerged, 9*multiple)
 	}
+	var noInputs, commitInputs int
+	if err := tx.QueryRow(ctx, `
+		select count(*) filter (where read_inputs_digest = ''),
+			count(*) filter (where commit_keys_head is not null or commit_keys_base is not null or commit_keys is not null
+				or commit_trailer_keys is not null or commit_keys_version is not null)
+		from pull_request_heads`).Scan(&noInputs, &commitInputs); err != nil {
+		t.Fatal(err)
+	}
+	if noInputs != prHeadsSourceIssues*multiple || commitInputs != 0 {
+		t.Errorf("the seed holds %d no-input stamps and %d invented commit inputs, want %d stamps and no commit inputs", noInputs, commitInputs, prHeadsSourceIssues*multiple)
+	}
 	var unread, below int64
 	if err := tx.QueryRow(ctx, `select count(*) from pull_request_heads where checked_at is null`).Scan(&unread); err != nil {
 		t.Fatal(err)
@@ -301,5 +393,46 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	}
 	if again, err := writeSeedCloneHeads(ctx, tx, spans, repos); err != nil || again != 0 {
 		t.Errorf("clone heads on a copy that holds heads: wrote %d (%v), want 0", again, err)
+	}
+}
+
+func TestTheHeadSeedAcceptsSchemasBeforeReadInputs(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, complete := range []bool{true, false} {
+		t.Run("attribution_complete "+strconv.FormatBool(complete), func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := tx.Exec(ctx, `alter table pull_request_heads drop column commit_keys_head, drop column commit_keys_base,
+				drop column commit_keys, drop column commit_trailer_keys, drop column commit_keys_version, drop column read_inputs_digest`); err != nil {
+				t.Fatal(err)
+			}
+			if !complete {
+				if _, err := tx.Exec(ctx, `alter table pull_request_heads drop column attribution_complete`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writePRHeadsIssues(t, tx, 2)
+			written, err := writeSeedCloneHeads(ctx, tx, []copyProjectSpan{{Project: "PRH", Issues: prHeadsSourceIssues}}, []string{"acme/widgets"})
+			if err != nil || written != prHeadsSourceIssues {
+				t.Fatalf("clone heads: wrote %d (%v), want %d", written, err, prHeadsSourceIssues)
+			}
+			seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 2, sample)
+			if err != nil || seeded.Written != prHeadsSourceIssues || len(seeded.Heads) != 2*prHeadsSourceIssues {
+				t.Fatalf("replica heads: %+v (%v), want %d written and %d listed", seeded, err, prHeadsSourceIssues, 2*prHeadsSourceIssues)
+			}
+			again, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 2, sample)
+			if err != nil || again.Written != 0 {
+				t.Errorf("a second seed wrote %d heads (%v), want none", again.Written, err)
+			}
+		})
 	}
 }

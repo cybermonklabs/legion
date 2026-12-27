@@ -67,7 +67,8 @@
       "status": "unrecorded",
       "architect": {
         "session": "01a0d71d-aace-7448-a0d4-e401d736438f",
-        "state": "idle",
+        "state": "running",
+        "inTurn": false,
         "locator": {
           "runtime": "tmux",
           "claim": "legion-ac91849371-ac91849371-900-architect",
@@ -87,7 +88,8 @@
           "role": "architect",
           "claim": {
             "session": "01a0d71d-aace-7448-a0d4-e401d736438f",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "tmux",
               "claim": "legion-ac91849371-ac91849371-900-architect",
@@ -107,7 +109,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 1,
   "capabilities": [

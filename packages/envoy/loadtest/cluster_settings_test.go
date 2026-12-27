@@ -61,10 +61,10 @@ var copySettingExceptions = map[string]string{
 const retiredAnswererSetting = "the server reads it no more than to warn that it is retired (cmd/dispatch's retiredSettings): the command bar's card calls its own model group, whose DISPATCH_COMMAND_BAR_MODEL_* settings the copy sets (copyCommandBarSettings)"
 
 func init() {
-	for _, name := range []string{"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"} {
+	for _, name := range []string{"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"} {
 		copySettingExceptions[name] = "production's stack has no eventStore, so production renders none, and the copy has no ClickHouse event store either"
 	}
-	for _, name := range []string{"DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_USER_FILE", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE", "DISPATCH_CLICKHOUSE_READ_PASSWORD"} {
+	for _, name := range []string{"DISPATCH_CLICKHOUSE_READ_USER_FILE", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE"} {
 		copyUnrenderedSettings[name] = unrendered{"", "production sets no ClickHouse event store, so the copy has none either"}
 	}
 }
@@ -678,6 +678,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_DECISION_MODEL":                      {"", whyNewer},
 	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"", whyNewer},
 	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"", whyNewer},
+	"DISPATCH_DEPLOY_RECORDER_ROWS":                {"", whyNewer + "; unset, deploy-only credentials have no allowed repository/program row (api.ParseDeployRecorderRows, DeployRecorderRows.allows); the copy's deploy writes use their existing person/session credentials"},
 	"DISPATCH_DEV_EMBEDDER":                        {"", whyLocal},
 	"DISPATCH_DEV_SIGNIN":                          {"", whyLocal},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":               {"", whyLocal},
@@ -775,6 +776,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     {"", whyTest},
 	"DISPATCH_TEST_MODEL_URL":                          {"", whyTest},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":               {"", whyTest},
+	"DISPATCH_TEST_OIDC_GIVE_UP":                       {"", whyTest},
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY":     {"", whyTest},
 	"DISPATCH_TEST_PLANT_ITEM":                         {"", whyTest},
 	"DISPATCH_TEST_POOL_BUDGET":                        {"", whyTest},

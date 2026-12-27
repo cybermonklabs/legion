@@ -14,6 +14,8 @@
 02T15
 04
 05
+07
+09
 1
 100
 11
@@ -134,6 +136,7 @@ CHECKS
 CI
 CIPHER
 CLIENT
+CLIENTS
 COMMIT
 COMMITTED
 CONFIG
@@ -245,6 +248,7 @@ ISSUE
 ISSUER
 Id
 Idempotency
+Info
 JS
 JWT
 KEPT
@@ -381,6 +385,7 @@ REPOSITORY
 REQUEST
 REQUIRED
 REQUIRES
+RESTARTED
 RESULTS
 RETENTION
 RETRY
@@ -415,6 +420,7 @@ SERVER
 SERVICE
 SESSION
 SETTLE
+SHA
 SIGN
 SIGNIN
 SINCE
@@ -432,12 +438,14 @@ STATE
 STATES
 STATIC
 STEP
+STOPPED
 STORAGE
 STORE
 STORES
 STREAM
 SUBJECT
 SUCCESSOR
+SUPERSEDED
 SYS
 Send
 Seq
@@ -518,6 +526,7 @@ abcdefghijklmnopqrstuvwxyz0123456789
 aborted
 about
 absent
+acc
 accept
 acceptance
 accepted
@@ -567,6 +576,7 @@ airlock
 alg
 alias
 all
+allowed
 alone
 already
 also
@@ -578,6 +588,7 @@ ancestors
 anchor
 anchored
 and
+annotation
 announced
 anonymous
 answer
@@ -621,6 +632,7 @@ as
 ask
 asked
 asks
+aspect
 asserted
 assertion
 assets
@@ -652,6 +664,7 @@ awaited
 awaiting
 awareness
 azure
+b
 b64
 b75680b6aee3ca1c4f266effe1ebbb6c
 back
@@ -662,6 +675,7 @@ backlog
 backoff
 backs
 backup
+bad
 badge
 band
 bands
@@ -687,6 +701,7 @@ between
 beyond
 bigquery
 bind
+binding
 blank
 block
 blockId
@@ -705,6 +720,7 @@ bool
 boolean
 boot
 bot
+both
 bound
 boundary
 bounds
@@ -793,6 +809,7 @@ chunked
 chunks
 ci
 cipher
+cites
 claim
 claimant
 claimed
@@ -813,6 +830,7 @@ closed
 closes
 cloud
 cluster
+cmdLine
 code
 cognitiveservices
 cognito
@@ -1103,6 +1121,7 @@ execution
 executor
 exists
 exit
+exitCode
 exp
 expect
 expected
@@ -1194,6 +1213,7 @@ from
 frontier
 fs
 full
+function
 g
 gap
 gaps
@@ -1202,6 +1222,7 @@ gateVersion
 gated
 gates
 gave
+gen
 generation
 generations
 getApp
@@ -1318,6 +1339,7 @@ implementer
 implementing
 import
 in
+inTurn
 inapplicable
 inbox
 incident
@@ -1333,6 +1355,7 @@ infra
 infrastructure
 inherited
 inherits
+inline
 input
 inputs
 inserted
@@ -1423,6 +1446,7 @@ large
 largeArguments
 largest
 last
+lastEditedAt
 later
 latest
 latestOpinionatedReviews
@@ -1487,6 +1511,7 @@ lost
 low
 lower
 lowest
+m
 machine
 made
 mail
@@ -1499,11 +1524,13 @@ manifest
 many
 maps
 mark
+markcopy
 markdown
 marked
 marker
 markers
 marketing
+markheld
 marks
 matches
 matrix
@@ -1542,6 +1569,7 @@ methods
 metric
 metrics
 microsoftonline
+mid
 migrations
 millis
 mime
@@ -1661,6 +1689,7 @@ optionName
 optionValue
 optional
 options
+optionsParsed
 or
 order
 origin
@@ -1688,6 +1717,7 @@ owned
 owner
 ownerLogin
 owners
+ownerwake
 p
 p0
 p0Holders
@@ -1806,6 +1836,7 @@ previous
 primary
 principal
 print
+prior
 priorities
 priority
 privacy
@@ -1909,6 +1940,7 @@ recipient
 recipients
 recompute
 reconcile
+reconciled
 reconnect
 record
 recorded
@@ -1943,6 +1975,7 @@ registered
 registrars
 registration
 registry
+reject
 rejected
 related
 relation
@@ -2046,6 +2079,7 @@ revisions
 revocation
 revoked
 revs
+rewake
 rework
 rewrite
 rewrites
@@ -2147,6 +2181,7 @@ settled
 settlement
 sha
 sha256
+shadow
 shape
 shaped
 share
@@ -2206,6 +2241,7 @@ start
 started
 startedAt
 starting
+starts
 startup
 state
 stateId
@@ -2269,6 +2305,7 @@ suppressed
 surface
 suspend
 suspended
+svc
 sweep
 swept
 sync
@@ -2313,6 +2350,7 @@ threads
 three
 through
 thumbprint
+tick
 tie
 time
 timed
@@ -2342,6 +2380,7 @@ toto
 touched
 trace
 tracked
+trailers
 transfer
 transfers
 transition
@@ -2385,6 +2424,7 @@ undecodable
 undelivered
 under
 undo
+undoable
 undone
 unfetchable
 unfinished
@@ -2475,6 +2515,7 @@ waited
 waiting
 waitingOn
 waits
+wake
 wakeups
 walk
 warning

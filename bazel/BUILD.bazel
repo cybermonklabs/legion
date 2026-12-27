@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 exports_files(
     [
@@ -13,6 +14,14 @@ exports_files(
 exports_files(
     ["size_ratchet.py"],
     visibility = ["//bazel/casecap:__pkg__"],
+)
+
+exports_files(
+    ["control_run.sh"],
+    visibility = [
+        "//bazel/controltest:__pkg__",
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+    ],
 )
 
 exports_files([
@@ -75,6 +84,20 @@ harness_test(
     size = "small",
     src = "full-suite.test.sh",
     data = ["full-suite.sh"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_inventory_test",
+    size = "small",
+    src = "check-inventory.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "check-inventory.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
 )
 
 all_files()

@@ -186,8 +186,6 @@ body: |-
   The copy, private-copy scrub and background tests whose migrated template and seeded fixture
   fill a 60-second budget run as medium tests with the moderate timeout, each in one target, and
   four fast loadtest tests give up their medium budgets for them and run as small tests.
-  Go test name checks distinguish declared source subsets without hiding real overlap, and
-  retain conservative checks when source membership cannot be established.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

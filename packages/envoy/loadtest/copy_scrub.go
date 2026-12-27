@@ -744,6 +744,17 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	for i, col := range rule.TextCols {
 		setParts[i] = fmt.Sprintf("%s = $%d", quoteIdent(col), i+1)
 	}
+	if table == "pull_request_heads" {
+		var changed []string
+		for i, col := range rule.TextCols {
+			if col == "head_ref" || col == "title" {
+				changed = append(changed, fmt.Sprintf("%s is distinct from $%d::text", quoteIdent(col), i+1))
+			}
+		}
+		if len(changed) > 0 {
+			setParts = append(setParts, "read_inputs_digest = case when read_inputs_digest is not null and ("+strings.Join(changed, " or ")+") then '' else read_inputs_digest end")
+		}
+	}
 	whereParts := make([]string, len(rule.PKCols))
 	for i, pk := range rule.PKCols {
 		whereParts[i] = fmt.Sprintf("%s = $%d", quoteIdent(pk), len(rule.TextCols)+i+1)
@@ -753,6 +764,21 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		strings.Join(setParts, ", "),
 		strings.Join(whereParts, " and "),
 	)
+	if table == "pull_request_texts" {
+		var changed []string
+		for i, col := range rule.TextCols {
+			if col == "title" || col == "body" || col == "head_ref" {
+				changed = append(changed, fmt.Sprintf("%s is distinct from $%d::text", quoteIdent(col), i+1))
+			}
+		}
+		if len(changed) > 0 {
+			updateSQL = fmt.Sprintf(`with cleared as (
+				update pull_request_heads h set read_inputs_digest = ''
+				where h.read_inputs_digest is not null and exists (
+					select 1 from pull_request_texts where repo = h.repo and number = h.number and %s and (%s)))
+				%s`, strings.Join(whereParts, " and "), strings.Join(changed, " or "), updateSQL)
+		}
+	}
 
 	rows, err := pool.Query(ctx, selectSQL, privateArgs(where, privateProjects)...)
 	if err != nil {

@@ -256,7 +256,7 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 		select {
 		case ack := <-future.Ok():
 			if _, err := publisher.Buffered(); err != nil {
-				t.Fatal(err)
+				return nil, err
 			}
 			finalTaken = transportLastSent()
 			if firstTaken == nil {

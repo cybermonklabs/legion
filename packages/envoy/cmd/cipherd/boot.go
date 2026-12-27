@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -11,25 +12,27 @@ import (
 )
 
 type brokerBoot struct {
-	LoadPolicy    func(ctx context.Context) (*policy.Current, error)
-	StartListener func(ctx context.Context, current *policy.Current, onConnected func())
-	Listen        func() (net.Listener, error)
-	ListenAirlock func() (net.Listener, error)
-	ListenEdge    func() (net.Listener, error)
-	ListenMetrics func() (net.Listener, error)
-	ListenWait    time.Duration
-	Catchup       func(ctx context.Context, current *policy.Current) error
-	Log           *slog.Logger
+	LoadPolicy       func(ctx context.Context) (*policy.Current, error)
+	StartListener    func(ctx context.Context, current *policy.Current, onConnected func())
+	Listen           func() (net.Listener, error)
+	ListenAirlock    func() (net.Listener, error)
+	ListenAirlockTLS func() (net.Listener, error)
+	ListenEdge       func() (net.Listener, error)
+	ListenMetrics    func() (net.Listener, error)
+	ListenWait       time.Duration
+	Catchup          func(ctx context.Context, current *policy.Current) error
+	Log              *slog.Logger
 }
 
 type booted struct {
-	Serving         context.Context
-	EndServing      context.CancelFunc
-	Policy          *policy.Current
-	Listener        net.Listener
-	AirlockListener net.Listener
-	EdgeListener    net.Listener
-	MetricsListener net.Listener
+	Serving            context.Context
+	EndServing         context.CancelFunc
+	Policy             *policy.Current
+	Listener           net.Listener
+	AirlockListener    net.Listener
+	AirlockTLSListener net.Listener
+	EdgeListener       net.Listener
+	MetricsListener    net.Listener
 }
 
 func boot(ctx context.Context, b brokerBoot) (booted, error) {
@@ -96,6 +99,12 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 			return refuse(err)
 		}
 	}
+	var airlockTLSListener net.Listener
+	if b.ListenAirlockTLS != nil {
+		if airlockTLSListener, err = bind(b.ListenAirlockTLS); err != nil {
+			return refuse(err)
+		}
+	}
 	var edgeListener net.Listener
 	if b.ListenEdge != nil {
 		if edgeListener, err = bind(b.ListenEdge); err != nil {
@@ -107,11 +116,20 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 		return refuse(err)
 	}
 	return booted{Serving: serving, EndServing: endServing, Policy: current, Listener: listener,
-		AirlockListener: airlockListener, EdgeListener: edgeListener, MetricsListener: metricsListener}, nil
+		AirlockListener: airlockListener, AirlockTLSListener: airlockTLSListener,
+		EdgeListener: edgeListener, MetricsListener: metricsListener}, nil
 }
 
 func listenTCP(addr string) func() (net.Listener, error) {
 	return func() (net.Listener, error) { return net.Listen("tcp", addr) }
+}
+
+func listenAirlockTLS(addr string, cert tls.Certificate) (net.Listener, error) {
+	return tls.Listen("tcp", addr, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"http/1.1"},
+	})
 }
 
 type brokerStop struct {

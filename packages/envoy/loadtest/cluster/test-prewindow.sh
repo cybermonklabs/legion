@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, embed_args and replay_mix_file, and its replay_mix_setup sets run and run_dir
 
-LOADTEST_IMAGE_DOCKERFILE=packages/envoy/docker/Dockerfile
+LOADTEST_IMAGE_DOCKERFILE=packages/envoy/docker/loadtest.Dockerfile
 
 loadtest_image_tree() {
   local tree=$1 repo line text="" stage=false copied=0 dest src match

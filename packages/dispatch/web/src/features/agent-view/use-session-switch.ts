@@ -56,8 +56,7 @@ const ANSWER_LOST =
 function storedAnswer(
   stored: readonly MessageRead[],
   sessionId: string,
-  messageId: string,
-  waiting: boolean
+  messageId: string
 ): SwitchStatus | undefined {
   const messages = storedMessages(stored);
   const reply = messages.find(
@@ -77,17 +76,17 @@ function storedAnswer(
       words: "The session answered: ",
     };
   }
-  if (!waiting) return undefined;
   const switched = messages.find((message) => message.id === messageId);
   if (switched === undefined) return undefined;
   const deliveries = switched.deliveries ?? [];
   if (deliveries.some((attempt) => attempt.accepted_as === "user_turn")) return undefined;
   const attempt = deliveries.at(-1);
-  if (attempt?.state !== "failed" || attempt.error === null) return undefined;
+  if (attempt?.state !== "failed") return undefined;
+  const reason = attempt.error ?? "the attempt failed";
   return {
     words: rowAnsweredWithError(attempt)
-      ? `The session answered: ${attempt.error}`
-      : `No answer came from the session: ${attempt.error}`,
+      ? `The session answered: ${reason}`
+      : `No answer came from the session: ${reason}`,
   };
 }
 
@@ -105,12 +104,7 @@ export function useSessionSwitch(
   useEffect(() => {
     if (active?.messageId === undefined) return;
     if (active.phase !== "waiting" && active.phase !== "unanswered") return;
-    const answer = storedAnswer(
-      stored ?? [],
-      sessionId,
-      active.messageId,
-      active.phase === "waiting"
-    );
+    const answer = storedAnswer(stored ?? [], sessionId, active.messageId);
     if (answer === undefined) return;
     window.clearTimeout(deadline.current);
     setCurrent((previous) =>

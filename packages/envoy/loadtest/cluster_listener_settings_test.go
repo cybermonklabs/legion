@@ -423,6 +423,8 @@ var listenerReadsByHand = map[string]listenerHandRead{
 		"ENVOY_STREAM_MAX_BYTES", "ENVOY_NOTIFICATIONS_RETENTION", "ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL", "ENVOY_SESSION_MAX_AGE", "ENVOY_LISTENER_ROLE",
 		"ENVOY_ALLOWED_HOSTS", "ENVOY_PROFILE_PORT", "ENVOY_RELAY_LOG", "ENVOY_EDGE_PROJECTS"},
 		"its getenv, a closure over the lookup Load passes, reads these, by literal and by config's, bus's and consumernames' constants"},
+	"OuterBudget testwait/run.go": {[]string{"LEGION_DEADLINE_BUDGET", "TEST_TIMEOUT"},
+		"it selects deadline.sh's LEGION_DEADLINE_BUDGET when OuterDeadline is set, otherwise Bazel's TEST_TIMEOUT; the gosource.AllNonTest census reaches this test support through observation_hooks_control.go's envoy_observation_test-only clocktest import"},
 	"Renamed internal/envconf/envconf.go": {[]string{"ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID"},
 		"it reads the current name and the former one it is given, and the listener's one call gives these (webhook.loadGitHub)"},
 	"LoadWebhookConfig internal/webhook/config.go": {[]string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET"},
@@ -544,6 +546,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_GITHUB_REPOSITORY_RENAMES":       {"", whyDefault},
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},
 	"ENVOY_INSTANCE_ID":                     {"", whyDefault},
+	"ENVOY_LEGION_KEY_POLICY":               {"", "production renders none and the copy sets none, so both use legionKeyPolicyFrom's observe default, which records the daemon-credential verdict without changing publish outcomes; the copy keeps its own API token and OIDC identity, never a production broker token"},
 	"ENVOY_LISTENER_ROLE":                   {"", whyDefault},
 	"ENVOY_LISTEN_FD":                       {"", whyDefault},
 	"ENVOY_MERGE_BOT_APP_ID":                {"", whyDefault},
@@ -566,9 +569,11 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_WEBHOOK_BODY_BUDGET":             {"", whyDefault},
 	"GCE_METADATA_HOST":                     {"", whyDefault},
 	"GOOGLE_APPLICATION_CREDENTIALS":        {"", whyDefault},
+	"LEGION_DEADLINE_BUDGET":                {"", whyTest + ": deadline.sh exports its whole-run budget for testwait.OuterBudget"},
 	"LEGION_DEADLINE_END":                   {"", whyTest},
 	"NATS_NKEY_SEED":                        {"", whyDefault},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":          {"", whyDefault},
+	"TEST_TIMEOUT":                          {"", whyTest + ": Bazel's whole-run budget, which testwait.OuterBudget reads when deadline.sh supplies no outer deadline"},
 }
 
 var goRuntimeSettings = []string{"GOGC", "GODEBUG", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"}
