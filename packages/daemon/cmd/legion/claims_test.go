@@ -1312,3 +1312,70 @@ func TestTheClaimsListPrintsTheCause(t *testing.T) {
 		t.Fatalf("the listing is %q, want %q", listing, want)
 	}
 }
+
+// TestClaimsListReadsAnOlderDaemonsLeakCheckCause runs this build's `legion claims list` against a
+// daemon older than daemon API entry leak-check-cause-removed: one that still serves leakCheckCause
+// on a claim whose launch the shared public leak check refused, as a daemon does through a rollout.
+func TestClaimsListReadsAnOlderDaemonsLeakCheckCause(t *testing.T) {
+	t.Parallel()
+	claim := api.OperatorClaim{
+		Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
+		State: "failed", Generation: 4, PluginContract: api.DaemonAPIVersion(),
+		Budgets: api.BudgetsView{LaunchFailures: 4},
+	}
+	current, err := json.Marshal(api.OperatorClaims{Claims: []api.OperatorClaim{claim}})
+	if err != nil {
+		t.Fatalf("encode the daemon's answer: %v", err)
+	}
+	var shape map[string]any
+	if err := json.Unmarshal(current, &shape); err != nil {
+		t.Fatalf("decode the daemon's answer: %v", err)
+	}
+	const cause = "the shared public leak check could not be installed: read leak-check-v72: 404 Not Found"
+	shape["claims"].([]any)[0].(map[string]any)["leakCheckCause"] = cause
+	older, err := json.Marshal(shape)
+	if err != nil {
+		t.Fatalf("encode the older daemon's answer: %v", err)
+	}
+	d := &operatorDaemon{t: t, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
+	d.recordingDaemon = serveRecorded(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/operator/claims" {
+			http.Error(w, "the older daemon of this test serves only its claims", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(older)
+	}))
+
+	out := d.succeed(append([]string{"list"}, d.reach()...)...)
+
+	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
+	if want := listingOf(t, current); out != want {
+		t.Fatalf("the listing of the older daemon's claims is %q, want %q, the listing without its leakCheckCause", out, want)
+	}
+	olderClaim, err := json.Marshal(shape["claims"].([]any)[0])
+	if err != nil {
+		t.Fatalf("encode the older daemon's claim: %v", err)
+	}
+	var read api.OperatorClaim
+	if err := decodeClaim(olderClaim, &read); err != nil {
+		t.Fatalf("decode the older daemon's claim %s: %v", olderClaim, err)
+	}
+	if read.Token != claim.Token || read.State != claim.State {
+		t.Fatalf("the older daemon's claim reads as %+v, want %+v", read, claim)
+	}
+
+	// The key is dropped from a claim alone: the same key anywhere else is still refused.
+	shape["leakCheckCause"] = cause
+	outside, err := json.Marshal(shape)
+	if err != nil {
+		t.Fatalf("encode the page with the key outside any claim: %v", err)
+	}
+	if err := decodeClaims(outside, &api.OperatorClaims{}); err == nil || !strings.Contains(err.Error(), `unknown field "leakCheckCause"`) {
+		t.Fatalf("decodeClaims(%s) = %v, want the strict decode's refusal of the key on the page itself", outside, err)
+	}
+	compaction := []byte(`{"compacted":true,"leakCheckCause":"` + cause + `"}`)
+	if err := decodeAnswer(compaction, &api.CompactResponse{}); err == nil || !strings.Contains(err.Error(), `unknown field "leakCheckCause"`) {
+		t.Fatalf("decodeAnswer(%s) = %v, want the strict decode's refusal of a key no answer but a claim ever carried", compaction, err)
+	}
+}

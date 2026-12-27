@@ -8,6 +8,8 @@ body: |-
   The `leak_check` configuration key now loads with a warning that it changes nothing.
   A launch is no longer refused for want of the check, so claim views no longer carry
   `leakCheckCause` (daemon API entry `leak-check-cause-removed`); the stored column is left unread.
+  `legion claims` drops the key from an older daemon's answer, so the CLI and the daemon may be
+  updated in either order.
   The daemon takes an older launcher's hello that still names its check's tag, and ignores the tag.
 time: 2026-12-26T18:10:32Z
 custom:
