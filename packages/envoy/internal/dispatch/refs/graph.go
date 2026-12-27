@@ -373,9 +373,11 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 const EdgesTag = "/* refs.Edges */"
 
 func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
-	if !slices.Contains(nodeKinds, query.Kind) {
+	known := slices.Index(nodeKinds, query.Kind)
+	if known < 0 {
 		return []edgeRow{}, nil
 	}
+	query.Kind = nodeKinds[known]
 	kind := `'` + query.Kind + `'`
 	args := []any{query.ID}
 	id, blocks := "$1", "$2"

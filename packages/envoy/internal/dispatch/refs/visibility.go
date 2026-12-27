@@ -50,6 +50,8 @@ var nodeRegistry map[string]nodeKind
 
 var nodeKinds []string
 
+var registeredKinds []string
+
 var credentialComparedKinds []string
 
 var registrySQL struct {
@@ -73,7 +75,16 @@ func init() {
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
+func registeredKind(kind string) string {
+	index := slices.Index(registeredKinds, kind)
+	if index < 0 {
+		return ""
+	}
+	return registeredKinds[index]
+}
+
 func deriveRegistryLists() {
+	registeredKinds = VisibilityKinds()
 	nodeKinds = registryKinds(func(entry nodeKind) bool { return entry.load != nil })
 	credentialComparedKinds = registryKinds(func(entry nodeKind) bool { return entry.visibility.compares == comparesCredential })
 	var rewrites strings.Builder

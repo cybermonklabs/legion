@@ -403,8 +403,9 @@ type Deps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for verified fallback decisions and for check
-	// settlement before cutover or after rollback. It is nil where the process has no NATS.
+	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
+	// settler, the results routes and the merge bot gate before cutover or after rollback.
+	// It is nil where the process has no NATS, and none of these readers writes it.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
@@ -3137,7 +3138,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		query, undecodable := url.ParseQuery(r.URL.RawQuery)
 		values, sent := query[asOfParameter]
 		if undecodable != nil && !sent {
-			sent = queryNamesAsOf(r.URL.RawQuery)
+			sent = queryNames(r.URL.RawQuery, asOfParameter)
 		}
 		if !sent {
 			next(w, r)
@@ -3187,18 +3188,18 @@ const selectNowQuery = "select now()"
 // asOfParameter is the query parameter that asks a read for what existed at a past time.
 const asOfParameter = "as_of"
 
-// queryNamesAsOf reports whether a pair of the raw query raw names as_of: its key, as sent or
-// decoded, is as_of. It reads the pairs that url.ParseQuery drops too. url.ParseQuery splits the
-// pairs at & and drops each pair that holds a semicolon, so each part of such a pair between its
-// semicolons is read as a pair here.
-func queryNamesAsOf(raw string) bool {
+// queryNames reports whether a pair of the raw query raw names key: its key, as sent or decoded, is
+// key. It reads the pairs that url.ParseQuery drops too. url.ParseQuery splits the pairs at & and
+// drops each pair that holds a semicolon, so each part of such a pair between its semicolons is
+// read as a pair here.
+func queryNames(raw, key string) bool {
 	for pair := range strings.SplitSeq(raw, "&") {
 		for part := range strings.SplitSeq(pair, ";") {
-			key, _, _ := strings.Cut(part, "=")
-			if key == asOfParameter {
+			sent, _, _ := strings.Cut(part, "=")
+			if sent == key {
 				return true
 			}
-			if decoded, err := url.QueryUnescape(key); err == nil && decoded == asOfParameter {
+			if decoded, err := url.QueryUnescape(sent); err == nil && decoded == key {
 				return true
 			}
 		}
