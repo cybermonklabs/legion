@@ -545,7 +545,8 @@ impl Today {
         Ok(())
     }
 
-    /// Takes these answers, and finds all on which they rest. Gives the questions that have to be asked again.
+    /// Takes these answers, and finds all on which they rest. Gives the questions that have to be asked again. An answer that
+    /// is kept also rests on each place whose location shows in it, or in what it rests on.
     fn take(
         &mut self,
         from: &mut Sources,
@@ -574,14 +575,20 @@ impl Today {
                 }
                 Given::Full(mut full) => {
                     let rests_on = std::mem::take(&mut full.rests_on);
-                    let is_layer = full.complete == Complete::Yes;
-                    let mut found = found(from, question, full)?;
+                    let is_layer = full.complete == Complete::Yes
+                        && !matches!(from.store.facts.questions.get(question), Question::MayKeep(_));
+                    let mut search = if is_layer { from.world.places().search() } else { Search::nothing() };
+                    let mut found = found(from, question, full, &mut search)?;
                     if asker.is_some() && found.by_asker {
                         return Err(wrong(from, question, "that it depends on who asks, and it was asked for one"));
                     }
+                    let mut places = search.found();
+                    let named = rests_on.iter().flat_map(|rest| from.world.places().named_by(rest));
+                    places.extend(named.map(str::to_owned));
                     let number = |one| from.store.facts.questions.number(one);
-                    let rests_on: Vec<QuestionNo> = rests_on.into_iter().map(number).collect();
-                    if is_layer && !matches!(from.store.facts.questions.get(question), Question::MayKeep(_)) {
+                    let rests_on = rests_on.into_iter().chain(places.into_iter().map(Question::Place));
+                    let rests_on: Vec<QuestionNo> = rests_on.map(number).collect();
+                    if is_layer {
                         found.under = Some(rests_on.iter().copied().collect());
                         below.extend(&rests_on);
                         layers.push((key, found, rests_on));
@@ -688,13 +695,13 @@ fn wrong(from: &Sources, question: QuestionNo, what: &str) -> Error {
     Error::new(format!("{name}: of {question} it says {what}"))
 }
 
-/// An answer with all that came beside it, but what it rests on.
-pub fn found(from: &mut Sources, question: QuestionNo, full: Full) -> Result<Found> {
+/// An answer with all that came beside it, but what it rests on. `search` looks in it for places.
+pub fn found(from: &mut Sources, question: QuestionNo, full: Full, search: &mut Search) -> Result<Found> {
     let back = match (full.value, full.file) {
         (Some(_), Some(_)) => return Err(wrong(from, question, "both a value and a file")),
         (Some(value), None) => Some(Back::Value(Rc::new(value))),
         (None, Some(path)) => {
-            let content = from.store.put(&from.world.place(&path.to_string_lossy()), &mut Search::nothing())?;
+            let content = from.store.put(&from.world.place(&path.to_string_lossy()), search)?;
             Some(Back::File(content.ok_or_else(|| wrong(from, question, "a file that is not there"))?))
         }
         (None, None) => None,
@@ -706,8 +713,27 @@ pub fn found(from: &mut Sources, question: QuestionNo, full: Full) -> Result<Fou
         (None, None) if full.by_asker => Answer::Unknown,
         (None, None) => return Err(wrong(from, question, "no answer and no value")),
     };
+    if let Answer::Found(text) = &answer {
+        search.whole(text.as_bytes());
+    }
+    if let Some(Back::Value(value)) = &back {
+        texts(value, &mut |text| search.whole(text.as_bytes()));
+    }
     if let Some(text) = full.text {
         from.store.facts.say(question, answer.clone(), text);
     }
     Ok(Found { answer, by_asker: full.by_asker, back, under: None })
+}
+
+/// Gives each text in a value, and each name.
+fn texts(value: &Value, see: &mut dyn FnMut(&str)) {
+    match value {
+        Value::String(text) => see(text),
+        Value::Array(all) => all.iter().for_each(|one| texts(one, see)),
+        Value::Object(all) => all.iter().for_each(|(name, one)| {
+            see(name);
+            texts(one, see);
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }

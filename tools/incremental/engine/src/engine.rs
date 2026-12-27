@@ -605,7 +605,7 @@ impl<'a> Engine<'a> {
             Given::First { .. } => return Err(Error::new(format!("the host found no answer to {}", text(question)))),
         };
         let (today, mut from) = self.sources();
-        let found = found(&mut from, number, full)?;
+        let found = found(&mut from, number, full, &mut Search::nothing())?;
         if today.insert(asker, number, found) {
             Ok(())
         } else {

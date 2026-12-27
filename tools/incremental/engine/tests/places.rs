@@ -8,7 +8,7 @@ use common::*;
 use incremental::drive::{End, Rerun, drive};
 use incremental::engine::Engine;
 use incremental::kit::in_another_place;
-use incremental::message::{Answer, Asked, Asks, Complete, Given, Output, Part, Question, Ran, Unit, Why};
+use incremental::message::{Answer, Asked, Asks, Complete, Full, Given, Output, Part, Question, Ran, Unit, Why};
 use incremental::place::Below;
 use incremental::store::{Maker, Store};
 use incremental::world::World;
@@ -234,6 +234,106 @@ fn in_a_second_checkout(text: &dyn Fn(&Path) -> String, asked: &dyn Fn(&Path) ->
         assert_eq!(fs::read_to_string(root.join("made")).unwrap(), text(&root));
     }
     end.unwrap()
+}
+
+/// A kept answer that rests on a file in the place is asked again where the place moved, though the old file is still there.
+#[test]
+fn a_layer_over_a_file_in_the_place_is_asked_again_where_it_moved() {
+    let project = Project::new();
+    project.scratch.write("first/list", "one");
+    project.scratch.write("second/list", "two");
+    let index = own("index", "words");
+    let list = || format!("{}/list", project.out());
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked == index { layer(&project.scratch.read(&list()), &[file(&list())]) } else { yes(asked) }
+    };
+    let run = |name: &str| {
+        let words = project.scratch.read(&list());
+        project.makes(name, &words, vec![got(index.clone(), &words)])
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    project.drive(&mut plugin);
+    assert_eq!(project.drive(&mut plugin)["u"], KEPT);
+    project.move_to("second");
+    let ends = project.drive(&mut plugin);
+    assert_eq!(project.has("second/u.text").as_deref(), Some("two"), "{ends:?}");
+    assert!(ran_for(&ends["u"], &index), "{ends:?}");
+}
+
+/// A kept answer whose text, value or file names the place, and which rests on nothing in it, is asked again where the place
+/// moved.
+#[test]
+fn a_layer_that_holds_the_place_is_asked_again_where_it_moved() {
+    type Holds = fn(&Project) -> Full;
+    let holds: [(&str, Holds); 3] = [
+        ("text", |project| Full { answer: Some(Answer::Found(format!("in {}/", project.out()))), ..full() }),
+        ("value", |project| Full { value: Some(json!({"dir": project.out()})), ..full() }),
+        ("file", |project| {
+            project.scratch.write("index.json", &json!({"dir": project.out()}).to_string());
+            Full { file: Some(PathBuf::from("index.json")), ..full() }
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, hold) in holds {
+        let project = Project::new();
+        project.scratch.write("config", "the same");
+        let index = own("index", "words");
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            _ if *asked == index => {
+                Given::Full(Full { rests_on: vec![file("config")], complete: Complete::Yes, ..hold(&project) })
+            }
+            Question::Asks(_) => value(json!(Asks { asks: vec![index.clone()], complete: Complete::Unsaid })),
+            _ => yes(asked),
+        };
+        // The output is outside the place, so that the unit does not know the place by it.
+        let run = |name: &str| {
+            project.scratch.write("made", "made");
+            with_path(done(name, Vec::new()), "text", "made")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        project.drive(&mut plugin);
+        assert_eq!(project.drive(&mut plugin)["u"], KEPT, "{kind}");
+        let before = plugin.times(&index);
+        project.move_to("second");
+        let ends = project.drive(&mut plugin);
+        if plugin.times(&index) == before || !ran_for(&ends["u"], &index) {
+            wrong.push(format!("{kind}: {ends:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "nobody asked again: {wrong:#?}");
+}
+
+/// A kept answer that rests on a file by its whole path is asked again in another checkout, which has the store in common.
+#[test]
+fn a_layer_over_a_whole_path_is_asked_again_in_another_checkout() {
+    let scratch = Scratch::new();
+    let word = own("word", "in");
+    let mut end = None;
+    for checkout in ["a", "b"] {
+        let root = scratch.path(checkout);
+        scratch.write(&format!("{checkout}/in"), checkout);
+        let whole = root.canonicalize().unwrap().join("in").display().to_string();
+        let content = || fs::read_to_string(root.join("in")).unwrap();
+        let answer = |_: Option<&str>, asked: &Question| {
+            if *asked == word { layer(&content(), &[file(&whole)]) } else { yes(asked) }
+        };
+        let run = |name: &str| {
+            fs::write(root.join("made"), content()).unwrap();
+            with_path(done(name, vec![got(word.clone(), &content())]), "text", "made")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        // Twice in the first, so that the answer is kept.
+        for _ in 0..if checkout == "a" { 2 } else { 1 } {
+            let world = World::new(root.canonicalize().unwrap());
+            let mut engine = Engine::new(world, scratch.store(), Some(&mut plugin), Maker::default()).unwrap();
+            end = drive(&mut engine, &[], 1).unwrap().remove("u");
+        }
+        if checkout == "a" {
+            assert_eq!(end, Some(KEPT));
+        }
+    }
+    assert_eq!(scratch.read("b/made"), "b", "{end:?}");
+    assert!(ran_for(&end.unwrap(), &word));
 }
 
 #[test]
