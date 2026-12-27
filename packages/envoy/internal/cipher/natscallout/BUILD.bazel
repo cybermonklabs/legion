@@ -667,9 +667,9 @@ go_tagged_test(
     of = "natscallout_test",
     deadline = 60,
     env = {
-        "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_hub"],
     },
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    images = ["//bazel/images:ci_nats_hub"],
     services = [],
     tag = "natslive",
     tags = ["requires-docker"],

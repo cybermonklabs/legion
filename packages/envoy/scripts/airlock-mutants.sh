@@ -334,7 +334,8 @@ trap cleanup EXIT
 
 copy_envoy() {
 	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
-	mkdir -p "$dest/packages"
+	mkdir -p "$dest/packages" "$dest/bazel/go"
+	cp "$REPO_DIR/bazel/go/nats_server_stamp.bzl" "$dest/bazel/go/"
 	if [[ "$with_lake" == true ]]; then
 		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
 	else
@@ -490,7 +491,7 @@ nats_build() {
 		module="$module/infra"
 		target="./${package#./infra/}"
 	fi
-	(cd "$module" && GOWORK=off go test -c -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2
+	(cd "$module" && GOWORK=off go test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2
 	if [[ ! -x "$bin" ]]; then
 		return 2
 	fi

@@ -79,9 +79,10 @@ if [ "$BS_STACK" = real ]; then
   say "the server's workspace packages: $(tr ',' '\n' <<< "$coverpkg" | wc -l)"
   go build "${dispatch_tags[@]}" -cover -covermode=atomic -coverpkg="$coverpkg" -o "$B/dispatch" ./cmd/dispatch > "$W/go-build.log" 2>&1 || { tail -n 40 "$W/go-build.log"; fail_setup "go build -cover cmd/dispatch"; }
   for pair in cmd/cipherd:broker cmd/dev-oidc-issuer:dev-oidc-issuer internal/cipher/ciphertest/requestseed:requestseed \
-    internal/dispatch/store/cmd/connections:connections internal/testnats/cmd/natsd:natsd; do
+    internal/dispatch/store/cmd/connections:connections; do
     go build -o "$B/${pair#*:}" "./${pair%%:*}" >> "$W/go-build.log" 2>&1 || { tail -n 40 "$W/go-build.log"; fail_setup "go build ${pair%%:*}"; }
   done
+  go build $(scripts/nats-server-stamp.sh) -o "$B/natsd" ./internal/testnats/cmd/natsd >> "$W/go-build.log" 2>&1 || { tail -n 40 "$W/go-build.log"; fail_setup "go build internal/testnats/cmd/natsd"; }
   rm -f "$tree/packages/envoy/cmd/dispatch/zz_browserselect_cover.go"
   if [ "$BS_SHARD" = 1 ]; then
     mkdir -p "$W/res/golist"

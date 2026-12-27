@@ -87,8 +87,8 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -timeout 20m ./...
-go test -count=1 -run '^TestName$' ./internal/bus/
+go test $(scripts/nats-server-stamp.sh) -timeout 20m ./...
+go test $(scripts/nats-server-stamp.sh) -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
 go run ./cmd/dispatch-modules lint
@@ -133,8 +133,8 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites (`cmd/dispatch/README.md`, "Tests").
 The `natsgrant` live suite uses an in-process broker.
 The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
-For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
-A direct run of a test that starts a container through testcontainers-go, such as `go test -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
+For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
@@ -543,7 +543,7 @@ In a row catch-up, fan-out or the role service writes, a harm declared against a
 A row only the listener writes holds no service, so its declarations need no rule while no minimum is set (`asks.Declaration.Writer`); once the rule has a minimum, a listener row's declaration against a minimum record fails too where that minimum does not pass the record's release, below it or refused.
 A varying trial's kinds are declared harms under each of these rules, and its declaration names a file of two recorded runs at one head that show it varies (`asks.Declaration.SeenIn`), which a unit test of `asks` reads.
 A rule no release may carry fails every trial of Envoy's code.
-Once the run's own linked nats-server is a patched build the rule lists, by its version and the commit of the pseudo-version that forced-order.sh hands the run as `ENVOY_FORCED_ORDER_NATS_VERSION`, or is at or above the rule's minimum, or, with no minimum set, the release of a minimum record, every declared harm fails, a varying one included, since a build with the fix has none to declare; a release reads no commit and is listed nowhere.
+Once the run's own linked nats-server is a patched build the rule lists, by its version and the commit of the pseudo-version that forced-order.sh hands the run as `ENVOY_FORCED_ORDER_NATS_VERSION`, or is at or above the rule's minimum, or, with no minimum set, is at or above `FirstFixed` in the shipped-fix record of its own major and minor release line, every declared harm fails, a varying one included, since a build with the fix has none to declare; a release reads no commit and is listed nowhere.
 
 ## Contract source of truth
 

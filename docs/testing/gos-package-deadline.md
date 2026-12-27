@@ -5,7 +5,7 @@
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/api
+go test $(scripts/nats-server-stamp.sh) -timeout 20m ./internal/dispatch/api
 ```
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
@@ -96,7 +96,7 @@ and a command that runs the whole package passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/legion/
+go test $(scripts/nats-server-stamp.sh) -timeout 20m ./internal/dispatch/legion/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
@@ -153,7 +153,7 @@ Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them 
 ```sh
 cd packages/daemon
 LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
-  go test -race -timeout 30m ./internal/daemon/
+  go test $(../envoy/scripts/nats-server-stamp.sh) -race -timeout 30m ./internal/daemon/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

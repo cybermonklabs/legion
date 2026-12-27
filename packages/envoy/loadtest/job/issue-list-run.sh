@@ -995,7 +995,7 @@ EOF
 build_api_test() { build_test_binary "$1" "$api_rel" "$2" "$3"; }
 
 build_test_binary() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -c $(nats_server_stamp .) -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1148,6 +1148,9 @@ base_tree_for_tests() {
   local tree=$work/base-tree t f seams=$api_rel/issue_list_stream_seams_test.go seed=packages/envoy/internal/dispatch/store/storetest/issuelistseed
   fetch_commit "$base_commit"
   export_base "$tree"
+  if git -C "$src" cat-file -e "$base_commit:bazel/go/nats_server_stamp.bzl" 2>/dev/null; then
+    git -C "$src" archive "$base_commit" bazel/go/nats_server_stamp.bzl | tar -x -C "$tree" || fail "could not export bazel/go/nats_server_stamp.bzl at $base_commit"
+  fi
   : >"$out/base-tree.txt"
   for t in "${!test_files[@]}"; do
     f=${test_files[$t]}
@@ -1250,7 +1253,7 @@ run_check_stream() {
 
 
 run_v1_same() {
-  local b h t v instant rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
+  local b h t v instant rc=0 stamp=() failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
   local evidence=$out/v1-evidence helper=$job_dir/v1-evidence-build.sh
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
@@ -1278,18 +1281,19 @@ run_v1_same() {
     "$head_commit" "$base_commit" "$instant" "${instant%Z}.000000001Z" >"$out/v1-same.txt"
   cat -- "$evidence/base/executables.sha256" "$evidence/head/executables.sha256" >>"$out/v1-same.txt"
   cp -- "$src/$compare" "$evidence/issue_list_v1_compare_test.go"
+  mapfile -t stamp < <(nats_server_stamp "$src/packages/envoy")
   {
     printf 'cd %q\n' "$src/packages/envoy"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
-      "$h/envoy-dispatch" "$b/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" "$test_db" "$test_timeout" "^${v1_small_test}\$"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
-      "$h/envoy-dispatch" "$b/envoy-dispatch" "$test_db" "$test_timeout" '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$'
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test %s -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+      "$h/envoy-dispatch" "$b/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" "$test_db" "${stamp[*]}" "$test_timeout" "^${v1_small_test}\$"
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test %s -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+      "$h/envoy-dispatch" "$b/envoy-dispatch" "$test_db" "${stamp[*]}" "$test_timeout" '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$'
   } >"$evidence/test-commands.sh"
   tar -C "$out" -czf "$out/v1-evidence.tgz" v1-evidence || fail "could not archive the complete evidence overlay"
   upload "$out/v1-same.txt" "$out/v1-evidence.tgz" "$out/v1-base-build.log" "$out/v1-head-build.log"
   (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
     DISPATCH_LATER_SERVER=$h/envoy-dispatch-plus-1ns DISPATCH_TEST_DATABASE_URL=$test_db \
-    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
+    GOWORK=off go test "${stamp[@]}" -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
     >"$out/v1-small.test.log" 2>&1 || rc=$?
   upload "$out/v1-small.test.log"
   v=$(test_verdict "$out/v1-small.test.log" "$v1_small_test")
@@ -1303,7 +1307,7 @@ run_v1_same() {
   rc=0
   (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
     DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 \
-    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^($(
+    GOWORK=off go test "${stamp[@]}" -count=1 -v -timeout "$test_timeout" -run "^($(
       IFS='|'
       echo "${v1_tests[*]}"
     ))\$" ./cmd/dispatch/) >"$out/v1-same.test.log" 2>&1 || rc=$?
@@ -4107,6 +4111,8 @@ esac
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$src/scripts/e2e/lib/nats-server.sh"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 

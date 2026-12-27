@@ -53,6 +53,12 @@ go_stdlib_cache(
     visibility = ["//tools/moves:__subpackages__"],
 )
 
+go_stdlib_cache(
+    name = "go_stdlib_cache_trimpath",
+    trimpath = True,
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 go_cgo_stdlib_cache(
     name = "go_cgo_stdlib_cache",
     visibility = ["//tools/models:__subpackages__"],
@@ -186,10 +192,10 @@ linux_tool(
     target = "nats-server",
 )
 
-linux_tool(
+alias(
     name = "nats_server_2_15_4",
-    repository = "nats_server",
-    target = "nats-server",
+    actual = "@com_github_nats_io_nats_server_v2//:v2",
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(

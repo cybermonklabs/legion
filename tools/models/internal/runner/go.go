@@ -300,6 +300,14 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		row.Verdict = noResult(err.Error())
 		return row, nil
 	}
+	stamp, err := s.stampFlags(ctx)
+	if err != nil {
+		if interrupted := interruptErr(ctx); interrupted != nil {
+			return report.Row{}, interrupted
+		}
+		row.Verdict = noResult(err.Error())
+		return row, nil
+	}
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
 		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
@@ -326,7 +334,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	if match := manifest.LiteralGoRun.FindStringSubmatch(pattern); match != nil {
 		expected = strings.Split(match[1]+match[2], "|")
 	} else {
-		listing := capture(goTestCommand(test, "-list", pattern, pkg), 0, false)
+		listing := capture(goTestCommand(test, stamp, "-list", pattern, pkg), 0, false)
 		if listing.Incomplete() || listing.Code != 0 {
 			return noresult(listing, "Go could not list selected tests", false)
 		}
@@ -336,7 +344,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 			}
 		}
 	}
-	argv := goTestCommand(test, "-json", "-run", pattern)
+	argv := goTestCommand(test, stamp, "-json", "-run", pattern)
 	if runner != "" && fuzz == "" && row.Fault == "" {
 		root := env["TEST_SRCDIR"]
 		if !filepath.IsAbs(root) {
@@ -425,8 +433,22 @@ func goCommand(test manifest.GoTest, subcommand string, args ...string) []string
 	return append(append([]string{"go", subcommand}, selection.GoTags(test.Tags)...), args...)
 }
 
-func goTestCommand(test manifest.GoTest, args ...string) []string {
-	return append(goCommand(test, "test", "-trimpath", "-count=1"), args...)
+func goTestCommand(test manifest.GoTest, stamp []string, args ...string) []string {
+	return slices.Concat(goCommand(test, "test", "-trimpath", "-count=1"), stamp, args)
+}
+
+const stampHelper = "packages/envoy/scripts/nats-server-stamp.sh"
+
+func (s *session) stampFlags(ctx context.Context) ([]string, error) {
+	helper := filepath.Join(s.Root, stampHelper)
+	if !manifest.RegularFile(helper) {
+		return nil, nil
+	}
+	out := s.capture(ctx, checker.Command{Args: []string{"bash", helper}, Dir: s.Root, Env: s.env, Timeout: manifest.GoMetadataBound, SplitStderr: true})
+	if out.Incomplete() || out.Code != 0 {
+		return nil, fmt.Errorf("%s: %s", stampHelper, cmp.Or(out.Problem, manifest.OneLine(out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	}
+	return strings.Split(strings.TrimSpace(out.Text), "\n"), nil
 }
 
 func goTime(out checker.Output) *report.GoTime {

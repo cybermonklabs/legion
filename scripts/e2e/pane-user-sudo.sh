@@ -119,7 +119,7 @@ the_go_row() {
     LEGION_TEST_SUDO=$sudo_path \
     LEGION_TEST_LEGION=$legion_binary \
     LEGION_TEST_PG_DSN=$LEGION_E2E_PG_DSN \
-    go -C "$root/packages/daemon" test -v -count=1 -run "^($name)\$" \
+    go -C "$root/packages/daemon" test $("$root/packages/envoy/scripts/nats-server-stamp.sh") -v -count=1 -run "^($name)\$" \
     -exec "$work/open-to-the-pane-user" "./$package/" >"$log" 2>&1 || status=$?
   if [ "$status" != 0 ] || ! go_tests_passed "$log" "$name" >/dev/null; then
     note "go test -v -count=1 -run '^($name)\$' ./$package/ exited $status, and a row that passes exits 0 with a --- PASS line of its own; see $log"

@@ -235,8 +235,8 @@ else
   (
     cd "$envoy_dir"
     go build -o "$listener_binary" ./cmd/listener
-    go build -o "$nats_binary" ./internal/testnats/cmd/natsd
-    go build -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
+    go build $(scripts/nats-server-stamp.sh) -o "$nats_binary" ./internal/testnats/cmd/natsd
+    go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
   )
 fi
 

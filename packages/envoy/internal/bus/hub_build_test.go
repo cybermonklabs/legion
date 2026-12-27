@@ -364,11 +364,6 @@ func TestTheFirstINFOOfASocketIsReadAcrossReads(t *testing.T) {
 	}
 }
 
-// stampFlag is how a host go test stamps this test binary's nats-server with a commit, as
-// bus_test's x_defs does under Bazel: an in-process server's INFO gives as git_commit what that
-// variable holds, and a test binary has no VCS stamp that nats-server's init would read instead.
-const stampFlag = "-ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1"
-
 // A server whose INFO names no git_commit is refused while its version is listed at its commit:
 // the server is a stamped one, served directly under the same rule, and its commit is removed only
 // by testnats.StripCommitRelay, so the refusal is the missing commit's and never an unstamped
@@ -382,7 +377,7 @@ func TestAGateRefusesAStampedServerReadWithoutItsCommit(t *testing.T) {
 	build, _, err := connectedHubBuild(testwait.Context(t), direct)
 	require.NoError(t, err)
 	if build.GitCommit == "" {
-		t.Fatalf("the in-process nats-server %s names no git_commit, so it is not stamped: run the test with %s, as bus_test's x_defs does", build.Version, stampFlag)
+		t.Fatalf("the in-process nats-server %s names no git_commit, so the stamp rule did not build this test: under go, run go test with the flags packages/envoy/scripts/nats-server-stamp.sh prints", build.Version)
 	}
 	rule := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}, Patched: []natsversion.HubBuild{build}}
 	require.NoError(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule, func() *nats.Conn { return direct }).Serving(testwait.Context(t)),

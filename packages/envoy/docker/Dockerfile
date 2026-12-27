@@ -54,13 +54,14 @@ WORKDIR /src
 
 ENV GOPROXY=https://proxy.golang.org|direct
 
-RUN apk add --no-cache git
+RUN apk add --no-cache bash git
 
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 RUN go mod download
+COPY bazel/go/nats_server_stamp.bzl /bazel/go/
 COPY packages/envoy ./
 RUN cd infra && go work init . ..
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
@@ -96,7 +97,7 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/event-jobs ./cmd/event-jobs \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
+    bash -c 'mapfile -t flags < <(../scripts/nats-server-stamp.sh "$1") && go build "${flags[@]}" -o /out/envoy-infra ./cmd/envoy-infra' _ "$build"
 
 FROM build AS dispatchd-test
 ARG LEGION_COMMIT=

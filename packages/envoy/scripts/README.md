@@ -1003,7 +1003,10 @@ It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked i
 `config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
 stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
 `clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
-variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
+variables, each required. `RIG_NATS_SERVER` names the nats-server `packages/envoy` links, built
+with `GOWORK=off go -C packages/envoy build $(packages/envoy/scripts/nats-server-stamp.sh) -o <out> github.com/nats-io/nats-server/v2`,
+never a box's own, which may be the stock release.
+Each line is PASS, FAIL or UNKNOWN, and the last counts them.
 `clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
 
 ## backend-count.sh
@@ -1019,7 +1022,8 @@ packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
 ```
 
 It runs only the named tests in only the named packages, `go test -json -count=1 -timeout 5m
--run '^(TEST|…)$' PACKAGE...`, each package a `./` path under `packages/envoy`, and prints
+-run '^(TEST|…)$' PACKAGE...` with the flags of `nats-server-stamp.sh`, since the packages' tests
+link nats-server, each package a `./` path under `packages/envoy`, and prints
 `TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`. It exits 1 when no package or no
 test is named, when a package is not a `./` path, when a name is not a Go test name, when a named
 test has no passing run on some store (a test in none of the named packages included), or when go
@@ -1045,7 +1049,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
 `database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox.
 `required-cases-check.sh`, the check of the API's issue-list targets, first refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
-To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
+To read a local run, write its report with `go test $(scripts/nats-server-stamp.sh) -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
@@ -1058,6 +1062,26 @@ A report that is missing, empty or no test2json stream, one that holds no test o
 A failed test fails the count.
 It exits 0 only when tests ran, none skipped but the expected ones and none failed.
 A failure prints, on stderr, each failed test, each test a failed package never finished, that package's output from its first `panic: ` on, that of its tests that did not pass, and any line test2json files under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary's goroutine dump and a data race report among them), and the build output.
+
+## nats-server-stamp.sh
+
+Prints, one a line, the go flags of the stamp rule for each build or test outside Bazel that links the nats-server that `go.mod` names: `-buildvcs=false`, and an `-ldflags` whose `-X` sets nats-server's `gitCommit` to `NATS_SERVER_GIT_COMMIT` of `bazel/go/nats_server_stamp.bzl`.
+Bazel stamps the same value through `//patches:nats-server-stamp.patch`, on the server's library, so every binary and test that links it carries it, and `TestTheStampValueIsTheReplacedCommit` (`internal/testnats`) holds the value to the start of the linked commit: the commit in each `replace`, or, where none of the three modules has a `replace`, the required release's commit, which `NATS_SERVER_RELEASE_COMMITS` of the same file records from its tag.
+`//packages/envoy/internal/testnats:testnats_bazel_test` starts `//bazel/nats:server`, which runs `//bazel/tools:nats_server_2_15_4` as every `//bazel/nats` service does, and fails unless its INFO announces that release and that commit's first seven characters.
+nats-server's `init()` puts the build's `vcs.revision` in `gitCommit` wherever the build records one, which in a checkout is the checkout's own commit, so a stamped build records none.
+Its arguments are more linker flags for its `-ldflags`, since go keeps only the last `-ldflags` it is given; with arguments that line holds spaces, so read the lines into an array:
+
+```bash
+go build $(scripts/nats-server-stamp.sh) -o natsd ./internal/testnats/cmd/natsd
+go test $(scripts/nats-server-stamp.sh) -run '^TestTheRuleStampsTheModuleBuiltServers$' ./internal/testnats/
+mapfile -t stamp < <(scripts/nats-server-stamp.sh -s -w)
+CGO_ENABLED=0 go build "${stamp[@]}" -o natsd ./internal/testnats/cmd/natsd
+```
+
+Every script and workflow that runs `go build` or `go test` outside Bazel on a package that links `github.com/nats-io/nats-server/v2/server` passes its flags, whether or not a test there reads the stamp, and `cmdtest`'s builds take them too.
+A `go test` run by hand needs them where a test reads an in-process server's `git_commit` (`internal/testnats`, `internal/bus`): without them that test fails naming this script.
+A missing value file, or one with no single `NATS_SERVER_GIT_COMMIT = "<hex commit>"` line, makes it exit 1 and print a flag that go refuses, so a build that takes its output as arguments stops rather than running unstamped.
+Hooked builds (`forced-order.sh`) link a patched copy and take no stamp.
 
 ## forced-order.sh
 
@@ -1075,12 +1099,21 @@ packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/bus/
 packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 ```
 
-It copies nats-server's module at the version it runs out of the module cache, applies
-`internal/testnats/testdata/hooked/v<version>/server.patch` to the copy, and adds the shared
-`testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
-`zz_measure_write.go` (its consumer state writer, and on 2.15.4 the duplicate-window
-hooks, which read that version's own fields, and the last-sequence reads and block helpers that
-`internal/lastseqfault` calls). It then runs
+It copies the nats-server module the build links out of the module cache: the release `go.mod`
+requires, or the module version its `replace` names (a `replace` by a directory is refused), or,
+with `-server`, that stock release. It reads the copy's base release from `VERSION` in its
+`server/const.go` and applies one hook set of `internal/testnats/testdata/hooked/v<base>/`: the
+stock set at the directory's top, or a ported set in a subdirectory named for the change it ports
+(`v2.15.4/loadlastseq-fix/`). A set whose `server.patch` hooks `lastSeqLocked` fits only a copy
+whose `lastSeqLocked` is, byte for byte, the one its `zz_measure_write.go` holds between
+`/*lastSeqLocked` and `lastSeqLocked*/`, and any set fits only a copy its `server.patch` applies to
+with `--fuzz=0`; a copy that no set fits, or two do, is refused, and none runs unhooked. To the
+copy it adds the shared `testdata/hooked/zz_measure.go` (the event, the hook and the reporting
+helpers) and the set's `zz_measure_write.go` (its consumer state writer, and on 2.15.4 the
+duplicate-window hooks, which read that version's own fields, and the last-sequence reads and
+block helpers that `internal/lastseqfault` calls), and writes `server/zz_measure_digest.go`, the
+sha256 of the hooked source tree, which a run reads as `MeasureSourceDigest`, a restart keeping it.
+A hooked build links that copy and takes no stamp (`nats-server-stamp.sh`). It then runs
 `go test -tags odatrace -race -v -run '^TestForcedOrder'` with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
@@ -1091,8 +1124,7 @@ directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
 The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
-A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
-the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -1120,11 +1152,10 @@ transient fault on the check alone; `-drop` takes neither, since neither has a h
 it.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
-default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
-nats-server version, by default the one the build links; 2.15.4 (the clustered hub's) and
-2.10.29 are hooked, and any other version is refused, so a module
-that moves to a new nats-server fails here until its hooks are ported; an empty value
-is refused too. `-drop <point>` removes the hook calls that pass that point, exactly,
+default), and the packages are relative to it; an empty `-C` is refused. `-server` runs that stock
+nats-server release in place of the one the build links, outside the two-build window; a release
+with no hook set is refused, so a module that moves to a new nats-server fails here until its
+hooks are ported; an empty value is refused too. `-drop <point>` removes the hook calls that pass that point, exactly,
 before the build, which is each test's control: a test holding at a dropped point fails
 waiting for its hold, and with `-drop server.shutdown` the test that stops a held server
 fails at its own deadline, since the stop then waits for the parked goroutine. A name no hook of
@@ -1142,11 +1173,33 @@ hyphens. Any other value is refused.
 Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
 Go also writes a replaced module's path into the binary. The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them; `hooked_copy_path_test` reads that path from every test binary the build actions make.
 The build actions of both rules (`forced_order_binaries`, `hooked_test_binaries`) start from a seed, `forced_order_seed` and `lastseqfault_seed` (`go_module_seed`, `bazel/go/module_seed.bzl`): a Go build cache that holds the standard library and the other modules' packages compiled with the action's flags, so an edit to a file of this repository compiles only this repository's packages and the hooked nats-server.
-Each action's log says how many cache entries came from the seed and how many it did not hold (`seedcache exec`), and an action that took none fails: its flags and the seed's then differ.
+Each build's log says how many cache entries came from the seed and how many it did not hold (`seedcache exec`), and a build that took none fails: its flags and the seed's then differ.
+Build (2) of the fault cases (below) compiles nothing outside its window and takes no entry, so `hooked-binaries.sh` runs each `go test` under `seedcache exec`, not the whole script.
 The race builds of `forced_order_binaries` also compile C with Zig, which lies at another path on each run: the action calls it by name and leaves out debug information, C's and the binary's, since both the path given in `CC` and the paths in that information changed the bytes.
 A module with no workspace has no such name: Go reads a `go.mod`'s relative path from the module's own directory, so that build keeps the copy's absolute path and its binary differs each time.
-`-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
+`-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version`, `source-digest` (the hooked tree's digest), `test2json` and, under `-build`, the `plan` and each build value its build has (`build`, `patch-sha256`, `module-sum`, `reverted`).
+`-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips.
+It hands each build value to the run as `ENVOY_FORCED_ORDER_BUILD`, `ENVOY_FORCED_ORDER_PATCH_SHA256`, `ENVOY_FORCED_ORDER_MODULE_SUM` and `ENVOY_FORCED_ORDER_REVERTED`.
+Where the directory's plan has the window open, it refuses to run without the build's own identity: the `build` value and, on build (2), `patch-sha256` for a reversed member, `module-sum` for the release before the first fixed one, or `module-sum` and `reverted` for a reverted release.
+It refuses a build (2) directory that holds the closed window's plan alone, since that directory holds no build to run.
+It also refuses `-server`, `-build`, `-drop` and `-norace`, which belong to the build.
 Each binary's output reaches the log as it comes, and a binary that ends with no verdict of its package, as one that panics on its timeout does, gets its package's `FAIL` line and fails the run.
+
+`-build linked|without-fix` makes one of the two hooked builds of the fault cases' two-build window, which `internal/lastseqfault/window` reads from the head's files alone: its planner, `window/cmd/plan` (`FORCED_ORDER_PLAN` names one built already, and otherwise go runs it from Envoy's module), prints the plan, and the script refuses a plan whose linked module or release is not the build's.
+Outside the window, `linked` is the one build and sets no build value, and `without-fix` writes the plan alone and builds nothing.
+Inside it, `linked` is build (1), the module version Envoy links (the release `go.mod` requires, or the cut its `replace` names), which the judge treats as a build with the fix (`ENVOY_FORCED_ORDER_BUILD=linked`), and `without-fix` is build (2), on which the declarations of harm apply (`ENVOY_FORCED_ORDER_BUILD=without-fix`): the linked cut with the fix member's own diff, `testdata/hooked/v<base>/loadlastseq-fix.patch`, applied in reverse with `--fuzz=0`, with the patch's sha256; or, where Envoy links a release at or above its line's first fixed release (`asks.Ask.FirstFixed`), NATS's release before that one, stock, with its `h1:` module sum; or, for a line with no release before its first fixed one, that release with `revert.patch` applied in reverse, with its module sum and the commits `revert.commits` lists.
+The planner refuses any other module as build (2), a pre-release among them.
+For a cut below its line's first fixed release, or on a line with no shipped-fix record, build (1) reads the linked module's source and refuses a cut record whose member statement the source does not bear out: `yes` where the reverse of the base's `loadlastseq-fix.patch` does not apply with `--fuzz=0`, or `no` where that reverse applies or the patch itself does not.
+It refuses the cut too where that patch is missing, empty or no diff, since nothing then reads the source.
+`v2.15.4/loadlastseq-fix.patch` is the change that upstream's `ef851475debdb9aebf6add5f7d19ef495331d60a` makes to `server/filestore.go`, at v2.15.4's line numbers; that commit's other file, `server/filestore_test.go`, is left out, since its hunk does not apply to v2.15.4 and no build here compiles it.
+Build (2) is refused where a file it reverses with is missing or empty: `loadlastseq-fix.patch`, or `revert.patch` and `revert.commits`.
+`-build` takes no `-server`, `-compile` or `-prepare`.
+`forced-order.test.sh` runs the script and the real planner on fixture checkouts (`testdata/forced-order`); the planner's `-records <file>`, which `forced-order.sh` never passes, gives it a case's shipped-fix records and hub rule in place of the ones it compiles in.
+`forced-order.test.sh [<part> [<planner>]]` runs the cases of one part, or every part with `all` or no argument, and builds the planner with go unless `<planner>` names one built already.
+CI runs each part as a small target of its own, `//packages/envoy/scripts:forced_order_script_<part>_test` with `_` for each `-` of the part's name, and `//packages/envoy/scripts:forced_order_script_test` is the suite of them all; a target fails where `BUILD.bazel` declares other parts than the script has.
+The script needs go, jq and GNU patch.
+The fixture builds read their modules from a module cache that the script writes, with `GOPROXY=off`, so no case reaches the network.
+The hook fixtures of 2.15.6 and 2.15.7 keep the member's diff, and 2.15.6-rc.1 has a hook set, so only the rules of `forced-order.sh` and the planner skip the source read of the first two and refuse the third as build (2).
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
@@ -1162,14 +1215,28 @@ own writes through `internal/lastseqfault`'s `Run`, are named `TestLastSeqFault�
 `TestForcedOrder` run selects them.
 Each case states what each of its controls must show (`lastseqfault.Case.Expect`), and a trial fails where its outcome differs, either way.
 Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a package with no build tag, so a service's check reads it at release time without the fault build: `asks.Declared` lists each trial whose harm a case declares, by row, owner, shape, fault and placement, with the link of the record it rests on; a trial that varies inside nats-server names, in `SeenIn`, a file under `internal/lastseqfault/asks/testdata/seen` holding the report lines of two recorded runs at one head, one with the harm and one without, which `asks`'s unit test, run by every pull request that reaches it, holds it to.
-`asks.Asks` holds, by that link, the record of each answered ask on a patched server, with the answer and the kinds of harm it covers, and the minimum record, keyed by its NATS release's page, which names that release's build and all three kinds; the pull request that first declares against a record copies it from Dispatch, whichever issue owns the harm.
-`lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
-`lastseqfault_tests` (`lastseqfault.bzl`) makes their targets, `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/` and `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/`: each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
+`asks.Asks` holds, by that link, the record of each answered ask on a patched server, with the answer and the kinds of harm it covers, and each shipped-fix record, keyed by its NATS release's page, which names that release's build, its line, the line's first fixed release (`FirstFixed`) and all three kinds; the pull request that first declares against a record copies it from Dispatch, whichever issue owns the harm.
+`lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a shipped-fix record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, the first fixed release in its own line's shipped-fix record; each trial's line of the report carries its `ask` and `answer`.
+On build (1) of the two-build window no declaration applies and any harm of Envoy's code fails, while a planted control there may show harm or not, but for one marked to show none on every build.
+On build (2) the declarations apply with no regression rule, and each planted control shows the kind it states; each trial's line records the control's expectation in `control_expects` as well as in words.
+`lastseqfault_tests` (`lastseqfault.bzl`) makes their targets from that file's two lists, on build (1) for each package of `FAULT_CASE_PACKAGES` and on build (2) for each of `SECOND_BUILD_PACKAGES`; a listed package that the call gives no cases fails the load.
+Their names are `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/` and `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/` on build (1), and `lastseqfault_without_fix_<case>_<trial>_test` and `lastseqfault_listener_without_fix_<case>_<trial>_test` on build (2).
+Each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary of its build, which `hooked_test_binaries` (`hooked_binaries.bzl`, with `build = "without-fix"` for build (2)) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
+Each target reads the head's files from declared runfiles, and the linked nats-server's `server/const.go` from the runfiles `LASTSEQFAULT_NATS_SERVER_SRCS` names.
+A target of build (2) runs `internal/lastseqfault/window/cmd/secondbuild`, which refuses root and reads the window from the head's files, never from the build directory.
+Inside the window and outside it, the target fails where its runfiles lack an input of build (2) (`go.work` and each used module's `go.mod`, `internal/testnats/testdata/hooked`, the shipped-fix records, the hub rule, `lastseqfault.bzl`, the recipe and wrapper, the planner's sources and each file the build directory's listing names).
+It also fails where the build directory is not the one that the head's plan decides: the build without the fix inside the window, and the closed plan alone outside it.
+Outside the window it then asks no trial and passes.
+Inside it, it runs the wrapper, `lastseqfault-without-fix.sh`, as a child, which runs `forced-order.sh -binaries`, and checks what the child left, so a wrapper that returns early or hides a failed trial fails the target.
+There, each target fails unless the child's output shows go test's pass of each case that the target runs, or that `LASTSEQFAULT_SLICES` names for the census.
+A trial's target also fails unless its report holds one line for each trial of its selection and no other, by the test's full name (`test`), each on build (2) with the directory's `source-digest` and the identity its kind needs, and each planted control with the harm its `control_expects` asks.
 Each target is `small` and runs one trial on three hooked servers inside its declared test binary, on loopback ports. The runner passes Bazel's `TEST_TIMEOUT` to Go; `testwait` reserves a quarter of that time (15 s for a small target), up to 30 s, for cleanup and reporting.
 Under the every-copy fault the second writer's write gets `bus.RequestTimeout` plus 1 s (`everyCopyWriteWait`), and every other write 15 s (`writeWait`): `bus.writtenWithin` resends a write that draws no stream response until `RequestTimeout` after its first send, and a role claim's tries keep back up to 1 s for its cleanup read (`store.ClaimTriesDeadline`).
 Under Bazel, the servers store their files under `TEST_TMPDIR`. For the four role-claim trials selected by `Case.EveryCopyOnMemoryFilesystem`, a direct Linux run uses `/dev/shm` when `TEST_TMPDIR` is unset or empty. In both modes the harness makes every copy's block file unreadable and checks the declared harms after every copy recovers.
 
-The campaign runs only on nats-server 2.15.4: the rig refuses any other server (`lastseqfault.go`'s `start`), and 2.10.29's hooks have no `lastseq.check` or `lastseq.read` point, so a trial's wait for the check could not run there.
+The fault campaign runs on a nats-server whose hooks have the `lastseq.check` and `lastseq.read` points.
+2.10.29's hooks have neither, so a trial's wait for the check could not run there.
+On the first build each trial fails unless its servers announce the release that the head's files link.
 The fault itself is not 2.15.4's alone: 2.10.29's `LoadLastMsg` also answers a block it cannot load as "not found", which a check of expected sequence 0 takes as a match.
 A run waits for its members to agree on the stream's leader and its current copies, read from each member's own state, and for that leader to serve: to lead the stream in its own state and answer a `$JS.API.STREAM.MSG.GET` of the last sequence with its message, or, for an empty stream, a get of sequence 1 with "not found", an answer only the stream's leader gives (`testnats.Cluster.AwaitAgreedStreamLeader` and `MoveAgreedStreamLeader`), not by polling `STREAM.INFO`, which draws no answer while the stream elects a leader.
 Before the fault, a trial waits for the stream's leader to apply the first record (`AwaitMemberApplied`), since a leader refuses a conditional write on a subject whose last write it has not finished applying without reading the subject's last sequence, and reads the last sequence from member 0's own state while member 0 leads the stream (`LeaderLastSeq`).
@@ -1179,16 +1246,21 @@ The figure leaves out the time from the check to the writer's answer, which the 
 The role claim owns a record as its own read-back requires (`store.RoleClaim.HeldByClaimant`: the record names the claimant's session and client instance), so its success after its send gave up stands when its own write landed.
 After the release it waits for the hooked server to report the write's expected-last-subject-sequence check and, except in the faulted-read control, fails unless that check met the fault: a failed load, on member 0 when the fault is on member 0 alone.
 At the before-reads placement no hold stands: once the second writer answered, the trial waits for the server's last-sequence check of its write and requires that check to have met the fault before anything clears, then applies the last case.
-A writer there that published nothing fails by name when its send gave up first, or when it always publishes; otherwise it is judged as having written nothing.
+A writer there that published nothing fails by name when its send gave up first, or when it always publishes; otherwise it is judged as having written nothing, and its trial fails unless a read of its own, by its client and of a subject it reads, met the fault.
 A writer's answer is the moment its send answered (`Contender.Write`'s `answered`), not the end of the work it does after it: a claim's handover, or a kept cursor's walk past its first cursor write.
-Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming every target's trial; `Run` then runs no trial and fails unless each trial of its case is in exactly one of them, so a new case or trial fails the census until a target runs it.
+Each package's `<name>_census_test` and `<name>_without_fix_census_test` run every case with `LASTSEQFAULT_SLICES` naming the trial of each target of their build; `Run` then runs no trial (`window.Census`) and fails unless each trial of its case is in exactly one of them.
+A new case or trial fails the census until a target runs it.
+The census also fails a case whose planted controls, by the kinds of harm each states, do not together include the harm the case names (`Case.ControlsShow`), since each control's own target checks only the kind that control states.
+The census of build (2) runs inside the window only.
+Each planted record of the fault check's plants has a row in a unit or script test, and `internal/lastseqfault/testdata/plants/ledger.tsv` and `internal/lastseqfault/window/testdata/plants/ledger.tsv` map each plant and its control, by the check's words, to that row; `window`'s tests require each ledger row to match exactly one row name in the test source, without executing the control.
 The targets run from declared runfiles with `block-network`, without `no-sandbox` or `external`, so Bazel can reuse their results. Loopback-only networking requires a sandbox that enforces `block-network`.
 `ci` runs them on a pull request whose change reaches them through the build graph.
 The cases make a block unreadable by its mode, which root ignores. Slice targets set `LASTSEQFAULT_REQUIRE=1` so they fail if a trial cannot run.
 Bazel writes `lastseqfault-report.jsonl` in each trial target's test outputs. Ordinary cacheable runs leave its `head` field empty; the invocation records the commit and cache status.
 To capture report lines for a varying-trial declaration, run the trial with `--nocache_test_results --test_env=LASTSEQFAULT_HEAD=<commit>` at that commit.
-Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
-`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
+Outside Bazel, run them as a user that is not root, with the build, the report's file and the commit named:
+`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -build linked -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
+Outside the two-build window that is the one build; inside it that is build (1), and a second run with `-build without-fix` runs build (2).
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
@@ -2508,7 +2580,7 @@ captures=$(mktemp -d "$TMPDIR/scalar-captures.XXXXXX")
 bash packages/envoy/scripts/build-released-scalar-client.sh --commit "$release" --with-broker --out "$released"
 BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="$released" \
   BROKER_TEST_SCALAR_CAPTURE_DIR="$captures" \
-  go -C packages/envoy test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+  go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
   -run '^(TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|TestThePreviousScalarProducerResponse)$'
 ```
 
@@ -2591,7 +2663,7 @@ PY
 introspect=$root/packages/envoy/internal/cipher/oauth/introspect.go
 wire=$root/packages/envoy/internal/cipher/oauthwire/oauthwire.go
 scalar_api() {
-  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m \
+  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" go -C "$root/packages/envoy" test $("$root/packages/envoy/scripts/nats-server-stamp.sh") -count=1 -v -parallel=1 -timeout=10m \
     ./cmd/cipherd -run '^(TestTheBinaryBoundsScalarValidity|TestTheBinaryRevokesOneOfItsOwnAccessTokens)$'
 }
 boundary() {
@@ -2600,7 +2672,7 @@ boundary() {
 }
 released_live() {
   BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="${released:?}" \
-    go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+    go -C "$root/packages/envoy" test $("$root/packages/envoy/scripts/nats-server-stamp.sh") -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
     -run '^TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer$'
 }
 ```
@@ -3087,7 +3159,7 @@ p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSU
 
 ```bash
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
+  go test $(scripts/nats-server-stamp.sh) ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
 ```
 
 Both exports, this one and `near-copy-replay.sh`, read each spec version through
@@ -3120,7 +3192,7 @@ A database seeded before the seed wrote deliveries holds no answers subjects, so
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
-  go test -run TestStatementTimings -v -count=1 -timeout 90m \
+  go test $(scripts/nats-server-stamp.sh) -run TestStatementTimings -v -count=1 -timeout 90m \
   ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
 ```
 
@@ -3140,7 +3212,7 @@ does, so it also needs `DISPATCH_BENCH_TIMING` set, and it skips without it.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
-  go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
+  go test $(scripts/nats-server-stamp.sh) -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
 ```
 
 ### The write routes
@@ -3192,17 +3264,17 @@ database measured.
 ```bash
 cd packages/envoy
 # 1. Write subjects.sql: benchtime's rules for the project, its issue's vector and the three words.
-DISPATCH_SEARCH_SPLIT_OUT=$OUT go test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
+DISPATCH_SEARCH_SPLIT_OUT=$OUT go test $(scripts/nats-server-stamp.sh) -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
 # 2. Read the subjects of the database measured.
 psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -f "$OUT/subjects.sql" -o "$OUT/subjects.json"
 # 3. Write split.sql and split.json. The test prepares each statement on a migrated database of its own
 #    to learn its parameter types; on the seeded database it also holds subjects.json to benchtime's rules.
 DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_BENCH_DATABASE_URL="$URL" \
-  go test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
+  go test $(scripts/nats-server-stamp.sh) -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
 # 4. Explain every run; psql writes each plan under $OUT/plans.
 psql "$URL" -X -q -v ON_ERROR_STOP=1 -f "$OUT/split.sql"
 # 5. Print each part's medians, spreads and match counts, and apply the rule.
-DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
+DISPATCH_SEARCH_SPLIT_IN=$OUT go test $(scripts/nats-server-stamp.sh) -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
 ```
 
 Each run is `explain (analyze, buffers, verbose, format json) execute` of a statement prepared once,
@@ -3299,12 +3371,12 @@ read_file() {
 }
 # 1. Write subjects.sql and subjects-read.sql.
 DISPATCH_SEARCH_SPLIT_PASS_OVER='<word>,...' DISPATCH_SEARCH_SPLIT_OUT=$OUT \
-  go test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
+  go test $(scripts/nats-server-stamp.sh) -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
 # 2. Read the subjects: one run of the command.
 (cd "$OUT" && read_file subjects-read.sql subjects.json) || cat "$OUT/subjects.json.err"
 # 3. Write split.sql, split.json and split-read/.
 DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_SEARCH_SPLIT_RUNS=3 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
+  go test $(scripts/nats-server-stamp.sh) -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
 # 4. One run of the command for each file, in turn, in list.tsv's order.
 (cd "$OUT" && while IFS=$'\t' read -r file output part <&3; do
   if [ -s "$output" ] || [ -e "$output.refused" ]; then continue; fi    # written, or recorded as cut, by an earlier pass of this loop
@@ -3323,7 +3395,7 @@ DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_SEARCH_SPLIT_RUNS=3 DISPATCH_TEST_DATABA
   rm -f "$output.err"
 done 3< split-read/list.tsv)
 # 5. Print each part's medians, spreads and match counts, apply the rule, and print the joined plans.
-DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
+DISPATCH_SEARCH_SPLIT_IN=$OUT go test $(scripts/nats-server-stamp.sh) -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
 ```
 
 Step 4 keeps the read login's rules. Runs take turns: it runs one file at a time, one `psql` for
