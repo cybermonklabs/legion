@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Two reads of the listener's kept-role sweep no longer cross hours of the notification stream.
+  nats-server loads every block from a filtered read's start to its match with the stream locked,
+  so every publish waits for it. The sweep read the default and the keep-time copies with a filter
+  each, and a read for the rare keep-time copies crossed everything between two of them. It now
+  reads the whole kept prefix with one filter and passes over what is no copy, so each read ends
+  at the next kept message. A handover that the sweep starts read its lane from the last ended
+  copy, up to three days back. Each of its reads now starts at the next copy that the sweep
+  found past the lane's cursor. Both find the same copies in the same order.
+time: 2026-12-27T17:30:00Z
+custom:
+  Issue: INFRA-7052
