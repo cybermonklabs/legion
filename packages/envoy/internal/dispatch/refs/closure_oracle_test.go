@@ -292,7 +292,11 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		}
 		for _, link := range got.LinkedFrom {
 			if document, open := openDocuments[link.Node.ID]; open {
-				if link.Node.QuestionDocument.Document == document {
+				if link.Node.ID == reserved {
+					if link.Node.QuestionDocument != none {
+						t.Errorf("%s names scope %#v for %s, who may not read its own anchor %s; want %#v", link.Node.ID, link.Node.QuestionDocument, edgeReaderName(who), document, none)
+					}
+				} else if link.Node.QuestionDocument.Document == document {
 					t.Errorf("%s names document %s through a parent %s may not read", link.Node.ID, document, edgeReaderName(who))
 				}
 				fact := reservations[link.Node.ID]
