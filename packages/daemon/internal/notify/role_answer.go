@@ -1,0 +1,75 @@
+package notify
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+// RoleAnswer is the role service's answer to a send, in the words of its contract.
+type RoleAnswer struct {
+	Outcome     string
+	Reason      string
+	Holder      string
+	HolderState string
+	Epoch       uint64
+	// RetryAfter is the time that an unavailable service asks its caller to wait.
+	RetryAfter time.Duration
+}
+
+const trustedScopes = "ENVOY_ROLE_TRUSTED_SCOPES at the role service"
+
+// Published is the outcome of a send that the role service answered with a: what a sender does with each answer
+// is what it does with the listener's answer of the same meaning.
+func (a RoleAnswer) Published(topic string) (Published, error) {
+	switch a.Outcome {
+	case "delivered":
+		return Published{Holder: a.Holder, Epoch: a.Epoch}, nil
+	case "stored":
+		return Published{Kept: true}, nil
+	case "ended":
+		return Published{}, a.failed(topic, &EndedError{Reason: a.Reason})
+	case "refused":
+		return Published{}, refusedPublish{a.failed(topic, a.refusal())}
+	}
+	return Published{}, retryAfter{after: a.RetryAfter, error: a.failed(topic, errors.New("no session is known to have the message"))}
+}
+
+func (a RoleAnswer) failed(topic string, err error) error {
+	return fmt.Errorf("publish notice to %s: %s answered %s (%s): %w", topic, RoleService, a.Outcome, a.Reason, err)
+}
+
+func (a RoleAnswer) refusal() error {
+	switch a.Reason {
+	case "unclaimed":
+		return ErrNoHolder
+	case "holder_lapsed":
+		if a.HolderState == StateUnresponsive {
+			return ErrHolderUnresponsive
+		}
+		return ErrNoHolder
+	case "forbidden_mode":
+		return ErrRefusedByHolder{Holder: a.Holder}
+	case "too_large":
+		return ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: a.Reason}
+	case FaultCaller:
+		return &SetupError{Fault: FaultCaller, Fix: "the service does not take this daemon as a caller: its entry in " + trustedScopes + " is missing or is not the one that the daemon states"}
+	case FaultProject:
+		return &SetupError{Fault: FaultProject, Fix: "this daemon's entry in " + trustedScopes + " does not name the project of the role"}
+	}
+	return errors.New("the message waits, and goes out again as a new one")
+}
+
+// RoleServiceError is the outcome of a send that the role service answered with an error in place of an answer.
+func RoleServiceError(topic string, code int, text string) error {
+	err := fmt.Errorf("publish notice to %s: %s answered with the error %d: %s", topic, RoleService, code, text)
+	switch code {
+	case http.StatusBadRequest:
+		return refusedPublish{fmt.Errorf("%w: %w", err, &SetupError{Fault: FaultRequest,
+			Fix: "the role service cannot read what this daemon sends, so the releases of the daemon and of the role service do not fit"})}
+	case http.StatusForbidden, http.StatusConflict:
+		return refusedPublish{err}
+	}
+	return err
+}

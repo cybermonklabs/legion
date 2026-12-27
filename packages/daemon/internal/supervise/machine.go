@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	worksession "github.com/sjawhar/legion/daemon/internal/core/workflow/session"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -83,6 +84,7 @@ type Claim struct {
 	WorkRevisionOp               string
 	WorkAdvance                  WorkAdvance
 	CompletionWrite              PhaseCompletion
+	ClearedAtEpoch               uint64 `json:"-"`
 	SessionAgent                 plan.AgentID
 	Abandoned                    AbandonedSession
 	SessionRun                   SessionRun
@@ -328,6 +330,7 @@ type Store interface {
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error)
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
+	HighestRoleEpoch(ctx context.Context, role string) (uint64, error)
 	TellAnsweredFailures(ctx context.Context, token claim.Token, d Delivery, tell func(context.Context) error) (bool, error)
 }
 
@@ -425,7 +428,7 @@ type Deps struct {
 	SessionLost             func(c Claim, cause SessionLoss, detail string)
 	SessionStoreFault       func(c Claim, detail string)
 	SessionGone             func(session string)
-	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
+	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
 	StallBackstopped        func(c Claim, stop StallBackstopStop)
 	ProviderErrorRunReached func(c Claim, reason string)
 	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
@@ -567,6 +570,7 @@ type Machine struct {
 	ranTask               string
 	completedTask         string
 	workAdvance           WorkAdvance
+	clearedAtEpoch        uint64
 	restoredDoubt         restoredDoubt
 	carryPending          bool
 	turnOutcomeFailed     bool
@@ -720,7 +724,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.restoreIssued(m.claim.Pending)
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
-	m.workAdvance = WorkAdvance{}
+	m.workAdvance, m.clearedAtEpoch = WorkAdvance{}, 0
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
@@ -2136,7 +2140,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error) error {
 	switch {
 	case writeFailureOf(err) == WriteRefused:
-		return err
+		return m.clearRefused("the replacement of the controller's session", err)
 	case errors.Is(err, errWritesWait):
 		if m.previous != nil {
 			m.stopUnconfirmed = true
@@ -3625,7 +3629,7 @@ func (m *Machine) stored() Claim {
 	}
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
-	c.WorkAdvance = m.workAdvance
+	c.WorkAdvance, c.ClearedAtEpoch = m.workAdvance, m.clearedAtEpoch
 	if m.deps.WakePace.Pacer != nil {
 		c.WakePlace = m.keptPlace.Save()
 	}

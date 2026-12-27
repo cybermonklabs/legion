@@ -177,6 +177,7 @@ func (r *outbox) sweep(ctx context.Context) {
 			r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", err)
 		}
 	}
+	r.watchSendFaults(ctx)
 	r.wakeUnfinished(ctx)
 }
 

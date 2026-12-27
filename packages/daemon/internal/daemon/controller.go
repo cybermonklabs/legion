@@ -148,7 +148,7 @@ func (k *controllerKeeper) keep() error {
 			"status", unreadableLookup.Status)
 		return nil
 	case err != nil && errors.Is(err, supervise.ErrForgetWaitsForRole):
-		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits for the Envoy listener to free its role, or to answer who holds it", token, err)
+		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits until its role is free, or until an answer says who holds it", token, err)
 		return nil
 	case err != nil && errors.As(err, &refusedLookup):
 		k.held(slog.LevelError, "controller: the retry of the daemon's controller is refused: the Envoy listener refuses the lookup of its role's holder", token, err,

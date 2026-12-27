@@ -213,8 +213,15 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return nil
 }
 
-func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
-	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, first_publish = null where id = $1 and `+heldUnder("$2"), id, leaseToken); err != nil {
+func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, fault *SendFault) error {
+	var waits SendFault
+	if fault != nil {
+		waits = *fault
+	}
+	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, first_publish = null,
+		send_fault = case when $3 = '' then null when send_fault->>'fault' = $3 then send_fault
+			else jsonb_build_object('fault', $3::text, 'role', $4::text, 'since', $5::timestamptz) end
+		where id = $1 and `+heldUnder("$2"), id, leaseToken, waits.Fault, waits.Role, waits.Since); err != nil {
 		return fmt.Errorf("count the refused or taken attempt of outbox row %d: %w", id, err)
 	}
 	return nil

@@ -26,8 +26,8 @@ type roleNotice struct {
 	ownerStep *record.NoticeStep
 	ownerRole claim.Role
 	task      string
-	holder    string
-	kept      bool
+	published notify.Published
+	role      string
 	lease     string
 	sent      record.FirstPublish
 }
@@ -51,7 +51,7 @@ type noticeHeader struct {
 	OwnerStep *record.NoticeStep `json:"ownerStep"`
 }
 
-func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic, message, holder string, kept bool, payload any, dedupeKey string, roles []claim.Role) {
+func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic, message string, published notify.Published, payload any, dedupeKey string, roles []claim.Role) {
 	token, roleTopic := strings.CutPrefix(topic, notify.RoleTopicPrefix)
 	if r.queueWorkerEvent == nil || !roleTopic || !claim.IsIssueKey(row.Issue) {
 		return
@@ -79,9 +79,9 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 		reason = "owner decision required"
 	}
 	notice := roleNotice{
-		event: workerevent.Event{Kind: workerevent.Notice, Issue: row.Issue, Role: string(role), Session: holder,
+		event: workerevent.Event{Kind: workerevent.Notice, Issue: row.Issue, Role: string(role), Session: published.Holder,
 			Notice: kind, Reason: reason, TextSHA256: workerevent.TextDigest(content)},
-		holder: holder, kept: kept, lease: row.LeaseToken,
+		published: published, role: token, lease: row.LeaseToken,
 		sent: record.FirstPublish{Message: message, Payload: string(sent), DedupeKey: dedupeKey},
 	}
 	if header.OwnerStep != nil {
@@ -99,10 +99,21 @@ func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.Outb
 	if err != nil || !fresh {
 		return err
 	}
+	superseded, err := earlierHolder(ctx, tx, notice.role, notice.published)
+	if err != nil {
+		return err
+	}
+	if superseded != nil {
+		pg.OnCommit(ctx, func() {
+			r.logger().Warn(supersededRecordLine, "row", row.ID, "issue", row.Issue, "role", superseded.Role,
+				"epoch", superseded.Epoch, "highestEpoch", superseded.Highest)
+		})
+		return nil
+	}
 	if err := r.queueWorkerEvent(ctx, tx, notice.event); err != nil {
 		return err
 	}
-	if notice.ownerStep == nil {
+	if notice.ownerStep == nil || notice.published.Kept {
 		return nil
 	}
 	back, err := record.TakeOwnerSendBack(ctx, tx, row.Issue, notice.ownerRole, *notice.ownerStep)

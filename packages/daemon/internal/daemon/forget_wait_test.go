@@ -27,7 +27,7 @@ import (
 func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	t.Parallel()
 	const taken = "ses-taken"
-	shared := func(t *testing.T, lookup func(context.Context, string) (string, string, error)) *supervisor {
+	shared := func(t *testing.T, lookup func(context.Context, string) (notify.Holder, error)) *supervisor {
 		t.Helper()
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		if _, err := sup.deps.Store.(*outboxClaimStore).HoldSessions(context.Background(), "legion",
@@ -37,11 +37,13 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		sup.deps.RoleHolder = lookup
 		return sup
 	}
-	namesTaken := func(context.Context, string) (string, string, error) { return taken, "live", nil }
-	unauthorized := func(context.Context, string) (string, string, error) {
-		return "", "", fmt.Errorf("look up the holder: %w", &notify.RoleLookupRefused{Status: 401, Reason: `listener returned 401 Unauthorized: {"error":"unauthorized"}`})
+	namesTaken := func(context.Context, string) (notify.Holder, error) {
+		return notify.Holder{Session: taken, State: "live", Side: notify.Listener}, nil
 	}
-	keeper := func(t *testing.T, lookup func(context.Context, string) (string, string, error)) string {
+	unauthorized := func(context.Context, string) (notify.Holder, error) {
+		return notify.Holder{}, fmt.Errorf("look up the holder: %w", &notify.RoleLookupRefused{Status: 401, Reason: `listener returned 401 Unauthorized: {"error":"unauthorized"}`})
+	}
+	keeper := func(t *testing.T, lookup func(context.Context, string) (notify.Holder, error)) string {
 		t.Helper()
 		sup := shared(t, lookup)
 		token := claim.ControllerToken("legion")
@@ -76,7 +78,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 
 	t.Run("the controller keeper, the role held under the session", func(t *testing.T) {
 		logs := keeper(t, namesTaken)
-		held := lineOf(logs, "waits for the Envoy listener to free its role, or to answer who holds it")
+		held := lineOf(logs, "waits until its role is free, or until an answer says who holds it")
 		if len(held) != 1 {
 			t.Fatalf("the keeper logged the wait %d times over three retries, want once:\n%s", len(held), logs)
 		}
@@ -102,7 +104,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 				t.Errorf("the refused lookup's line %s does not hold %s", refused[0], want)
 			}
 		}
-		if held := lineOf(logs, "waits for the Envoy listener to free its role"); len(held) != 0 {
+		if held := lineOf(logs, "waits until its role is free"); len(held) != 0 {
 			t.Fatalf("the refused lookup was logged as a wait: %q", held)
 		}
 	})
@@ -134,13 +136,13 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	t.Run("the controller keeper, a retry admitted and then a launch that fails", func(t *testing.T) {
 		var mu sync.Mutex
 		freed := false
-		sup := shared(t, func(context.Context, string) (string, string, error) {
+		sup := shared(t, func(context.Context, string) (notify.Holder, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			if freed {
-				return "", "", nil
+				return notify.Holder{}, nil
 			}
-			return taken, "live", nil
+			return notify.Holder{Session: taken, State: "live", Side: notify.Listener}, nil
 		})
 		runtime := sup.deps.Runtime.(*fake.Runtime)
 		sup.deps.Limits.LaunchFailures = 1
@@ -162,7 +164,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		}
 		step()
 		step()
-		if held := lineOf(logs.String(), "waits for the Envoy listener to free its role"); len(held) != 1 {
+		if held := lineOf(logs.String(), "waits until its role is free"); len(held) != 1 {
 			t.Fatalf("the held retry was logged %d times, want once:\n%s", len(held), logs.String())
 		}
 		mu.Lock()
@@ -190,7 +192,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	t.Run("a start row", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
-			lookup func(context.Context, string) (string, string, error)
+			lookup func(context.Context, string) (notify.Holder, error)
 			wait   bool
 		}{
 			{"the role held under the session", namesTaken, true},

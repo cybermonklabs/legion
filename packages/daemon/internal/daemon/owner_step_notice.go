@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -39,12 +41,15 @@ func ownerStepRunsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue
 	return err == nil && ran && run.Mark == record.RunOpen, err
 }
 
-func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {
-	mark, ok := ownerToldMark(told, recipient)
-	if !ok {
+func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, owner claim.Token, taken notify.Published) error {
+	mark, ok := ownerToldMark(told, taken.Holder)
+	if !ok || taken.Kept {
 		return nil
 	}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		if superseded, err := earlierHolder(ctx, tx, string(owner), taken); err != nil || superseded != nil {
+			return err
+		}
 		run, ok, err := r.records.RunOfNotice(ctx, tx, issue, step)
 		if err != nil || !ok {
 			return err

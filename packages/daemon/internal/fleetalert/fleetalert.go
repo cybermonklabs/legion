@@ -54,6 +54,16 @@ var (
 	}
 )
 
+// SendFault is the case of a fault of the role service's setup that role messages have waited an hour for.
+// Each fault is a case of its own, since one fault stops every role of the project at once.
+func SendFault(fault string) Case {
+	return Case{
+		Word: "role_send_" + fault,
+		Sentence: "messages to the project's roles have waited an hour, since the role service refuses the daemon's sends for a fault of the setup; " +
+			"no message is lost, and each goes out once a person has put the setup right",
+	}
+}
+
 func controllerUnreachableSentence(bound time.Duration) string {
 	return "the project's controller is out of reach of Envoy and the daemon's one relaunch of it in " + timewords.Words(bound) + " is spent; nobody else holds that role, so a person must start it"
 }

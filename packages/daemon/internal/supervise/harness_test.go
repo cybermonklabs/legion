@@ -236,6 +236,8 @@ type memStore struct {
 	stopIn     string
 	loseTold   bool
 	stop       func()
+	epochs     map[string]uint64
+	epochRead  func()
 }
 
 func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
@@ -260,7 +262,23 @@ func newMemStore() *memStore {
 		failures:   map[string]error{},
 		holds:      map[Hold]claim.Token{},
 		left:       map[string]bool{},
+		epochs:     map[string]uint64{},
 	}
+}
+
+func (s *memStore) HighestRoleEpoch(_ context.Context, role string) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epochRead != nil {
+		defer s.epochRead()
+	}
+	return s.epochs[role], s.failures["HighestRoleEpoch"]
+}
+
+func (s *memStore) seenEpoch(role string, epoch uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.epochs[role] = epoch
 }
 
 func (s *memStore) HoldSessions(ctx context.Context, _ string, token claim.Token, holds []Hold) ([]claim.Token, error) {
@@ -382,11 +400,17 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if err := s.failures["PutClaim"]; err != nil {
 		return false, err
 	}
+	if role := string(c.Token); c.ClearedAtEpoch != 0 {
+		if highest := s.epochs[role]; c.ClearedAtEpoch < highest {
+			return false, &RowRefusedError{Rule: RuleSuperseded, Err: &SupersededError{Role: role, Epoch: c.ClearedAtEpoch, Highest: highest}}
+		}
+		s.epochs[role] = c.ClearedAtEpoch
+	}
 	if s.onPut != nil {
 		s.onPut(c)
 	}
 	c = copyClaim(c)
-	c.Pending = nil
+	c.Pending, c.ClearedAtEpoch = nil, 0
 	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
 	if stored {

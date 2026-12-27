@@ -107,7 +107,8 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 		return false
 	}
 	old := m.claim.Session
-	if err := m.mayForget(ctx, "the replacement of the controller's session"); err != nil {
+	epoch, err := m.mayForget(ctx, "the replacement of the controller's session")
+	if err != nil {
 		m.log.Warn("supervise: the controller's session ended two launches in a row before it finished a turn, but it cannot be cleared yet, so this launch resumes it",
 			"session", old, "endings", run.Endings, "error", err)
 		return true
@@ -116,6 +117,7 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 		run.Ends, len(run.Endings), strings.Join(run.Endings, "; then "))
 	m.log.Warn(sessionReplacedLine, "session", old, "requirement", "R1", "reason", why, "endings", run.Endings)
 	m.forgetSession(why)
+	m.clearedAtEpoch = epoch
 	return true
 }
 
@@ -136,7 +138,8 @@ func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
 	if !started.Add(maxAge).Before(now) {
 		return
 	}
-	if err := m.mayForget(ctx, "the replacement of the controller's old session"); err != nil {
+	epoch, err := m.mayForget(ctx, "the replacement of the controller's old session")
+	if err != nil {
 		m.log.Warn("supervise: the controller's session is older than controller_session_max_age_hours, but it cannot be cleared yet, so this launch resumes it",
 			"session", old, "sessionStartedAt", started, "error", err)
 		return
@@ -145,6 +148,7 @@ func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
 		maxAge, started.UTC().Format(time.RFC3339), now.Sub(started).Round(time.Minute))
 	m.log.Warn(sessionAgedOutLine, "session", old, "requirement", "R3", "reason", why, "sessionStartedAt", started)
 	m.forgetSession(why)
+	m.clearedAtEpoch = epoch
 }
 
 func sessionStarted(id string) (time.Time, bool) {
