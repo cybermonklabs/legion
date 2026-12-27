@@ -723,3 +723,85 @@ func TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree(t *testing.T) {
 		requireTaken(t, "the create once the status write committed", testwait.Receive(t, "the create to answer", created), http.StatusCreated)
 	}
 }
+
+// TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink (R38: no write takes the
+// proven-sessions setting after another lock): while a turn-on or turn-off of a project's proven
+// sessions holds the setting, a PATCH that changes an issue's status and links a GitHub issue waits
+// on the setting before it takes that link's reservation, so an import or a link write of the same
+// GitHub number does not queue behind the setting's writer. The test holds the setting as a turn-on
+// does (lockProvenSessions), sends the PATCH, and once the PATCH waits on the setting asks a third
+// transaction to take the link's reservation without waiting. It first shows that the reservation
+// it asks for is the one lockGitHubIssueLinks takes, so a changed reservation key cannot pass it.
+// The wait ends on the PATCH waiting on the setting, or on its answer, which fails the test; no
+// clock bounds it.
+func TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	const project, link = "FIRST", "https://github.com/acme/widgets/issues/700"
+	issue := createListedIssues(t, handler, project, 1)[0]
+	github, ok := githubLinkForms(link)
+	if !ok {
+		t.Fatalf("githubLinkForms(%q) names no GitHub issue", link)
+	}
+	reservable := func() bool {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		var reserved bool
+		if err := tx.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, github.lockKey).Scan(&reserved); err != nil {
+			t.Fatal(err)
+		}
+		return reserved
+	}
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if err := lockGitHubIssueLinks(t.Context(), holder, []string{github.lockKey}); err != nil {
+		t.Fatal(err)
+	}
+	if reservable() {
+		t.Fatalf("a transaction reserved %s while lockGitHubIssueLinks held it: the reservation this test asks for is not the server's", github.lockKey)
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !reservable() {
+		t.Fatalf("no transaction could reserve %s while nothing held it", github.lockKey)
+	}
+
+	setting, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = setting.Rollback(context.Background()) })
+	if err := lockProvenSessions(t.Context(), setting, project); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+			"status": "in_progress", "external_links": []map[string]string{{"url": link}},
+		}, "alice")
+	}()
+	waitForLockWait(t, database, "%dispatch-proven-sessions%", answered)
+	if !reservable() {
+		t.Errorf("the PATCH of %s held the reservation of %s while it waited on the proven-sessions setting of %s: it reserved the GitHub link before it read the setting",
+			issue, github.lockKey, project)
+	}
+	if err := setting.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	answer := awaitResponse(t, answered)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the PATCH of %s once the setting was released: %d %s, want 200", issue, answer.Code, answer.Body.String())
+	}
+	written := decodeBody[model.Issue](t, answer)
+	if written.Status != "in_progress" || !slices.ContainsFunc(written.ExternalLinks, func(held model.ExternalLink) bool { return held.URL == link }) {
+		t.Errorf("the PATCH of %s wrote status %q and links %v, want in_progress and %s", issue, written.Status, written.ExternalLinks, link)
+	}
+}

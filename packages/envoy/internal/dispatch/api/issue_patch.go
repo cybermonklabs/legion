@@ -340,17 +340,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}
-	if input.ExternalLinks != nil {
-		var lockKeys []string
-		for _, link := range *input.ExternalLinks {
-			if github, ok := githubLinkForms(link.URL); ok {
-				lockKeys = append(lockKeys, github.lockKey)
-			}
-		}
-		if err := lockGitHubIssueLinks(ctx, tx, lockKeys); err != nil {
-			return issueWriteResult{}, err
-		}
-	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	rankPlan, err := planBoardMove(ctx, tx, call)
@@ -362,7 +351,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
-	if dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank {
+	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
+	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -372,6 +362,21 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
+	}
+	// The GitHub link reservations follow the proven-sessions setting, so that no write holds a
+	// reservation while it waits on the setting's writer.
+	if input.ExternalLinks != nil {
+		var lockKeys []string
+		for _, link := range *input.ExternalLinks {
+			if github, ok := githubLinkForms(link.URL); ok {
+				lockKeys = append(lockKeys, github.lockKey)
+			}
+		}
+		if err := lockGitHubIssueLinks(ctx, tx, lockKeys); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if readsProject {
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
 		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
