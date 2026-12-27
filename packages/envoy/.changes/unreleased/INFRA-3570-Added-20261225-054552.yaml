@@ -23,7 +23,7 @@ body: >-
   committed, and refuse changed cancellations. Migration `20261227072855` keeps each accepted
   cancellation in `workflow_plan_cancellation_answers` and in
   `workflow_nodes.plan_cancellation_answers` alike, so a build that keeps them in that column can
-  serve beside this one or replace it in an image rollback and still replays every accepted
+  serve beside this one or replace it in an image rollback and still replay every accepted
   cancellation; it refuses a write that gives a plan version a second, different answer.
   Re-adding a task clears its previous cancellation reason. Block schema 24 lets plan documents
   name defect reports. A writer's results read can append `pull_request.finalized` when it stores

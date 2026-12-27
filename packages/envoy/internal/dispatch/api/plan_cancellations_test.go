@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -69,12 +70,22 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 }
 
 // An image that keeps answers in workflow_nodes.plan_cancellation_answers keeps every event its
-// cancellation write committed, the plan event and each notice. A retry through this build answers
-// with the original answer and observes each of those events, also after a later plan version is
-// selected. Control: this build's own write, which commits the plan event alone, replays that
-// event alone, so the comparison tells one event from several.
+// cancellation write committed, the plan event and each notice. A retry through either plan route
+// answers with the original answer and observes each of those events, also after a later plan
+// version is selected; a row that keeps no event_ids, as d4c493a1 wrote, replays its plan event.
+// Control: this build's own write, which commits the plan event alone, replays that event alone, so
+// the comparison tells one event from several.
 func TestTaskPlanCancellationReplaysEveryEventItsWriteCommitted(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			replaysEveryEventItsWriteCommitted(t, version)
+		})
+	}
+}
+
+func replaysEveryEventItsWriteCommitted(t *testing.T, version string) {
 	ctx := t.Context()
 	rig := newTaskWorkflowRig(t)
 	keep := map[string]any{"id": "keep", "role": "implementer"}
@@ -84,7 +95,7 @@ func TestTaskPlanCancellationReplaysEveryEventItsWriteCommitted(t *testing.T) {
 	removal := map[string]any{"source": "default", "generation": 2, "tasks": []any{keep},
 		"cancellations": []map[string]string{{"task": "drop", "reason": "The work is outside this issue's scope."}}}
 	put := func(body map[string]any) *httptest.ResponseRecorder {
-		route := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.issue.Key + "/plans/" + plan}}
+		route := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.issue.Key + "/plans/" + plan}}
 		return rig.serve(rig.request(t, route, tourRequest{As: rig.daemon, Body: body}, ""))
 	}
 	answerOf := func(response string) map[string]any {
@@ -111,36 +122,52 @@ func TestTaskPlanCancellationReplaysEveryEventItsWriteCommitted(t *testing.T) {
 		}
 	}
 	first := wantStatus(t, "remove the task with its reason", put(removal), http.StatusOK).Body.String()
-	var version, planEvent int64
+	var planVersion, planEvent int64
 	var body, record []byte
 	if err := rig.database.Pool.QueryRow(ctx, `select plan_version, request_body, answer, event_id
-		from workflow_plan_cancellation_answers where plan_id = $1`, plan).Scan(&version, &body, &record, &planEvent); err != nil {
+		from workflow_plan_cancellation_answers where plan_id = $1`, plan).Scan(&planVersion, &body, &record, &planEvent); err != nil {
 		t.Fatalf("read the accepted cancellation: %v", err)
 	}
 	replay("replay this build's own cancellation", first, []int64{planEvent})
+
+	rekeep := func(what string, statements ...func(pgx.Tx) error) {
+		t.Helper()
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `delete from workflow_plan_cancellation_answers where plan_id = $1`, plan); err != nil {
+			t.Fatalf("clear the row before %s: %v", what, err)
+		}
+		for _, statement := range statements {
+			if err := statement(tx); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rekeep("keep the cancellation as d4c493a1's table writer keeps one", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into workflow_plan_cancellation_answers (plan_id, plan_version, request_body, answer, event_id)
+			values ($1, $2, $3, $4, $5)`, plan, planVersion, body, record, planEvent)
+		return err
+	})
+	replay("replay the cancellation a row with no event_ids keeps", first, []int64{planEvent})
 
 	var notice int64
 	if err := rig.database.Pool.QueryRow(ctx, `select max(id) from events where issue_key = $1 and id < $2`, rig.issue.Key, planEvent).Scan(&notice); err != nil {
 		t.Fatalf("read an earlier event of the issue: %v", err)
 	}
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `delete from workflow_plan_cancellation_answers where plan_id = $1`, plan); err != nil {
-		t.Fatalf("clear this build's row: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `update workflow_nodes
-		set plan_cancellation_answers = plan_cancellation_answers ||
-		    jsonb_build_object($2::bigint::text, jsonb_build_object('body', $3::jsonb, 'record', $4::jsonb,
-		        'event_id', $5::bigint, 'event_ids', to_jsonb($6::bigint[])))
-		where kind = 'plan' and id = $1`, plan, version, body, record, planEvent, []int64{planEvent, notice}); err != nil {
-		t.Fatalf("keep the cancellation as a column writer keeps one with a notice: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	rekeep("keep the cancellation as a column writer keeps one with a notice", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update workflow_nodes
+			set plan_cancellation_answers = plan_cancellation_answers ||
+			    jsonb_build_object($2::bigint::text, jsonb_build_object('body', $3::jsonb, 'record', $4::jsonb,
+			        'event_id', $5::bigint, 'event_ids', to_jsonb($6::bigint[])))
+			where kind = 'plan' and id = $1`, plan, planVersion, body, record, planEvent, []int64{planEvent, notice})
+		return err
+	})
 	replay("replay the cancellation the column writer kept", first, []int64{planEvent, notice})
 	document := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#keep}\nKeep the work.\n:::\n")
 	wantStatus(t, "select a new document version under the same plan id", put(map[string]any{

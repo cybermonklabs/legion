@@ -3,43 +3,39 @@
 -- every event the write committed (event_ids, empty where the writer kept only the plan event). A
 -- retry reads it there after a later plan version is selected.
 --
--- Earlier images keep the answer in workflow_nodes.plan_cancellation_answers, as
--- {"<version>": {body, record, event_id, event_ids?}}, which 20261225092611 adds, or in this table
--- without event_ids, which another text of that version created. Such an image may run beside this
--- build or replace it in an image rollback, wherever the runner admits the text it recorded of
--- 20261225092611, so the column stays, and two triggers keep both shapes in step in the writer's
+-- Images built with 20261225092611 keep the answer in workflow_nodes.plan_cancellation_answers, as
+-- {"<version>": {body, record, event_id, event_ids?}}, and may run beside this build or replace it in
+-- an image rollback. So the column stays, and two triggers keep both shapes in step in the writer's
 -- own transaction: an answer written to either reaches the other, and a write that would give one
 -- plan version a second, different answer in either shape is refused, so neither loses the answer
--- it holds. Before it copies anything, the migration refuses a plan version whose two shapes
--- already hold different answers, naming both; then it copies each answer into the shape that
--- lacks it.
+-- it holds. Before it copies anything, the migration refuses a plan version that holds two
+-- different answers, naming both; then it copies each answer of the column into the table.
 --
--- Each shape is created where it is missing, so the migration also converts a database that ran
--- the other text, should a replaces line in 20261225092611 admit one. The column is added in a
--- block that looks first, because ALTER TABLE takes ACCESS EXCLUSIVE on workflow_nodes even when IF
--- NOT EXISTS finds the column, and that lock would hold off every read of the table until commit.
+-- Each write of either shape takes the plan node's row lock before the table's key, so two writers
+-- of one plan on the two shapes cannot wait on each other: a write of the column updates the node's
+-- row, which locks it, and a write of the table takes it in a before trigger of its own.
+--
+-- The triggers keep the default enablement, not ENABLE ALWAYS: a session whose
+-- session_replication_role is replica, as a logical apply or a data restore runs, copies both
+-- shapes as they stood and reaches neither trigger, so it mirrors nothing twice. The down file
+-- gives the column any row such a session left in the table alone.
+--
+-- Creating the triggers takes SHARE ROW EXCLUSIVE on workflow_nodes and on the new table, and the
+-- migration's one transaction holds it to its commit, so a build still serving waits to write a
+-- workflow node until then; its reads do not wait. Each statement is bounded by
+-- pgmigrate.MigrationStatementTimeout.
 
-do $$
-begin
-  if not exists (select from pg_attribute
-      where attrelid = 'workflow_nodes'::regclass and attname = 'plan_cancellation_answers' and not attisdropped) then
-    alter table workflow_nodes add column plan_cancellation_answers jsonb not null default '{}'::jsonb;
-  end if;
-end;
-$$;
-
-create table if not exists workflow_plan_cancellation_answers (
+create table workflow_plan_cancellation_answers (
   plan_kind text generated always as ('plan'::text) stored not null,
   plan_id text not null,
   plan_version bigint not null,
   request_body jsonb not null,
   answer jsonb not null,
   event_id bigint not null,
+  event_ids bigint[] not null default '{}',
   primary key (plan_id, plan_version),
   foreign key (plan_kind, plan_id) references workflow_nodes (kind, id) on delete cascade
 );
-
-alter table workflow_plan_cancellation_answers add column if not exists event_ids bigint[] not null default '{}';
 
 -- The member a row is under its version's key in the column.
 create function plan_cancellation_answer_member(request_body jsonb, answer jsonb, event_id bigint, event_ids bigint[])
@@ -63,12 +59,13 @@ return array(
     with ordinality listed (id, place)
   order by place);
 
-do $$
-declare
-  differing text;
-begin
+-- Each plan version that holds two different answers, in either shape or under two keys of the
+-- column that read as one number, with both answers; null where none does. The down file reads it
+-- too, before it hands the table back to the column.
+create function plan_cancellation_answers_differing()
+returns text language sql stable
+return (
   select string_agg(format('plan %s version %s holds %s', plan_id, plan_version, members), '; ' order by plan_id, plan_version)
-  into differing
   from (
     select plan_id, plan_version, string_agg(distinct member::text, ' and ') members
     from (
@@ -81,10 +78,15 @@ begin
     ) answers
     group by plan_id, plan_version
     having count(distinct plan_cancellation_answer_compared(member)) > 1
-  ) conflicts;
+  ) conflicts);
+
+do $$
+declare
+  differing text := plan_cancellation_answers_differing();
+begin
   if differing is not null then
-    raise exception 'two different accepted cancellation answers for one plan version, in workflow_nodes.plan_cancellation_answers and workflow_plan_cancellation_answers; nothing was copied: %', differing
-      using hint = 'Keep the answer the plan version accepted in both places, remove the other, and migrate again.';
+    raise exception 'two different accepted cancellation answers for one plan version; nothing was copied: %', differing
+      using hint = 'Keep the answer the plan version accepted, remove the other, and migrate again.';
   end if;
 end;
 $$;
@@ -114,6 +116,20 @@ begin
 end;
 $$;
 
+-- Every write of the table takes the plan node's row before the table's key, the order the column's
+-- writers take, so the two cannot deadlock. A row keeps the plan and version it was written for: a
+-- write that moved them would leave the column's member for the old key behind.
+create function plan_cancellation_answers_hold_plan() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and (new.plan_id, new.plan_version) is distinct from (old.plan_id, old.plan_version) then
+    raise exception 'the accepted cancellation answer of plan % version % cannot move to plan % version %',
+      old.plan_id, old.plan_version, new.plan_id, new.plan_version;
+  end if;
+  perform from workflow_nodes where kind = 'plan' and id = new.plan_id for update;
+  return new;
+end;
+$$;
+
 create function plan_cancellation_answers_to_column() returns trigger language plpgsql as $$
 declare
   written jsonb := plan_cancellation_answer_member(new.request_body, new.answer, new.event_id, new.event_ids);
@@ -121,8 +137,7 @@ declare
 begin
   select plan_cancellation_answers->(new.plan_version::text) into held
   from workflow_nodes
-  where kind = 'plan' and id = new.plan_id
-  for update;
+  where kind = 'plan' and id = new.plan_id;
   if held is null then
     update workflow_nodes
     set plan_cancellation_answers = plan_cancellation_answers || jsonb_build_object(new.plan_version::text, written)
@@ -139,6 +154,9 @@ create trigger plan_cancellation_answers_from_column after insert or update of p
   for each row when (new.kind = 'plan' and new.plan_cancellation_answers <> '{}'::jsonb)
   execute function plan_cancellation_answers_from_column();
 
+create trigger plan_cancellation_answers_hold_plan before insert or update on workflow_plan_cancellation_answers
+  for each row execute function plan_cancellation_answers_hold_plan();
+
 create trigger plan_cancellation_answers_to_column after insert or update on workflow_plan_cancellation_answers
   for each row execute function plan_cancellation_answers_to_column();
 
@@ -148,15 +166,3 @@ select plan.id, saved.key::bigint, saved.value->'body', saved.value->'record', (
 from workflow_nodes plan, jsonb_each(plan.plan_cancellation_answers) saved
 where plan.kind = 'plan'
 on conflict (plan_id, plan_version) do nothing;
-
-update workflow_nodes plan
-set plan_cancellation_answers = plan.plan_cancellation_answers || missing.members
-from (
-  select held.plan_id, jsonb_object_agg(held.plan_version::text,
-    plan_cancellation_answer_member(held.request_body, held.answer, held.event_id, held.event_ids)) members
-  from workflow_plan_cancellation_answers held
-  join workflow_nodes node on node.kind = 'plan' and node.id = held.plan_id
-  where not node.plan_cancellation_answers ? held.plan_version::text
-  group by held.plan_id
-) missing
-where plan.kind = 'plan' and plan.id = missing.plan_id;
