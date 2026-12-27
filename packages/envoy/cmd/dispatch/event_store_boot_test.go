@@ -38,20 +38,12 @@ const eventStoreQuietAfter = 10 * time.Second
 const eventStoreFirstPendingVersion = "20261224013000"
 
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.WithoutCI = true
-	store := telemetrytest.Start(t, options)
+	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
-	settings := map[string]string{
-		"DISPATCH_CLICKHOUSE_URL":             store.URL,
-		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
-		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
-	}
+	settings := eventStoreSettings(store.URL)
 	boot := func(env map[string]string) *dispatchProcess {
 		t.Helper()
-		process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: store.NATSURL, SkipProvision: true, Env: env})
-		process.waitHealthy(t)
-		return process
+		return bootEventStoreDispatch(t, databaseURL, store.NATSURL, env)
 	}
 
 	prepared := recordedVersions(t, store)
@@ -90,69 +82,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	t.Logf("step 1: the first boot kept the %d existing version records and applied %s after %s; GET /api/v1 answers 200", len(prepared), applied, began)
 	store.StartReader(t)
 	store.GrantReaders(t)
-
-	jobs, err := telemetrytest.LoadCase(filepath.Join(eventStoreCases, "ci-job"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	early, err := jobs.Publishes[0].Messages()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.JS.Publish(early[0].Subject, early[0].Data); !errors.Is(err, natsgo.ErrNoStreamResponse) && !errors.Is(err, natsgo.ErrNoResponders) {
-		t.Fatalf("step 3: a CI publish on %s before its stream exists answered %v, want no stream response", early[0].Subject, err)
-	}
-	uptime := storeCount(t, store, "SELECT uptime()")
-	pid := first.Cmd.Process.Pid
-	testwait.Until(t, "the reader to fail to connect its CI input while the stream is absent", func() (int, bool) {
-		absent, _ := failedCIConnects(t, store.ReaderLog(t), time.Now().UTC())
-		return absent, absent > 0
-	})
-	store.ProvisionCI(t)
-	appeared := time.Now().UTC()
-	jobs.PublishOnce(t, store, telemetrytest.Direct)
-	const ciRows = "SELECT count() FROM events.ci_jobs FINAL WHERE repository = 'acme/gadgets'"
-	testwait.Until(t, fmt.Sprintf("the reader to read the CI stream within %s of its appearing", eventStoreCIReadDeadline), func() (int, bool) {
-		if time.Since(appeared) > eventStoreCIReadDeadline {
-			t.Fatalf("step 3: events.ci_jobs holds none of the CI case's rows %s after the CI stream and its durable appeared: the reader needs a restart to read them\nthe reader's log:\n%s", eventStoreCIReadDeadline, store.ReaderLog(t))
-		}
-		n := storeCount(t, store, ciRows)
-		return n, n > 0
-	})
-	read := time.Since(appeared).Round(time.Second)
-	store.Settle(t)
-	jobs.Check(t, store)
-	later := storeCount(t, store, "SELECT uptime()")
-	if later < uptime {
-		t.Errorf("step 3: ClickHouse's uptime went from %d s to %d s: the server restarted", uptime, later)
-	}
-	select {
-	case <-first.Exited:
-		t.Fatalf("step 3: Dispatch exited (%s) while the CI stream appeared:\n%s", first.Cmd.ProcessState, first.Output)
-	default:
-	}
-	t.Logf("step 3: a CI publish before the stream existed got no stream response; the reader read the CI case %s after the stream appeared, ClickHouse's uptime went from %d s to %d s and Dispatch kept pid %d", read, uptime, later, pid)
-
-	project := uniqueProjectKey(t, "ES")
-	first.createProject(t, project, "Event store")
-	issue, _ := first.createIssueIn(t, project, "The event store at boot", "Dispatch's events reach the event store.")
 	database := connectEventStoreDatabase(t, databaseURL)
-	awaitEveryEventPublished(t, database)
-	store.Settle(t)
-	requireOneRowPerEvent(t, store, database, project)
-	sender := &dispatchSender{process: first, database: database, issue: issue, sent: map[string][]telemetrytest.Message{}, ids: map[string][]string{}}
-	moves := sender.statusCase(t, project, "in_progress", model.IssueStatusTriage, "in_progress")
-	moves.DeliverTwice(t, store, sender.send)
-	inProgress := "FROM events.dispatch_events FINAL WHERE " + inProgressEvents(project, issue)
-	owners := storeCount(t, store, "SELECT count() "+inProgress)
-	ids := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupArray(toString(event_id))), ' ') "+inProgress)
-	content := storeCount(t, store, "SELECT uniqExact(type, issue_key, JSONExtractString(payload, 'status')) FROM ("+store.TypedView(t, "dispatch_events")+") WHERE "+inProgressEvents(project, issue))
-	step2 := sameContent{owners: owners, content: content}
-	t.Logf("step 2: %s's two moves to in_progress are %d rows FINAL under event ids %s; the copy of events.dispatch_events with no key, keyed on the content (type, issue_key, status), counts %d against %d owners", issue, owners, ids, content, owners)
-	recordRun(t, first, project, issue)
-	awaitEveryEventPublished(t, database)
-	store.Settle(t)
-	requireRecordRows(t, store, database, project, issue)
 
 	stale := uniqueProjectKey(t, "PV")
 	first.createProject(t, stale, "Made private with no event")
@@ -219,15 +149,84 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 
 	second.Terminate(t)
 	second.WaitExit(t, "SIGTERM")
-	refused := maps.Clone(settings)
-	refused["DISPATCH_CLICKHOUSE_URL"] = "http://" + testport.Refused(t)
-	third := boot(refused)
-	third.awaitLog(t, "level=ERROR", telemetry.FailedLine)
-	requireAPIAnswers(t, third, "step 5")
-	if failed := third.logLines("level=ERROR", telemetry.FailedLine); len(failed) != 1 {
-		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, strings.Join(failed, "\n"))
+	errorsByCode := store.Query(t, telemetrytest.Admin, "SELECT name, code, value FROM system.errors ORDER BY code")
+	t.Logf("step 6: ClickHouse's system.errors (name, code, count):\n%s", errorsByCode)
+	if nats := store.Query(t, telemetrytest.Admin, "SELECT name, value FROM system.errors WHERE name ILIKE '%NATS%'"); nats != "" {
+		t.Errorf("step 6: ClickHouse's system.errors holds a NATS error, though no table of the store reads NATS:\n%s", nats)
 	}
-	t.Logf("step 5: the boot with DISPATCH_CLICKHOUSE_URL on a refusing port wrote one ERROR line %q, and GET /api/v1 answers 200", telemetry.FailedLine)
+}
+
+func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	options.WithoutCI = true
+	store := telemetrytest.Start(t, options)
+	databaseURL := telemetrytest.DispatchDatabaseURL(t)
+	first := bootEventStoreDispatch(t, databaseURL, store.NATSURL, eventStoreSettings(store.URL))
+	store.StartReader(t)
+	store.GrantReaders(t)
+
+	jobs, err := telemetrytest.LoadCase(filepath.Join(eventStoreCases, "ci-job"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	early, err := jobs.Publishes[0].Messages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.JS.Publish(early[0].Subject, early[0].Data); !errors.Is(err, natsgo.ErrNoStreamResponse) && !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("step 3: a CI publish on %s before its stream exists answered %v, want no stream response", early[0].Subject, err)
+	}
+	uptime := storeCount(t, store, "SELECT uptime()")
+	pid := first.Cmd.Process.Pid
+	testwait.Until(t, "the reader to fail to connect its CI input while the stream is absent", func() (int, bool) {
+		absent, _ := failedCIConnects(t, store.ReaderLog(t), time.Now().UTC())
+		return absent, absent > 0
+	})
+	store.ProvisionCI(t)
+	appeared := time.Now().UTC()
+	jobs.PublishOnce(t, store, telemetrytest.Direct)
+	const ciRows = "SELECT count() FROM events.ci_jobs FINAL WHERE repository = 'acme/gadgets'"
+	testwait.Until(t, fmt.Sprintf("the reader to read the CI stream within %s of its appearing", eventStoreCIReadDeadline), func() (int, bool) {
+		if time.Since(appeared) > eventStoreCIReadDeadline {
+			t.Fatalf("step 3: events.ci_jobs holds none of the CI case's rows %s after the CI stream and its durable appeared: the reader needs a restart to read them\nthe reader's log:\n%s", eventStoreCIReadDeadline, store.ReaderLog(t))
+		}
+		n := storeCount(t, store, ciRows)
+		return n, n > 0
+	})
+	read := time.Since(appeared).Round(time.Second)
+	store.Settle(t)
+	jobs.Check(t, store)
+	later := storeCount(t, store, "SELECT uptime()")
+	if later < uptime {
+		t.Errorf("step 3: ClickHouse's uptime went from %d s to %d s: the server restarted", uptime, later)
+	}
+	select {
+	case <-first.Exited:
+		t.Fatalf("step 3: Dispatch exited (%s) while the CI stream appeared:\n%s", first.Cmd.ProcessState, first.Output)
+	default:
+	}
+	t.Logf("step 3: a CI publish before the stream existed got no stream response; the reader read the CI case %s after the stream appeared, ClickHouse's uptime went from %d s to %d s and Dispatch kept pid %d", read, uptime, later, pid)
+
+	project := uniqueProjectKey(t, "ES")
+	first.createProject(t, project, "Event store")
+	issue, _ := first.createIssueIn(t, project, "The event store at boot", "Dispatch's events reach the event store.")
+	database := connectEventStoreDatabase(t, databaseURL)
+	awaitEveryEventPublished(t, database)
+	store.Settle(t)
+	requireOneRowPerEvent(t, store, database, project)
+	sender := &dispatchSender{process: first, database: database, issue: issue, sent: map[string][]telemetrytest.Message{}, ids: map[string][]string{}}
+	moves := sender.statusCase(t, project, "in_progress", model.IssueStatusTriage, "in_progress")
+	moves.DeliverTwice(t, store, sender.send)
+	inProgress := "FROM events.dispatch_events FINAL WHERE " + inProgressEvents(project, issue)
+	owners := storeCount(t, store, "SELECT count() "+inProgress)
+	ids := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupArray(toString(event_id))), ' ') "+inProgress)
+	content := storeCount(t, store, "SELECT uniqExact(type, issue_key, JSONExtractString(payload, 'status')) FROM ("+store.TypedView(t, "dispatch_events")+") WHERE "+inProgressEvents(project, issue))
+	step2 := sameContent{owners: owners, content: content}
+	t.Logf("step 2: %s's two moves to in_progress are %d rows FINAL under event ids %s; the copy of events.dispatch_events with no key, keyed on the content (type, issue_key, status), counts %d against %d owners", issue, owners, ids, content, owners)
+	recordRun(t, first, project, issue)
+	awaitEveryEventPublished(t, database)
+	store.Settle(t)
+	requireRecordRows(t, store, database, project, issue)
 
 	if wait := time.Until(appeared.Add(eventStoreQuietAfter + time.Second)); wait > 0 {
 		testwait.Span(t, wait, "the reader retries its CI input's connect in Redpanda Connect's own process, which no state of this test reaches: a failed connect later than eventStoreQuietAfter past the CI stream's appearance reaches the reader's log only within this span")
@@ -250,6 +249,39 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if step2.owners != 2 || step2.content == 0 || step2.content >= step2.owners {
 		t.Errorf("step 7: step 2 returned %d owners and %d content keys, want two owners and more than none and fewer content keys than owners: two in_progress events of one content under two event ids", step2.owners, step2.content)
 	}
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
+}
+
+func TestDispatchBootsWhileItsEventStoreRefuses(t *testing.T) {
+	natsURL := telemetrytest.EnvOptions().NATSURL
+	if natsURL == "" {
+		t.Fatal("TELEMETRY_NATS_URL is unset: run bazel test <the test's target>, whose nats_event_store service starts one and sets it")
+	}
+	telemetrytest.ProvisionNotifications(t, natsURL)
+	databaseURL := telemetrytest.DispatchDatabaseURL(t)
+	third := bootEventStoreDispatch(t, databaseURL, natsURL, eventStoreSettings("http://"+testport.Refused(t)))
+	third.awaitLog(t, "level=ERROR", telemetry.FailedLine)
+	requireAPIAnswers(t, third, "step 5")
+	if failed := third.logLines("level=ERROR", telemetry.FailedLine); len(failed) != 1 {
+		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, strings.Join(failed, "\n"))
+	}
+	t.Logf("step 5: the boot with DISPATCH_CLICKHOUSE_URL on a refusing port wrote one ERROR line %q, and GET /api/v1 answers 200", telemetry.FailedLine)
+}
+
+func eventStoreSettings(clickHouseURL string) map[string]string {
+	return map[string]string{
+		"DISPATCH_CLICKHOUSE_URL":             clickHouseURL,
+		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
+		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
+	}
+}
+
+func bootEventStoreDispatch(t *testing.T, databaseURL, natsURL string, env map[string]string) *dispatchProcess {
+	t.Helper()
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, SkipProvision: true, Env: env})
+	process.waitHealthy(t)
+	return process
 }
 
 func recordedVersions(t *testing.T, store *telemetrytest.Store) []string {
