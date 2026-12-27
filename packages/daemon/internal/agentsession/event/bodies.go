@@ -119,15 +119,16 @@ const (
 // ToolStarted records a start before the tool runs. Executor authors must name their live
 // registration and the claimed workspace; a driver starting a compiled tool only names the call.
 type ToolStarted struct {
-	CallID              string `json:"call_id"`
-	ExecutorID          string `json:"executor_id"`
-	PID                 int    `json:"pid"`
-	PGID                int    `json:"pgid"`
-	WorkspaceDir        string `json:"workspace_dir,omitempty"`
-	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
-	CgroupID            uint64 `json:"cgroup_id,omitempty"`
-	Generation          int64  `json:"generation"`
-	Namespace           bool   `json:"namespace,omitempty"`
+	CallID              string     `json:"call_id"`
+	ExecutorID          string     `json:"executor_id"`
+	AttemptID           *uuid.UUID `json:"attempt_id,omitempty"`
+	PID                 int        `json:"pid"`
+	PGID                int        `json:"pgid"`
+	WorkspaceDir        string     `json:"workspace_dir,omitempty"`
+	ExecutorIncarnation string     `json:"executor_incarnation,omitempty"`
+	CgroupID            uint64     `json:"cgroup_id,omitempty"`
+	Generation          int64      `json:"generation"`
+	Namespace           bool       `json:"namespace,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
@@ -217,6 +218,15 @@ type CompactRequested struct {
 type Incarnation struct {
 	ExecutorID  string    `json:"executor_id"`
 	Incarnation uuid.UUID `json:"incarnation"`
+}
+
+type LaunchReserved struct {
+	AttemptID uuid.UUID `json:"attempt_id"`
+	Incarnation
+	Generation int64  `json:"generation"`
+	LaunchKind string `json:"launch_kind"`
+	CallID     string `json:"call_id,omitempty"`
+	CgroupID   uint64 `json:"cgroup_id,omitempty"`
 }
 
 type StopRequested struct {

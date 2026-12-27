@@ -8,6 +8,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
+func TestCallerRetainsToolUserPerToken(t *testing.T) {
+	t.Parallel()
+	actor := event.Service("registrar")
+	first := Caller{Actor: actor, Token: []byte("first"), ToolUser: "user-a"}
+	second := Caller{Actor: actor, Token: []byte("second"), ToolUser: "user-b"}
+	if first.Actor != second.Actor || first.ToolUser != "user-a" || second.ToolUser != "user-b" {
+		t.Fatalf("callers did not retain independent users: %+v %+v", first, second)
+	}
+}
+
 func TestPermits(t *testing.T) {
 	t.Parallel()
 	actions := []Action{Message, Cancel, Stop, Rewind, Fork, Compact, Workspace, Read, StartChild}
