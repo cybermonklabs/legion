@@ -58,14 +58,14 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
-A row the intake writes stays open until the next quiet check closes it; while it is open, a further finding of the same stream epoch extends it where the two meet, and a finding the rows of that epoch already hold whole writes and changes nothing.
+A row the intake writes stays open until the next quiet check closes it; while it is open, a lost prefix of the same stream epoch extends it where the two meet, a consumer re-creation, a re-created stream or an oldest-uncommitted finding extends the newest open row of that epoch wherever it sits, and a finding the rows of that epoch already hold whole writes and changes nothing.
 A prefix that left the stream before the intake read it is a finding too, less every part of it that rows of the same stream epoch already hold: an open row, or the row of a purge that `envoy-dispatch ci-purge` marked once its purge succeeded.
 The intake writes a row for each part left, and none, so no gap's end moves, where those rows hold the whole prefix; a part extends the open row only where it meets that row, so no row spans messages a purge's row already holds.
 A closed row the intake wrote holds no later loss: a consumer re-creation or an oldest-uncommitted finding writes a one-sequence row for the next sequence, and the loss of that message after the row closed is a new finding.
 Nor does the row of a purge that failed: its messages stayed in the stream, and their later loss is a new finding.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
-A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
+A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding or a lost prefix that extends one adds nothing.
 Each count logs one ERROR line naming its reason.
 The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
 `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.

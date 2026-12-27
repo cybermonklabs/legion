@@ -23,7 +23,8 @@ const windowGapAgeMargin = time.Hour
 const windowColdReadAge = time.Hour
 
 func (r *WindowReconcile) coldReadPeriods() int {
-	return int(windowColdReadAge / r.tickInterval())
+	// An interval longer than the cold-read age still waits one pass, never none.
+	return max(1, int(windowColdReadAge/r.tickInterval()))
 }
 
 // WindowStream is the notification stream's identity, last sequence and retention age.
