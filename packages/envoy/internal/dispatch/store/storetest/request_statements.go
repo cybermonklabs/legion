@@ -16,9 +16,11 @@ import (
 )
 
 // RequestStatements holds the statements that request pools sent as store.RequestRole: each text once, with the
-// function that first sent it and the routes that sent it. Texts that differ only in their cut count as one. It keeps
-// the arguments of a statement only where the text names a function that runs as its owner. They stay in memory: no
-// fault or log holds them, and a file only where TEST_INDEX_EVIDENCE_DIR asks for the check's evidence.
+// function that first sent it and the routes that sent it. A text first sent from a _test.go file or storetest stays
+// marked as test-only until a production file sends it, when the production sender's text, place and arguments replace
+// it. Texts that differ only in their cut count as one. It keeps the arguments of a statement only where the text names
+// a function that runs as its owner. They stay in memory: no fault or log holds them, and a file only where
+// TEST_INDEX_EVIDENCE_DIR asks for the check's evidence.
 type RequestStatements struct {
 	mu   sync.Mutex
 	sent map[string]requestStatement
@@ -29,6 +31,7 @@ type requestStatement struct {
 	routes     []string
 	args       []any
 	kept       bool
+	testOnly   bool
 }
 
 type ownRequestStatementsKey struct{}
@@ -55,9 +58,10 @@ func observeRequests() {
 			own.add(ctx, sql, args)
 			return
 		}
-		processStatements.add(ctx, sql, args)
-		if route := store.RouteOf(ctx); route != "" {
-			noteRoute(route, true)
+		if processStatements.add(ctx, sql, args) {
+			if route := store.RouteOf(ctx); route != "" {
+				noteRoute(route, true)
+			}
 		}
 	})
 }
@@ -81,7 +85,7 @@ func silentRoutes() []string {
 	return silent
 }
 
-func (s *RequestStatements) add(ctx context.Context, sql string, args []any) {
+func (s *RequestStatements) add(ctx context.Context, sql string, args []any) bool {
 	text := sql
 	if cut, ok := asof.CutFrom(ctx); ok {
 		text = strings.ReplaceAll(sql, cut.Literal(), "cut")
@@ -89,19 +93,34 @@ func (s *RequestStatements) add(ctx context.Context, sql string, args []any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	statement, held := s.sent[text]
+	changed := !held
 	if !held {
-		statement = requestStatement{sql: sql, place: sendingPlace()}
+		sender := sendingPlace()
+		statement = requestStatement{sql: sql, place: sender.format(), testOnly: sender.testOnly}
 		if mayCallOwnerRunFunction(sql) {
 			statement.args, statement.kept = slices.Clone(args), true
+		}
+	} else if statement.testOnly {
+		sender := sendingPlace()
+		if !sender.testOnly {
+			statement = requestStatement{sql: sql, place: sender.format()}
+			if mayCallOwnerRunFunction(sql) {
+				statement.args, statement.kept = slices.Clone(args), true
+			}
+			changed = true
 		}
 	}
 	if route := store.RouteOf(ctx); route != "" && !slices.Contains(statement.routes, route) {
 		statement.routes = append(statement.routes, route)
+		changed = true
 	}
-	if s.sent == nil {
-		s.sent = map[string]requestStatement{}
+	if changed {
+		if s.sent == nil {
+			s.sent = map[string]requestStatement{}
+		}
+		s.sent[text] = statement
 	}
-	s.sent[text] = statement
+	return !statement.testOnly
 }
 
 // Texts answers the text of each statement that s holds, sorted, as a request pool handed it to the driver. A pool notes
@@ -123,27 +142,69 @@ func (s *RequestStatements) all() []requestStatement {
 	})
 }
 
+func (s *RequestStatements) serverStatements() (server []requestStatement, testsOnly int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, statement := range s.sent {
+		if statement.testOnly {
+			testsOnly++
+			continue
+		}
+		server = append(server, statement)
+	}
+	slices.SortFunc(server, func(a, b requestStatement) int {
+		return cmp.Or(cmp.Compare(a.place, b.place), cmp.Compare(a.sql, b.sql))
+	})
+	return server, testsOnly
+}
+
 const (
-	modulePrefix = "github.com/sjawhar/envoy/"
-	storePackage = modulePrefix + "internal/dispatch/store"
+	modulePrefix     = "github.com/sjawhar/envoy/"
+	storePackage     = modulePrefix + "internal/dispatch/store"
+	storetestPackage = storePackage + "/storetest"
 )
 
 var sendingFiles = []string{
 	"owner_rules.go", "pool.go", "pool_cut.go", "request_pool.go", "request_statements.go", "viewer.go", "writebatch.go",
 }
 
-func sendingPlace() string {
+var forwardingMethods = []string{"Exec", "Query", "QueryRow", "SendBatch"}
+
+type senderPlace struct {
+	function, file string
+	line           int
+	testOnly       bool
+}
+
+func (p senderPlace) format() string {
+	if p.function == "" && p.file == "" {
+		return "an unknown place"
+	}
+	return fmt.Sprintf("%s (%s:%d)", strings.TrimPrefix(p.function, modulePrefix), p.file, p.line)
+}
+
+func isTestSender(function, file string) bool {
+	return strings.HasSuffix(file, "_test.go") ||
+		strings.HasPrefix(function, storetestPackage+".") ||
+		strings.HasPrefix(function, storetestPackage+"/")
+}
+
+func sendingPlace() senderPlace {
 	var callers [64]uintptr
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
 	for {
 		frame, more := frames.Next()
 		file := path.Base(frame.File)
-		inStore := strings.HasPrefix(frame.Function, storePackage+".") || strings.HasPrefix(frame.Function, storePackage+"/storetest.")
+		inStore := strings.HasPrefix(frame.Function, storePackage+".") || strings.HasPrefix(frame.Function, storetestPackage+".")
 		if !strings.HasPrefix(frame.Function, "github.com/jackc/") && !(inStore && slices.Contains(sendingFiles, file)) {
-			return fmt.Sprintf("%s (%s:%d)", strings.TrimPrefix(frame.Function, modulePrefix), file, frame.Line)
+			testOnly := isTestSender(frame.Function, file)
+			method := frame.Function[strings.LastIndexByte(frame.Function, '.')+1:]
+			if !testOnly || !slices.Contains(forwardingMethods, method) {
+				return senderPlace{function: frame.Function, file: file, line: frame.Line, testOnly: testOnly}
+			}
 		}
 		if !more {
-			return "an unknown place"
+			return senderPlace{}
 		}
 	}
 }

@@ -878,10 +878,7 @@ func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
 		var readerPolicies int
 		if err := tx.QueryRow(ctx, `select leaf.relowner = root.relowner,
 			leaf.relrowsecurity and not leaf.relforcerowsecurity,
-			pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'SELECT')
-				and pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'INSERT')
-				and pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'UPDATE')
-				and pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'DELETE'),
+			pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'SELECT,INSERT,UPDATE,DELETE'),
 			(select count(*)::int from pg_catalog.pg_policy where polrelid = leaf.oid
 				and polname in ('dispatch_read_public', 'dispatch_read_permit', 'dispatch_read_export'))
 			from pg_catalog.pg_class leaf cross join pg_catalog.pg_class root
@@ -889,7 +886,7 @@ func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
 			Scan(&sameOwner, &protected, &appGrants, &readerPolicies); err != nil {
 			t.Fatal(err)
 		}
-		if !sameOwner || !protected || !appGrants || readerPolicies != 0 {
+		if !sameOwner || !protected || appGrants || readerPolicies != 0 {
 			t.Errorf("application-only leaf: same_owner=%t protected=%t app_grants=%t reader_policies=%d",
 				sameOwner, protected, appGrants, readerPolicies)
 		}
@@ -904,9 +901,9 @@ func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
 				set_config('dispatch.viewer_session', 'owner-session', true),
 				set_config('dispatch.viewer_project', 'PUB', true)`)
 		readerWantStrings(t, tx, `select version::text from public.text_trees`, nil)
-		readerWantStrings(t, tx, `select version::text from public.text_trees_v12`, nil)
-		readerWantStrings(t, tx, `update public.text_trees_v12 set tree = '\x03' returning version::text`, nil)
-		readerWantStrings(t, tx, `delete from public.text_trees_v12 returning version::text`, nil)
+		readerDenied(t, tx, `select version::text from public.text_trees_v12`)
+		readerDenied(t, tx, `update public.text_trees_v12 set tree = '\x03'`)
+		readerDenied(t, tx, `delete from public.text_trees_v12`)
 		readerDenied(t, tx, `insert into public.text_trees_v12 (sum, mode, version, tree) values ('\x03', 0, 12, '\x03')`)
 		readerExec(t, tx, `reset role`)
 		readerWantStrings(t, tx, `select version::text || ':' || encode(tree, 'hex') from public.text_trees_v12`, []string{"12:7b7d"})
@@ -937,7 +934,8 @@ func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	role := pgx.Identifier{"preactivation_reader_" + randomDatabaseSuffix(t)}.Sanitize()
 	readerExec(t, tx, "create role "+role+" nologin nobypassrls; grant usage on schema public to "+role+
-		"; grant select on public.text_trees, public.text_trees_v12 to "+role+"; set local role "+role)
+		"; grant select on public.text_trees, public.text_trees_v12 to "+role+
+		"; grant "+role+" to current_user with set true, inherit false; set local role "+role)
 	readerWantStrings(t, tx, `select version::text from public.text_trees`, []string{"12"})
 	readerWantStrings(t, tx, `select version::text from public.text_trees_v12`, []string{"12"})
 }

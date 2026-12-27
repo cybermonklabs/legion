@@ -50,7 +50,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	r := newWritersRig(t)
 	ctx := context.Background()
 	comment := func(name string, sites ...string) []string {
-		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
+		return append([]string{name}, sites...)
 	}
 	// What the drives of a run's writes and of the reasoning kinds leave for the drives after them:
 	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
@@ -139,8 +139,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// The relay's settle of the held mention's send, once the listener answers it: the session
 		// the attempt reached, recorded with its node.
 		Name: "api/relay_intent.go#settleRelayIntent, over the held mention", Database: r.database,
-		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached",
-			"graphstore/people.go#QueueSessionRecorded"},
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached"},
 		Drive: func(t *testing.T) {
 			r.release()
 			r.settledAttempts(t, "comment", r.mentioned, model.DeliveryStateSent)
@@ -151,7 +150,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// delivery its session is owed a node for, and the one write that states it delivered.
 		Name: "api/comment_delivery.go#answerCommentDelivery", Database: r.database,
 		Sites: comment("api/comment_delivery.go#answerCommentDelivery",
-			"api/comment_delivery.go#queueAnsweredDelivery", "graphstore/people.go#QueueSessionRecorded"),
+			"api/comment_delivery.go#queueAnsweredDelivery"),
 		Ready: func(t *testing.T) {
 			refused := decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Can you take this, @" + refusedSession + "?", "mentions": []map[string]any{{"target": "session:" + refusedSession}},
@@ -182,7 +181,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// relay's settle of its attempt records.
 		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
 		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
-			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
+			"graphstore/people.go#QueueReached"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
 				"body": "Over to you.", "target": "session:" + messageSession, "delivery": "steer",

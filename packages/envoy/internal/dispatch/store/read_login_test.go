@@ -180,6 +180,7 @@ func readerFixture(t *testing.T) (pgx.Tx, RowSecurityList) {
 		end loop;
 	end
 	$roles$;
+		grant dispatch_row_limited, dispatch_reader, dispatch_dump_reader to current_user with set true, inherit false;
 		revoke create on schema public from public;
 		set local search_path = pg_catalog, public`)
 	baseline, err := migrationFiles.ReadFile("migrations/20261222175100_baseline.up.sql")

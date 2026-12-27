@@ -208,10 +208,12 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 					and has_table_privilege($1, c.oid, p.privilege) is distinct from
 						case c.relname
 							when 'key_fill_control' then false
+							when 'pull_request_item_claim_marks' then false
 							when 'question_document_removals' then p.privilege = 'SELECT'
 							when 'search_term_queue_sources' then false
 							when 'session_history_complete' then false
 							when 'session_tuple_marks' then false
+							when 'text_trees_legacy' then false
 							else true
 						end
 				union all
@@ -220,7 +222,8 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 				where c.relnamespace = 'public'::regnamespace and c.relkind = 'S'
 					and not exists (select from pg_catalog.pg_depend d
 						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
-					and case when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE') else false end
+					and case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'USAGE') is not distinct from
+						(c.relname = 'pull_request_item_claim_marks_id_seq') else false end
 			) grants`, RequestRole).Scan(&mismatched); err != nil {
 			t.Fatal(err)
 		}

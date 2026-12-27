@@ -103,6 +103,9 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
 	},
+	"internal/dispatch/store/storetest/request_rows.go": {
+		"seedRows": "none, and none to take: storetest seeds synthetic rows inside a rolled-back test transaction of its own to judge request plans, never in a serving database",
+	},
 	"internal/dispatch/api/message_corrections.go": {
 		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
 			"direct message is refused before anything is written",
@@ -230,6 +233,9 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
+	},
+	"internal/dispatch/store/meaning_vectors_private.go": {
+		"dropMeaningVectorPartitionStep": "none, and none to take: it moves vector rows to the default partition and queues repairs, not item rows",
 	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,

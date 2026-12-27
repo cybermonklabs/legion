@@ -133,7 +133,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 	var comment string
 	var commented time.Time
 	return []StoreDrive{{
-		Name: authoredDrive, Sites: []string{"graphstore/people.go#QueueAuthored"},
+		Name:     authoredDrive,
 		Database: database,
 		Ready: func(t *testing.T) {
 			t.Helper()
@@ -167,7 +167,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 		},
 	}, {
 		Name: reachedDrive, Database: database,
-		Sites: []string{"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
+		Sites: []string{"graphstore/people.go#QueueReached"},
 		Drive: func(t *testing.T) {
 			inTransaction(t, "record the session a sent attempt reached", func(tx pgx.Tx) error {
 				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -181,7 +181,6 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 		},
 	}, {
 		Name: sessionRecordedDrive, Database: database,
-		Sites: []string{"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			inTransaction(t, "record a session a write names", func(tx pgx.Tx) error {
 				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

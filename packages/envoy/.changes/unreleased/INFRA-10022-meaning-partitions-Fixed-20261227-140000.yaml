@@ -1,0 +1,5 @@
+kind: Fixed
+body: Each project's partition of `meaning_vectors` now holds the row security of its table, and the read login has no right on it by its own name. The server's minute pass repairs the partitions that stand, also those that the release before this one makes during a rollout.
+time: 2026-12-27T14:00:00Z
+custom:
+  Issue: INFRA-10022

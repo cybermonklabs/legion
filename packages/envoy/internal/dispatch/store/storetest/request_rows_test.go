@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -87,6 +89,21 @@ func TestTheIndexCheckSeedsEveryProtectedTableWithItsSchemaInPlace(t *testing.T)
 	}
 	if large != 1 || inflated != 0 {
 		t.Errorf("the planner is told that issues (%d) and %d tables of one row are large, want issues alone", large, inflated)
+	}
+}
+
+func TestTheIndexCheckSeedsRouteRosterSessionsAsAJSONArray(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	tx, _ := prepared(t, ctx, conn)
+
+	var kind string
+	var count int
+	if err := tx.QueryRow(ctx, `select jsonb_typeof(sessions), (select count(*) from jsonb_array_elements(sessions)) from public.route_roster`).Scan(&kind, &count); err != nil {
+		t.Fatalf("read seeded route_roster.sessions as array: %v", err)
+	}
+	if kind != "array" || count != 0 {
+		t.Errorf("seeded route_roster.sessions has typeof=%q and %d elements, want array with 0 elements", kind, count)
 	}
 }
 
@@ -190,6 +207,14 @@ func TestTheIndexCheckNamesEachDirectUseOfATableOfTheServer(t *testing.T) {
 		alter table server_probe enable row level security;
 		create policy closed on server_probe to dispatch_app using (false) with check (false);
 		grant select, insert on server_probe to dispatch_app;
+		create table server_revoked_probe (word text primary key);
+		alter table server_revoked_probe enable row level security;
+		create policy closed on server_revoked_probe to dispatch_app using (false) with check (false);
+		revoke select, insert, update, delete on server_revoked_probe from dispatch_app;
+		create table open_revoked_probe (word text primary key);
+		alter table open_revoked_probe enable row level security;
+		create policy viewer on open_revoked_probe to dispatch_app using ((select dispatch_viewer_open()));
+		revoke select, insert, update, delete on open_revoked_probe from dispatch_app;
 		create function server_probe_word(sought text) returns text language sql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ select p.word from public.server_probe p where p.word = sought $$;
 		grant execute on function server_probe_word(text) to dispatch_app`)
@@ -197,22 +222,32 @@ func TestTheIndexCheckNamesEachDirectUseOfATableOfTheServer(t *testing.T) {
 	report, err := checkStatements(ctx, conn, []requestStatement{
 		{sql: "select word from server_probe where word = $1", place: "a read"},
 		{sql: "insert into server_probe (word) values ($1)", place: "a write"},
+		{sql: "select word from server_revoked_probe where word = $1", place: "a revoked closed read"},
+		{sql: "select word from open_revoked_probe where word = $1", place: "a revoked open read"},
 		{sql: "select server_probe_word($1)", place: "a call", args: []any{"S1"}, kept: true},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var places []string
+	var closedPlaces []string
+	var sawRevokedOpenRefusal bool
 	for _, fault := range report.faults {
-		if !fault.Closed || fault.Table != "server_probe" {
-			t.Errorf("the check answered %s, want only direct uses of server_probe", fault)
+		switch {
+		case fault.Closed && (fault.Table == "server_probe" || fault.Table == "server_revoked_probe"):
+			closedPlaces = append(closedPlaces, fault.Place)
+		case fault.Refused != nil && fault.Place == "a revoked open read" && store.ReadSQLState(fault.Refused).Is(pgerrcode.InsufficientPrivilege):
+			sawRevokedOpenRefusal = true
+		default:
+			t.Errorf("the check answered %s, want only closed uses of server_probe/server_revoked_probe and 42501 refusal of open_revoked_probe", fault)
 		}
-		places = append(places, fault.Place)
 	}
-	slices.Sort(places)
-	if !slices.Equal(places, []string{"a read", "a write"}) {
-		t.Errorf("the check named the uses at %q, want the read and the write, and not the call of the owner's function", places)
+	slices.Sort(closedPlaces)
+	if !slices.Equal(closedPlaces, []string{"a read", "a revoked closed read", "a write"}) {
+		t.Errorf("the check named the closed uses at %q, want read, revoked closed read and write, and not the owner function call", closedPlaces)
+	}
+	if !sawRevokedOpenRefusal {
+		t.Errorf("the check answered %v, want 42501 refusal on open_revoked_probe rather than treating it as CLOSED", report.faults)
 	}
 }
 
@@ -281,4 +316,35 @@ func TestTheIndexCheckNamesAControlThatIsNotApplicable(t *testing.T) {
 			t.Errorf("the check answered %v, want a failure: no control proves it", err)
 		}
 	})
+}
+
+func TestAFunctionReachesATableThatALiteralNamesOnlyWhereItBuildsSQL(t *testing.T) {
+	t.Parallel()
+	catalog := checkCatalog{
+		protected: map[string]tableRows{"asks": {}, "issues": {}},
+		bodies: map[string]catalogBody{
+			"names_it":        {Text: `select to_regclass('asks'), to_regprocedure('reads_it(text, text[])')`},
+			"reads_it":        {Text: `select i.key from public.issues i where i.key = $1`},
+			"names_and_reads": {Text: `select to_regclass('asks') from public.asks a where a.state = 'open'`},
+			"calls_a_reader":  {Text: `select to_regclass('asks'), public.reads_it($1)`},
+			"builds_it":       {Text: `begin execute format('select from %i', 'asks'); end`},
+			"calls_a_builder": {Text: `select public.builds_any('asks')`},
+			"builds_any":      {Text: `begin execute format('select from %i', $1); end`},
+		},
+	}
+	for function, want := range map[string]struct {
+		tables  []string
+		dynamic bool
+	}{
+		"names_it":        {nil, false},
+		"reads_it":        {[]string{"issues"}, false},
+		"names_and_reads": {[]string{"asks"}, false},
+		"calls_a_reader":  {[]string{"issues"}, false},
+		"builds_it":       {[]string{"asks"}, true},
+		"calls_a_builder": {[]string{"asks"}, true},
+	} {
+		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want.tables) || dynamic != want.dynamic {
+			t.Errorf("%s reaches %v and builds SQL %t, want %v and %t", function, tables, dynamic, want.tables, want.dynamic)
+		}
+	}
 }

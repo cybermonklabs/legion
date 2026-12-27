@@ -269,7 +269,21 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error 
 	return err
 }
 
+var seedColumnValues = map[string]string{
+	"delivery_settings.production_job_names":             "array['job']",
+	"github_repository_observations.action":              "'renamed'",
+	"github_repository_observations.previous_repository": "'s' || seed.n",
+	"github_repository_observations.queried_repository":  "''",
+	"github_repository_observations.repository":          "'r' || seed.n",
+	"github_repository_observations.source":              "'github_delivery'",
+	"github_repository_observations.visibility":          "''",
+	"route_roster.sessions":                              "'[]'",
+}
+
 func (c seedColumn) choices(checks []seedCheck) []string {
+	if fixed, ok := seedColumnValues[c.Table+"."+c.Name]; ok {
+		return []string{"(" + fixed + ")::" + c.Type}
+	}
 	var values []string
 	switch c.Kind {
 	case "text", "varchar", "bpchar", "name":

@@ -506,7 +506,7 @@ var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_
 var (
 	condKeysToKind         = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
 	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
-	condKeysSourceDocument = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?artifact_id(?:\)::text)? = `)
+	condKeysSourceDocument = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?artifact_id = `)
 	namesSourceDocument    = regexp.MustCompile(`\bartifact_id\b`)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
@@ -982,9 +982,10 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 
 // requireProbeRule holds plan to c-graph-edges' probe rule: every scan of block_refs that ran and
 // tests the source document in its Index Cond, its Recheck Cond or its Filter (heldByABlock's
-// probe) reads block_refs through an Index Cond that holds to_kind, to_id and
-// (artifact_id)::text, a Bitmap Heap Scan through a Bitmap Index Scan of its bitmap that carries
-// that Index Cond, and removes no row by a filter; no scan of block_refs that ran is a sequential
+// probe) reads block_refs through an Index Cond that holds to_kind, to_id and artifact_id, since
+// Postgres keys no index by a cast to text of a row that row security protects, a Bitmap Heap Scan
+// through a Bitmap Index Scan of its bitmap that carries that Index Cond, and removes no row by a
+// filter; no scan of block_refs that ran is a sequential
 // scan; and as many probes ran as want says. Rows Removed by Filter is an average for each loop,
 // rounded to a whole number, so no row removed is at most 0.5 times the loops in all, the one
 // margin the Verification document's "Running the checks" allows.

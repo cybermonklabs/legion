@@ -254,19 +254,16 @@ func StoreWriteCallSites() map[string]string {
 		// each step in turn - the owner lock, the three node rows, the state tuples - and the project's
 		// row, which the sweep never takes.
 		"graphcensus/orphans.go#StateStaleLensesGone": "graphcensus#TestTheStaleLensSweepTakesTheStoreLockOrder",
-		// graphstore's own writers that run another of them. QueueAuthored and QueueSessionRecorded
-		// are arms of one statement, and QueueReached is QueueSessionRecorded for an attempt that was
-		// sent. Write and Caused run QueueWrite and QueueCaused as a batch of their own, and
+		// graphstore's own writers that run another of them. QueueReached is QueueSessionRecorded for an
+		// attempt that was sent. Write and Caused run QueueWrite and QueueCaused as a batch of their own, and
 		// TestEveryStoreWriteTakesOneLockOrder proves the order on them. WriteState runs one Write of
 		// the nodes whose state it moves, after the reads of what stands beneath those it takes gone,
 		// which take no lock, so its order is the order that test proves of Write, after the locks its
 		// caller holds.
-		"graphstore/people.go#QueueAuthored":        "graphstore#TestAuthoredAndReachedTakeTheStoreLockOrder",
-		"graphstore/people.go#QueueReached":         "graphstore#TestAuthoredAndReachedTakeTheStoreLockOrder",
-		"graphstore/people.go#QueueSessionRecorded": "graphstore#TestAuthoredAndReachedTakeTheStoreLockOrder",
-		"graphstore/write.go#Caused":                "graphstore#TestEveryStoreWriteTakesOneLockOrder",
-		"graphstore/write.go#Write":                 "graphstore#TestEveryStoreWriteTakesOneLockOrder",
-		"graphstore/write.go#WriteState":            "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+		"graphstore/people.go#QueueReached": "graphstore#TestAuthoredAndReachedTakeTheStoreLockOrder",
+		"graphstore/write.go#Caused":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+		"graphstore/write.go#Write":         "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+		"graphstore/write.go#WriteState":    "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		// Retarget moves one pointer through Write, after the row of the node it moves it out of
 		// (planRetarget, its read phase).
 		"graphstore/reasoning.go#Retarget": "graphstore#TestEveryStoreWriteTakesOneLockOrder",

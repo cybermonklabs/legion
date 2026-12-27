@@ -859,6 +859,7 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
+        "git",
         "source_tree",
     ],
 )

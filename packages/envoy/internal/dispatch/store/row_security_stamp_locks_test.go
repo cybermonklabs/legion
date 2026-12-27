@@ -33,7 +33,7 @@ var askEditLock = regexp.MustCompile(`(perform 1 from public\.asks p where [^;]*
 func fillAnEditEventBesideAnEdit(t *testing.T, locked bool) string {
 	t.Helper()
 	const gate = "perform pg_advisory_xact_lock(94);\n"
-	const secondRead = "if tg_op = 'INSERT' or new.copied_owner_required is null"
+	const secondRead = "with source_rows as materialized (select p.previous_parties, p.previous_project_key from public.asks p"
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
 	seedRacedChildren(t, database)

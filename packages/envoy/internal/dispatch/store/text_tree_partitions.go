@@ -589,6 +589,7 @@ func textTreePartitionProtectionSQL(ctx context.Context, tx pgx.Tx, name string)
 	}
 	fmt.Fprintf(&sql, "revoke all privileges on table %s from %s;\n", relation, roles)
 	fmt.Fprintf(&sql, "revoke all privileges (%s) on table %s from %s;\n", strings.Join(columns, ", "), relation, roles)
+	fmt.Fprintf(&sql, "revoke select, insert, update, delete on table %s from %s;\n", relation, RequestRole)
 	if dumpSelect {
 		fmt.Fprintf(&sql, "grant select on table %s to %s;\n", relation, readDumpRole)
 	}
@@ -618,6 +619,7 @@ func textTreePartitionApplicationProtectionSQL(name, owner string, root *keyRela
 	var sql strings.Builder
 	fmt.Fprintf(&sql, "alter table only %s owner to %s;\n", relation.Sanitize(), pgx.Identifier{owner}.Sanitize())
 	sql.WriteString(application)
+	fmt.Fprintf(&sql, "revoke select, insert, update, delete on table %s from %s;\n", relation.Sanitize(), RequestRole)
 	fmt.Fprintf(&sql, `do $text_tree_application$ begin
 		if (select count(*) from pg_catalog.pg_policy where polrelid = 'public.text_trees'::regclass) <> %d
 			or exists(select from pg_catalog.pg_policy parent

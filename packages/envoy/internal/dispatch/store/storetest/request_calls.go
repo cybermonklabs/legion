@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,6 +20,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var ownerRunFunctions = struct {
@@ -102,23 +105,27 @@ func eachMessage(message protoreflect.Message, visit func(protoreflect.Message))
 }
 
 type catalogBody struct {
-	Name     string
-	OwnerRun bool
-	View     bool
-	Text     string
+	Name       string
+	OwnerRun   bool
+	Executable bool
+	View       bool
+	Text       string
 }
 
 func readBodies(ctx context.Context, tx pgx.Tx) (map[string]catalogBody, error) {
 	rows, err := tx.Query(ctx, `
-		select p.proname::text, p.prosecdef, false, lower(pg_get_functiondef(p.oid))
+		select p.proname::text, p.prosecdef,
+			p.prosecdef and p.prorettype <> 'pg_catalog.trigger'::regtype
+				and has_function_privilege($1::name, p.oid, 'EXECUTE'),
+			false, lower(pg_get_functiondef(p.oid))
 		from pg_proc p
 		where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and not exists (select from pg_depend d
 			where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
 		union all
-		select c.relname::text, false, true, lower(pg_get_viewdef(c.oid))
+		select c.relname::text, false, false, true, lower(pg_get_viewdef(c.oid))
 		from pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relkind = 'v' and not exists (select from pg_depend d
-			where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
+			where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`, store.RequestRole)
 	if err != nil {
 		return nil, fmt.Errorf("read the functions and views: %w", err)
 	}
@@ -128,10 +135,20 @@ func readBodies(ctx context.Context, tx pgx.Tx) (map[string]catalogBody, error) 
 	}
 	bodies := map[string]catalogBody{}
 	for _, body := range read {
-		held := bodies[strings.ToLower(body.Name)]
-		body.OwnerRun = body.OwnerRun || held.OwnerRun
-		body.Text += "\n" + held.Text
-		bodies[strings.ToLower(body.Name)] = body
+		key := strings.ToLower(body.Name)
+		held := bodies[key]
+		if held.Name == "" {
+			held.Name = body.Name
+		}
+		held.OwnerRun = held.OwnerRun || body.OwnerRun
+		held.Executable = held.Executable || body.Executable
+		held.View = held.View || body.View
+		if held.Text != "" {
+			held.Text += "\n" + body.Text
+		} else {
+			held.Text = body.Text
+		}
+		bodies[key] = held
 	}
 	return bodies, nil
 }
@@ -150,11 +167,22 @@ func (c checkCatalog) calledIn(sql string) ([]string, error) {
 }
 
 var (
-	bodyWord   = regexp.MustCompile(`[a-z_][a-z0-9_]*`)
-	dynamicSQL = regexp.MustCompile(`\bexecute\b`)
+	bodyWord    = regexp.MustCompile(`[a-z_][a-z0-9_]*`)
+	dynamicSQL  = regexp.MustCompile(`\bexecute\b`)
+	nameLiteral = regexp.MustCompile(`'[a-z_][a-z0-9_]*(?:\([a-z0-9_, \[\]]*\))?'`)
 )
 
+// reachedFrom does not count a name that is a whole string literal, such as 'asks' in to_regclass('asks'): the text
+// names the relation and reads no row of it. Where a reached function builds SQL, the literal can become a table that
+// this SQL reads, so there each one counts.
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
+	if tables, dynamic = c.namedFrom(function, false); !dynamic {
+		tables, _ = c.namedFrom(function, true)
+	}
+	return tables, dynamic
+}
+
+func (c checkCatalog) namedFrom(function string, withoutLiterals bool) (tables []string, dynamic bool) {
 	reached, seen := map[string]bool{}, map[string]bool{}
 	tableNamed := map[string]string{}
 	for table := range c.protected {
@@ -167,8 +195,12 @@ func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic boo
 			continue
 		}
 		seen[name] = true
-		dynamic = dynamic || dynamicSQL.MatchString(c.bodies[name].Text)
-		for _, word := range bodyWord.FindAllString(c.bodies[name].Text, -1) {
+		text := c.bodies[name].Text
+		dynamic = dynamic || dynamicSQL.MatchString(text)
+		if withoutLiterals {
+			text = nameLiteral.ReplaceAllString(text, "''")
+		}
+		for _, word := range bodyWord.FindAllString(text, -1) {
 			if table, known := tableNamed[word]; known {
 				reached[table] = true
 			}
@@ -184,17 +216,18 @@ type scanCount struct {
 	Relation, Table           string
 	Index                     bool
 	Scans, Returned, Inserted int64
+	Fetched                   int64
 }
 
 func scanCounts(ctx context.Context, tx pgx.Tx) (map[string]scanCount, error) {
 	rows, err := tx.Query(ctx, `
 		select c.relname::text, root.relname::text, false, pg_stat_get_xact_numscans(c.oid),
-			pg_stat_get_xact_tuples_returned(c.oid), pg_stat_get_xact_tuples_inserted(c.oid)
+			pg_stat_get_xact_tuples_returned(c.oid), pg_stat_get_xact_tuples_inserted(c.oid), pg_stat_get_xact_tuples_fetched(c.oid)
 		from pg_class c join pg_class root on root.oid = coalesce(pg_partition_root(c.oid)::oid, c.oid)
 		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
 		union all
 		select i.relname::text, root.relname::text, true, pg_stat_get_xact_numscans(i.oid),
-			pg_stat_get_xact_tuples_returned(i.oid), 0::bigint
+			pg_stat_get_xact_tuples_returned(i.oid), 0::bigint, pg_stat_get_xact_tuples_fetched(i.oid)
 		from pg_index x join pg_class i on i.oid = x.indexrelid join pg_class c on c.oid = x.indrelid
 			join pg_class root on root.oid = coalesce(pg_partition_root(c.oid)::oid, c.oid)
 		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'`)
@@ -219,12 +252,12 @@ func readsBetween(before, after map[string]scanCount) map[string]tableReads {
 	for relation, count := range after {
 		scans, returned := count.Scans-before[relation].Scans, count.Returned-before[relation].Returned
 		table := reads[count.Table]
+		table.found += count.Fetched - before[relation].Fetched
 		if !count.Index {
 			table.wholeScans += scans
 			table.inserted += count.Inserted - before[relation].Inserted
 		} else if scans > 0 {
 			table.indexScans += scans
-			table.found += returned
 			table.widest = max(table.widest, returned/scans)
 		}
 		reads[count.Table] = table
@@ -232,7 +265,503 @@ func readsBetween(before, after map[string]scanCount) map[string]tableReads {
 	return reads
 }
 
-func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, functions []string, request statementSearches, catalog checkCatalog, found faultList, oneRow oneRowReads) (map[string]tableReads, error) {
+// OwnerFunctionCall is one standalone call that exercises an owner-run function as store.RequestRole.
+type OwnerFunctionCall struct {
+	SQL  string
+	Args []any
+}
+
+// OwnerFunctionProof holds the fixture rows and standalone calls that prove one owner-run function
+// finds rows by index in every protected table it reaches. Dynamic-SQL functions also name their
+// reached protected tables in Tables.
+type OwnerFunctionProof struct {
+	Rows   []string
+	Calls  []OwnerFunctionCall
+	Tables []string
+}
+
+// OwnerFunctionFault is one reason an owner-run function did not pass the catalogue index proof.
+type OwnerFunctionFault struct {
+	Function string
+	Table    string
+	Call     string
+	Whole    bool
+	Refused  error
+}
+
+func (f OwnerFunctionFault) String() string {
+	var what string
+	switch {
+	case f.Whole:
+		what = fmt.Sprintf("lost index: %s reads %s whole", f.Function, f.Table)
+	case f.Table != "":
+		what = fmt.Sprintf("not proved: %s on %s: %v", f.Function, f.Table, f.Refused)
+	default:
+		what = fmt.Sprintf("not proved: %s: %v", f.Function, f.Refused)
+	}
+	if f.Call != "" {
+		return fmt.Sprintf("%s | %s", what, excerpt(f.Call))
+	}
+	return what
+}
+
+var ownerFunctionProofs = map[string]OwnerFunctionProof{
+	"dispatch_read_issue_rank_revision": {
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'catalogue', '{"kind":"user","id":"a"}', 'a') on conflict do nothing`,
+			`update public.projects set visibility = 'public' where visibility <> 'public'`,
+			`update public.project_privacy_preparations set state = 'cancelled' where state <> 'cancelled'`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.dispatch_read_issue_rank_revision($1)`, Args: []any{"CAT-1"}},
+		},
+	},
+	"dispatch_read_project_rank_revision": {
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.dispatch_read_project_rank_revision($1)`, Args: []any{"CAT"}},
+		},
+	},
+	"session_clause_visible": {
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.session_clause_visible($1, $2::jsonb, $3)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`, true}},
+		},
+	},
+	"session_content_visible": {
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.session_content_visible($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
+		},
+	},
+	"session_title_readable": {
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.session_titles (session_id, title, titled_at, project_key) values ('cat-session', 'catalogue title', timestamptz '2026-01-01 00:00:00+00', 'CAT') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.session_title_readable($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
+		},
+	},
+	"dispatch_graph_node_recorded": {
+		Rows: []string{
+			`insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ('issue', 'CAT-1', 'issue', 'project', 'active', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.dispatch_graph_node_recorded($1, $2)`, Args: []any{"issue", "CAT-1"}},
+		},
+	},
+	"dispatch_kept_ask_counts_v1": {
+		Rows: []string{
+			// The function answers nothing while a row of this kind stands. Deleting them all would leave the table with
+			// too few rows to prove anything.
+			`update public.backlink_pending set kind = 'graph_node', key = 'issue:CAT-' || id where kind = 'everything'`,
+			`insert into public.backlink_pending (id, kind, key) overriding system value
+				select 1000 + row_number() over (), arm.kind, arm.key from (values
+					('graph_node', 'issue:CAT-1'),
+					('graph_node', 'block:lens/cat#b1'),
+					('graph_node', 'block:CAT-1/spec#b1'),
+					('document_block', 'CAT-1/spec#b1'),
+					('document_block', 'CAT-1/spec#b2'),
+					('graph_node', 'artifact:CAT-1/spec'),
+					('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+					('graph_node', 'comment:cccccccc-cccc-4ccc-8ccc-cccccccccccc'),
+					('graph_node', 'comment_block:comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1'),
+					('comment_block_row', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc/b1'),
+					('graph_node', 'message:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
+					('graph_node', 'message_block:message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1'),
+					('message_block_row', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/b1'),
+					('graph_node', 'ask:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'),
+					('graph_node', 'ask_block:ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1'),
+					('ask_block_row', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1/b1'),
+					('ask_block_target', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question')
+				) arm (kind, key)`,
+			`insert into public.artifacts (id, project_key, slug, name, kind, created_by, ref_key)
+				values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'CAT', 'spec', 'spec', 'doc', '{"kind":"user","id":"a"}', 'CAT-1/spec')`,
+			`insert into public.refs (from_kind, from_id, to_kind, to_id) values
+				('issue', 'CAT-1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
+				('lens_block', 'lens/cat#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
+				('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
+			`insert into public.block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version, to_types) values
+				('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b1', 'CAT-1/spec#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 1, null),
+				('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b3', 'CAT-1/spec#b3', 'ask_block', 'CAT-1/spec#b2', 1, '{decision}')`,
+			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+				('block', 'CAT-1/spec#b1', 'mentions', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1),
+				('block', 'CAT-1/spec#b3', 'mentions', 'ask_block', 'CAT-1/spec#b2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1)`,
+			// These statistics are of the migrations' own tuples, none of which is at a block or an ask. By them the planner
+			// searches for the kind alone, and the call would not show the search for the id.
+			`select pg_clear_attribute_stats('public', 'graph_tuples', named, false) from unnest(array['from_kind', 'to_kind']) named`,
+			`insert into public.comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
+				values ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'b1', 'comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
+			`insert into public.message_block_refs (message_id, block_id, from_node, to_kind, to_id)
+				values ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'b1', 'message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
+			`insert into public.ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
+				values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'b1', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
+			`insert into public.ask_blocks (ask_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
+				values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'question', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question', 'paragraph', '', '', 1, timestamptz '2026-01-01 00:00:00+00', 0)`,
+			// The check turns the marking triggers off, so the storage identity that the function compares is empty.
+			`insert into public.backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at, source_restricted) values
+				('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false),
+				('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false)`,
+			`insert into public.backlink_marks (id, target_kind, target_id) overriding system value values (1001, 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4')`,
+		},
+		Calls: []OwnerFunctionCall{
+			{
+				SQL: `select * from public.dispatch_kept_ask_counts_v1($1, $2, $3)`,
+				Args: []any{
+					[]string{"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4"},
+					"catalogue", `{"author":{"kind":"person","id":"a"}}`,
+				},
+			},
+		},
+	},
+}
+
+func lookupOwnerProof(proofs map[string]OwnerFunctionProof, key string) (OwnerFunctionProof, bool) {
+	if proof, ok := proofs[key]; ok {
+		return proof, true
+	}
+	for name, proof := range proofs {
+		if strings.ToLower(name) == key {
+			return proof, true
+		}
+	}
+	return OwnerFunctionProof{}, false
+}
+
+func unionSorted(a, b []string) []string {
+	merged := slices.Concat(a, b)
+	slices.Sort(merged)
+	return slices.Compact(merged)
+}
+
+// ProveOwnerFunctionIndexes checks every security-definer function of schema public that
+// store.RequestRole may execute, that is not a trigger, and whose text reaches a protected table.
+// Each function must have listed calls in ownerFunctionProofs that together find a row by an index
+// in every reached protected table without reading any protected table or index whole. A whole read
+// that indexExceptions names by its table and its function is no fault.
+func ProveOwnerFunctionIndexes(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("storetest: acquire connection for owner-function index proof: %v", err)
+	}
+	defer connection.Release()
+	faults, err := proveOwnerFunctions(ctx, connection.Conn(), ownerFunctionProofs)
+	if err == nil {
+		faults, err = withoutExceptedReads(faults, indexExceptions)
+	}
+	if err != nil {
+		t.Fatalf("storetest: prove owner-function indexes: %v", err)
+	}
+	for _, fault := range faults {
+		t.Errorf("storetest: FAIL: %s", fault)
+	}
+}
+
+func withoutExceptedReads(faults []OwnerFunctionFault, exceptions []indexException) ([]OwnerFunctionFault, error) {
+	if err := checkExceptions(exceptions); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(faults), func(fault OwnerFunctionFault) bool {
+		return fault.Whole && slices.ContainsFunc(exceptions, func(exception indexException) bool {
+			return exception.table == fault.Table && exception.function == fault.Function
+		})
+	}), nil
+}
+
+func proveOwnerFunctions(ctx context.Context, conn *pgx.Conn, proofs map[string]OwnerFunctionProof) ([]OwnerFunctionFault, error) {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin the catalogue proof transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	catalog, err := prepareTables(ctx, tx, nil)
+	if err != nil {
+		return nil, err
+	}
+	var faults []OwnerFunctionFault
+	for _, key := range slices.Sorted(maps.Keys(catalog.bodies)) {
+		body := catalog.bodies[key]
+		if !body.Executable {
+			continue
+		}
+		tables, dynamic := catalog.reachedFrom(key)
+		if len(tables) == 0 && !dynamic {
+			continue
+		}
+		proof, listed := lookupOwnerProof(proofs, key)
+		if !listed || len(proof.Calls) == 0 {
+			faults = append(faults, OwnerFunctionFault{
+				Function: body.Name,
+				Refused:  errors.New("the function has no calls in the owner-function index proof catalogue"),
+			})
+			continue
+		}
+		if dynamic && len(proof.Tables) == 0 {
+			faults = append(faults, OwnerFunctionFault{
+				Function: body.Name,
+				Refused:  errors.New("the function executes SQL that it builds and names no reached protected tables in the catalogue"),
+			})
+			continue
+		}
+		unknownListed := false
+		for _, table := range proof.Tables {
+			if _, known := catalog.protected[table]; !known {
+				unknownListed = true
+				faults = append(faults, OwnerFunctionFault{
+					Function: body.Name,
+					Table:    table,
+					Refused:  errors.New("the listed table is not a protected table"),
+				})
+			}
+		}
+		if unknownListed {
+			continue
+		}
+		required := unionSorted(tables, proof.Tables)
+		fnFaults, err := proveOneOwnerFunction(ctx, tx, body.Name, required, proof, catalog)
+		if err != nil {
+			return nil, err
+		}
+		faults = append(faults, fnFaults...)
+	}
+	return faults, nil
+}
+
+func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required []string, proof OwnerFunctionProof, catalog checkCatalog) ([]OwnerFunctionFault, error) {
+	fnTx, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin savepoint for %s: %w", name, err)
+	}
+	defer func() { _ = fnTx.Rollback(ctx) }()
+
+	if _, err := fnTx.Exec(ctx, "set local role none"); err != nil {
+		return nil, fmt.Errorf("become the tables' owner for %s: %w", name, err)
+	}
+	for _, sql := range proof.Rows {
+		if _, err := fnTx.Exec(ctx, sql); err != nil {
+			return []OwnerFunctionFault{{Function: name, Refused: fmt.Errorf("seed the function's rows: %w", err)}}, nil
+		}
+	}
+	if len(proof.Rows) > 0 {
+		if _, err := fnTx.Exec(ctx, "set constraints all immediate"); err != nil {
+			return []OwnerFunctionFault{{Function: name, Refused: fmt.Errorf("check the function's seeded rows: %w", err)}}, nil
+		}
+	}
+
+	heldRows := make(map[string]tableRows, len(required))
+	var faults []OwnerFunctionFault
+	hasNonSingleton := false
+	for _, table := range required {
+		rows := catalog.protected[table]
+		if len(proof.Rows) > 0 {
+			if err := fnTx.QueryRow(ctx, "select count(*) from "+publicTable(table)).Scan(&rows.held); err != nil {
+				return nil, fmt.Errorf("count the rows of %s for %s: %w", table, name, err)
+			}
+			needed := int64(seededRows)
+			if rows.oneRow != "" {
+				needed = 1
+			}
+			if rows.held >= needed {
+				rows.refused = nil
+			}
+		}
+		heldRows[table] = rows
+		if rows.oneRow == "" {
+			hasNonSingleton = true
+			if rows.refused != nil || rows.held < seededRows {
+				faults = append(faults, OwnerFunctionFault{
+					Function: name,
+					Table:    table,
+					Refused:  cmp.Or(rows.refused, fmt.Errorf("the table holds %d rows in the check's database, fewer than the %d that tell a search from a whole read", rows.held, seededRows)),
+				})
+			}
+		} else if rows.refused != nil || rows.held < 1 {
+			faults = append(faults, OwnerFunctionFault{
+				Function: name,
+				Table:    table,
+				Refused:  cmp.Or(rows.refused, fmt.Errorf("the one-row table holds %d rows in the check's database", rows.held)),
+			})
+		}
+	}
+
+	projects := catalog.projects
+	if len(proof.Rows) > 0 {
+		if err := fnTx.QueryRow(ctx, "select array(select key from projects)").Scan(&projects); err != nil {
+			return nil, fmt.Errorf("read projects for %s: %w", name, err)
+		}
+	}
+	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
+		return nil, fmt.Errorf("become %s for %s: %w", store.RequestRole, name, err)
+	}
+	if err := store.SetViewer(ctx, fnTx, store.Viewer{Open: true, Sees: projects}); err != nil {
+		return nil, fmt.Errorf("set viewer for %s: %w", name, err)
+	}
+
+	reachedByIndex := map[string]bool{}
+	wholeOnTable := map[string]bool{}
+	for _, call := range proof.Calls {
+		reads, err := runOwnerCall(ctx, fnTx, call)
+		if err != nil {
+			var callErr *ownerCallError
+			if errors.As(err, &callErr) {
+				faults = append(faults, OwnerFunctionFault{Function: name, Call: call.SQL, Refused: callErr.err})
+				continue
+			}
+			return nil, err
+		}
+		callWhole := false
+		for _, table := range slices.Sorted(maps.Keys(reads)) {
+			rows, isProtected := catalog.protected[table]
+			if !isProtected {
+				continue
+			}
+			if updated, ok := heldRows[table]; ok {
+				rows = updated
+			}
+			if rows.oneRow != "" && rows.refused == nil {
+				continue
+			}
+			read := reads[table]
+			if read == (tableReads{}) {
+				continue
+			}
+			if whole, _, _ := judgeReads(read, rows.held, nil); whole {
+				callWhole = true
+				wholeOnTable[table] = true
+				faults = append(faults, OwnerFunctionFault{Function: name, Table: table, Call: call.SQL, Whole: true})
+			}
+		}
+		callFound := false
+		for _, table := range required {
+			rows := heldRows[table]
+			if rows.oneRow != "" && rows.refused == nil {
+				continue
+			}
+			read := reads[table]
+			whole, unproved, _ := judgeReads(read, rows.held, nil)
+			if !whole && unproved == nil {
+				callFound = true
+				reachedByIndex[table] = true
+			}
+		}
+		if hasNonSingleton && !callFound && !callWhole {
+			faults = append(faults, OwnerFunctionFault{
+				Function: name,
+				Call:     call.SQL,
+				Refused:  errors.New("the call found no row of any reached protected table by an index"),
+			})
+		}
+	}
+
+	for _, table := range required {
+		rows := heldRows[table]
+		if rows.oneRow != "" && rows.refused == nil {
+			continue
+		}
+		if rows.refused != nil || rows.held < seededRows || wholeOnTable[table] {
+			continue
+		}
+		if !reachedByIndex[table] {
+			faults = append(faults, OwnerFunctionFault{
+				Function: name,
+				Table:    table,
+				Refused:  errors.New("no listed call found a row of the table by an index"),
+			})
+		}
+	}
+	return faults, nil
+}
+
+type ownerCallError struct{ err error }
+
+func (e *ownerCallError) Error() string { return e.err.Error() }
+
+func (e *ownerCallError) Unwrap() error { return e.err }
+
+func runOwnerCall(ctx context.Context, tx pgx.Tx, call OwnerFunctionCall) (map[string]tableReads, error) {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = savepoint.Rollback(ctx) }()
+	before, err := scanCounts(ctx, savepoint)
+	if err != nil {
+		return nil, err
+	}
+	if err := withoutIndexOnlyScans(ctx, savepoint); err != nil {
+		return nil, err
+	}
+	rows, callErr := savepoint.Query(ctx, call.SQL, call.Args...)
+	if callErr == nil {
+		rows.Close()
+		callErr = rows.Err()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if callErr != nil {
+		return nil, &ownerCallError{err: callErr}
+	}
+	after, err := scanCounts(ctx, savepoint)
+	if err != nil {
+		return nil, err
+	}
+	return readsBetween(before, after), nil
+}
+
+type deferredFunction struct {
+	function string
+	table    string
+	reason   string
+	sent     map[string]bool
+}
+
+type deferredList map[string]*deferredFunction
+
+func (l deferredList) add(statement requestStatement, function, table, reason string) {
+	if l == nil {
+		return
+	}
+	key := strings.Join([]string{function, table, reason}, "\x00")
+	held := l[key]
+	if held == nil {
+		held = &deferredFunction{function: function, table: table, reason: reason, sent: map[string]bool{}}
+		l[key] = held
+	}
+	held.sent[statement.sql] = true
+}
+
+func (l deferredList) sorted() []deferredFunction {
+	var out []deferredFunction
+	for _, key := range slices.Sorted(maps.Keys(l)) {
+		out = append(out, *l[key])
+	}
+	return out
+}
+
+type unprovedKind int
+
+const (
+	unprovedNone unprovedKind = iota
+	unprovedStatementReadsTable
+	unprovedTooFewRows
+	unprovedNoRow
+)
+
+func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, functions []string, request statementSearches, catalog checkCatalog, found faultList, oneRow oneRowReads, proofs map[string]OwnerFunctionProof, deferred deferredList) (map[string]tableReads, error) {
 	if len(functions) == 0 {
 		return nil, nil
 	}
@@ -255,44 +784,68 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 		if refused != nil {
 			found.add(statement, IndexFault{Function: name, Refused: refused})
 		}
-		if dynamic {
-			found.add(statement, IndexFault{Function: name, Refused: errors.New("it executes SQL that it builds, so its text does not name every table that it reads")})
+		allTables := tables
+		listed := false
+		if proofs != nil && (len(tables) > 0 || dynamic) {
+			var proof OwnerFunctionProof
+			proof, listed = lookupOwnerProof(proofs, function)
+			if !listed || len(proof.Calls) == 0 {
+				listed = false
+				found.add(statement, IndexFault{Function: name, Refused: errors.New("the function has no calls in the owner-function index proof catalogue")})
+			} else if len(proof.Tables) > 0 {
+				allTables = unionSorted(tables, proof.Tables)
+			}
 		}
-		for _, table := range tables {
-			rows := catalog.protected[table]
+		if dynamic {
+			reason := "it executes SQL that it builds, so its text does not name every table that it reads"
+			if listed {
+				deferred.add(statement, name, "", reason)
+			} else {
+				found.add(statement, IndexFault{Function: name, Refused: errors.New(reason)})
+			}
+		}
+		for _, table := range allTables {
+			rows, known := catalog.protected[table]
+			if !known {
+				continue
+			}
 			if rows.oneRow != "" && rows.refused == nil {
 				if reads[table].wholeScans+reads[table].indexScans > 0 {
 					oneRow.add(table, rows, statement)
 				}
 				continue
 			}
-			whole, unproved := judgeReads(reads[table], rows.held, request.byTable[len(bitmapScans)-1][table])
+			whole, unproved, kind := judgeReads(reads[table], rows.held, request.byTable[len(bitmapScans)-1][table])
 			switch {
 			case whole:
 				found.add(statement, IndexFault{Table: table, Function: name, Whole: true})
 			case unproved != nil && refused == nil:
-				found.add(statement, IndexFault{Table: table, Function: name, Refused: unproved})
+				if listed && (kind == unprovedNoRow || kind == unprovedStatementReadsTable) {
+					deferred.add(statement, name, table, unproved.Error())
+				} else {
+					found.add(statement, IndexFault{Table: table, Function: name, Refused: unproved})
+				}
 			}
 		}
 	}
 	return reads, nil
 }
 
-func judgeReads(reads tableReads, rows int64, beside []indexSearch) (whole bool, unproved error) {
+func judgeReads(reads tableReads, rows int64, beside []indexSearch) (whole bool, unproved error, kind unprovedKind) {
 	switch {
 	case reads.wholeScans > 0 && wholeReads(beside) == 0,
 		len(beside) == 0 && rows >= seededRows && reads.widest*2 >= rows:
-		return true, nil
+		return true, nil, unprovedNone
 	case len(beside) > 0:
-		return false, errors.New("the statement also reads the table itself, so the counters do not show what the function reads")
+		return false, errors.New("the statement also reads the table itself, so the counters do not show what the function reads"), unprovedStatementReadsTable
 	case reads.inserted > 0 && reads.indexScans == 0:
-		return false, nil
+		return false, nil, unprovedNone
 	case rows < seededRows:
-		return false, fmt.Errorf("the table holds %d rows in the check's database, fewer than the %d that tell a search from a whole read", rows, seededRows)
+		return false, fmt.Errorf("the table holds %d rows in the check's database, fewer than the %d that tell a search from a whole read", rows, seededRows), unprovedTooFewRows
 	case reads.found == 0:
-		return false, errors.New("the call found no row of the table by an index")
+		return false, errors.New("the call found no row of the table by an index"), unprovedNoRow
 	}
-	return false, nil
+	return false, nil, unprovedNone
 }
 
 func executeAgain(ctx context.Context, tx pgx.Tx, statement requestStatement) error {
@@ -304,12 +857,20 @@ func executeAgain(ctx context.Context, tx pgx.Tx, statement requestStatement) er
 		return errWithoutValues(err)
 	}
 	defer func() { _ = savepoint.Rollback(ctx) }()
+	if err := withoutIndexOnlyScans(ctx, savepoint); err != nil {
+		return errWithoutValues(err)
+	}
 	rows, err := savepoint.Query(ctx, statement.sql, statement.args...)
 	if err == nil {
 		rows.Close()
 		err = rows.Err()
 	}
 	return errWithoutValues(err)
+}
+
+func withoutIndexOnlyScans(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "set local enable_indexonlyscan = off")
+	return err
 }
 
 func errWithoutValues(err error) error {

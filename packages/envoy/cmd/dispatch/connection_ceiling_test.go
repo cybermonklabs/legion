@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -125,6 +126,9 @@ func requireProductionPools(t *testing.T, budget int, why string) {
 
 func readsPoolBudget(t *testing.T, binary string) bool {
 	t.Helper()
+	if binary == os.Args[0] {
+		return true
+	}
 	if reads, ok := budgetReaders.Load(binary); ok {
 		return reads.(bool)
 	}

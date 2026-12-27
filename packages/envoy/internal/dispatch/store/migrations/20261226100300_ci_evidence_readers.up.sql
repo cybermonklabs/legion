@@ -1,6 +1,6 @@
 -- Request freshness reads need hidden invalidations, not owner access to CI or file content.
 create function public.dispatch_ci_head_generation(p_repo text, p_head text, p_repository_id bigint)
-returns bigint language sql stable security definer
+returns bigint language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
     select coalesce(named.generation, 0) + coalesce(aliased.generation, 0)
@@ -12,7 +12,7 @@ revoke all on function public.dispatch_ci_head_generation(text, text, bigint) fr
 grant execute on function public.dispatch_ci_head_generation(text, text, bigint) to dispatch_app;
 
 create function public.dispatch_ci_receipts_current(p_repo text, p_head text)
-returns boolean language sql stable security definer
+returns boolean language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
     select not exists (
@@ -22,7 +22,7 @@ revoke all on function public.dispatch_ci_receipts_current(text, text) from publ
 grant execute on function public.dispatch_ci_receipts_current(text, text) to dispatch_app;
 
 create function public.dispatch_window_file_list_current(p_repo text, p_base text, p_read_at timestamptz)
-returns boolean language sql stable security definer
+returns boolean language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
     select not exists (
@@ -45,7 +45,7 @@ $$;
 
 create or replace function public.ci_window_evidence_stamp(p_repo text, p_head text)
 returns table (generation bigint, repository_id bigint, lane_generation bigint, gap_to timestamptz)
-language plpgsql stable security invoker
+language plpgsql stable parallel safe security invoker
 as $$
 begin
     if public.dispatch_request_role() then
@@ -67,7 +67,7 @@ end
 $$;
 
 create or replace function public.ci_window_evidence_current(p_repo text, p_head text, p_view jsonb)
-returns boolean language plpgsql stable security invoker
+returns boolean language plpgsql stable parallel safe security invoker
 as $$
 declare
     receipts_current boolean;
@@ -100,7 +100,7 @@ end
 $$;
 
 create function public.merge_window_file_list_current(p_repo text, p_base text, p_read_at timestamptz)
-returns boolean language plpgsql stable security invoker
+returns boolean language plpgsql stable parallel safe security invoker
 set search_path = pg_catalog, public, pg_temp
 as $$
 begin

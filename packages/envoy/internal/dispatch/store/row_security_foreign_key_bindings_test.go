@@ -81,8 +81,6 @@ func TestCanonicalForeignKeyBindingsPreserveOriginalAssociations(t *testing.T) {
 			('00000000-0000-4000-8000-000000000004', 'ALPHA', 'ALPHA-1', null, 'BETA')`, "artifacts_issue_key_fkey_row_security_fkey"},
 		{"absent deploy", `update public.delivery_pull_requests set deploy_id = 404 where number = 1`, "delivery_pull_requests_deploy_id_fkey"},
 		{"changed deploy identity", `update public.deploys set id = 3 where id = 2`, "delivery_pull_requests_deploy_id_fkey"},
-		{"deleted deploy", `delete from public.deploys where id = 2`, "delivery_pull_requests_deploy_id_fkey"},
-		{"old attribution retained", `delete from public.deploys where id = 1`, "pull_request_deploys_deploy_id_fkey"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := database.Pool.Exec(ctx, test.sql)

@@ -27,15 +27,17 @@ const (
 func evidenceDirectory() string { return os.Getenv(evidenceVariable) }
 
 type indexEvidence struct {
-	Judged      string              `json:"judged"`
-	Error       string              `json:"error,omitempty"`
-	Calibration calibrationEvidence `json:"calibration"`
-	Settings    map[string]string   `json:"settings"`
-	Rows        map[string]int64    `json:"rows"`
-	OneRow      map[string]string   `json:"one_row_by_schema"`
-	Closed      []string            `json:"closed_tables"`
-	Statements  []statementEvidence `json:"statements"`
-	Faults      []faultEvidence     `json:"faults"`
+	Judged              string                     `json:"judged"`
+	Error               string                     `json:"error,omitempty"`
+	SentByTestsAlone    int                        `json:"sent_by_tests_alone,omitempty"`
+	Calibration         calibrationEvidence        `json:"calibration"`
+	Settings            map[string]string          `json:"settings"`
+	Rows                map[string]int64           `json:"rows"`
+	OneRow              map[string]string          `json:"one_row_by_schema"`
+	Closed              []string                   `json:"closed_tables"`
+	Statements          []statementEvidence        `json:"statements"`
+	Faults              []faultEvidence            `json:"faults"`
+	DeferredToCatalogue []deferredFunctionEvidence `json:"deferred_to_catalogue,omitempty"`
 }
 
 type calibrationEvidence struct {
@@ -90,7 +92,14 @@ type faultEvidence struct {
 	Statements []int    `json:"statements"`
 }
 
-func evidenceOf(statements []requestStatement, owner, request []statementSearches, called [][]string, reads []map[string]tableReads, catalog checkCatalog, found faultList) *indexEvidence {
+type deferredFunctionEvidence struct {
+	Function   string `json:"function"`
+	Table      string `json:"table,omitempty"`
+	Reason     string `json:"reason"`
+	Statements []int  `json:"statements"`
+}
+
+func evidenceOf(statements []requestStatement, owner, request []statementSearches, called [][]string, reads []map[string]tableReads, catalog checkCatalog, found faultList, deferred deferredList) *indexEvidence {
 	evidence := &indexEvidence{}
 	position := map[string]int{}
 	for index, statement := range statements {
@@ -131,6 +140,19 @@ func evidenceOf(statements []requestStatement, owner, request []statementSearche
 		}
 		slices.Sort(fault.Statements)
 		evidence.Faults = append(evidence.Faults, fault)
+	}
+	for _, key := range slices.Sorted(maps.Keys(deferred)) {
+		held := deferred[key]
+		entry := deferredFunctionEvidence{
+			Function: held.function,
+			Table:    held.table,
+			Reason:   held.reason,
+		}
+		for sql := range held.sent {
+			entry.Statements = append(entry.Statements, position[sql])
+		}
+		slices.Sort(entry.Statements)
+		evidence.DeferredToCatalogue = append(evidence.DeferredToCatalogue, entry)
 	}
 	return evidence
 }

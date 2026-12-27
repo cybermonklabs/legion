@@ -1751,6 +1751,10 @@ func TestMain(m *testing.M) {
 		serveIAPFixture()
 		os.Exit(0)
 	}
+	if served := os.Getenv(startStoreEnv); served != "" {
+		startWithStore(served)
+		os.Exit(0)
+	}
 	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
 	if set && lazyTemplates != "1" {
 		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)

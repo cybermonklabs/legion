@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -54,5 +55,49 @@ func TestTheServerRefusesToServeRequestsOnTheOwnersStore(t *testing.T) {
 		if err := requireRequestStore(served); err == nil {
 			t.Errorf("%s may serve requests, want a refusal: row security does not hold it", name)
 		}
+	}
+}
+
+const (
+	startStoreEnv      = "DISPATCH_TEST_START_STORE"
+	startRequestsStore = "requests"
+	startOwnersStore   = "owner"
+	startGaveAPIStore  = "test: the start gave the API its store"
+)
+
+// startWithStore runs the server's start through the step that gives the API its store, in a process of its own since a
+// refusal ends the process. Under startOwnersStore the owner's store stands where the start opened the request store.
+func startWithStore(served string) {
+	startup := prepareStartup()
+	startup.connectMessageBus()
+	startup.listenWhileStarting()
+	startup.openDatabase()
+	if served == startOwnersStore {
+		startup.requests = startup.database
+	}
+	startup.prepareServices()
+	startup.prepareServiceTokens()
+	startup.configureRuntime()
+	slog.Info(startGaveAPIStore)
+}
+
+func TestTheServerRefusesToStartOnTheOwnersStore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		served, logged string
+		code           int
+	}{
+		{startRequestsStore, startGaveAPIStore, 0},
+		{startOwnersStore, "check the store the API serves requests on; refusing to start", 1},
+	} {
+		t.Run(row.served, func(t *testing.T) {
+			process := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{
+				Binary: dispatchCopy(t), Env: map[string]string{startStoreEnv: row.served},
+			})
+			process.WaitExit(t, "its start")
+			if code := process.Cmd.ProcessState.ExitCode(); code != row.code || !process.logged(row.logged) {
+				t.Fatalf("a start on the %s store exited %d, want %d and %q:\n%s", row.served, code, row.code, row.logged, process.Output.String())
+			}
+		})
 	}
 }

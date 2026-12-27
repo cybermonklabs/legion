@@ -76,8 +76,9 @@ func TestAProcessWritesTheEvidenceOfItsJudgementWhereItIsAskedTo(t *testing.T) {
 		t.Fatalf("the evidence holds %d statements, want the one that the child sent", len(evidence.Statements))
 	}
 	statement := evidence.Statements[0]
-	if statement.SQL != controlStatements(t)[builtKeyControl] || statement.Role != "dispatch_app" || !slices.Equal(statement.Routes, []string{sendingRoute}) {
-		t.Errorf("the evidence holds %q as %s on %q, want the whole text with its role and route", statement.SQL, statement.Role, statement.Routes)
+	if statement.SQL != controlStatements(t)[builtKeyControl] || statement.Role != "dispatch_app" || !slices.Equal(statement.Routes, []string{sendingRoute}) ||
+		!strings.Contains(statement.Place, "store.SendRequestStatementForTest (testhooks.go:") {
+		t.Errorf("the evidence holds %q as %s on %q at %q, want the whole text with its role, route and production sender", statement.SQL, statement.Role, statement.Routes, statement.Place)
 	}
 	for role, plans := range map[string][]planEvidence{"owner": statement.OwnerPlans, "request": statement.RequestPlans} {
 		if len(plans) != 2 || plans[0].Bitmaps != "off" || plans[1].Bitmaps != "on" {

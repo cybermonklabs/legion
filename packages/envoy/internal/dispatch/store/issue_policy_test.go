@@ -357,7 +357,11 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = own.Rollback(ctx) }()
-	if _, err := own.Exec(open, `insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice@example.com')`); err != nil {
+	creates := WithOwnerRules(open, "POST /projects", []OwnerRule{OwnerCreatesProject})
+	if err := AsOwnerIn(creates, own, OwnerCreatesProject, func(q Queryer) error {
+		var made string
+		return q.QueryRow(creates, `insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice@example.com') returning key`).Scan(&made)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := own.Exec(open, `insert into issues (key, project_key, number, title, created_by, rank) values ('OWN-1', 'OWN', 1, 'An issue', '{"kind":"user","id":"alice"}', 'V')`); err != nil {

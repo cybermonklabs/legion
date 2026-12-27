@@ -25,19 +25,20 @@ var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meani
 const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
-		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
+		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public' and not ` + projectKeyUnnamed + `
 		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
 			where x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw' and i.indrelid = c.oid
 			  and ` + searchIndexReadable + `))`
 
 const meaningVectorIndexesPending = `select f.done and not f.paused,
 	` + meaningVectorPartitionAwaitsGraph + `,
-	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default) else 0 end
+	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default held
+		where not exists (select from public.projects p where p.key = held.project_key and ` + projectKeyUnnamed + `)) else 0 end
 	from public.meaning_vectors_fill f where f.singleton`
 
 func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
 	var settled bool
-	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
+	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+` and not `+projectKeyUnnamed+`)
 		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
 		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {
 		return false, fmt.Errorf("read meaning vector work: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))
@@ -78,7 +79,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	rows, err := conn.Query(ctx, `select c.relname, coalesce(p.key, ''), coalesce(`+searchIndexReadable+`, false)
 		from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
-		left join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+		left join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key) and not `+projectKeyUnnamed+`
 		left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
 		left join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'

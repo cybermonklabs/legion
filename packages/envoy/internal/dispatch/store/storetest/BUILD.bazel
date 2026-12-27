@@ -81,6 +81,7 @@ go_test(
         "filled_test.go",
         "fixture_timeout_test.go",
         "jit_test.go",
+        "owner_function_indexes_test.go",
         "parallel_functions_test.go",
         "pool_hold_test.go",
         "read_role_histories_test.go",

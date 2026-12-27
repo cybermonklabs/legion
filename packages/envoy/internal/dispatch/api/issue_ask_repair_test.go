@@ -543,14 +543,20 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 		t.Fatalf("request role=%q open=%d visible=%t pending=%t, want %s, no open asks, a visible document and a hidden marker", role, open, visible, pending, store.RequestRole)
 	}
 	requireLiveText(t, f.handler, swept.PrimaryArtifactID, `#other-room urgency="low" multiple="false"`)
+	repairs := store.WithOwnerRules(ctx, "ask repair", []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm,
+		store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences})
+	var repair IssueAskRepair
 	for _, issue := range []string{swept.Key, untouched.Key} {
-		response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue+"/_test/ask-repair", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("repair %s: status=%d body=%s", issue, response.Code, response.Body.String())
+		one, err := f.served.repairIssueAsksOf(repairs, issue, nil)
+		if err != nil {
+			t.Fatalf("repair %s: %v", issue, err)
 		}
-		if opened := decodeBody[askRepairHookAnswer](t, response).Opened; len(opened) != 0 {
-			t.Fatalf("repair %s reopened %v, want no asks reopened", issue, opened)
-		}
+		repair.Swept += one.Swept
+		repair.Withdrawn += one.Withdrawn
+		repair.Restored += one.Restored
+	}
+	if repair.Swept != 1 || repair.Withdrawn != 0 || repair.Restored != 0 {
+		t.Fatalf("repair = %+v, want one block swept", repair)
 	}
 	stored, err := pmdoc.ParseRendering(liveTree(t, f.documents, swept.PrimaryArtifactID))
 	if err != nil {

@@ -53,6 +53,9 @@ func newAnalyzer(triggerLocks map[string]map[string][]string) *analysis.Analyzer
 // (lockwaits.Triggers.AssemblyFault). The rule does not read the order of one statement's locks
 // against another's.
 //
+// In a text that is spliced into a function, dynamic SQL that names an owner's table and a write of one count as such a
+// lock where the text takes any lock: a write locks its row, and the rule cannot read what dynamic SQL locks.
+//
 // A lock function that a migration installs needs no entry. The rule allows its key share forms
 // (lockwaits.TriggerLock.LockFunctionFault) where Go cannot send the text and every function that it
 // is in is one that lockwaits.LockFunctions names (lockwaits.Triggers.UnlistedFault).
@@ -91,6 +94,9 @@ var (
 	rowLockClause  = regexp.MustCompile(`\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b`)
 	ownerLockTable = regexp.MustCompile(`\b(?:` + strings.Join(ownerLockTables, "|") + `)\b`)
 	ownerRowTable  = regexp.MustCompile(`\b(?:` + strings.Join(ownerRowTables, "|") + `)\b`)
+	splicedText    = regexp.MustCompile(`^\s*(?:perform|if)\b`)
+	hiddenRowLock  = regexp.MustCompile(`\bexecute\b[^;]*\b(?:` + strings.Join(ownerRowTables, "|") + `)\b` +
+		`|\b(?:delete from|update) (?:only )?(?:public\.)?(?:` + strings.Join(ownerRowTables, "|") + `)\b`)
 )
 
 // Excluded names each package, with the packages under it, whose statements the rule does not
@@ -154,12 +160,21 @@ func run(pass *analysis.Pass, listed map[string]map[string][]string) {
 			if len(locks) == 0 {
 				locks = []lockwaits.TriggerLock{{Statement: statement.Text}}
 			}
-			for _, lock := range locks {
+			refused := false
+			check := func(lock lockwaits.TriggerLock) {
 				offence := where(statement) + ": " + lock.Statement
-				if refusal := r.refusal(file, statement, lock); refusal != "" && !seen[offence] {
+				refusal := r.refusal(file, statement, lock)
+				refused = refused || refusal != ""
+				if refusal != "" && !seen[offence] {
 					seen[offence] = true
 					report.Reportf(pass, statement.Expr.Pos(), "%s", refusal)
 				}
+			}
+			for _, lock := range locks {
+				check(lock)
+			}
+			if !refused && splicedText.MatchString(statement.Text) && hiddenRowLock.MatchString(statement.Text) {
+				check(lockwaits.TriggerLock{Statement: statement.Text})
 			}
 		}
 	}

@@ -521,7 +521,8 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range retainedDocumentRevisionTables {
+	requireCounted := func(table string, weight int) {
+		t.Helper()
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
 		if err != nil {
 			t.Fatal(err)
@@ -529,8 +530,8 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 		var total, incomplete, unplaced int
 		statement := `select count(*), count(*) filter (where (` + metadata.Complete + `) is not true),
 			count(*) filter (where expected.key_project_key is null and expected.key_owner is null)
-			from public.` + table + ` t left join lateral (` + metadata.ExpectedKeys + `) expected on true`
-		if err := database.Pool.QueryRow(ctx, statement).Scan(&total, &incomplete, &unplaced); err != nil {
+			from public.` + table + ` t left join lateral (` + metadata.ExpectedKeys + `) expected on true where t.weight = $1`
+		if err := database.Pool.QueryRow(ctx, statement, weight).Scan(&total, &incomplete, &unplaced); err != nil {
 			t.Fatal(err)
 		}
 		if total != 1 || incomplete != 1 || unplaced != 1 {
@@ -538,8 +539,9 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 		}
 	}
 	for _, table := range retainedDocumentRevisionTables {
+		requireCounted(table, 7)
 		contentExec(t, database, `update public.`+table+` set weight = weight + 1 where artifact_id = '`+unknown+`'`)
-		contentWant(t, database, `select count(*)::text from public.`+table+` where weight = 8 and project_key is null and owner is null`, "1")
+		requireCounted(table, 8)
 	}
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
 }

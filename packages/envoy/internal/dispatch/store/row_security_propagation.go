@@ -238,9 +238,9 @@ func (l RowSecurityList) propagationUppers(parent string, steps []propagationSte
 // propagationWrite stamps the rows of one step again, for the changed row as row holds it. It takes rows that pass keys
 // on themselves in their order first.
 func (l RowSecurityList) propagationWrite(step propagationStep, changed, row string, installed []string) (string, error) {
-	restamp := l.restampBelow
+	restamp := l.restampBelow(step.table, row, step.on)
 	if step.above {
-		restamp = l.restampAbove
+		restamp = l.restampAbove(step.table, row, step.on)
 	}
 	var taken string
 	var err error
@@ -251,7 +251,7 @@ func (l RowSecurityList) propagationWrite(step propagationStep, changed, row str
 			taken, err = l.lockBelow(changed, step.table, row, step.on)
 		}
 	}
-	return taken + restamp(step.table, row, step.on) + "\n", err
+	return taken + restamp + "\n", err
 }
 
 // propagationGuard lets an update's statements for one step run only where they can find a row that has to change: for the
@@ -305,16 +305,18 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 				passed = append(passed, column)
 			}
 		}
-		steps[index].joins = joins
+		step.joins = joins
+		steps[index] = step
 	}
 	sessionTuples := !l[parent].sessionTuplesBefore && parent == "agent_sessions" && slices.Contains(installed, "graph_tuples")
 	if sessionTuples {
 		steps = slices.DeleteFunc(steps, func(step propagationStep) bool { return step.table == "graph_tuples" })
 	}
 	if !l[parent].sessionTuplesBefore && parent == "graph_nodes" {
-		for index := range steps {
-			if steps[index].table == "graph_tuples" {
-				steps[index].on = "(" + steps[index].on + ") and not (p.kind = 'session' and exists (select from public.agent_sessions session_row where session_row.id = p.id))"
+		for index, step := range steps {
+			if step.table == "graph_tuples" {
+				step.on = "(" + step.on + ") and not (p.kind = 'session' and exists (select from public.agent_sessions session_row where session_row.id = p.id))"
+				steps[index] = step
 			}
 		}
 	}

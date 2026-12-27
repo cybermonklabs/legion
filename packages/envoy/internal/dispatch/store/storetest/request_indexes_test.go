@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -23,6 +25,7 @@ const (
 	wholeKeyControl  = "1 whole key: must pass"
 	builtKeyControl  = "2 key built in the statement: must be LOST"
 	fencedKeyControl = "3 key built first, offset 0: must pass"
+	closedControl    = "15 a direct read of a table of the server: must be CLOSED"
 	functionControl  = "16 the same table through a function of the owner: must pass"
 )
 
@@ -36,7 +39,7 @@ func controlStatements(t *testing.T) map[string]string {
 	for _, control := range read {
 		controls[control.at] = control.sql
 	}
-	for _, at := range []string{wholeKeyControl, builtKeyControl, fencedKeyControl} {
+	for _, at := range []string{wholeKeyControl, builtKeyControl, fencedKeyControl, closedControl} {
 		if controls[at] == "" {
 			t.Fatalf("the controls hold no statement %q", at)
 		}
@@ -65,6 +68,23 @@ func sendControl(ctx context.Context, q store.Queryer, sql string) error {
 	return rows.Err()
 }
 
+func sendControlFromServer(ctx context.Context, q store.Queryer, sql string) error {
+	return store.SendRequestStatementForTest(ctx, q, sql, controlArguments(sql)...)
+}
+
+func allowClosedPrivilegeError(err error) error {
+	if store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		return nil
+	}
+	return err
+}
+
+type forwardingQueryer struct{ store.Queryer }
+
+func (f forwardingQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return f.Queryer.Query(ctx, sql, args...)
+}
+
 func requestContext(ctx context.Context) context.Context {
 	return store.WithViewer(ctx, store.Viewer{Open: true})
 }
@@ -89,7 +109,11 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 		if at == functionControl {
 			continue
 		}
-		if err := sendControl(ctx, request.Pool, sql); err != nil {
+		err := sendControl(ctx, request.Pool, sql)
+		if at == closedControl {
+			err = allowClosedPrivilegeError(err)
+		}
+		if err != nil {
 			t.Fatalf("send the control %q: %v", at, err)
 		}
 	}
@@ -429,6 +453,10 @@ func faultsOf(faults []IndexFault, function string) []IndexFault {
 	return slices.DeleteFunc(slices.Clone(faults), func(f IndexFault) bool { return f.Function != function })
 }
 
+func ownerFaultsOf(faults []OwnerFunctionFault, function string) []OwnerFunctionFault {
+	return slices.DeleteFunc(slices.Clone(faults), func(f OwnerFunctionFault) bool { return f.Function != function })
+}
+
 func TestTheIndexCheckExecutesTheFunctionsThatRunAsTheirOwner(t *testing.T) {
 	t.Parallel()
 	sent := sentOwnerRunControls(t)
@@ -471,6 +499,239 @@ func TestTheIndexCheckDoesNotPassAnOwnerRunSearchThatFindsNothing(t *testing.T) 
 	if got := faultsOf(faults, "arch_good"); len(got) != 1 || got[0].Table != "issues" || got[0].Whole || got[0].Refused == nil {
 		t.Errorf("the check answered %v, want arch_good not proved where its argument finds no row", got)
 	}
+}
+
+func TestTheTransportSessionOwnerFunctionsPassTheirCatalogueProofs(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+
+	faults, err := proveOwnerFunctions(ctx, conn, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, fn := range []string{"session_clause_visible", "session_content_visible", "session_title_readable"} {
+		if got := ownerFaultsOf(faults, fn); len(got) != 0 {
+			t.Errorf("transport session function %s failed its catalogue proof: %v", fn, got)
+		}
+	}
+}
+
+func TestAnIndexEntryOfARolledBackRowProvesNothing(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	listed := ownerFunctionProofs["session_clause_visible"]
+	unseeded := OwnerFunctionProof{Calls: ownerFunctionProofs["session_content_visible"].Calls}
+	faults, err := proveOwnerFunctions(ctx, conn, map[string]OwnerFunctionProof{
+		"session_clause_visible": listed, "session_content_visible": unseeded,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ownerFaultsOf(faults, "session_clause_visible"); len(got) != 0 {
+		t.Fatalf("the seeded proof failed: %v", got)
+	}
+	if got := ownerFaultsOf(faults, "session_content_visible"); !slices.ContainsFunc(got, func(fault OwnerFunctionFault) bool { return fault.Table == "agent_sessions" && fault.Refused != nil }) {
+		t.Errorf("a call that finds only the rolled-back row of an earlier proof answers %v, want agent_sessions not proved", got)
+	}
+}
+
+func TestTheOwnerFunctionCatalogueFailsAnIdTextWholeLookup(t *testing.T) {
+	t.Parallel()
+	const handoffID = "11111111-1111-4111-8111-111111111111"
+	ctx, conn := checkConnection(t, `
+		create function public.probe_id_text_lookup(wanted text) returns setof uuid
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select h.id from public.handoffs h where h.id::text = wanted
+		$$;
+		grant execute on function public.probe_id_text_lookup(text) to dispatch_app`)
+	proofs := maps.Clone(ownerFunctionProofs)
+	proofs["probe_id_text_lookup"] = OwnerFunctionProof{
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'handoff host', '{"kind":"user","id":"a"}'::jsonb, 'r000001') on conflict do nothing`,
+			`insert into public.handoffs (id, issue_key, phase, version, body, author) values ('` + handoffID + `'::uuid, 'CAT-1', 'plan', 1, 'notes', '{"kind":"user","id":"a"}'::jsonb) on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.probe_id_text_lookup($1)`, Args: []any{handoffID}},
+		},
+	}
+
+	faults, err := proveOwnerFunctions(ctx, conn, proofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ownerFaultsOf(faults, "probe_id_text_lookup")
+	whole := func(f OwnerFunctionFault) bool { return f.Table == "handoffs" && f.Whole }
+	if !slices.ContainsFunc(got, whole) {
+		t.Errorf("id::text whole lookup answered %v, want whole-read fault on handoffs", got)
+	}
+	for _, exception := range []struct {
+		table, function string
+		admits          bool
+	}{
+		{"handoffs", "probe_id_text_lookup", true},
+		{"handoffs", "session_clause_visible", false},
+		{"issues", "probe_id_text_lookup", false},
+		{"handoffs", "", false},
+	} {
+		left, err := withoutExceptedReads(got, []indexException{
+			{table: exception.table, function: exception.function, reason: "on purpose", sizeBound: "1,001 rows"},
+		})
+		if err != nil || slices.ContainsFunc(left, whole) == exception.admits {
+			t.Errorf("an exception of %q in %q left %v, %v, want the whole read admitted: %t", exception.table, exception.function, left, err, exception.admits)
+		}
+	}
+}
+
+func TestTheOwnerFunctionCatalogueFailsAListedCallThatFindsNoRow(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_indexed_issue(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select i.key from public.issues i where i.key = wanted
+		$$;
+		grant execute on function public.probe_indexed_issue(text) to dispatch_app`)
+	proofs := maps.Clone(ownerFunctionProofs)
+	proofs["probe_indexed_issue"] = OwnerFunctionProof{
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.probe_indexed_issue($1)`, Args: []any{"NO-SUCH-ISSUE"}},
+		},
+	}
+
+	faults, err := proveOwnerFunctions(ctx, conn, proofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ownerFaultsOf(faults, "probe_indexed_issue")
+	if !slices.ContainsFunc(got, func(f OwnerFunctionFault) bool {
+		return f.Refused != nil && strings.Contains(f.Refused.Error(), "found no row")
+	}) {
+		t.Errorf("listed call finding no row answered %v, want found-no-row fault", got)
+	}
+}
+
+func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_unlisted_owner_fn(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select i.key from public.issues i where i.key = wanted
+		$$;
+		grant execute on function public.probe_unlisted_owner_fn(text) to dispatch_app`)
+
+	catFaults, err := proveOwnerFunctions(ctx, conn, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ownerFaultsOf(catFaults, "probe_unlisted_owner_fn"); len(got) != 1 || got[0].Refused == nil {
+		t.Errorf("catalogue test answered %v for unlisted function, want one missing-call fault naming probe_unlisted_owner_fn", got)
+	}
+
+	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+		{sql: "select * from public.probe_unlisted_owner_fn($1)", place: "prod.caller (caller.go:1)", args: []any{"S1"}, kept: true},
+	}, nil, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := faultsOf(report.faults, "probe_unlisted_owner_fn"); !slices.ContainsFunc(got, func(f IndexFault) bool {
+		return f.Refused != nil && strings.Contains(f.Refused.Error(), "no calls") && strings.Contains(f.String(), "probe_unlisted_owner_fn")
+	}) {
+		t.Errorf("process-end check answered %v for unlisted function, want a missing-catalogue fault naming probe_unlisted_owner_fn", got)
+	}
+}
+
+func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyApprovedReasons(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_arg_dependent(mode text) returns setof text
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			if mode = 'whole' then
+				return query select i.key from public.issues i where lower(i.title) = 'never-matches';
+			else
+				return query select i.key from public.issues i where i.key = mode;
+			end if;
+		end
+		$$;
+		create function public.probe_listed_dynamic(wanted text) returns setof text
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			return query execute 'select i.key from public.issues i where i.key = $1' using wanted;
+		end
+		$$;
+		grant execute on function public.probe_arg_dependent(text), public.probe_listed_dynamic(text) to dispatch_app`)
+
+	proofs := maps.Clone(ownerFunctionProofs)
+	proofs["probe_arg_dependent"] = OwnerFunctionProof{
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'indexed', '{"kind":"user","id":"a"}'::jsonb, 'r000001') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.probe_arg_dependent($1)`, Args: []any{"CAT-1"}},
+		},
+	}
+	proofs["probe_listed_dynamic"] = OwnerFunctionProof{
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'indexed', '{"kind":"user","id":"a"}'::jsonb, 'r000001') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.probe_listed_dynamic($1)`, Args: []any{"CAT-1"}},
+		},
+		Tables: []string{"issues"},
+	}
+
+	catFaults, err := proveOwnerFunctions(ctx, conn, proofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range []string{"probe_arg_dependent", "probe_listed_dynamic"} {
+		if got := ownerFaultsOf(catFaults, fn); len(got) != 0 {
+			t.Fatalf("listed control function %s failed catalogue proof: %v", fn, got)
+		}
+	}
+
+	t.Run("full-read argument still fails at process end", func(t *testing.T) {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: "select * from public.probe_arg_dependent($1)", place: "prod.caller (caller.go:1)", args: []any{"whole"}, kept: true},
+		}, nil, proofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := faultsOf(report.faults, "probe_arg_dependent"); len(got) != 1 || got[0].Table != "issues" || !got[0].Whole {
+			t.Errorf("listed function with full-read argument answered %v, want whole-read fault on issues", got)
+		}
+	})
+
+	t.Run("deferrable reasons defer to catalogue proof without fault", func(t *testing.T) {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: "select * from public.probe_arg_dependent($1)", place: "prod.caller (caller.go:1)", args: []any{"NO-SUCH-ROW"}, kept: true},
+			{sql: "select i.key from public.issues i where i.key = $1 and exists (select from public.probe_arg_dependent($1))", place: "prod.caller (caller.go:2)", args: []any{"NO-SUCH-ROW"}, kept: true},
+			{sql: "select * from public.probe_listed_dynamic($1)", place: "prod.caller (caller.go:3)", args: []any{"NO-SUCH-ROW"}, kept: true},
+		}, nil, proofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.faults) != 0 {
+			t.Errorf("listed deferrable calls answered faults %v, want none", report.faults)
+		}
+		hasDeferred := func(fn, want string) bool {
+			return slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
+				return d.function == fn && strings.Contains(d.reason, want)
+			})
+		}
+		if len(report.deferred) != 4 ||
+			!hasDeferred("probe_arg_dependent", "found no row") ||
+			!hasDeferred("probe_arg_dependent", "also reads the table itself") ||
+			!hasDeferred("probe_listed_dynamic", "executes SQL that it builds") ||
+			!hasDeferred("probe_listed_dynamic", "found no row") {
+			t.Errorf("deferred = %+v, want 4 entries covering found no row, also reads the table itself, and builds SQL", report.deferred)
+		}
+	})
 }
 
 func TestTheRecorderKeepsArgumentsOnlyForAFunctionThatRunsAsItsOwner(t *testing.T) {
@@ -552,6 +813,8 @@ func TestAnIndexExceptionAdmitsOnlyTheReadThatItNames(t *testing.T) {
 
 const (
 	indexCheckChildEnv     = "STORETEST_INDEX_CHECK_CHILD"
+	testsAloneChildEnv     = "STORETEST_TESTS_ALONE_CHILD"
+	catalogueDeferChildEnv = "STORETEST_CATALOGUE_DEFER_CHILD"
 	indexCheckChildTimeout = 5 * time.Minute
 	silentRoute            = "GET /index-check/silent"
 	sendingRoute           = "GET /index-check/sending"
@@ -592,7 +855,7 @@ func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testi
 					silent += line
 				}
 			}
-			for _, want := range []string{"graph_tuples", "from_id", "storetest.sendControl (request_indexes_test.go:"} {
+			for _, want := range []string{"graph_tuples", "from_id", "store.SendRequestStatementForTest (testhooks.go:"} {
 				if strings.Contains(named, want) != (child.exits == 1) {
 					t.Errorf("the child named the faults %q, want %q there only where the key is lost", named, want)
 				}
@@ -613,7 +876,260 @@ func TestAProcessEndsWithOneWhereARequestLosesAnIndexChild(t *testing.T) {
 	store.NoteMountedRoute(silentRoute)
 	store.NoteMountedRoute(sendingRoute)
 	ctx := store.WithOwnerRules(requestContext(t.Context()), sendingRoute, nil)
-	if err := sendControl(ctx, request.Pool, controlStatements(t)[control]); err != nil {
+	if err := sendControlFromServer(ctx, request.Pool, controlStatements(t)[control]); err != nil {
 		t.Fatalf("send the control %q: %v", control, err)
+	}
+}
+
+func TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence(t *testing.T) {
+	t.Parallel()
+	requirePolicyOn(t, Open(t).Pool, "agent_sessions")
+	directory := t.TempDir()
+
+	passed, exits, output := evidenceChild(t, "TestAProcessCountsCatalogueDeferredFunctionsChild", directory, catalogueDeferChildEnv+"=1")
+	if !passed || exits != 0 {
+		t.Fatalf("the child ended with %d, its test passed: %t, want a pass and 0:\n%s", exits, passed, output)
+	}
+	if !strings.Contains(output, "1 proved by the function catalogue") {
+		t.Errorf("the child summary did not count the catalogue-deferred function:\n%s", output)
+	}
+	evidence := readEvidenceFile(t, directory, "process.json")
+	if len(evidence.Faults) != 0 {
+		t.Errorf("the process evidence recorded faults %+v, want none", evidence.Faults)
+	}
+	if len(evidence.Statements) != 1 || !slices.Equal(evidence.Statements[0].OwnerFunctions, []string{"session_clause_visible"}) || len(evidence.Statements[0].CallReads) == 0 {
+		t.Errorf("the process evidence did not keep the observed call reads: %+v", evidence.Statements)
+	}
+	if len(evidence.DeferredToCatalogue) != 1 || evidence.DeferredToCatalogue[0].Function != "session_clause_visible" || evidence.DeferredToCatalogue[0].Table != "agent_sessions" {
+		t.Errorf("the process evidence did not keep the deferred catalogue fact: %+v", evidence.DeferredToCatalogue)
+	}
+}
+
+func TestAProcessCountsCatalogueDeferredFunctionsChild(t *testing.T) {
+	if os.Getenv(catalogueDeferChildEnv) == "" {
+		t.Skip(catalogueDeferChildEnv + " is not set: this test is the child of TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence")
+	}
+	request := Request(t, Open(t))
+	ctx := store.WithOwnerRules(requestContext(t.Context()), sendingRoute, nil)
+	if err := store.SendRequestStatementForTest(ctx, request.Pool, `select public.session_clause_visible($1, $2::jsonb, $3)`, "absent-session", `{"open":true,"sees":[]}`, true); err != nil {
+		t.Fatalf("send listed owner-run function call: %v", err)
+	}
+}
+
+func TestIsTestSenderClassifiesByFileAndStoretestPackage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		function, file string
+		want           bool
+	}{
+		{"test file in api", "github.com/sjawhar/envoy/internal/dispatch/api.TestFoo", "foo_test.go", true},
+		{"helper in external test file", "github.com/sjawhar/envoy/internal/dispatch/store_test.seedRow", "seed_test.go", true},
+		{"test file in storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest.sendControl", "request_indexes_test.go", true},
+		{"non-test file in storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest.Open", "storetest.go", true},
+		{"subpackage of storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep.Run", "lockstep.go", true},
+		{"production store test helper", "github.com/sjawhar/envoy/internal/dispatch/store.SendRequestStatementForTest", "testhooks.go", false},
+		{"production function with Test prefix", "github.com/sjawhar/envoy/internal/dispatch/api.TestPrefixHelper", "issues.go", false},
+		{"production refs reader", "github.com/sjawhar/envoy/internal/dispatch/refs.heldBlockParentDifferences", "held_document_blocks.go", false},
+		{"unknown frame fails closed", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isTestSender(tc.function, tc.file); got != tc.want {
+				t.Errorf("isTestSender(%q, %q) = %t, want %t", tc.function, tc.file, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testing.T) {
+	t.Parallel()
+	requirePolicyOn(t, Open(t).Pool, "search_items")
+	for _, child := range []struct {
+		name, mode, wantSummary, wantTestsAlone string
+		exits                                   int
+		wantSendingSilent                       bool
+	}{
+		{
+			name:              "test-only closed read passes",
+			mode:              "test-only",
+			wantSummary:       "0 statements sent as dispatch_app, 1 sent by tests alone",
+			wantTestsAlone:    "1 sent by tests alone",
+			exits:             0,
+			wantSendingSilent: true,
+		},
+		{
+			name:              "same SQL test first then production fails naming production sender",
+			mode:              "test-then-production",
+			wantSummary:       "1 statements sent as dispatch_app",
+			wantTestsAlone:    "0 sent by tests alone",
+			exits:             1,
+			wantSendingSilent: false,
+		},
+		{
+			name:              "production function called from test fails as before",
+			mode:              "production-only",
+			wantSummary:       "1 statements sent as dispatch_app",
+			wantTestsAlone:    "0 sent by tests alone",
+			exits:             1,
+			wantSendingSilent: false,
+		},
+		{
+			name:              "production function through test Queryer wrapper fails naming production sender",
+			mode:              "production-through-test-wrapper",
+			wantSummary:       "1 statements sent as dispatch_app",
+			wantTestsAlone:    "0 sent by tests alone",
+			exits:             1,
+			wantSendingSilent: false,
+		},
+	} {
+		t.Run(child.name, func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, err := testwait.RunChild(t, os.Args[0], indexCheckChildTimeout, "^TestAProcessSkipsStatementsSentByTestsAloneChild$",
+				testsAloneChildEnv+"="+child.mode)
+			exits := 0
+			if exited := (*exec.ExitError)(nil); errors.As(err, &exited) {
+				exits = exited.ExitCode()
+			} else if err != nil {
+				t.Fatalf("run the child: %v", err)
+			}
+			if !strings.Contains(stdout, "--- PASS: TestAProcessSkipsStatementsSentByTestsAloneChild (") {
+				t.Fatalf("the child's test did not pass, so its exit code says nothing of the check:\n%s\nstderr:\n%s", stdout, stderr)
+			}
+			if exits != child.exits {
+				t.Errorf("the child ended with %d, want %d:\n%s", exits, child.exits, stderr)
+			}
+			var summary, named, silent string
+			for line := range strings.Lines(stderr) {
+				if strings.HasPrefix(line, "storetest: request index check: ") {
+					summary += line
+				}
+				if strings.HasPrefix(line, "storetest: FAIL: ") {
+					named += line
+				}
+				if strings.Contains(line, "mounted routes that sent no statement") {
+					silent += line
+				}
+			}
+			if !strings.Contains(summary, child.wantSummary) || !strings.Contains(summary, child.wantTestsAlone) {
+				t.Errorf("the child printed summary %q, want %q and %q", summary, child.wantSummary, child.wantTestsAlone)
+			}
+			if child.exits == 0 {
+				if named != "" {
+					t.Errorf("the child reported faults %q for a tests-alone closed read, want none", named)
+				}
+			} else {
+				for _, want := range []string{"CLOSED:", "search_items", "store.SendRequestStatementForTest (testhooks.go:"} {
+					if !strings.Contains(named, want) {
+						t.Errorf("the child named faults %q, want %q", named, want)
+					}
+				}
+				if strings.Contains(named, "request_indexes_test.go") {
+					t.Errorf("the child attributed the fault to the test file instead of the production sender: %q", named)
+				}
+			}
+			if !strings.Contains(silent, silentRoute) || strings.Contains(silent, sendingRoute) != child.wantSendingSilent {
+				t.Errorf("the child named silent routes %q, want %q and sendingRoute silent=%t", silent, silentRoute, child.wantSendingSilent)
+			}
+		})
+	}
+}
+
+func TestAProcessSkipsStatementsSentByTestsAloneChild(t *testing.T) {
+	mode := os.Getenv(testsAloneChildEnv)
+	if mode == "" {
+		t.Skip(testsAloneChildEnv + " is not set: this test is the child of TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders")
+	}
+	request := Request(t, Open(t))
+	sql := controlStatements(t)[closedControl]
+	store.NoteMountedRoute(silentRoute)
+	store.NoteMountedRoute(sendingRoute)
+	routed := store.WithOwnerRules(requestContext(t.Context()), sendingRoute, nil)
+	switch mode {
+	case "test-only":
+		for range 2 {
+			if err := allowClosedPrivilegeError(sendControl(routed, request.Pool, sql)); err != nil {
+				t.Fatalf("send test-only closed read: %v", err)
+			}
+		}
+	case "test-then-production":
+		if err := allowClosedPrivilegeError(sendControl(requestContext(t.Context()), request.Pool, sql)); err != nil {
+			t.Fatalf("send test closed read first: %v", err)
+		}
+		if err := allowClosedPrivilegeError(sendControlFromServer(routed, request.Pool, sql)); err != nil {
+			t.Fatalf("send production closed read second: %v", err)
+		}
+	case "production-only":
+		if err := allowClosedPrivilegeError(sendControlFromServer(routed, request.Pool, sql)); err != nil {
+			t.Fatalf("send production closed read: %v", err)
+		}
+	case "production-through-test-wrapper":
+		if err := allowClosedPrivilegeError(sendControlFromServer(routed, forwardingQueryer{Queryer: request.Pool}, sql)); err != nil {
+			t.Fatalf("send production closed read through test wrapper: %v", err)
+		}
+	default:
+		t.Fatalf("unknown child mode %q", mode)
+	}
+}
+
+func TestPromotingATestStatementToAProductionSenderKeepsProductionPlaceAndArguments(t *testing.T) {
+	t.Parallel()
+	request := requestStoreWithOwnerRunControls(t)
+	ctx, sent := WithOwnRequestStatements(requestContext(t.Context()))
+	testRouted := store.WithOwnerRules(ctx, silentRoute, nil)
+	prodRouted := store.WithOwnerRules(ctx, sendingRoute, nil)
+	const (
+		goodSQL     = "select count(*) from arch_good($1)"
+		badSQL      = "select count(*) from arch_bad($1)"
+		onlyTestSQL = "select 1"
+	)
+
+	var found int
+	for _, sql := range []string{goodSQL, badSQL} {
+		if err := request.Pool.QueryRow(testRouted, sql, "absent-test-word").Scan(&found); err != nil {
+			t.Fatalf("test-first call %s: %v", sql, err)
+		}
+	}
+	for _, sql := range []string{goodSQL, badSQL} {
+		if err := store.SendRequestStatementForTest(prodRouted, request.Pool, sql, searchedWord); err != nil {
+			t.Fatalf("production call %s: %v", sql, err)
+		}
+	}
+	if err := request.Pool.QueryRow(ctx, goodSQL, "later-test-word").Scan(&found); err != nil {
+		t.Fatalf("later test call: %v", err)
+	}
+	if err := store.SendRequestStatementForTest(prodRouted, request.Pool, goodSQL, "later-prod-word"); err != nil {
+		t.Fatalf("later production call: %v", err)
+	}
+	if err := request.Pool.QueryRow(ctx, onlyTestSQL).Scan(&found); err != nil {
+		t.Fatalf("test-only query: %v", err)
+	}
+
+	server, testsOnly := sent.serverStatements()
+	if testsOnly != 1 || len(server) != 2 {
+		t.Fatalf("serverStatements() returned %d server and %d tests-alone, want 2 and 1", len(server), testsOnly)
+	}
+	for _, stmt := range server {
+		if stmt.testOnly || !stmt.kept || !slices.Equal(stmt.args, []any{searchedWord}) {
+			t.Errorf("promoted statement %q has testOnly=%t kept=%t args=%v, want production arg %q", stmt.sql, stmt.testOnly, stmt.kept, stmt.args, searchedWord)
+		}
+		if !strings.Contains(stmt.place, "store.SendRequestStatementForTest (testhooks.go:") {
+			t.Errorf("promoted statement %q has place %q, want production sender", stmt.sql, stmt.place)
+		}
+		if !slices.Equal(stmt.routes, []string{sendingRoute}) {
+			t.Errorf("promoted statement %q has routes %q, want [%q] alone", stmt.sql, stmt.routes, sendingRoute)
+		}
+	}
+
+	report := sent.judge(t, []string{issuesToSearch, ownerRunControls})
+	if got := faultsOf(report.faults, "arch_good"); len(got) != 0 {
+		t.Errorf("arch_good answered %v, want no fault: production argument %q must not be lost or poisoned by the earlier test call", got, searchedWord)
+	}
+	if got := faultsOf(report.faults, "arch_bad"); len(got) != 1 || got[0].Table != "issues" || !got[0].Whole || got[0].Refused != nil ||
+		!strings.Contains(got[0].Place, "store.SendRequestStatementForTest (testhooks.go:") {
+		t.Errorf("arch_bad answered %v, want one whole-table fault on issues attributed to the production sender", got)
+	}
+	if len(report.faults) != 1 {
+		t.Errorf("the check answered %d faults, want 1: %v", len(report.faults), report.faults)
 	}
 }

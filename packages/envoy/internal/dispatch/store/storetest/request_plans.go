@@ -22,12 +22,13 @@ type tableRows struct {
 }
 
 type checkCatalog struct {
-	protected map[string]tableRows
-	partial   []string
-	projects  []string
-	policies  []string
-	closed    []string
-	bodies    map[string]catalogBody
+	protected     map[string]tableRows
+	partial       []string
+	projects      []string
+	policies      []string
+	closed        []string
+	closedRevoked []string
+	bodies        map[string]catalogBody
 }
 
 const (
@@ -49,6 +50,15 @@ const (
 			select c.relname::text from pg_class c left join pg_class root on root.oid = pg_partition_root(c.oid)
 			where c.relnamespace = 'public'::regnamespace and exists (select from pg_policies p
 				where p.schemaname = 'public' and p.tablename in (c.relname, root.relname) and p.qual = 'false' and $1::name = any(p.roles))
+		), array(
+			select c.relname::text from pg_class c left join pg_class root on root.oid = pg_partition_root(c.oid)
+			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+				and exists (select from pg_policies p
+					where p.schemaname = 'public' and p.tablename in (c.relname, root.relname) and p.qual = 'false' and $1::name = any(p.roles))
+				and (not (has_table_privilege($1, c.oid, 'SELECT') and has_table_privilege($1, c.oid, 'INSERT')
+					and has_table_privilege($1, c.oid, 'UPDATE') and has_table_privilege($1, c.oid, 'DELETE'))
+					or not (has_table_privilege($1, coalesce(root.oid, c.oid), 'SELECT') and has_table_privilege($1, coalesce(root.oid, c.oid), 'INSERT')
+						and has_table_privilege($1, coalesce(root.oid, c.oid), 'UPDATE') and has_table_privilege($1, coalesce(root.oid, c.oid), 'DELETE')))
 		)`
 )
 
@@ -89,7 +99,7 @@ func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog,
 	if !large {
 		return checkCatalog{}, errors.New("tell the planner that the tables are large: Postgres did not take the statistics of every table")
 	}
-	if err := tx.QueryRow(ctx, catalogNames, store.RequestRole).Scan(&catalog.partial, &catalog.projects, &catalog.policies, &catalog.closed); err != nil {
+	if err := tx.QueryRow(ctx, catalogNames, store.RequestRole).Scan(&catalog.partial, &catalog.projects, &catalog.policies, &catalog.closed, &catalog.closedRevoked); err != nil {
 		return checkCatalog{}, fmt.Errorf("read the partial indexes, the projects and the policies: %w", err)
 	}
 	if catalog.bodies, err = readBodies(ctx, tx); err != nil {

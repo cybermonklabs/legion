@@ -106,6 +106,13 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 		before := rowSecurityContentRows(t, database, fixture.Tables)
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
+		for _, table := range fixture.Tables {
+			metadata := rowSecurityMetadataOf(t, table)
+			if wrong := countRowSecurityRows(t, database, table, "("+metadata.Complete+") and "+rowSecurityExpectedKeyDifferenceSQL(metadata)); wrong != 0 {
+				t.Errorf("before the fill, %d rows of %s hold a complete key other than their parents give them: %s", wrong, table, rowSecurityKeyRows(t, database, []string{table})[table])
+			}
+		}
+		fillRowSecurityKeys(t, database)
 		requireRowSecurityExpectedKeys(t, database, fixture.Tables)
 		fixture.Verify(t, database, "old-write")
 	})

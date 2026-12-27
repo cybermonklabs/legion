@@ -294,6 +294,10 @@ The three share one module, which pins their dependency versions, and one image;
   It also refuses while a mark is open for a row whose keys are still to be repaired.
   A mark that no repair can verify stays open and keeps refusing, because it shows records that disagree, and its count is in the refusal.
   Runtime partition creation (`internal/dispatch/store`'s `EnsureTextTreePartition`) installs canonical application policies on each new `text_trees` leaf whenever the root has them, rejecting policy drift before attachment.
+  `EnsureMeaningVectorPartitions` gives each partition of `meaning_vectors` the policies that the table has at that time, and repairs the partitions that stand on every pass, because an earlier release can make one without them while a rollout runs.
+  The read login holds no right on a partition of either table, because a partition made before a policy change keeps the old policies until that pass.
+  Every login can read the names, bounds and constraints of all tables, so a project that is private, or whose privacy preparation stands, has no partition: its vectors stand in the default partition.
+  `DropMeaningVectorPartition` takes the partition away before a project turns private, and `MeaningVectorNamesHoldKey` says whether a name still holds the key.
 
 - Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
   Retries attach only verified source identities and retain protection already copied.

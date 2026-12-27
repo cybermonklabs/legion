@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,7 +100,7 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 	}
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
-	report, err := judgeRequestStatements(testwait.Context(t), statements, rows, end, bounded)
+	report, err := judgeRequestStatements(testwait.Context(t), statements, rows, end, bounded, nil)
 	if unwritten := keepEvidence(t.Name(), report, err); unwritten != nil {
 		t.Errorf("storetest: %v", unwritten)
 	}
@@ -122,7 +123,9 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 }
 
 type indexReport struct {
+	server        string
 	faults        []IndexFault
+	deferred      []deferredFunction
 	unseen        []string
 	skipped       []skippedStatements
 	notApplicable []string
@@ -182,14 +185,37 @@ func (r indexReport) skips() int {
 
 type indexException struct{ table, function, reason, sizeBound string }
 
-var indexExceptions []indexException
+var indexExceptions = []indexException{
+	{
+		table: "backlink_pending", function: "dispatch_kept_ask_counts_v1",
+		reason:    "it reads the whole list of pending changes on purpose, to see whether one of them reaches the ask",
+		sizeBound: "limit 1001 in the function",
+	},
+	{
+		table: "projects", function: "dispatch_kept_ask_counts_v1",
+		reason:    "it asks whether the reader sees every project, so it compares each one",
+		sizeBound: "one row for each project",
+	},
+	{
+		table: "projects", function: "dispatch_read_issue_rank_revision",
+		reason:    "it asks which projects the reader sees, so it compares each one",
+		sizeBound: "one row for each project",
+	},
+}
 
-func withoutExceptions(faults []IndexFault, exceptions []indexException) (kept []IndexFault, err error) {
+func checkExceptions(exceptions []indexException) error {
 	for _, exception := range exceptions {
 		if exception.table == "" && exception.function == "" || exception.reason == "" || exception.sizeBound == "" {
-			return nil, fmt.Errorf("the exception of the table %q and the function %q must name one of them, its reason and the bound of the table's size",
+			return fmt.Errorf("the exception of the table %q and the function %q must name one of them, its reason and the bound of the table's size",
 				exception.table, exception.function)
 		}
+	}
+	return nil
+}
+
+func withoutExceptions(faults []IndexFault, exceptions []indexException) (kept []IndexFault, err error) {
+	if err := checkExceptions(exceptions); err != nil {
+		return nil, err
 	}
 	for _, fault := range faults {
 		if !slices.ContainsFunc(exceptions, func(exception indexException) bool {
@@ -222,12 +248,24 @@ func withoutClosedOnPurpose(faults []IndexFault, uses []closedUse) (kept []Index
 }
 
 func checkRequestIndexes(bound time.Time, w io.Writer) bool {
-	statements := processStatements.all()
+	statements, testsOnly := processStatements.serverStatements()
+	if len(statements) == 0 && testsOnly == 0 {
+		return true
+	}
 	if len(statements) == 0 {
+		fmt.Fprintf(w, "storetest: request index check: 0 statements sent as %s, %d sent by tests alone\n",
+			store.RequestRole, testsOnly)
+		if silent := silentRoutes(); len(silent) > 0 {
+			fmt.Fprintf(w, "storetest: the request index check says nothing of the %d mounted routes that sent no statement as %s in this process: %s\n",
+				len(silent), store.RequestRole, strings.Join(silent, ", "))
+		}
 		return true
 	}
 	began := time.Now()
 	report, err := judgeProcessStatements(statements, bound)
+	if report.evidence != nil {
+		report.evidence.SentByTestsAlone = testsOnly
+	}
 	unwritten := keepEvidence(processEnd, report, err)
 	if unwritten != nil {
 		fmt.Fprintf(w, "storetest: FAIL: %v\n", unwritten)
@@ -243,8 +281,8 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 		fmt.Fprintf(w, "storetest: FAIL: the request index check could not judge the %d statements sent as %s: %v\n", len(statements), store.RequestRole, err)
 		return false
 	}
-	fmt.Fprintf(w, "storetest: request index check: %d statements sent as %s, %d of them skipped, %d faults and %d excepted, in %s\n",
-		len(statements), store.RequestRole, report.skips(), len(faults), len(report.faults)-len(faults), time.Since(began).Round(time.Millisecond))
+	fmt.Fprintf(w, "storetest: request index check: %d statements sent as %s, %d of them skipped, %d faults and %d excepted, %d proved by the function catalogue, %d sent by tests alone, in %s on PostgreSQL %s\n",
+		len(statements), store.RequestRole, report.skips(), len(faults), len(report.faults)-len(faults), len(report.deferred), testsOnly, time.Since(began).Round(time.Millisecond), report.server)
 	for _, control := range report.notApplicable {
 		fmt.Fprintf(w, "storetest: %s\n", control)
 	}
@@ -277,10 +315,10 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
-	return judgeRequestStatements(ctx, statements, nil, bound, true)
+	return judgeRequestStatements(ctx, statements, nil, bound, true, ownerFunctionProofs)
 }
 
-func judgeRequestStatements(ctx context.Context, statements []requestStatement, rows []string, end time.Time, bounded bool) (indexReport, error) {
+func judgeRequestStatements(ctx context.Context, statements []requestStatement, rows []string, end time.Time, bounded bool, proofs map[string]OwnerFunctionProof) (indexReport, error) {
 	template, err := makeOpen(end, bounded)
 	if err != nil {
 		return indexReport{}, fmt.Errorf("prepare Open's template: %w", err)
@@ -312,10 +350,14 @@ func judgeRequestStatements(ctx context.Context, statements []requestStatement, 
 		return indexReport{}, fmt.Errorf("connect to the request index check's database: %w", err)
 	}
 	defer closeWithin(conn)
-	return checkStatements(ctx, conn, statements, rows)
+	return checkStatementsWithProofs(ctx, conn, statements, rows, proofs)
 }
 
 func checkStatements(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (indexReport, error) {
+	return checkStatementsWithProofs(ctx, conn, statements, rows, nil)
+}
+
+func checkStatementsWithProofs(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string, proofs map[string]OwnerFunctionProof) (indexReport, error) {
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return indexReport{}, fmt.Errorf("begin the check's transaction: %w", err)
@@ -329,15 +371,27 @@ func checkStatements(ctx context.Context, conn *pgx.Conn, statements []requestSt
 	if err != nil {
 		return indexReport{}, err
 	}
-	report, err := judgeStatements(ctx, tx, statements, catalog, true)
-	report.notApplicable = notApplicable
+	report, err := judgeStatements(ctx, tx, statements, catalog, true, proofs)
+	report.server, report.notApplicable = conn.PgConn().ParameterStatus("server_version"), notApplicable
 	if err == nil && report.evidence != nil {
 		err = report.evidence.describe(ctx, tx, catalog, proved, notApplicable)
 	}
 	return report, err
 }
 
-func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStatement, catalog checkCatalog, execute bool) (indexReport, error) {
+func closedRefusal(owner, request statementSearches, catalog checkCatalog) bool {
+	if owner.refused != nil || request.refused == nil || !store.ReadSQLState(request.refused).Is(pgerrcode.InsufficientPrivilege) {
+		return false
+	}
+	for table := range owner.tables {
+		if slices.Contains(catalog.closedRevoked, table) {
+			return true
+		}
+	}
+	return false
+}
+
+func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStatement, catalog checkCatalog, execute bool, proofs map[string]OwnerFunctionProof) (indexReport, error) {
 	if _, err := tx.Exec(ctx, "set local role none"); err != nil {
 		return indexReport{}, fmt.Errorf("become the tables' owner: %w", err)
 	}
@@ -358,6 +412,7 @@ func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStateme
 
 	report := indexReport{oneRow: oneRowReads{}}
 	found := faultList{}
+	deferred := deferredList{}
 	called := make([][]string, len(statements))
 	reads := make([]map[string]tableReads, len(statements))
 	for index, statement := range statements {
@@ -376,13 +431,21 @@ func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStateme
 				report.unseen = append(report.unseen, body.Name)
 			}
 		}
+		if closedRefusal(owner[index], request[index], catalog) {
+			for table := range owner[index].tables {
+				if slices.Contains(catalog.closed, table) {
+					found.add(statement, IndexFault{Table: table, Closed: true})
+				}
+			}
+			continue
+		}
 		if refused := planRefusal(owner[index].refused, request[index].refused); refused != nil {
 			found.add(statement, IndexFault{Refused: refused})
 			continue
 		}
 		comparePlans(statement, owner[index], request[index], catalog, found, report.oneRow)
 		if execute {
-			if reads[index], err = judgeCalls(ctx, tx, statement, called[index], request[index], catalog, found, report.oneRow); err != nil {
+			if reads[index], err = judgeCalls(ctx, tx, statement, called[index], request[index], catalog, found, report.oneRow, proofs, deferred); err != nil {
 				return indexReport{}, err
 			}
 		}
@@ -390,8 +453,9 @@ func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStateme
 	slices.Sort(report.unseen)
 	report.unseen = slices.Compact(report.unseen)
 	report.faults = found.sorted()
+	report.deferred = deferred.sorted()
 	if execute && evidenceDirectory() != "" {
-		report.evidence = evidenceOf(statements, owner, request, called, reads, catalog, found)
+		report.evidence = evidenceOf(statements, owner, request, called, reads, catalog, found, deferred)
 	}
 	return report, nil
 }

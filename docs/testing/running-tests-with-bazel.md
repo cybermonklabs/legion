@@ -48,6 +48,27 @@ To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI 
 To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
 Without a base, the test checks against the seed alone unless the configuration requires a base.
 
+Dispatch tests that use `storetest` compare each server statement sent as `dispatch_app` with the owner's index searches when the test process ends.
+The check keeps batch members and transaction statements, excludes owner-role work, and fails the process when a required search is lost or cannot be proved.
+A statement whose every sender lies in a `_test.go` file or in `storetest` is not judged at process end and is counted in the summary line as `N sent by tests alone`; if a production file also sends the same SQL text, the production sender's text, place and arguments are judged.
+A production function called from a test counts as a server sender from its production source file, including when a `_test.go` `Queryer` or `Tx` wrapper forwards its `Exec`, `Query`, `QueryRow` or `SendBatch` call.
+A direct read or write of a table whose request policy is `false` also fails, including when `dispatch_app` privileges on that table are revoked, unless its sending function has a documented server-table use.
+Schema-constrained one-row tables are reported separately; other protected tables must have enough seeded rows to distinguish a lookup from a whole read.
+The sixteen controls calibrate plans and closed-table detection, not the bodies of owner-run functions.
+The summary line names the PostgreSQL version, and a result counts only on the version that `bazel/postgres/extensions.bzl` pins.
+PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)); 18.6 keeps it, so a run there misses the loss.
+Each security-definer function of schema `public` executable by `dispatch_app` that is not a trigger and reaches a protected table is proved once by its listed calls in `storetest` (`TestEveryRequestOwnerFunctionFindsItsRowsByIndex`), with at least 100 seeded rows per non-singleton reached table and sequential scans disabled.
+At process end, a listed owner-run function still fails on any whole read or execution error, defers only `found no row`, `also reads the table itself` and dynamic SQL to its catalogue proof (counted as `N proved by the function catalogue`), and an unlisted owner-run function fails by name.
+A call finds a row when an index scan fetches a live row (`idx_tup_fetch`), with index-only scans off for the calls: the entries that an index returns (`idx_tup_read`) include those of rows that an earlier proof rolled back.
+A name that stands only in a string literal counts as a reached table or function only where a reached function builds SQL.
+A whole read that `indexExceptions` names by its table and its function, with a reason and the bound of the table's size, is no fault at process end or in the catalogue proof.
+The report names the paths it cannot observe, including triggers, policy-only calls and separate server processes.
+
+Set `TEST_INDEX_EVIDENCE_DIR` to retain each process-end judgement in `process.json` and each explicit `LostIndexes` judgement in `test-<n>.json`, under a unique process directory.
+The directory has mode `0700` and its files `0600`, because the evidence includes captured function arguments beside SQL, routes, plans, row counts, settings, scan counters and faults.
+An evidence directory, encoding or write failure fails the check.
+Without the variable, the check writes no evidence file.
+
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
 Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
