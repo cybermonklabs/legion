@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 type sourceToken struct {
@@ -479,13 +478,4 @@ func (l *textLexer) template() {
 	l.skip(1)
 	text.text = written.String()
 	l.string(text, start)
-}
-
-func identifier(text string) bool {
-	for index, char := range text {
-		if char != '_' && !unicode.IsLetter(char) && (index == 0 || !unicode.IsDigit(char)) {
-			return false
-		}
-	}
-	return text != ""
 }

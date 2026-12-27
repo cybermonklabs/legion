@@ -3,7 +3,6 @@ package contractstore
 import (
 	"encoding/json"
 	"fmt"
-	"iter"
 	"maps"
 	"path"
 	"regexp"
@@ -12,29 +11,8 @@ import (
 	"unicode"
 )
 
-const (
-	operationalScope = "operational"
-	testScope        = "test-only"
-	unknownScope     = "unknown"
-)
-
-type sourceScope struct {
-	kind     string
-	evidence []string
-}
-
-type sourceEvidence struct {
-	source, does, word string
-	line               int
-}
-
-func (e sourceEvidence) String() string {
-	return fmt.Sprintf("%s:%d: %s %s", e.source, e.line, e.does, e.word)
-}
-
 type sourceEdge struct {
 	from, to         string
-	evidence         sourceEvidence
 	possible, starts bool
 }
 
@@ -42,7 +20,7 @@ type sourceGraph struct {
 	files   map[string]*sourceFile
 	bases   map[string][]string
 	out, in map[string][]sourceEdge
-	tests   map[string]string
+	tests   map[string]bool
 	scripts map[string]bool
 	tasks   map[string][]string
 	globs   map[string][]string
@@ -51,7 +29,7 @@ type sourceGraph struct {
 
 func newSourceGraph(files map[string]*sourceFile) *sourceGraph {
 	graph := &sourceGraph{
-		files: files, bases: map[string][]string{}, out: map[string][]sourceEdge{}, in: map[string][]sourceEdge{}, tests: map[string]string{}, scripts: map[string]bool{}, tasks: map[string][]string{}, globs: map[string][]string{},
+		files: files, bases: map[string][]string{}, out: map[string][]sourceEdge{}, in: map[string][]sourceEdge{}, tests: map[string]bool{}, scripts: map[string]bool{}, tasks: map[string][]string{}, globs: map[string][]string{},
 		origins: &origins{files: files, scripts: map[string][]*shellScript{}, seen: map[string]bool{}, inputs: map[*shellCall]string{}, calls: map[string][]scopedCall{}, spelled: map[string][]string{}},
 	}
 	names := slices.Sorted(maps.Keys(files))
@@ -66,7 +44,7 @@ func newSourceGraph(files map[string]*sourceFile) *sourceGraph {
 		for _, task := range slices.Sorted(maps.Keys(manifest.Scripts)) {
 			graph.tasks[task] = append(graph.tasks[task], name+"#"+task)
 			for _, word := range strings.Fields(manifest.Scripts[task]) {
-				graph.mention(name+"#"+task, name, strings.Trim(word, `"'();`), 1, true)
+				graph.mention(name+"#"+task, name, strings.Trim(word, `"'();`), true)
 			}
 		}
 	}
@@ -78,17 +56,11 @@ func newSourceGraph(files map[string]*sourceFile) *sourceGraph {
 	return graph
 }
 
-func (graph *sourceGraph) membership() map[string]sourceScope {
+// independent lists the sources that only tests reach. A supported build, document or deployment that
+// starts one makes it operational, wherever it stands.
+func (graph *sourceGraph) independent() map[string]bool {
 	names := slices.Sorted(maps.Keys(graph.files))
-	scopes := map[string]sourceScope{}
-	graph.reach(scopes, names)
-	graph.isolate(scopes, names)
-	for _, name := range names {
-		if scopes[name].kind == "" {
-			scopes[name] = sourceScope{unknownScope, nil}
-		}
-	}
-	return scopes
+	return graph.isolate(graph.reach(names), names)
 }
 
 func (graph *sourceGraph) add(edge sourceEdge) {
@@ -96,11 +68,12 @@ func (graph *sourceGraph) add(edge sourceEdge) {
 	graph.in[edge.to] = append(graph.in[edge.to], edge)
 }
 
-func (graph *sourceGraph) reach(scopes map[string]sourceScope, names []string) {
+func (graph *sourceGraph) reach(names []string) map[string]bool {
+	operational := map[string]bool{}
 	var pending []string
 	for _, name := range names {
-		if why := supportedStart(graph.files[name]); why != "" && !graph.runsTests(name) {
-			scopes[name] = sourceScope{operationalScope, []string{name + ": " + why}}
+		if supported(graph.files[name]) && !graph.runsTests(name) {
+			operational[name] = true
 			pending = append(pending, name)
 		}
 	}
@@ -108,12 +81,13 @@ func (graph *sourceGraph) reach(scopes map[string]sourceScope, names []string) {
 		name := pending[0]
 		pending = pending[1:]
 		for _, edge := range graph.out[name] {
-			if scopes[edge.to].kind == "" && graph.tests[edge.to] == "" && !graph.mentions(edge) {
-				scopes[edge.to] = sourceScope{operationalScope, append(slices.Clone(scopes[name].evidence), edge.evidence.String())}
+			if !operational[edge.to] && !graph.tests[edge.to] && !graph.mentions(edge) {
+				operational[edge.to] = true
 				pending = append(pending, edge.to)
 			}
 		}
 	}
+	return operational
 }
 
 func (graph *sourceGraph) mentions(edge sourceEdge) bool {
@@ -122,49 +96,37 @@ func (graph *sourceGraph) mentions(edge sourceEdge) bool {
 }
 
 func (graph *sourceGraph) runsTests(name string) bool {
-	return graph.scripts[name] && !slices.ContainsFunc(graph.in[name], func(edge sourceEdge) bool { return graph.tests[edge.from] == "" })
+	return graph.scripts[name] && !slices.ContainsFunc(graph.in[name], func(edge sourceEdge) bool { return !graph.tests[edge.from] })
 }
 
-func (graph *sourceGraph) isolate(scopes map[string]sourceScope, names []string) {
-	serves := map[string]string{}
-	for target, why := range graph.tests {
-		serves[target] = why
-	}
+func (graph *sourceGraph) isolate(operational map[string]bool, names []string) map[string]bool {
+	serves := maps.Clone(graph.tests)
 	for _, name := range names {
-		if scopes[name].kind == "" && testPlace(name) {
-			serves[name] = name + ": stands in a tree of tests"
+		if !operational[name] && testPlace(name) {
+			serves[name] = true
 		}
 	}
 	nodes := slices.Sorted(maps.Keys(graph.in))
 	for changed := true; changed; {
 		changed = false
 		for _, name := range nodes {
-			if serves[name] != "" || scopes[name].kind != "" {
+			if serves[name] || operational[name] {
 				continue
 			}
-			why := ""
-			for _, edge := range graph.in[name] {
-				if serves[edge.from] == "" {
-					why = ""
-					break
-				}
-				if !edge.possible && why == "" {
-					why = edge.evidence.String()
-				}
-			}
-			if why != "" {
-				serves[name], changed = why, true
+			users := graph.in[name]
+			if slices.ContainsFunc(users, func(edge sourceEdge) bool { return !edge.possible }) && !slices.ContainsFunc(users, func(edge sourceEdge) bool { return !serves[edge.from] }) {
+				serves[name], changed = true, true
 			}
 		}
 	}
 	for changed := true; changed; {
 		changed = false
 		for _, name := range nodes {
-			if serves[name] == "" || graph.tests[name] != "" {
+			if !serves[name] || graph.tests[name] {
 				continue
 			}
 			for _, edge := range graph.in[name] {
-				if file := graph.files[edge.from]; edge.starts && file != nil && file.exclusion == "" && serves[edge.from] == "" && file.language != "document" {
+				if file := graph.files[edge.from]; edge.starts && file != nil && file.exclusion == "" && !serves[edge.from] && file.language != "document" {
 					delete(serves, name)
 					changed = true
 					break
@@ -172,36 +134,26 @@ func (graph *sourceGraph) isolate(scopes map[string]sourceScope, names []string)
 			}
 		}
 	}
-	for name, why := range serves {
-		scopes[name] = sourceScope{testScope, []string{why}}
-	}
+	return serves
 }
 
-func supportedStart(file *sourceFile) string {
+func supported(file *sourceFile) bool {
 	if file.exclusion != "" || testPlace(file.name) {
-		return ""
+		return false
 	}
 	if file.language == "document" {
-		if recordOfPast(file.name) {
-			return ""
-		}
-		return "a document that people follow"
+		return !recordOfPast(file.name)
 	}
 	base := path.Base(file.name)
 	switch {
-	case strings.HasPrefix(file.name, ".github/workflows/"), strings.HasPrefix(file.name, ".github/actions/"):
-		return "a workflow"
-	case strings.HasPrefix(base, "Dockerfile"), strings.HasSuffix(base, ".Dockerfile"):
-		return "an image"
-	case deploymentManifest.MatchString(base), strings.HasSuffix(base, ".yaml") && clusterManifest.MatchString(file.text), strings.HasSuffix(base, ".yml") && clusterManifest.MatchString(file.text):
-		return "a deployment manifest"
+	case strings.HasPrefix(file.name, ".github/workflows/"), strings.HasPrefix(file.name, ".github/actions/"),
+		strings.HasPrefix(base, "Dockerfile"), strings.HasSuffix(base, ".Dockerfile"),
+		deploymentManifest.MatchString(base), (strings.HasSuffix(base, ".yaml") || strings.HasSuffix(base, ".yml")) && clusterManifest.MatchString(file.text):
+		return true
 	}
-	for _, segment := range strings.Split(path.Dir(file.name), "/") {
-		if segment == "deploy" || segment == "infra" || segment == "docker" {
-			return "a file of the deployment in " + segment
-		}
-	}
-	return ""
+	return slices.ContainsFunc(strings.Split(path.Dir(file.name), "/"), func(segment string) bool {
+		return segment == "deploy" || segment == "infra" || segment == "docker"
+	})
 }
 
 var (
@@ -235,7 +187,7 @@ var testFile = regexp.MustCompile(`_test\.(go|sh|py)$|\.(test|e2e)\.([cm]?[jt]sx
 
 func (graph *sourceGraph) read(file *sourceFile) {
 	if file.target != "" && file.target != file.name {
-		graph.add(sourceEdge{from: file.name, to: file.target, evidence: sourceEvidence{source: file.name, does: "links to", word: file.target, line: 1}, starts: true})
+		graph.add(sourceEdge{from: file.name, to: file.target, starts: true})
 	}
 	switch file.language {
 	case "build":
@@ -247,34 +199,32 @@ func (graph *sourceGraph) read(file *sourceFile) {
 		if recordOfPast(file.name) {
 			return
 		}
-		for index, line := range strings.Split(file.text, "\n") {
+		for line := range strings.SplitSeq(file.text, "\n") {
 			for _, code := range documentCode.FindAllString(line, -1) {
 				words := strings.Fields(strings.Trim(code, "`"))
 				for _, word := range words {
-					graph.mention(file.name, file.name, strings.Trim(word, `"'(),;`), index+1, len(words) > 1)
+					graph.mention(file.name, file.name, strings.Trim(word, `"'(),;`), len(words) > 1)
 				}
 			}
 		}
 		for _, block := range documentBlocks(file.text) {
-			for index, line := range strings.Split(block.text, "\n") {
+			for line := range strings.SplitSeq(block.text, "\n") {
 				command, _, _ := strings.Cut(line, " # ")
 				for _, word := range strings.Fields(command) {
-					graph.mention(file.name, file.name, strings.Trim(word, `"'(),;`), block.line+index, !strings.HasPrefix(strings.TrimSpace(line), "#"))
+					graph.mention(file.name, file.name, strings.Trim(word, `"'(),;`), !strings.HasPrefix(strings.TrimSpace(line), "#"))
 				}
 			}
 		}
 		return
 	}
-	if (file.language == "unknown" || file.language == "yaml") && supportedStart(file) == "" || path.Base(file.name) == "package.json" {
+	if (file.language == "unknown" || file.language == "yaml") && !supported(file) || path.Base(file.name) == "package.json" {
 		return
 	}
 	if file.language == "go" {
 		graph.embeds(file)
 	}
 	if len(file.texts) == 0 {
-		for index, line := range strings.Split(file.text, "\n") {
-			graph.words(file.name, line, index+1)
-		}
+		graph.words(file.name, file.text)
 		return
 	}
 	scripted := file.language == "shell" || file.language == "yaml"
@@ -288,12 +238,12 @@ func (graph *sourceGraph) read(file *sourceFile) {
 			if !held {
 				spelled = openLast.ReplaceAllString(spelled, " ")
 			}
-			graph.words(file.name, spelled, text.line)
+			graph.words(file.name, spelled)
 		}
 	}
 	for index, part := range file.tokens {
 		if file.language == "python" && (part.value == "import" || index > 0 && file.tokens[index-1].value == "from") && !part.string {
-			graph.module(file.name, file.tokens[index:], part.line)
+			graph.module(file.name, file.tokens[index:])
 		}
 	}
 }
@@ -355,56 +305,38 @@ func (f *sourceFile) given() map[string]bool {
 	return found
 }
 
-func (graph *sourceGraph) words(from, text string, line int) {
-	for operand := range assignedParts(text) {
-		for _, word := range strings.FieldsFunc(operand, func(char rune) bool {
-			return !unicode.IsLetter(char) && !unicode.IsDigit(char) && !strings.ContainsRune("._-/@:*\x00", char)
-		}) {
-			graph.mention(from, from, word, line, true)
-		}
+func (graph *sourceGraph) words(from, text string) {
+	for word := range strings.FieldsFuncSeq(text, func(char rune) bool {
+		return !unicode.IsLetter(char) && !unicode.IsDigit(char) && !strings.ContainsRune("._-/@:*\x00", char)
+	}) {
+		graph.mention(from, from, word, true)
 	}
 }
 
-func (graph *sourceGraph) module(from string, tokens []sourceToken, line int) {
+func (graph *sourceGraph) module(from string, tokens []sourceToken) {
 	for _, part := range tokens {
 		if part.value == "\n" || part.string {
 			return
 		}
 		if name := path.Join(path.Dir(from), strings.ReplaceAll(part.value, ".", "/")+".py"); graph.files[name] != nil {
-			graph.name(sourceEdge{from: from, to: name, evidence: sourceEvidence{from, "imports", name, line}, starts: true})
-		}
-	}
-}
-
-func assignedParts(value string) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		if !yield(value) {
-			return
-		}
-		for {
-			name, operand, found := strings.Cut(value, "=")
-			if !found || strings.ContainsAny(name, " \t\n") || !yield(operand) {
-				return
-			}
-			value = operand
+			graph.name(sourceEdge{from: from, to: name, starts: true})
 		}
 	}
 }
 
 var documentCode = regexp.MustCompile("`[^`]+`")
 
-func (graph *sourceGraph) mention(from, beside, word string, line int, starts bool) {
-	evidence := sourceEvidence{from, "names", word, line}
+func (graph *sourceGraph) mention(from, beside, word string, starts bool) {
 	for _, task := range graph.tasks[word] {
-		graph.name(sourceEdge{from: from, to: task, evidence: evidence, possible: true, starts: starts})
+		graph.name(sourceEdge{from: from, to: task, possible: true, starts: starts})
 	}
 	word = strings.TrimRight(word, ":")
 	if strings.HasPrefix(word, "//") || strings.HasPrefix(word, ":") {
-		graph.label(from, word, evidence)
+		graph.label(from, word)
 		return
 	}
 	if strings.IndexByte(word, hole) >= 0 {
-		graph.pattern(from, word, evidence, starts)
+		graph.pattern(from, word, starts)
 		return
 	}
 	word = strings.TrimPrefix(word, "./")
@@ -415,13 +347,13 @@ func (graph *sourceGraph) mention(from, beside, word string, line int, starts bo
 		if name != word && !strings.Contains(word, "/") && path.Dir(beside) == "." {
 			break
 		}
-		if graph.path(from, beside, name, evidence, starts) {
+		if graph.path(from, beside, name, starts) {
 			return
 		}
 	}
 }
 
-func (graph *sourceGraph) path(from, beside, word string, evidence sourceEvidence, starts bool) bool {
+func (graph *sourceGraph) path(from, beside, word string, starts bool) bool {
 	base := path.Base(word)
 	if len(graph.bases[base]) == 0 || !strings.Contains(base, ".") && !strings.Contains(word, "/") {
 		return false
@@ -430,7 +362,7 @@ func (graph *sourceGraph) path(from, beside, word string, evidence sourceEvidenc
 	for _, candidate := range []string{path.Clean(word), path.Join(path.Dir(beside), word)} {
 		if file := graph.files[candidate]; file != nil && file.exclusion == "" {
 			if runs {
-				graph.name(sourceEdge{from: from, to: candidate, evidence: evidence, starts: starts})
+				graph.name(sourceEdge{from: from, to: candidate, starts: starts})
 			}
 			return true
 		}
@@ -444,17 +376,17 @@ func (graph *sourceGraph) path(from, beside, word string, evidence sourceEvidenc
 		if strings.HasSuffix(candidate, "/"+word) {
 			found = true
 			if runs {
-				graph.name(sourceEdge{from: from, to: candidate, evidence: evidence, possible: true, starts: starts})
+				graph.name(sourceEdge{from: from, to: candidate, possible: true, starts: starts})
 			}
 		}
 	}
 	return found
 }
 
-func (graph *sourceGraph) pattern(from, word string, evidence sourceEvidence, starts bool) {
+func (graph *sourceGraph) pattern(from, word string, starts bool) {
 	last := word[strings.LastIndexByte(word, hole)+1:]
 	if strings.HasPrefix(last, "/") && len(last) > 1 {
-		graph.path(from, from, last, evidence, starts)
+		graph.path(from, from, last, starts)
 		return
 	}
 	if !strings.Contains(strings.Trim(word, string(hole)+"/"), "/") {
@@ -472,7 +404,7 @@ func (graph *sourceGraph) pattern(from, word string, evidence sourceEvidence, st
 		graph.globs[glob] = names
 	}
 	for _, name := range names {
-		graph.name(sourceEdge{from: from, to: name, evidence: evidence, possible: true, starts: starts})
+		graph.name(sourceEdge{from: from, to: name, possible: true, starts: starts})
 	}
 }
 
@@ -482,7 +414,7 @@ func (graph *sourceGraph) name(edge sourceEdge) {
 	}
 }
 
-func (graph *sourceGraph) label(from, label string, evidence sourceEvidence) {
+func (graph *sourceGraph) label(from, label string) {
 	directory := path.Dir(strings.SplitN(from, "#", 2)[0])
 	if strings.HasPrefix(from, "//") {
 		directory, _, _ = strings.Cut(strings.TrimPrefix(from, "//"), ":")
@@ -495,11 +427,11 @@ func (graph *sourceGraph) label(from, label string, evidence sourceEvidence) {
 	} else if _, _, named := strings.Cut(strings.TrimPrefix(label, "//"), ":"); !named {
 		label += ":" + path.Base(label)
 	}
-	graph.add(sourceEdge{from: from, to: label, evidence: evidence})
+	graph.add(sourceEdge{from: from, to: label})
 }
 
 func (graph *sourceGraph) embeds(file *sourceFile) {
-	for index, line := range strings.Split(file.text, "\n") {
+	for line := range strings.SplitSeq(file.text, "\n") {
 		directive, ok := strings.CutPrefix(strings.TrimSpace(line), "//go:embed ")
 		if !ok {
 			continue
@@ -508,7 +440,7 @@ func (graph *sourceGraph) embeds(file *sourceFile) {
 			pattern = path.Join(path.Dir(file.name), strings.TrimPrefix(strings.Trim(pattern, "\"`"), "all:"))
 			for name := range graph.files {
 				if matchesGlob(pattern, name) || strings.HasPrefix(name, pattern+"/") {
-					graph.add(sourceEdge{from: file.name, to: name, evidence: sourceEvidence{file.name, "embeds", name, index + 1}, starts: true})
+					graph.add(sourceEdge{from: file.name, to: name, starts: true})
 				}
 			}
 		}
@@ -556,25 +488,24 @@ func (graph *sourceGraph) build(file *sourceFile) {
 			target = "//" + directory + ":" + name
 		}
 		if loaded[rule.value] && strings.HasSuffix(rule.value, "_test") {
-			graph.tests[target] = fmt.Sprintf("%s:%d: %s %s", file.name, rule.line, rule.value, target)
+			graph.tests[target] = true
 		}
 		if !finite || len(attributes["name"]) != 1 || loaded[rule.value] {
 			for _, part := range body {
 				if part.string {
-					graph.input(target, directory, part.value, sourceEvidence{file.name, "gives " + rule.value, part.value, part.line})
+					graph.input(target, directory, part.value)
 				}
 			}
 			continue
 		}
-		evidence := rule.value + " " + target
 		if native {
-			graph.tests[target] = fmt.Sprintf("%s:%d: %s", file.name, rule.line, evidence)
+			graph.tests[target] = true
 		}
 		for _, attribute := range slices.Sorted(maps.Keys(attributes)) {
 			if attribute != "name" {
 				for _, value := range attributes[attribute] {
 					graph.scripts[path.Join(directory, value)] = graph.scripts[path.Join(directory, value)] || native && attribute == "srcs"
-					graph.input(target, directory, value, sourceEvidence{file.name, evidence + " reads", value, rule.line})
+					graph.input(target, directory, value)
 				}
 			}
 		}
@@ -583,11 +514,11 @@ func (graph *sourceGraph) build(file *sourceFile) {
 
 var nativeTests = map[string]bool{"sh_test": true, "py_test": true, "go_test": true}
 
-func (graph *sourceGraph) input(from, directory, value string, evidence sourceEvidence) {
+func (graph *sourceGraph) input(from, directory, value string) {
 	if strings.HasPrefix(value, "//") || strings.HasPrefix(value, ":") {
-		graph.label(from, value, evidence)
+		graph.label(from, value)
 	} else if name := path.Join(directory, value); graph.files[name] != nil {
-		graph.add(sourceEdge{from: from, to: name, evidence: evidence})
+		graph.add(sourceEdge{from: from, to: name})
 	}
 }
 

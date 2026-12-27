@@ -47,16 +47,20 @@ func computeInputs(ctx context.Context, root, revision string, build BuildSelect
 	if err != nil {
 		return Inputs{}, nil, fmt.Errorf("read dependency inputs: %w", err)
 	}
+	inputs.BuildDigest, err = buildDigest(build, inputs.GoVersion)
+	return inputs, selected, err
+}
+
+func buildDigest(build BuildSelection, goVersion string) (string, error) {
 	encoded, err := json.Marshal(struct {
 		Build BuildSelection
 		Go    string
-	}{build, inputs.GoVersion})
+	}{build, goVersion})
 	if err != nil {
-		return Inputs{}, nil, err
+		return "", err
 	}
-	selection := sha256.Sum256(encoded)
-	inputs.BuildDigest = hex.EncodeToString(selection[:])
-	return inputs, selected, nil
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 // Load type-checks the packages that a build of one revision selects, with that tree's own module files,

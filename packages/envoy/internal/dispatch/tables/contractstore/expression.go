@@ -402,10 +402,7 @@ var listFunctions = []string{"sorted", "list", "tuple", "set", "reversed", "Obje
 var listAdditions = []string{"push", "unshift", "append", "extend", "add", "insert", "update"}
 
 func (o *origins) expressionName(computed sourceHole) string {
-	if computed.program == nil {
-		return "a name that a person gives"
-	}
-	if computed.program.language == "document" {
+	if computed.program == nil || computed.program.language == "document" {
 		return "a name that a person gives"
 	}
 	if computed.program.language == "jq" {

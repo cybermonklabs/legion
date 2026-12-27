@@ -304,9 +304,9 @@ func SourceUses(repo fs.FS, judged Judged, changes []Change) ([]Use, error) {
 
 func (t *sourceTree) classify(judged Judged) {
 	graph := newSourceGraph(t.files)
-	scopes := graph.membership()
+	independent := graph.independent()
 	for name, file := range t.files {
-		if file.independent = scopes[name].kind == testScope || evaluations[name] != ""; file.independent && file.language != "javascript" && file.language != "python" {
+		if file.independent = independent[name] || evaluations[name] != ""; file.independent && file.language != "javascript" && file.language != "python" {
 			file.text, file.texts, file.tokens, file.scripts = "", nil, nil, nil
 		}
 	}

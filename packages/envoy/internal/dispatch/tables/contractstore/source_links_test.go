@@ -34,7 +34,7 @@ func sourceLinkTar(t *testing.T, entries ...sourceLinkTarEntry) string {
 			kind = tar.TypeReg
 		}
 		header := &tar.Header{Name: entry.name, Typeflag: kind, Linkname: entry.target, Mode: 0o644}
-		if kind == tar.TypeReg || kind == tar.TypeRegA {
+		if kind == tar.TypeReg {
 			header.Size = int64(len(entry.data))
 		}
 		if err := writer.WriteHeader(header); err != nil {
@@ -197,7 +197,7 @@ func TestExtractTarSourcesRefusesMigrationAliases(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	archive := sourceLinkTar(t, sourceLinkTarEntry{name: "./" + prefix + "/1_real.up.sql", data: "select 1;", kind: tar.TypeRegA})
+	archive := sourceLinkTar(t, sourceLinkTarEntry{name: "./" + prefix + "/1_real.up.sql", data: "select 1;", kind: tar.TypeReg})
 	if err := ExtractTarSources(archive, dir); err != nil {
 		t.Fatal(err)
 	}

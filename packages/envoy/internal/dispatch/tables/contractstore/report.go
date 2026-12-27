@@ -198,16 +198,13 @@ func ExtractTarSources(archivePath, dir string) error {
 			if header.Typeflag != tar.TypeDir {
 				return fmt.Errorf("unsupported historical migration archive member %q: migration parents must be directories", name)
 			}
-		} else if strings.HasPrefix(name, migrationDir+"/") && header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA && header.Typeflag != tar.TypeDir {
+		} else if strings.HasPrefix(name, migrationDir+"/") && header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
 			return fmt.Errorf("unsupported historical migration archive member %q: migration aliases and special entries are not supported", name)
 		}
 		if contractsource.Excluded(name) {
 			continue
 		}
 		kind := header.Typeflag
-		if kind == tar.TypeRegA {
-			kind = tar.TypeReg
-		}
 		if kind != tar.TypeReg && kind != tar.TypeDir && kind != tar.TypeSymlink {
 			return fmt.Errorf("unsupported historical source archive member %q", name)
 		}

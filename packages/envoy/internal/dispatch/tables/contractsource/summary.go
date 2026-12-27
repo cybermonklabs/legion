@@ -66,15 +66,11 @@ func VerifySummary(summary Manifest, coverage InventoryCoverage) error {
 	if inputs.Build.GOOS == "" || inputs.Build.GOARCH == "" || len(inputs.Build.Patterns) == 0 || inputs.GoVersion == "" {
 		return fmt.Errorf("coverage build selection is missing")
 	}
-	encoded, err := json.Marshal(struct {
-		Build BuildSelection
-		Go    string
-	}{inputs.Build, inputs.GoVersion})
+	build, err := buildDigest(inputs.Build, inputs.GoVersion)
 	if err != nil {
 		return err
 	}
-	build := sha256.Sum256(encoded)
-	if hex.EncodeToString(build[:]) != inputs.BuildDigest {
+	if build != inputs.BuildDigest {
 		return fmt.Errorf("coverage build identity differs from its selected build")
 	}
 	if len(summary.RepositoryFiles) == 0 || !maps.Equal(summary.RepositoryFiles, coverage.RepositoryFiles) {

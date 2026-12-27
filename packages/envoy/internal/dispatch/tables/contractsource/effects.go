@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"go/types"
 	"strings"
 )
@@ -79,7 +78,3 @@ func typeIdentity(typ types.Type) (string, string) {
 }
 
 func apiPackage(pkg string) bool { return pkg == driverPath || strings.HasPrefix(pkg, driverPath+"/") }
-
-func unsupportedAPI(id PrimitiveFunction) string {
-	return fmt.Sprintf("SQL-relevant driver state is unresolved at %s.%s (%s)", id.Package, id.Name, id.Receiver)
-}

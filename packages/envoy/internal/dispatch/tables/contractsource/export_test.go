@@ -20,5 +20,7 @@ func SelectProgram(program *Program, name string) (*Program, error) {
 	if len(selected.SourcePackages) != 1 {
 		return nil, fmt.Errorf("the load holds %d packages named %q", len(selected.SourcePackages), name)
 	}
-	return &selected, nil
+	var err error
+	selected.Inputs.BuildDigest, err = buildDigest(selected.Inputs.Build, selected.Inputs.GoVersion)
+	return &selected, err
 }
