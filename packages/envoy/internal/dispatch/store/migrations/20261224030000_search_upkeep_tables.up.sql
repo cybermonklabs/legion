@@ -125,7 +125,7 @@ create table public.search_upkeep_window_ages (
   primary key (kind, id)
 );
 create index search_upkeep_window_ages_model on public.search_upkeep_window_ages (kind, model, written_at)
-  where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
+  where kind in ('document_block', 'comment_block', 'message_block');
 
 -- An unindexed touch column and half-empty pages let a slot be updated without an index write.
 -- The next migration seeds the slots; writers take them in slot order before reading each other.
