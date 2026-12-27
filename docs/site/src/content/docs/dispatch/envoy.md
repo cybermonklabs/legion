@@ -1103,9 +1103,10 @@ What the daemon does depends on the original message:
   keeps the key it published each such notice under for 7 days, so it still matches a notice that
   comes after 72 hours.
   Where that notice was a catch-up that named a person's decision or approval, nobody read it, so
-  the daemon owes the architect that decision again: after `expired` it queues one new catch-up that
-  names it, and after `recipient_refused` the architect's next start names it. A decision that a
-  newer approval has replaced does not come back.
+  the daemon owes the architect that decision again. After `expired` it queues one new catch-up that
+  names it. After `recipient_refused`, and for a tree whose architect can hear nothing now, as one
+  that is done or waits for its slot, the architect's next start names it. A decision that a newer
+  approval has replaced does not come back.
 - **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
   `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
   architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,

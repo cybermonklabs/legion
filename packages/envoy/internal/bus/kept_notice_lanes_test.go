@@ -14,9 +14,7 @@ import (
 // subject no session may register an interest reaching (ReachesPrivateStreamSubject); and outside
 // every filter the general consumer-filter computation gives (consumerFilterSubjects over the
 // stream's subjects, StreamSubjects and a session consumer's reduction of them), so neither a
-// session's consumer nor a migrated one takes it. Only the durable a project's daemon creates for
-// itself, filtered to KeptDaemonPrefix + <P> + ".>", takes these notices: its own project's, and
-// no other project's and no kept role copy.
+// session's consumer nor a migrated one takes it.
 //
 // It fails if the kept lane of listenerOwnStreamLanes is narrowed below KeptTopicPrefix (to
 // KeptRoleSubjectPrefix + ">", say): every subject of the family is then no lane of the

@@ -298,73 +298,23 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 	if !ok {
 		return fmt.Errorf("owe again what the catch-up of %s named: its key %q names no outbox row", reported.issue, reported.key)
 	}
-	engine, err := r.workflowEngine()
-	if err != nil {
-		return err
-	}
-	key, named := record.OutboxKey(source), *reported.notice.CatchUp.Kept
+	key := record.OutboxKey(source)
 	return r.writeSettlement(ctx, reported.issue, source, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key); err != nil {
 			return err
 		}
-		stored, err := r.records.Issue(ctx, tx, reported.issue)
-		if err != nil || stored == nil {
-			return err
-		}
-		trees := []string{stored.Tree}
-		for _, mark := range named.Decisions {
-			owner, err := r.records.Issue(ctx, tx, mark.Issue)
-			if err != nil {
-				return err
-			}
-			if owner == nil {
-				continue
-			}
-			if err := r.records.AddParkedDecision(ctx, tx, mark.Parked()); err != nil {
-				return err
-			}
-			if !slices.Contains(trees, owner.Tree) {
-				trees = append(trees, owner.Tree)
-			}
-		}
+		named := *reported.notice.CatchUp.Kept
 		withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
 		if err != nil {
 			return err
 		}
-		stands, err := engine.KeptApprovalStands(ctx, tx, stored.Tree, named.KeptApproval)
+		if withheld {
+			named.KeptApproval = record.KeptApproval{}
+		}
+		engine, err := r.workflowEngine()
 		if err != nil {
 			return err
 		}
-		if stands && !withheld {
-			if err := r.records.OweApprovalAgain(ctx, tx, stored.Tree, named.KeptApproval); err != nil {
-				return err
-			}
-		}
-		owed, err := r.treesStillOwed(ctx, tx, engine, trees)
-		if err != nil || len(owed) == 0 || reason == listenerwire.ReasonRecipientRefused {
-			return err
-		}
-		return engine.CatchUpTheTreesOwed(ctx, tx, owed, r.now().UTC())
+		return engine.ReturnUnreadKept(ctx, tx, reported.issue, named, reason != listenerwire.ReasonRecipientRefused, r.now().UTC())
 	})
-}
-
-func (r *outbox) treesStillOwed(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, trees []string) ([]string, error) {
-	var owed []string
-	for _, tree := range trees {
-		root, err := r.records.Issue(ctx, tx, tree)
-		if err != nil {
-			return nil, err
-		}
-		if root == nil {
-			continue
-		}
-		task, _, err := engine.ParkedDecisionTask(ctx, tx, *root)
-		if err != nil {
-			return nil, err
-		}
-		if task != "" {
-			owed = append(owed, tree)
-		}
-	}
-	return owed, nil
 }

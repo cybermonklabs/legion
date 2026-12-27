@@ -2588,9 +2588,9 @@ role that ended unread, with the notice's own id in the stored message's `Nats-M
 the original message's key as the body's `dedupe_key`. The family lies under the listener's reserved
 kept prefix (`bus.KeptTopicPrefix`), so the stream carries it as one of the listener's own lanes
 (`listenerOwnStreamLanes`): no consumer filter this module computes takes it, no session may register
-an interest reaching it, the publish route refuses a topic under it, and the kept-copy sweep walks
-none of it, since it reads `bus.KeptRoleSubject(">")` and `bus.KeptRoleForSubjects(">")` alone
-(`walkKeptCopies`). `contracts.SubjectProject`, in Go and in
+an interest reaching it, the publish route refuses a topic under it, and the kept-copy sweep, which
+reads the whole kept prefix, passes over it (`walkKeptCopies`): `bus.ParseKeptRoleSubject` names no
+role copy in it. `contracts.SubjectProject`, in Go and in
 `packages/contracts/src/subject-project.ts`, takes the project from the token after `daemon.` alone,
 never from the role, and a subject without both tokens names no project. No code of this module
 publishes on the family. The daemon of project `<P>` reads its own notices through a durable consumer
