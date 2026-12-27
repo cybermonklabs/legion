@@ -27,7 +27,12 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
       refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F");
     }
     if (colon !== -1 && colon < credentials.length - 1) {
-      if (credentials.slice(colon + 1).replace(/^ +| +$/g, "").includes(" ")) {
+      if (
+        credentials
+          .slice(colon + 1)
+          .replace(/^ +| +$/g, "")
+          .includes(" ")
+      ) {
         refuse("its password holds an interior raw space; encode it as %20");
       }
       password = decode(credentials.slice(colon + 1), "its password");
