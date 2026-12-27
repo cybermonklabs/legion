@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The bundled `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents read a completed job's log or an artifact from GitHub at most once: they download it through a temporary name to `${TMPDIR:-/tmp}/gh/<owner>/<repo>/job-<job id>.log` or `artifact-<artifact id>.zip` and read that file first.
+  The `deep-worker`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents repeat no CI read in a loop or after a `sleep`, where they said to put no loop or `sleep` around a CI read, which also forbade reading a list of jobs' logs once each.
+time: 2026-12-27T19:20:35Z
+custom:
+    Issue: INFRA-3663
