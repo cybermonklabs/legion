@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  A `legion claims` from before the claim words reads the daemon's operator claim answers again. The
+  daemon answered the claim list, and the claim that `spawn`, `deliver`, `stop`, `retry` and `close`
+  answer, with the key `inTurn` and the new claim words, which that `legion` refuses. A request that
+  states no contract in `Legion-Plugin-Contract`, or one below the claim words, is now answered each
+  claim's stored state and no `inTurn`. `legion` states its own contract on every operator request
+  and is answered the claim word and `inTurn`. Upgrade a `legion` that knows the claim words but
+  states no contract before the daemon: until then its `legion claims retry --failed` retries
+  nothing, and `legion claims retry --claim <token>` still works.
+time: 2026-12-27T08:35:00Z
+custom:
+    Issue: INFRA-7828
