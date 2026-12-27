@@ -28,6 +28,7 @@ go_test(
         "gaps_test.go",
         "queries_helpers_test.go",
         "queries_test.go",
+        "recipients_minute_test.go",
     ],
     args = [
         "-test.skip",

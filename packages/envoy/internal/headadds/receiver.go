@@ -14,10 +14,13 @@ import (
 )
 
 func receiverProgram() program {
+	support := &companionBuild{}
 	return program{
 		name: "intake-receiver", module: "packages/envoy", pkg: "./cmd/intake-receiver", closed: true,
+		setup: support.build,
 		provision: func(t *testing.T, r *run) {
 			intaketest.MakeStores(t, r.admin)
+			support.start(t, r)
 		},
 		drive: driveReceiver,
 	}
@@ -52,6 +55,8 @@ func driveReceiver(t *testing.T, r *run, binary string) (*process, string) {
 	for range 2 {
 		send(intaketest.GitHubRequest(t, public+"/webhook/github", "push", "headadds-large", large, nil))
 	}
+	r.companion.drive(t, r)
 	p.running(t)
+	r.companion.finish(t, r)
 	return p, observations + "/metrics"
 }

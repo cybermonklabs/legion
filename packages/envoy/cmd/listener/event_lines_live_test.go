@@ -77,7 +77,9 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 	r.drive(t)
 	windowEnd := time.Now().UTC().Add(time.Second)
 	r.endReads()
-	r.readConsumerList(t)
+	if _, err := r.readConsumerList(t); err != nil {
+		t.Fatalf("read the consumer list after the run: %v", err)
+	}
 	output := r.listener.Output.String()
 	lines := listenerEventLines(t, output)
 	ledger := r.ledger
@@ -344,14 +346,10 @@ func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 		}
 		want[k] = append(want[k], line)
 	}
-	type message struct {
-		recipient linesRecipient
-		seq       uint64
-	}
-	byMessage := map[message][]linesFrame{}
-	var order []message
+	byMessage := map[linesReceipt][]linesFrame{}
+	var order []linesReceipt
 	for _, f := range ledger.frames {
-		m := message{f.recipient, f.seq}
+		m := linesReceipt{f.recipient, f.seq}
 		if _, ok := byMessage[m]; !ok {
 			order = append(order, m)
 		}
@@ -361,7 +359,16 @@ func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 		frames := byMessage[m]
 		family := eventline.SubjectFamily(frames[0].subject)
 		afterNak, received, done, refused := false, false, false, false
+		handover := slices.Contains(ledger.handovers, m)
 		var last uint64
+		receipt := func() {
+			if !received {
+				received = true
+				if !handover {
+					add(m.recipient, m.seq, "received", family, "", last)
+				}
+			}
+		}
 		for i, f := range frames {
 			add(m.recipient, m.seq, "sent", family, "", f.delivered)
 			if !afterNak && (i > 0 || f.delivered > 1) {
@@ -382,15 +389,9 @@ func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 					add(m.recipient, m.seq, "nak", family, "", f.delivered)
 					afterNak = true
 				case bus.RelayReplyReceived:
-					if !received {
-						received = true
-						add(m.recipient, m.seq, "received", family, "", last)
-					}
+					receipt()
 				case bus.RelayReplyDone:
-					if !received {
-						received = true
-						add(m.recipient, m.seq, "received", family, "", last)
-					}
+					receipt()
 					if !done {
 						done = true
 						add(m.recipient, m.seq, "done", family, "", last)
@@ -404,7 +405,7 @@ func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 			continue
 		}
 		for _, recipient := range recipients {
-			if _, framed := byMessage[message{recipient, seq}]; framed {
+			if _, framed := byMessage[linesReceipt{recipient, seq}]; framed {
 				continue
 			}
 			if seq == ledger.keptExpired || seq == ledger.deadLetter {
@@ -440,9 +441,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		stored = append(stored, linequery.StoredMessage{Seq: m.Sequence, Time: m.Time.UTC(), Subject: m.Subject,
 			Family: eventline.SubjectFamily(m.Subject), DataBytes: uint64(len(m.Data))})
 	}
-	r.readsMu.Lock()
-	consumers := slices.Clone(r.reads)
-	r.readsMu.Unlock()
+	consumers := r.minuteReads()
 	in := linequery.Input{WindowStart: r.started, WindowEnd: windowEnd, Entries: entries, Stream: stored, Consumers: consumers}
 	ledger := r.ledger
 	durable := bus.ListenerDurable(linesMachine)
@@ -556,29 +555,40 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 
 	t.Run("deliveries.sql", func(t *testing.T) {
 		t.Parallel()
-		type deliveryKey struct {
-			recipient linesRecipient
-			seq       uint64
-		}
-		confirmed := map[deliveryKey]string{}
+		confirmed := map[linesReceipt]string{}
 		for _, f := range ledger.frames {
 			if !f.notice && (slices.Contains(f.words, bus.RelayReplyReceived) || slices.Contains(f.words, bus.RelayReplyDone)) {
-				confirmed[deliveryKey{f.recipient, f.seq}] = eventline.SubjectFamily(f.subject)
+				confirmed[linesReceipt{f.recipient, f.seq}] = eventline.SubjectFamily(f.subject)
 			}
 		}
-		counts := map[recipientsKey]int{}
+		rowsOf := func(counts map[recipientsKey]int) []map[string]any {
+			var rows []map[string]any
+			for _, k := range slices.SortedFunc(maps.Keys(counts), func(a, b recipientsKey) int {
+				return strings.Compare(a.family+"/"+a.kind, b.family+"/"+b.kind)
+			}) {
+				if counts[k] > 0 {
+					rows = append(rows, map[string]any{"subject_family": k.family, "recipient_kind": k.kind, "deliveries": float64(counts[k])})
+				}
+			}
+			return rows
+		}
+		counts, receivedOnly := map[recipientsKey]int{}, map[recipientsKey]int{}
 		for k, family := range confirmed {
 			counts[recipientsKey{family, k.recipient.kind}]++
+			if !slices.Contains(ledger.handovers, k) {
+				receivedOnly[recipientsKey{family, k.recipient.kind}]++
+			}
 		}
-		var want []map[string]any
-		for _, k := range slices.SortedFunc(maps.Keys(counts), func(a, b recipientsKey) int {
-			return strings.Compare(a.family+"/"+a.kind, b.family+"/"+b.kind)
-		}) {
-			want = append(want, map[string]any{"subject_family": k.family, "recipient_kind": k.kind, "deliveries": float64(counts[k])})
+		if len(ledger.handovers) == 0 {
+			t.Fatal("UNKNOWN: the run drove no handover receipt, so no done line came without a received line")
 		}
+		want := rowsOf(counts)
 		requireRows(t, "deliveries.sql", run(t, "deliveries.sql"), want)
 		control(t, "deliveries.sql", "count every received and done line", "GROUP BY recipient_kind, recipient, stream_seq",
 			"GROUP BY recipient_kind, recipient, stream_seq, written_at", func(rows []map[string]any) bool { return !rowsEqual(rows, want) })
+		undercount := rowsOf(receivedOnly)
+		control(t, "deliveries.sql", "count received lines alone", "payload->>'outcome' IN ('received', 'done')",
+			"payload->>'outcome' = 'received'", func(rows []map[string]any) bool { return rowsEqual(rows, undercount) })
 	})
 
 	t.Run("durable_acks.sql", func(t *testing.T) {

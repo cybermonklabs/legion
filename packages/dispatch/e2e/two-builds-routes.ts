@@ -20,6 +20,10 @@ export const walkRoutes = ROUTES.flatMap((route) => {
 export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 
 export const lazyPieces = {
+  "answer-card":
+    "the search bar's answer card (features/search/GoingCard.tsx), which the bar shows above " +
+    "its hits once a reader who turned the card on pauses on words that are no issue key and " +
+    "no hit's title, on a Dispatch with an answer model (features/search/SearchPalette.tsx)",
   "code-highlighting":
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
@@ -34,9 +38,6 @@ export const lazyPieces = {
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
     "and the pending-edit store (features/doc/connection.ts)",
-  "going-answer":
-    "the command bar's answer card (features/search/GoingCard.tsx), which an opted-in reader's " +
-    "paused question shows when an answer model is configured (features/search/SearchPalette.tsx)",
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
     "boot (features/refs/markdown-engine.ts)",

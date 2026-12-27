@@ -54,13 +54,15 @@ const (
 )
 
 type run struct {
-	kind   runKind
-	server *testnats.Server
-	uri    string
-	proxy  *testnats.Proxy
-	admin  *natsgo.Conn
-	js     natsgo.JetStreamContext
-	names  names
+	kind      runKind
+	server    *testnats.Server
+	uri       string
+	proxy     *testnats.Proxy
+	admin     *natsgo.Conn
+	js        natsgo.JetStreamContext
+	names     names
+	before    []string
+	companion *companion
 }
 
 func newRun(t *testing.T, kind runKind, sessions ...string) *run {
@@ -201,7 +203,7 @@ func (p *process) awaitSeries(t *testing.T, url, name string, within time.Durati
 		if status == 0 && ctx.Err() != nil {
 			return false
 		}
-		names, _ := seriesNames(t, url, status, body)
+		names := seriesNames(t, url, status, body)
 		served = fmt.Sprintf("it served %v", names)
 		return slices.Contains(names, name)
 	}) {
@@ -242,10 +244,11 @@ func get(t *testing.T, ctx context.Context, url string) (int, string) {
 
 type observation struct {
 	series                   []string
-	served                   bool
+	status                   int
 	made, held               []string
 	requests                 map[string]int
 	sequenceGets, directGets int
+	gets                     []string
 	censusKeys               []string
 	madeAfterExit            []string
 	heldAfterExit            []string
@@ -259,7 +262,7 @@ func (r *run) observe(t *testing.T, p program, process *process, metrics string,
 	var o observation
 	if metrics != "" {
 		status, body := get(t, testwait.Context(t), metrics)
-		o.series, o.served = seriesNames(t, metrics, status, body)
+		o.status, o.series = status, seriesNames(t, metrics, status, body)
 	}
 	o.held = r.state(t)
 	o.made = without(o.held, before)
@@ -275,6 +278,10 @@ func (r *run) observe(t *testing.T, p program, process *process, metrics string,
 			o.requests = map[string]int{}
 		}
 		o.requests[r.names.subject(request.Subject)]++
+		if request.Get != nil {
+			o.gets = append(o.gets, fmt.Sprintf("  %s seq=%d next_by_subj=%q last_by_subj=%q",
+				r.names.subject(request.Subject), request.Get.Seq, request.Get.NextBySubject, request.Get.LastBySubject))
+		}
 		switch {
 		case request.Subject == "$JS.API.DIRECT.GET."+bus.Stream || strings.HasPrefix(request.Subject, "$JS.API.DIRECT.GET."+bus.Stream+"."):
 			o.directGets++
@@ -291,14 +298,10 @@ func (r *run) observe(t *testing.T, p program, process *process, metrics string,
 	return o
 }
 
-func seriesNames(t *testing.T, url string, status int, body string) ([]string, bool) {
+func seriesNames(t *testing.T, url string, status int, body string) []string {
 	t.Helper()
-	switch status {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return nil, false
-	default:
-		t.Fatalf("GET %s answered %d: %s", url, status, body)
+	if status != http.StatusOK {
+		t.Fatalf("GET %s answered %d, want 200: %s", url, status, body)
 	}
 	names := map[string]bool{}
 	scanner := bufio.NewScanner(strings.NewReader(body))
@@ -312,7 +315,7 @@ func seriesNames(t *testing.T, url string, status int, body string) ([]string, b
 		name, _, _ = strings.Cut(name, "{")
 		names[name] = true
 	}
-	return slices.Sorted(maps.Keys(names)), true
+	return slices.Sorted(maps.Keys(names))
 }
 
 func (r *run) state(t *testing.T) []string {
