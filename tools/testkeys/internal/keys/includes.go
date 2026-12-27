@@ -327,26 +327,36 @@ func (r *run) preprocess(ctx context.Context) error {
 		slices.Sort(st.reads)
 		slices.Sort(st.outside)
 	}
-	// Each compiled file is named with the headers of its module that it reads, in the order the
-	// compiler listed them. One list for the whole binary would not do: a file can move to a
-	// header that another file of the package reads already. A header is named by its path inside
-	// the module, never by this machine's, so two machines make one key.
+	// Each compiled file is named with the headers it reads, in the order the compiler listed
+	// them. One list for the whole binary would not do: a file can move to a header that another
+	// file of the package reads already, and two files can trade headers with no list changing.
 	for _, u := range units {
 		if u.err != nil {
 			continue
 		}
-		inModule := func(path string) (string, bool) {
-			rel, ok := strings.CutPrefix(filepath.Clean(path), u.st.pkg.Root+string(filepath.Separator))
-			return filepath.ToSlash(rel), ok
-		}
-		file, _ := inModule(u.file)
-		parts := []string{"reads", u.st.pkg.Module, u.st.pkg.ID, file}
-		for _, read := range u.reads {
-			if name, ok := inModule(read); ok {
-				parts = append(parts, "module", name)
-			}
-		}
-		r.compiled = append(r.compiled, strings.Join(parts, " "))
+		r.compiled = append(r.compiled, compiledKey(u.st.pkg, u.file, u.reads))
 	}
 	return nil
+}
+
+// compiledKey names one compiled file of a dependency with the headers it reads: a header of the
+// file's own module by its path inside the module, never by this machine's path, so that two
+// machines make one key, and any other by the path it was read at, whose bytes are in the key
+// beside this. The parts are hashed rather than joined, since a file name may hold any character
+// that a join would use to part them, and two lists that read as one would hide a change.
+func compiledKey(pkg *golist.Package, file string, reads []string) string {
+	inModule := func(path string) (string, bool) {
+		rel, ok := strings.CutPrefix(filepath.Clean(path), pkg.Root+string(filepath.Separator))
+		return filepath.ToSlash(rel), ok
+	}
+	name, _ := inModule(file)
+	parts := []string{"reads/v1", pkg.Module, pkg.ID, name}
+	for _, read := range reads {
+		if name, ok := inModule(read); ok {
+			parts = append(parts, "module", name)
+		} else if filepath.IsAbs(read) {
+			parts = append(parts, "read", filepath.Clean(read))
+		}
+	}
+	return store.Key(parts...)
 }
