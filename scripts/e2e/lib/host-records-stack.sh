@@ -150,11 +150,17 @@ if [ "$advertise" != 127.0.0.1 ]; then
 fi
 if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://$advertise:$port_listener"); fi
 start_listener() {
-  start_kept listener listener_socket ENVOY_LISTEN_FD --env "PORT=$local_listener_port" -- env PATH="$PATH" HOME="$work/listener-home" NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_ALLOWED_HOSTS="$advertise" ENVOY_MACHINE_ID=host-records ENVOY_CONSUMER_NAMES=fixed "${broker_listener_env[@]}" "$work/bin/envoy-listener"
+  setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/listener-home" \
+    NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_ALLOWED_HOSTS="$advertise" \
+    ENVOY_MACHINE_ID=host-records ENVOY_CONSUMER_NAMES=fixed "${broker_listener_env[@]}"
+  start_kept listener listener_socket ENVOY_LISTEN_FD "${setting_flags[@]}" --env "PORT=$local_listener_port" -- "$work/bin/envoy-listener"
   await_start listener "$listener_pid" 90 'listener health' curl -fsS "http://127.0.0.1:$local_listener_port/healthz"
 }
 start_listener
-start_held dispatch_listener port_dispatch_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- env PATH="$PATH" HOME="$work/dispatch-listener-home" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}" "$work/bin/envoy-listener"
+setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
+  NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
+  ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}"
+start_held dispatch_listener port_dispatch_listener ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$work/bin/envoy-listener"
 await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\""
 created=1
@@ -168,7 +174,14 @@ broker_dispatch_env=()
 if [ -n "$access_broker" ]; then broker_dispatch_env=(DISPATCH_AGENT_SECRETS_URL="$access_broker" DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token"); fi
 start_dispatch() {
   local binary=$1
-  start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD --env "DISPATCH_PORT=$local_dispatch_port" -- env PATH="$PATH" HOME="$work/dispatch-home" DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin" DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" "${broker_dispatch_env[@]}" "$binary"
+  setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-home" \
+    DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" \
+    DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
+    DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin" \
+    DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" \
+    ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" \
+    "${broker_dispatch_env[@]}"
+  start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD "${setting_flags[@]}" --env "DISPATCH_PORT=$local_dispatch_port" -- "$binary"
   await_start dispatch "$dispatch_pid" 120 'scratch Dispatch health' curl -fsS "http://127.0.0.1:$local_dispatch_port/healthz"
 }
 port_dispatch=$local_dispatch_port
@@ -228,6 +241,8 @@ while IFS= read -r line; do
       ;;
     listener-stop) stop_pid "$listener_pid" ;;
     listener-start) start_listener ;;
+    listeners-pause) kill -STOP "$listener_pid" "$dispatch_listener_pid" ;;
+    listeners-resume) kill -CONT "$listener_pid" "$dispatch_listener_pid" ;;
     *) fail "unknown stack operation $operation" ;;
   esac
   jq -n --arg id "$id" --arg operation "$operation" '{id:$id,operation:$operation,ok:true}' >"$work/command-$id.json.tmp"

@@ -10,7 +10,8 @@ base_tree=${2:-}
 
 pin=$(<"$root/.omp-pin")
 [[ $pin =~ ^github:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)@([A-Za-z0-9._-]+)$ ]] || fail ".omp-pin is no github:<owner>/<repo>@<version> pin: $pin"
-repository=${BASH_REMATCH[1]} version=${BASH_REMATCH[2]}
+repository=${pin#github:}
+repository=${repository%@*} version=${pin##*@}
 digest=$(sed -n 's/^ARG OMP_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$root/packages/daemon/docker/worker.Dockerfile")
 [ -n "$digest" ] || fail 'worker.Dockerfile pins no OMP_SHA256'
 archive=${HOST_RECORDS_PI_OMP_ARCHIVE:-$work/omp.tar.gz}

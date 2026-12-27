@@ -49,6 +49,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "stop", name: "stop-not-known-retry", placement: ["local"], run: stopTellsTheTruth },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"], run: reconnectLosses },
+  { case: "expiry", name: "unread-losses", placement: ["local"] },
   { case: "receipt-time", name: "requested-save", placement: ["local", "pod"], run: receiptTime },
   { case: "event-restore", name: "database-restore", placement: ["local"] },
   { case: "rollback", name: "new-old-new", placement: ["pod"], run: newOldNew },

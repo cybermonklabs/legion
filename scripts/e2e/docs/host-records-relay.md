@@ -93,7 +93,7 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `stop`: `stop-not-known-retry`.
 
-- `expiry`: `two-losses-quiet-control`, `reconnect-losses` (both refuse unless the tested head's `envoy-listener` implements `Envoy-Gap-Stream-Id` / `confirmed_gap`).
+- `expiry`: `two-losses-quiet-control`, `reconnect-losses`, `unread-losses` (each refuses unless the tested head's `envoy-listener` implements `Envoy-Gap-Stream-Id` / `confirmed_gap`).
 
 - `receipt-time`: `requested-save`, which goes through the bridge of a Legion pane, `terminal-save`, which goes to a terminal, and `database-save`, which runs the real launcher and keeper against the isolated PostgreSQL.
   `periodic-save-control` is the negative control of `database-save`: it disables the keeper's requested saves and must exceed the limit.
@@ -119,7 +119,7 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `stop`: `stop-not-known-retry`.
 
-- `expiry`: `two-losses-quiet-control`, `reconnect-losses`.
+- `expiry`: `two-losses-quiet-control`, `reconnect-losses`, `unread-losses`.
 
 - `receipt-time`: `requested-save`.
 
@@ -143,7 +143,7 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `origin`: `session-dispatch-collision`.
 
-- `expiry`: `two-losses-quiet-control`, `reconnect-losses`.
+- `expiry`: `two-losses-quiet-control`, `reconnect-losses`, `unread-losses`.
 
 - `event-restore`: `database-restore`.
 

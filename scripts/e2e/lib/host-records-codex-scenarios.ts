@@ -7,7 +7,7 @@ import { CodexHost, prepareCodex, type CodexInstall, type CodexMode } from "./ho
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { ShownRow } from "./host-records-codex-rollout";
-import { databaseRestore, expiryLosses, follows, forkedCards, legacyTakeover, newSession, originCollision, quotedNative, reconnectLosses, recordDeleted } from "./host-records-codex-transitions";
+import { databaseRestore, expiryLosses, follows, forkedCards, legacyTakeover, newSession, originCollision, quotedNative, reconnectLosses, unreadMail, recordDeleted } from "./host-records-codex-transitions";
 import type { Rig } from "./host-records-host";
 import { Refusal, type Schedule, type Selection } from "./host-records-options";
 import type { Relay } from "./host-records-relay-wire";
@@ -393,6 +393,7 @@ export class CodexScenarios {
         case "origin/session-dispatch-collision": await originCollision(this, dir); break;
         case "expiry/two-losses-quiet-control": await expiryLosses(this, dir); break;
         case "expiry/reconnect-losses": await reconnectLosses(this, dir); break;
+        case "expiry/unread-losses": await unreadMail(this, dir); break;
         case "event-restore/database-restore": await databaseRestore(this, dir); break;
         default: throw new Refusal(`No Codex implementation for ${schedule.case}/${schedule.name}`);
       }

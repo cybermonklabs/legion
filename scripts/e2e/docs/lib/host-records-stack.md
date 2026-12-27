@@ -23,7 +23,8 @@ The session and Dispatch DSN files contain `postgres://` URLs, which the TypeScr
 The helper derives each database with `run_database_url_env`, reads its fields with `host_and_keywords` from the [loopback DSN helper](loopback-dsn.md), and serializes the URL.
 
 Stdin accepts `stop` or JSON commands with an `id` and `operation`.
-Operations are `snapshot`, `restore-head`, `restore-base`, `listener-stop` and `listener-start`.
+Operations are `snapshot`, `restore-head`, `restore-base`, `listener-stop`, `listener-start`, `listeners-pause` and `listeners-resume`.
+The last two stop and continue both listeners at once, because the scratch Dispatch's listener walks the stream too.
 Each completed command atomically writes `command-<id>.json` with `ok: true`.
 Cleanup stops the services it tracked and drops only the databases it created, including its optional snapshot.
 Logs, hashes and rig evidence remain under the supplied work directory and must stay private.

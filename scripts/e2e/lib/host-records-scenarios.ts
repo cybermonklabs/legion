@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { follow, laterAttempts, manyRecords, messageKinds, sideQuestion, streamRestored, twoRoutes } from "./host-records-claude-handled";
+import { follow, handled, laterAttempts, manyRecords, messageKinds, sideQuestion, streamRestored, twoRoutes } from "./host-records-claude-handled";
 import { Host, type Rig } from "./host-records-host";
 import { Model } from "./host-records-model";
 import { Refusal, type Schedule, type Selection } from "./host-records-options";
@@ -11,6 +11,7 @@ import { Relay } from "./host-records-relay-wire";
 import { eligible, jsonl, matching, record, rowText, until, type Json } from "./host-records-runtime";
 import { originCollision, sourceCollisions, terminalRetained } from "./host-records-terminal";
 import { databaseRestore, expiryLosses, legacyTakeover, lossesTold, quotedNative, reconnectLosses, requireKeyedGaps, rollback, stopRetry } from "./host-records-transitions";
+import { unreadLosses } from "./host-records-unread-losses";
 /** How a crash schedule's message comes: from a session, from a person, or by a topic that the session follows. */
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
 const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
@@ -378,6 +379,15 @@ export class Scenarios {
           if (this.selection.host === "claude") await lossesTold(host, 2);
           break;
         case "reconnect-losses": await reconnectLosses(this, host); break;
+        case "unread-losses":
+          await unreadLosses({
+            relay: this.relay, session: host.id, stackCommand: this.stackCommand,
+            leave: () => host.kill(), comeBack: () => host.start(true),
+            handle: async (label) => { await handled(this, host, label); },
+            told: async () => jsonl(await host.stored("records")).filter((row) => row.kind === "gap").map((row) => row.payload.detail),
+          });
+          if (this.selection.host === "claude") await lossesTold(host, 2);
+          break;
         case "terminal-retained-handle": await terminalRetained(this, host); break;
         case "legacy-takeover": await legacyTakeover(this, host); break;
         case "source-collisions": await sourceCollisions(this, host); break;

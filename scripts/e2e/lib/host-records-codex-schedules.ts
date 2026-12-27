@@ -36,6 +36,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { host: "codex", case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { host: "codex", case: "expiry", name: "reconnect-losses", placement: ["local"] },
+  { host: "codex", case: "expiry", name: "unread-losses", placement: ["local"] },
   { host: "codex", case: "event-restore", name: "database-restore", placement: ["local"] },
 ];
 

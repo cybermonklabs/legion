@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 
 const launch = JSON.parse(process.env.HOST_RECORDS_LAUNCH_JSON ?? "null");
@@ -34,9 +34,23 @@ if (terminal) {
 const child = terminal
   ? Bun.spawn(["tmux", "-u", "-S", tmux, "wait-for", "host-records-terminal-end"], { env, stdin: "ignore", stdout: "ignore", stderr })
   : Bun.spawn([legion, "claude-bridge", "--", ...argv], { cwd: `${root}/cwd`, env, stdin: "pipe", stdout: openSync(raw, "a", 0o600), stderr });
-function inbox(): string | undefined {
+function inboxes(): string[] {
   const base = `${root}/tmp`;
-  return readdirSync(base).filter((name) => name.startsWith("legion-claude-")).map((name) => join(base, name, "inbox.sock")).find(existsSync);
+  return readdirSync(base).filter((name) => name.startsWith("legion-claude-")).map((name) => join(base, name, "inbox.sock")).filter(existsSync);
+}
+/** Connects to the socket, or to the running bridge's inbox: a killed bridge leaves its own socket behind, which refuses. */
+async function connected(path?: string): Promise<Socket | undefined> {
+  for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(50)) {
+    for (const candidate of path === undefined ? inboxes() : [path]) {
+      const socket = createConnection(candidate);
+      const open = Promise.withResolvers<boolean>();
+      socket.once("error", () => open.resolve(false));
+      socket.once("connect", () => open.resolve(true));
+      if (await open.promise) return socket;
+      socket.destroy();
+    }
+  }
+  return undefined;
 }
 function transcript(): string | undefined {
   const projects = `${config}/projects`;
@@ -58,7 +72,7 @@ const server = Bun.serve({ hostname: launch.bind ?? "127.0.0.1", port: launch.co
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/state") {
     if (terminal) screen();
-    return Response.json({ pid: child.pid, wrapperPid: process.pid, exited: child.exitCode, inbox: inbox(), keeper: process.env.LEGION_CLAUDE_SAVE_SOCKET, transcript: transcript(), config, session, terminal, prompt: /for shortcuts|shift\+tab|❯/.test(output), records: `${config}/envoy-host-records-${session}.jsonl` });
+    return Response.json({ pid: child.pid, wrapperPid: process.pid, exited: child.exitCode, inbox: inboxes().at(0), keeper: process.env.LEGION_CLAUDE_SAVE_SOCKET, transcript: transcript(), config, session, terminal, prompt: /for shortcuts|shift\+tab|❯/.test(output), records: `${config}/envoy-host-records-${session}.jsonl` });
   }
   if (request.method === "POST" && url.pathname === "/prompt") {
     const { content } = await request.json();
@@ -80,14 +94,14 @@ const server = Bun.serve({ hostname: launch.bind ?? "127.0.0.1", port: launch.co
   }
   if (request.method === "POST" && url.pathname === "/socket") {
     const { kind, body } = await request.json();
-    const socketPath = kind === "keeper" ? process.env.LEGION_CLAUDE_SAVE_SOCKET : inbox();
-    if (!socketPath) return new Response("The real host has no requested socket", { status: 503 });
-    const socket = createConnection(socketPath);
+    if (kind === "keeper" && !process.env.LEGION_CLAUDE_SAVE_SOCKET) return new Response("The real host has no keeper socket", { status: 503 });
+    const socket = await connected(kind === "keeper" ? process.env.LEGION_CLAUDE_SAVE_SOCKET : undefined);
+    if (!socket) return new Response("The real host has no requested socket", { status: 503 });
     const answer = Promise.withResolvers<any>();
     let pending = "";
     socket.once("error", answer.reject);
     socket.on("data", (bytes) => { pending += bytes; for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) { const row = JSON.parse(pending.slice(0, end)); pending = pending.slice(end + 1); if (row.id === body.id || row.requestId === body.requestId) answer.resolve(row); } });
-    socket.once("connect", () => socket.write(`${JSON.stringify(body)}\n`));
+    socket.write(`${JSON.stringify(body)}\n`);
     const timeout = setTimeout(() => answer.reject(new Error("The actual socket did not answer in 30 seconds")), 30_000);
     try { return Response.json(await answer.promise); } finally { clearTimeout(timeout); socket.destroy(); }
   }
@@ -118,16 +132,12 @@ const server = Bun.serve({ hostname: launch.bind ?? "127.0.0.1", port: launch.co
   if (request.method === "POST" && url.pathname === "/inbox-sequence") {
     const { inputs, waitMs } = await request.json();
     if (!Array.isArray(inputs) || !Number.isSafeInteger(waitMs) || waitMs < 1 || waitMs > 120000) return new Response("Invalid inbox sequence", { status: 400 });
-    const path = inbox();
-    if (!path) return new Response("The bridge has no inbox", { status: 503 });
-    const socket = createConnection(path);
-    const connected = Promise.withResolvers<void>();
-    socket.once("error", connected.reject);
-    socket.once("connect", connected.resolve);
+    const socket = await connected();
+    if (!socket) return new Response("The bridge has no inbox", { status: 503 });
+    socket.on("error", () => {});
     const answers: unknown[] = [];
     let pending = "";
     socket.on("data", (bytes) => { pending += bytes; for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) { answers.push({ at: Date.now(), answer: JSON.parse(pending.slice(0, end)) }); pending = pending.slice(end + 1); } });
-    await connected.promise;
     for (const input of inputs) socket.write(`${JSON.stringify(input)}\n`);
     await Bun.sleep(waitMs);
     socket.destroy();

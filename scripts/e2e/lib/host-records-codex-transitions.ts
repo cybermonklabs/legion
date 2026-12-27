@@ -9,6 +9,7 @@ import { deleteRecords, dispatchDatabase, marker, type CodexScenarios, type Sent
 import { Refusal } from "./host-records-options";
 import { command, jsonl, record, until, type Json } from "./host-records-runtime";
 import { newEventsAfterRestore } from "./host-records-transitions";
+import { unreadLosses } from "./host-records-unread-losses";
 
 async function dispatchSql(scenarios: CodexScenarios, sql: string): Promise<Json[]> {
   return jsonl(await command(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql], undefined, dispatchDatabase(scenarios.rig)));
@@ -381,6 +382,17 @@ export async function reconnectLosses(scenarios: CodexScenarios, dir: string): P
     const quiet = await scenarios.started(join(dir, "quiet-control"));
     await tellsEachLoss(scenarios, host, quiet, async () => gate.cut(), async () => gate.restore());
   } finally { gate.close(); }
+}
+
+export async function unreadMail(scenarios: CodexScenarios, dir: string): Promise<void> {
+  requireKeyedGaps(scenarios);
+  const host = await scenarios.started(dir);
+  await unreadLosses({
+    relay: scenarios.relay, session: host.id, stackCommand: scenarios.context.stackCommand,
+    leave: () => host.kill(), comeBack: () => host.resume(),
+    handle: async (label) => { await scenarios.handled(host, marker(label)); },
+    told: async () => host.records().filter((row) => row.kind === "gap").map((row) => row.payload.detail),
+  });
 }
 
 export async function databaseRestore(scenarios: CodexScenarios, dir: string): Promise<void> {

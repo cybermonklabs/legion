@@ -14,6 +14,7 @@ It damages an ancestor between Codex's start and the first prompt, because a run
 `originCollision` reuses predicted scratch Dispatch identifiers in session mail in both source orders without suppressing genuine Dispatch events.
 
 `expiryLosses` kills and resumes the host; `reconnectLosses` instead cuts its NATS gate.
+`unreadMail` gives a Codex host to the [shared schedule](host-records-unread-losses.md) of mail that no listener read.
 Both require keyed gaps, two independently recorded losses tied to conversation rows, and a quiet-session control.
 `databaseRestore` snapshots and restores scratch Dispatch, requires increasing event IDs afterwards, and rewinds only the isolated sequence for its collision control.
 All stored-state mutations are explicit fixture or negative-control inputs, with captures retained privately.

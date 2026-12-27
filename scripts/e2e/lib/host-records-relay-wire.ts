@@ -159,9 +159,17 @@ export class Relay {
   }
   /**
    * Ends the life of the mail through `throughSeq` as production does: the listener's walk has read each message before it
-   * expires. Mail that leaves the stream unread is told to every session placed before it, also to one that lost nothing.
+   * expires, and younger mail stays. Mail that leaves unread is told to every session placed before it, also to one that
+   * lost nothing.
    */
   async expireStreamThrough(streamName: string, throughSeq: number): Promise<void> {
+    await this.shortenedLife(streamName, throughSeq, true);
+  }
+  /** Ends the life of the mail through `throughSeq` while no listener runs, so that no walk reads it. */
+  async expireUnread(streamName: string, throughSeq: number): Promise<void> {
+    await this.shortenedLife(streamName, throughSeq, false);
+  }
+  private async shortenedLife(streamName: string, throughSeq: number, read: boolean): Promise<void> {
     const { streams } = await this.connection.jetstreamManager();
     const { config: original } = await streams.info(streamName);
     const live = async (ms: number): Promise<void> => {
@@ -177,7 +185,7 @@ export class Relay {
       return place === undefined ? 0 : JSON.parse(codec.decode(place.data)).through;
     };
     try {
-      await until(`the listener's walk to read ${streamName} through ${throughSeq}`, async () => {
+      if (read) await until(`the listener's walk to read ${streamName} through ${throughSeq}`, async () => {
         const place = await walked();
         if (place >= throughSeq) return true;
         const { state } = await streams.info(streamName);
@@ -187,11 +195,11 @@ export class Relay {
         await Bun.sleep(1_000);
         return undefined;
       }, 300_000);
-      await live(1_000);
+      if (!read) await live(1_000);
       await until(`JetStream ${streamName} first_seq > ${throughSeq}`, async () => {
         const { state } = await streams.info(streamName);
         return state.first_seq > throughSeq || state.messages === 0 ? true : undefined;
-      }, 30_000);
+      }, 120_000);
     } finally {
       const { config } = await streams.info(streamName);
       await streams.update(streamName, { ...config, max_age: original.max_age, duplicate_window: original.duplicate_window });

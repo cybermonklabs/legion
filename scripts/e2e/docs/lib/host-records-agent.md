@@ -13,6 +13,7 @@ Every control request must carry the launch token in `x-host-records-run`.
 In a terminal, `/prompt` waits until the screen shows no running turn, types the text, and presses Enter only once the composer shows it.
 It answers with the screen where that does not happen.
 `/socket` forwards a request to the real inbox or keeper and bounds its answer wait to 30 seconds.
+It waits up to 30 seconds for a socket that accepts a connection, because a killed bridge leaves its inbox's file behind and a new one makes its own a little after the start.
 `/files` exposes only the named transcript, records, adapter/keeper proof events and output files.
 `/control`, `/clear-control` and `/keeper-control` write the production seams' opt-in control files.
 `/inbox-sequence` sends the supplied inputs through one real inbox connection and retains the replies for the requested observation window.
