@@ -85,6 +85,8 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_folds",
+  "issues_never_appended",
   "projects",
   "project_rank_orders",
   "core_outage_items",
@@ -180,6 +182,8 @@ const tables = [
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
@@ -284,9 +288,12 @@ const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
-const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
+const keptRetiredFill =
+  "the record of a one-time fill this build neither runs nor reads: the build before it reads the record, so the reset leaves it as its migration or that build wrote it";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+const keptWordCounts =
+  "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const keptAskCounts =
@@ -324,22 +331,22 @@ const kept: Readonly<Record<string, string>> = {
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
-  embeddings_project_key_backfill: keptFillRecord,
-  search_items_fill: keptFillRecord,
+  embeddings_project_key_backfill: keptRetiredFill,
+  search_items_fill: keptRetiredFill,
   search_items_bm25_terms_fill: keptFillRecord,
-  priority_members_fill: keptFillRecord,
-  priority_members_fields_fill: keptFillRecord,
-  priority_members_order_fill: keptFillRecord,
-  issue_resolved_fill: keptFillRecord,
+  search_builtin_ranking:
+    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
+  priority_members_fill: keptRetiredFill,
+  priority_members_fields_fill: keptRetiredFill,
+  priority_members_order_fill: keptRetiredFill,
+  issue_resolved_fill: keptRetiredFill,
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  document_search_backfill:
-    "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
-  issue_sessions_fill: keptFillOwed,
-  session_titles_backfill: keptFillOwed,
+  document_search_backfill: keptRetiredFill,
+  issue_sessions_fill: keptRetiredFill,
+  session_titles_backfill: keptRetiredFill,
   session_projects_filled: "marks a fill done",
-  search_coverage_filled:
-    "marks a fill done, without which GET /api/v1/search/coverage answers 503",
+  search_coverage_filled: keptRetiredFill,
   parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
@@ -351,6 +358,8 @@ const kept: Readonly<Record<string, string>> = {
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
+  search_word_counts: keptWordCounts,
+  search_word_projects: keptWordCounts,
   text_trees:
     "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
   comment_watermarks:

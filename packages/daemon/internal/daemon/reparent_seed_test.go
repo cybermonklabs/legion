@@ -94,7 +94,7 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 
 			messages := reparentOutbox(t, pool, `select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1 order by id`, reparentedRoot)
 			if len(messages) != 1 || messages[0] != tc.want {
-				t.Fatalf("the messages on %s = %q, want one reading %q", reparentedRoot, messages, tc.want)
+				t.Fatalf("the comments on %s = %q, want one reading %q", reparentedRoot, messages, tc.want)
 			}
 			notices := childStatusNotices(t, pool, reparentParent)
 			if len(notices) != 1 || notices[0] != tc.want {
@@ -105,7 +105,7 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 				t.Fatalf("execute the re-parent seed again: %v", err)
 			}
 			if again := reparentOutbox(t, pool, `select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1`, reparentedRoot); len(again) != 1 {
-				t.Fatalf("the messages on %s after the same row again = %q, want the first alone", reparentedRoot, again)
+				t.Fatalf("the comments on %s after the same row again = %q, want the first alone", reparentedRoot, again)
 			}
 		})
 	}

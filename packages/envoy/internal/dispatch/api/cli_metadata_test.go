@@ -44,8 +44,8 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			}`,
 			"POST /api/v2/issues/{key}/artifacts": `{"x-cli": {"bindings": [{"path": "artifact upload", "bind": [{"in": "body", "name": "file", "flag": "--file"}], "examples": ["artifact upload --file spec.md", "artifact upload --file log.txt"]}]}}`,
 			"GET /api/v2/openapi":                 `{"x-cli": {"no_command": "program-only:document"}}`,
-			"GET /api/v2/delivery/measures":       `{"x-cli": {"no_command": "program-only:delivery"}}`,
-			"GET /api/v2/delivery/timeline":       `{"x-cli": {"bindings": [{"path": "delivery list", "bind": [{"in": "query", "name": "q", "flag": "--search"}, {"in": "query", "name": "session", "flag": "--session"}], "examples": ["delivery list --search deploy", "delivery list --session s1"]}]}}`,
+			"GET /api/v2/settings/delivery":       `{"x-cli": {"no_command": "program-only:delivery"}}`,
+			"GET /api/v2/delivery-rank":           `{"x-cli": {"bindings": [{"path": "delivery list", "bind": [{"in": "query", "name": "q", "flag": "--search"}, {"in": "query", "name": "session", "flag": "--session"}], "examples": ["delivery list --search deploy", "delivery list --session s1"]}]}}`,
 			"DELETE /api/v2/comments/{id}":        `{"x-data-checks": [{"check": "author only", "input": {"in": "path", "name": "id"}, "code": "NOT_AUTHOR"}]}`,
 			"GET /api/v2/issues/{key}/comments":   `{"x-cli": {"bindings": [{"path": "comment list", "bind": [{"in": "path", "name": "key", "flag": "--issue"}], "variant": {"target_flag": "--issue", "flags": ["--issue", "--artifact-filter"], "output": "issue comments"}, "examples": ["comment list --issue ACME-1", "comment list --issue ACME-2"]}]}}`,
 			"GET /api/v2/artifacts/{id}/comments": `{"x-cli": {"bindings": [{"path": "comment list", "bind": [{"in": "path", "name": "id", "flag": "--artifact"}], "variant": {"target_flag": "--artifact", "flags": ["--artifact"], "output": "artifact comments"}, "examples": ["comment list --artifact a1", "comment list --artifact a2"]}]}}`,
@@ -53,7 +53,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			assertCLIJSON(t, name, operations[name], []byte(want))
 		}
 		legacy := cliMemberOperations(t, apiV1, servedAt(apiV1, routes))
-		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/delivery/measures", "GET /api/v1/delivery/timeline"} {
+		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/settings/delivery", "GET /api/v1/delivery-rank"} {
 			assertCLIJSON(t, name, legacy[name], []byte("{}"))
 		}
 		if !t.Failed() {
@@ -76,7 +76,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			{"path", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partPath, "key"}, Item: true}} }, `path input "key"`},
 			{"query", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partQuery, "q"}, Flag: "--search"}} }, `query input "q"`},
 			{"delivery-query", func(r *routeRow) {
-				r.OfINFRA979, r.Query = true, deliveryWindowQuery{}
+				r.OfINFRA979, r.Query = true, cliRankQuery{}
 				r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partQuery, "search"}, Flag: "--search"}}
 			}, `query input "search"`},
 			{"body", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partBody, "title"}, Item: true}} }, `body input "title"`},
@@ -232,8 +232,8 @@ func mountedCLIFixtureRows() []apiRoute {
 				Examples: []string{"artifact upload --file spec.md", "artifact upload --file log.txt"},
 			}}},
 		{Method: http.MethodGet, Pattern: "/openapi", Versions: onlyV2, Shape: shape, NoCommand: "program-only:document"},
-		{Method: http.MethodGet, Pattern: "/delivery/measures", OfINFRA979: true, Shape: shape, NoCommand: "program-only:delivery"},
-		{Method: http.MethodGet, Pattern: "/delivery/timeline", OfINFRA979: true, Query: deliveryWindowQuery{}, Shape: shape,
+		{Method: http.MethodGet, Pattern: "/settings/delivery", OfINFRA979: true, Shape: shape, NoCommand: "program-only:delivery"},
+		{Method: http.MethodGet, Pattern: "/delivery-rank", OfINFRA979: true, Query: cliRankQuery{}, Shape: shape,
 			CLI: []cliBinding{{Path: "delivery list", Bind: []cliBind{
 				{cliInput: cliInput{partQuery, "q"}, Flag: "--search"},
 				{cliInput: cliInput{partQuery, "session"}, Flag: "--session"},
@@ -253,6 +253,11 @@ func mountedCLIFixtureRows() []apiRoute {
 		routes = append(routes, mountRow(row)...)
 	}
 	return routes
+}
+
+type cliRankQuery struct {
+	Q       string   `query:"q"`
+	Session []string `query:"session"`
 }
 
 func assertCLIFault(t *testing.T, routes []apiRoute, want string) {

@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -178,10 +178,6 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "app-operations-key")
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
-	if err != nil {
-		t.Fatalf("kubernetes.New: %v", err)
-	}
 	mux := http.NewServeMux()
 	server := httptest.NewServer(answer.Middleware(mux, answer.NewAnswers(metrics.New())))
 	t.Cleanup(server.Close)
@@ -195,7 +191,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 			inCluster(listenerAccount):  ciphertest.Caller(t, listenerCaller),
 			inCluster(reviewAccount):    ciphertest.Caller(t, reviewCaller),
 		},
-		Callers:       []identity.CallerVerifier{pods.CallerVerifier([]string{appAudience})},
+		Callers:       []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), appAudience)},
 		Proof:         &proof.Verifier{Skew: time.Minute},
 		AppOperations: &appops.Executor{Policy: current, Store: store, GitHub: githubApp, Bindings: bindings},
 	})
@@ -216,7 +212,10 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 
 func (r *appOpsRig) client(t *testing.T, account string) *cipherappops.Client {
 	t.Helper()
-	return cipherappops.New(r.url, bearer(r.token(t, account)))
+	client := cipherappops.New(r.url, bearer(r.token(t, account)))
+	client.HTTP.Transport = oidc.NewArmedTransport(client.HTTP.Transport, testwait.BoundArm(t), client.HTTP.Timeout)
+	client.HTTP.Timeout = 0
+	return client
 }
 
 func (r *appOpsRig) post(t *testing.T, account, body string) (int, string) {

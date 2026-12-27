@@ -21,7 +21,8 @@ The take sets the root's mode to 1777, so it must name a directory of the budget
 The slots are files under `<budget root>/<system_identifier>`, where `system_identifier` is the server's (`pg_control_system()`), read as a number before it names a path: a server that answers anything else fails the take.
 So there is one budget for each Postgres server and budget directory: two URLs of one server share it under the same root, and two servers on one machine have one each.
 In CI each Bazel test target with `services = ["postgres"]` starts a Postgres server of its own for each test action, so its budget, under the action's own `TMPDIR`, is that server's alone.
-Tests that share an externally started server can set `DISPATCH_TEST_SLOTS_DIR` to a shared writable directory. Tests with a private server keep the budget under that action's `TMPDIR`.
+Tests that share an externally started server can set `DISPATCH_TEST_SLOTS_DIR` to a shared writable directory.
+Tests with a private server keep the budget under that action's `TMPDIR`.
 Both directory levels are made at mode 1777, as `/tmp` is, and the files at 0666 with no execute bits, whatever the umask, so every account on a machine can share one budget.
 Each binary holds its slot files with `flock` for as long as it runs, and the kernel frees a binary's slots when it ends, a crash or a `SIGKILL` included.
 In an issue pod every role's tests share one budget, since every role's `$TMPDIR` is the same directory and every role runs against the same `legion-testpg`, unless a command sets a different budget root.
@@ -52,8 +53,8 @@ The budget does not count the broker's test binaries (`internal/cipher/...`, `BR
 
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
 At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, `PoolBudget` returns zero, so the test harness keeps production pool sizes and the test hooks' listener.
-With the default reserve, this takes 8 processes × 137 connections + 20 connections for the suite + 3 reserved for superusers = 1119.
-A pod's `legion-testpg` allows 1119 connections, and CI's Postgres allows 1255.
-At `testlimits.ServerConnections` plus reserve (1111), `PoolBudget` gives each process 136 connections, one fewer than with the test hooks' listener.
+With the default reserve, this takes 8 processes × 138 connections + 20 connections for the suite + 3 reserved for superusers = 1127.
+A pod's `legion-testpg` allows 1087 connections, so its process pools are scaled down; CI's Postgres allows 1255.
+At `testlimits.ServerConnections` plus reserve (1119), `PoolBudget` gives each process 137 connections, one fewer than with the test hooks' listener.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
 `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.

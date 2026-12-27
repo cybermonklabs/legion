@@ -32,6 +32,7 @@ import (
 )
 
 func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
+	// Not parallel: t.Setenv changes PATH for the whole process.
 	const git = "/usr/bin/git"
 	version, err := exec.CommandContext(t.Context(), git, "--version").Output()
 	if err != nil {
@@ -234,6 +235,9 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 						t.Errorf("the critic is told %s=%q, which a review role alone is told", name, value)
 					}
 				}
+			}
+			if got, told := spec.Env[runtime.RoleTypeVariable]; !told || got != string(tc.planned) {
+				t.Errorf("the critic is told %s=%q (told %t), want its type %q", runtime.RoleTypeVariable, got, told, tc.planned)
 			}
 			requirePlanCriticLaunch(t, "the plan's critic", spec, marker)
 		})
