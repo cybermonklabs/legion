@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "roleframe_test",
+    size = "small",
     srcs = ["frame_test.go"],
     embed = [":roleframe"],
 )

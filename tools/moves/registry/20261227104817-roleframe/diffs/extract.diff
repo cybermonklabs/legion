@@ -950,10 +950,10 @@ index a82d4e669617090b582a0d0805250e0e08a2f997..3ed98dda34f52d78a0958ee86df64e02
  its exact key, the last of a repeated key winning. The plugins read `topic` the same way; they
 diff --git a/packages/envoy/internal/roleframe/BUILD.bazel b/packages/envoy/internal/roleframe/BUILD.bazel
 new file mode 100644
-index 0000000000000000000000000000000000000000..6fe48899ee4dd8ba42c2860f535420a5ce637862
+index 0000000000000000000000000000000000000000..04138965941f2cf9c849ae360d9565e2441b675a
 --- /dev/null
 +++ b/packages/envoy/internal/roleframe/BUILD.bazel
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,16 @@
 +load("//bazel/go:defs.bzl", "go_library", "go_test")
 +
 +go_library(
@@ -966,6 +966,7 @@ index 0000000000000000000000000000000000000000..6fe48899ee4dd8ba42c2860f535420a5
 +
 +go_test(
 +    name = "roleframe_test",
++    size = "small",
 +    srcs = ["frame_test.go"],
 +    embed = [":roleframe"],
 +)
