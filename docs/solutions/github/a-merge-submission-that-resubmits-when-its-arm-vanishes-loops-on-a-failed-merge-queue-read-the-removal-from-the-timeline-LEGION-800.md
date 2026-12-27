@@ -35,8 +35,10 @@ related_issues:
   alone still does not make a removal the daemon's: GitHub names the App that enabled auto-merge as
   the actor of its own disables (a `merge_commit_blocked` disable on the deployment repository names
   the daemon's own App, the viewer), so the daemon's own disarm is the viewer *and* the reason a
-  disarm leaves (`manually_disabled`, or a `manual` dequeue). Any other removal the timeline gives
-  the viewer is GitHub's own, and the architect's notice says so.
+  disarm leaves (`manually_disabled`, or a `manual` dequeue). A removal the daemon reports with the
+  architect's removal notice whose actor is the viewer is GitHub's own, and that notice says so. A
+  `merged` removal, a `closed` disable (a restart once the pull request reopens) and a removal a
+  failed run explains never reach that notice.
 - **A person's dequeue cancels the `merge_group` runs in flight, so a cancelled run is no failed
   merge** (a real `manual` dequeue left 53 runs cancelled, 20 skipped and 15 passed). `failed_checks`
   always counts, `manual` and `merge_conflict` never do, and a reason GitHub gives no other meaning
