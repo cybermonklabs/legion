@@ -738,6 +738,22 @@ func TestAHeldStaleReregistrationKeepsUnrelatedRestartsAndHoldsRefreshWakes(t *t
 			t.Fatalf("settled re-registration wake ran %d times over running work, want 0", got)
 		}
 	})
+
+	t.Run("registered-not-ready-with-waiting-refresh", func(t *testing.T) {
+		r := newHoldRig(t, StateRegistered)
+		r.reportActivity()
+		r.mark()
+		r.pass("sweep")
+		waiting := r.wantWaitingWake(WakePluginRefresh)
+		r.reportActivity("async-job")
+		if err := r.reregister(); err != nil {
+			t.Fatalf("re-registration of registered-not-ready worker with waiting refresh = %v, want accepted", err)
+		}
+		r.advance(waiting.At.Sub(r.clock.Now()))
+		if got := r.starts(r.token) - r.started; got != 0 {
+			t.Fatalf("waiting refresh ran %d times over running work, want 0", got)
+		}
+	})
 }
 
 func TestAProcessSeenToHaveDiedDoesNotHoldItsOwnReplacement(t *testing.T) {

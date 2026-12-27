@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -275,6 +276,178 @@ func TestAStalePluginReplacementWhosePauseStopFailedAsksToStopAgain(t *testing.T
 		t.Errorf("suspended %d times before Resume and %d after, want 2 before (refused pause stop + retry) and 0 after",
 			before, after)
 	}
+}
+
+type failFirstStop struct {
+	*runsUntilStopped
+	failed atomic.Bool
+	err    error
+}
+
+func (r *failFirstStop) Stop(ctx context.Context, loc runtime.Locator) error {
+	if loc == r.running && r.failed.CompareAndSwap(false, true) {
+		r.Runtime.FailStop(r.err)
+		err := r.runsUntilStopped.Stop(ctx, loc)
+		r.Runtime.FailStop(nil)
+		return err
+	}
+	return r.runsUntilStopped.Stop(ctx, loc)
+}
+
+func TestAStalePluginReplacementParkedForItsPodAcrossAPause(t *testing.T) {
+	t.Parallel()
+	setupPodReplacement := func(t *testing.T) (*harness, *pauseFlag, *podRole, *podRole, runtime.Locator) {
+		t.Helper()
+		h := podHarness(t, "")
+		flag := &pauseFlag{}
+		h.deps.Paused = flag.Paused
+		first := h.endedPodRole(claim.RoleArchitect)
+		second := h.endedPodRole(claim.RoleImplementer)
+		h.runs(second)
+		c := second.m.View().Claim
+		h.mustPostTo(second.m, RequestReady{Claim: second.token, Generation: c.Generation, Session: second.session})
+		live := *second.m.View().Claim.Locator
+		second.m.deps.Runtime = &runsUntilStopped{Runtime: h.rt, running: live}
+		second.m.deps.PluginContract = refreshContract
+		second.m.deps.PluginRelaunchable = true
+		h.reportActivityOf(second.token, c.Generation)
+		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+		return h, flag, first, second, live
+	}
+	pauseAcrossPodGrant := func(t *testing.T, h *harness, flag *pauseFlag, first, second *podRole) {
+		t.Helper()
+		flag.set(7)
+		h.loadEnds(first)
+		testwait.Eventually(t, "the pod-granted launch to wait on the pause", func() bool {
+			return pauseStopPosted(second)
+		})
+		testwait.Returns(t, "the pod grant's decision to return", second.m.Wait)
+		flag.set(0)
+		h.clock.Advance(0)
+	}
+
+	t.Run("pause-recovered-stop", func(t *testing.T) {
+		h, flag, first, second, live := setupPodReplacement(t)
+		h.rt.FailStop(errors.New("the runtime refused the stop"))
+		h.parks(second, StalePlugin{Claim: second.token, Trigger: "sweep"}, 1)
+		second.m.mu.Lock()
+		unconfirmed := second.m.stopUnconfirmed
+		second.m.mu.Unlock()
+		if !unconfirmed {
+			t.Fatal("the parked replacement did not retain the refused stop")
+		}
+		h.rt.FailStop(nil)
+		pauseAcrossPodGrant(t, h, flag, first, second)
+		h.wantGrantedStart(second, 2)
+		c := second.m.View().Claim
+		if c.State != StateLaunching {
+			t.Fatalf("state = %s, want launching", c.State)
+		}
+		if c.Budgets != (Budgets{}) {
+			t.Fatalf("budgets = %+v, want zero charge after stop recovered across pause", c.Budgets)
+		}
+		calls := h.rt.Calls()
+		at := -1
+		for i, call := range calls {
+			if call.Method == "Resume" && call.Spec.Claim == second.token {
+				at = i
+			}
+		}
+		if at < 0 {
+			t.Fatalf("no Resume for %s (calls: %v)", second.token, h.rt.Methods())
+		}
+		if before, after := suspendsOf(calls[:at], live), suspendsOf(calls[at+1:], live); before != 3 || after != 0 {
+			t.Errorf("stops before Resume = %d, after = %d; want 3 before (pre-park + park fallback + recovered post-pause) and 0 after",
+				before, after)
+		}
+	})
+
+	t.Run("no-pause-keeps-start-failure-charge", func(t *testing.T) {
+		h, _, first, second, live := setupPodReplacement(t)
+		h.rt.FailStop(errors.New("the runtime refused the stop"))
+		h.parks(second, StalePlugin{Claim: second.token, Trigger: "sweep"}, 1)
+		h.rt.FailStop(nil)
+		h.loadEnds(first)
+		h.wantGrantedStart(second, 2)
+		c := second.m.View().Claim
+		if c.State != StateLaunching {
+			t.Fatalf("state = %s, want launching", c.State)
+		}
+		if c.Budgets != (Budgets{LaunchFailures: 1}) {
+			t.Fatalf("budgets = %+v, want one start-failure charge when pod grant proceeds without pause", c.Budgets)
+		}
+		if n := suspendsOf(h.rt.Calls(), live); n != 3 {
+			t.Errorf("total stops = %d, want 3 (pre-park + park fallback + failure cleanup)", n)
+		}
+	})
+
+	t.Run("fallback-park-stop-succeeds-no-duplicate", func(t *testing.T) {
+		h, flag, first, second, live := setupPodReplacement(t)
+		second.m.deps.Runtime = &failFirstStop{
+			runsUntilStopped: &runsUntilStopped{Runtime: h.rt, running: live},
+			err:              errors.New("first stop refused"),
+		}
+		h.parks(second, StalePlugin{Claim: second.token, Trigger: "sweep"}, 1)
+		second.m.mu.Lock()
+		unconfirmed := second.m.stopUnconfirmed
+		second.m.mu.Unlock()
+		if unconfirmed {
+			t.Fatal("fallback park stop succeeded, yet stopUnconfirmed remained true")
+		}
+		pauseAcrossPodGrant(t, h, flag, first, second)
+		h.wantGrantedStart(second, 2)
+		c := second.m.View().Claim
+		if c.State != StateLaunching || c.Budgets != (Budgets{}) {
+			t.Fatalf("state=%s budgets=%+v, want launching with zero charge", c.State, c.Budgets)
+		}
+		if n := suspendsOf(h.rt.Calls(), live); n != 2 {
+			t.Errorf("total stops = %d, want 2 (1 failed pre-park + 1 succeeded at park, no redundant post-pause stop)", n)
+		}
+	})
+
+	t.Run("still-refused-after-pause-charges-failures", func(t *testing.T) {
+		h, flag, first, second, _ := setupPodReplacement(t)
+		h.rt.FailStop(errors.New("the runtime refused the stop"))
+		h.parks(second, StalePlugin{Claim: second.token, Trigger: "sweep"}, 1)
+		pauseAcrossPodGrant(t, h, flag, first, second)
+		testwait.WithinPolling(t, helperWait(t), testwait.Poll, "still-refused replacement to fail after exhausting launch budget", func() bool {
+			return second.m.View().Claim.State == StateFailed
+		})
+		testwait.Returns(t, "decisions to finish", second.m.Wait)
+		want := Budgets{LaunchFailures: testLimits().LaunchFailures}
+		if got := second.m.View().Claim.Budgets; got != want {
+			t.Fatalf("budgets = %+v, want %+v when stop remains refused after pause", got, want)
+		}
+	})
+
+	t.Run("non-stop-first-launch-across-pause-keeps-one-stop", func(t *testing.T) {
+		var armed atomic.Bool
+		h, flag := pauseHarness(t, queuedClaim())
+		pacer, _ := countedPacer(h.deps.Clock, wakepace.New(0, 1, nil), func() {
+			if armed.CompareAndSwap(true, false) {
+				flag.set(7)
+			}
+		})
+		h.deps.WakePace = WakePace{Pacer: pacer, Rate: wakeRate, Burst: 1, Interval: time.Minute / wakeRate}
+		h.start(queuedClaim())
+		h.reach(StateIdle)
+		live := h.locator()
+		h.rt.FailStop(errors.New("the runtime refused the stop"))
+		armed.Store(true)
+		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: live, Kind: runtime.Gone, At: h.clock.Now()}})
+		h.wantStarts(h.token, 1)
+		if n := suspendsOf(h.rt.Calls(), live); n != 1 {
+			t.Fatalf("under pause: stops = %d, want 1 refused attempt", n)
+		}
+		h.rt.FailStop(nil)
+		flag.set(0)
+		h.advance(0)
+		h.wantStarts(h.token, 2)
+		h.wantState(StateLaunching)
+		if n := suspendsOf(h.rt.Calls(), live); n != 1 {
+			t.Fatalf("non-stopFirst launch across pause asked Stop %d times, want 1 (must not enable stopFirst)", n)
+		}
+	})
 }
 
 type podGateAtStop struct {

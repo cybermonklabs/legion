@@ -1974,17 +1974,19 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				m.endLoad(podProcessEnded)
 			}
 			if l.stopFirst {
-				l.stopFirst, stopAsked = false, true
+				stopAsked = true
 				if err := m.stopPrevious(starting); err != nil {
 					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
 						"generation", m.claim.Generation, "error", err)
 				}
+				l.stopFirst = m.stopUnconfirmed
 			}
 			var parked bool
 			if hold, parked = m.askPod(starting, l, token, stopAsked && !m.stopUnconfirmed); parked {
 				return nil
 			}
 		}
+		l.stopFirst = false
 		loc, way, specRepository, err := m.start(starting, token)
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			m.awaitsPod = nil
@@ -2096,13 +2098,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 }
 
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
-	l.stopFirst = l.stopFirst && m.stopUnconfirmed
+	stopFirst := l.stopFirst
+	l.stopFirst = false
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
+		next := l
 		if held.park == nil {
-			return m.launchTries(ctx, l, nil)
+			next.stopFirst = stopFirst && m.stopUnconfirmed
+			return m.launchTries(ctx, next, nil)
 		}
-		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park})
+		return m.launchTries(ctx, next, &podGrant{token: token, hold: held.park})
 	}
 	return held
 }

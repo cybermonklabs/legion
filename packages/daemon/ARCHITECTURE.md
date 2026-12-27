@@ -207,7 +207,7 @@ A fact passes through one pipeline:
   The pending refresh follows the existing boot, sweep or task path and pacing, or retries when a turn it awaited ends.
   The sweep also refreshes eligible idle claims with no task owed.
   At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
-  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses the first registration of a session whose launch installs a plugin other than the daemon's, and refuses its re-registration only where no hold stands.
+  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses the first registration of a session whose launch installs a plugin other than the daemon's, and refuses its re-registration while that first registration's relaunch still waits or where no hold stands.
   An `owner-step` notice is an Envoy notice and carries no floor.
   `worker_silence_minutes` bounds only the controller tick's `silent` list and the stalled-tree measure.
   `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.

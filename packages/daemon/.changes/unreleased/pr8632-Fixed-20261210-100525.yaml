@@ -22,6 +22,9 @@ body: |-
     the claim, or start a fresh session outside a turn to replace that process.
     The shell proof runner parses validated plugin pairs and check names without obscuring
     their provenance from the checkout's secret-argument guard.
+    Repeated stale registrations while an initial registration's relaunch waits remain refused,
+    and stop-first eligibility is preserved when an unconfirmed stop crosses pod parking into a
+    project pause without enabling stop-first on launches that never had it.
 time: 2026-12-10T10:05:25Z
 custom:
     Issue: pr8632
