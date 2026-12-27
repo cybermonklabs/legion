@@ -26,6 +26,7 @@ import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
   FIRST_BACKOFF_MS,
   SEND_DEADLINE_MS,
@@ -163,7 +164,8 @@ for (const kind of ["comment", "message"] as const) {
       kind === "comment"
         ? spyOn(api, "createComment").mockReturnValue(answer.promise)
         : spyOn(api, "createMessage").mockReturnValue(answer.promise);
-    const queryKey = kind === "comment" ? ["comment", "root"] : ["issue-message", "CORE-1", "root"];
+    const queryKey =
+      kind === "comment" ? commentQuery("root").queryKey : messageQuery("CORE-1", "root").queryKey;
     const observer = new QueryObserver(client, {
       queryKey,
       initialData: ["Root"],
