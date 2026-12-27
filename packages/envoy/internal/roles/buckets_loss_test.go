@@ -87,6 +87,7 @@ func TestABucketsReadIsMadeOnTheConnectionThatReplacedAClosedOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Connection())
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Connection(), client.JS(), &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the role bucket: %v", err)
