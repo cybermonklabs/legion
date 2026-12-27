@@ -170,8 +170,9 @@ type TaskPull struct {
 	repositoryID    int64
 	pullRequestID   int64
 	stateAt         *time.Time
-	// stale marks an observation of a name that a later observation of the same name (another
-	// spelling of the repository) supersedes; Pull never answers with it.
+	// stale marks an observation of a name that another observation of the same name (another
+	// spelling of the repository) supersedes: a later one, or one of the same moment that records
+	// other facts. Pull never answers with it.
 	stale bool
 }
 
@@ -823,8 +824,10 @@ func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit strin
 }
 
 // PullRequestsForClose is every attributed observation the close weighs: its tasks' pulls and the
-// issue's other attributed pulls, without an open observation of a pull that another observation
-// of the same immutable identity records as merged.
+// issue's other attributed pulls. It leaves out an open observation of a pull that another
+// observation of the same immutable identity records as merged, and a stale observation that the
+// issue's current observation of the same name supersedes. A stale observation with no current one
+// the issue holds stays: another issue's later spelling never drops the pull from the close.
 func (w *TaskWorkflow) PullRequestsForClose() []TaskPull {
 	type providerIdentity struct {
 		repositoryID  int64
@@ -837,13 +840,26 @@ func (w *TaskWorkflow) PullRequestsForClose() []TaskPull {
 			merged[providerIdentity{pull.repositoryID, pull.pullRequestID}] = true
 		}
 	}
-	return slices.DeleteFunc(pulls, func(pull TaskPull) bool {
-		return pull.State == "open" && merged[providerIdentity{pull.repositoryID, pull.pullRequestID}]
-	})
+	weighed := make([]TaskPull, 0, len(pulls))
+	for _, pull := range pulls {
+		if pull.State == "open" && merged[providerIdentity{pull.repositoryID, pull.pullRequestID}] ||
+			pull.stale && slices.ContainsFunc(pulls, pull.supersededBy) {
+			continue
+		}
+		weighed = append(weighed, pull)
+	}
+	return weighed
 }
 
-// Pull is the current observation of repo#number: the latest one under any spelling of the name,
-// when the reader kept it.
+// supersededBy says whether current is the current observation of p's name and names no other pull.
+func (p TaskPull) supersededBy(current TaskPull) bool {
+	return !current.stale && current.Number == p.Number && strings.EqualFold(current.Repository, p.Repository) &&
+		(p.repositoryID <= 0 || current.repositoryID <= 0 ||
+			p.repositoryID == current.repositoryID && p.pullRequestID == current.pullRequestID)
+}
+
+// Pull is the current observation of repo#number: the one no other observation of the name under
+// any spelling supersedes, when the reader kept it.
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
 	for i := range w.PullRequests {
 		p := &w.PullRequests[i]

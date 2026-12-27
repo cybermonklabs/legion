@@ -34,6 +34,22 @@ const taskPullRepositoryJoins = `
 		order by (w.repo = h.repo) desc, w.repo collate "C" limit 1
 	) f on true`
 
+// taskPullStale says whether another observation of h's name, under another spelling of its
+// repository and held by any issue or by none, supersedes h: one made later, or one made at the same
+// moment that records other facts. Row order never chooses between two observations of one moment,
+// so neither of two that disagree is current.
+const taskPullStale = `exists (
+	select from pull_request_heads o
+	where lower(o.repo) = lower(h.repo) and o.number = h.number and o.repo <> h.repo
+	  and (o.event_at > h.event_at or o.event_at is not null and h.event_at is null
+	       or o.event_at is not distinct from h.event_at
+	          and (o.checked_at > h.checked_at or o.checked_at is not null and h.checked_at is null
+	               or o.checked_at is not distinct from h.checked_at
+	                  and ((o.head_sha, o.base_ref, o.state, o.merge_commit_sha)
+	                         is distinct from (h.head_sha, h.base_ref, h.state, h.merge_commit_sha)
+	                       or o.pull_repository_id > 0 and h.pull_repository_id > 0
+	                          and (o.pull_repository_id, o.pull_request_id) is distinct from (h.pull_repository_id, h.pull_request_id)))))`
+
 // TaskPullHead holds the current recorded head and whether its repository was verified at that revision.
 type TaskPullHead struct {
 	Repository, Head, Branch, Issue, Author string
@@ -326,10 +342,12 @@ func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
 // exact immutable identity (repository and pull IDs) of an accepted report or of a subject's
 // attributed observation, so a renamed pull is read under each of its names. The issue's other
 // attributed observations come back marked as no subject, for the close alone. It never reads a
-// row attributed to another issue, and reads an unattributed row only for an explicit binding,
-// with the repository proof of that row's current head. Rows match by their own key, never by
-// read_via: a row read through a fork is the fork parent's pull. Each row says whether a later
-// observation of the same name (another spelling) supersedes it.
+// row attributed to another issue. It reads an unattributed row only for an explicit binding, with
+// the repository proof of that row's current head, and either an immutable identity the issue's
+// accepted reports or attributed observations proved or, while no attributed observation of the
+// bound name has proved one (the first binding), the branch the binding recorded. Rows match by
+// their own key, never by read_via: a row read through a fork is the fork parent's pull. Each row
+// says whether another observation of its name supersedes it (taskPullStale).
 const taskPullEvidenceQuery = `
 	with known_subjects as (
 		select b.repo, b.number, b.original_author, b.original_branch, true as bound
@@ -392,8 +410,7 @@ const taskPullEvidenceQuery = `
 	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
-	       h.repo <> (select p.repo from pull_request_heads p where lower(p.repo) = lower(h.repo) and p.number = h.number
-	                  order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1),
+	       ` + taskPullStale + `,
 	       s.subject
 	from observations s join pull_request_heads h on h.repo = s.repo and h.number = s.number` + taskPullRepositoryJoins + `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
@@ -403,7 +420,12 @@ const taskPullEvidenceQuery = `
 	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
 	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
 	left join workflow_task_readiness_repositories watched on watched.repo = lower(h.repo)
-	where h.issue_key = $1 and (h.attribution_complete or s.bound) or s.bound and h.issue_key is null and proof.own
+	where h.issue_key = $1 and (h.attribution_complete or s.bound)
+	   or s.bound and h.issue_key is null and proof.own and (
+	      exists (select from identities i where i.repository_id = h.pull_repository_id and i.pull_id = h.pull_request_id)
+	      or h.head_ref = s.original_branch and not exists (
+	         select from pull_request_heads a where lower(a.repo) = lower(h.repo) and a.number = h.number
+	           and a.issue_key = $1 and a.attribution_complete and a.pull_repository_id > 0 and a.pull_request_id > 0))
 	order by h.repo, h.number`
 
 func (p *TaskPull) HasJoinedApproval(receipt string) bool {
@@ -415,12 +437,12 @@ func (p *TaskPull) JoinedDeliveryOwed(receipt *report.Receipt) bool {
 		p.HasJoinedApproval(receipt.ID) && !slices.Contains(p.landedReceipts, receipt.ID)
 }
 
+// readLegacyTaskPulls reads a workflow with no task plan, or a positional one: every observation the
+// issue's attribution holds, under each spelling of a pull's name, each marked stale when another
+// observation of the name supersedes it (taskPullStale). Neither Pull nor the close picks a row by
+// its order, and another issue's later spelling leaves the issue's own observation for the close.
 func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `
-		with subjects as (
-			select distinct lower(repo) as repo, number
-			from pull_request_heads where issue_key = $1 and attribution_complete
-		)
 		select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
 		       coalesce(`+store.ProtectedPullRequestMerge+`, false),
 		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.issue_key is distinct from h.issue_key
@@ -433,11 +455,9 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		               and carried.base_ref = h.base_ref and carried.head_sha = h.head_sha
 		               and (h.state = 'merged' or h.state = 'open' and `+store.RepositoryDefaultBranch+` = h.base_ref and carried.base_sha = r.base_sha)),
 		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
-		       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
-		from subjects s cross join lateral (
-			select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
-			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
-		) h`+taskPullRepositoryJoins+`
+		       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
+		       `+taskPullStale+`
+		from pull_request_heads h`+taskPullRepositoryJoins+`
 		left join merge_window_repositories r on r.repo = lower(h.repo)
 		left join repository_default_branches b on b.repo = lower(h.repo)
 		`+store.PullRequestMergeTargetJoin+`
@@ -446,7 +466,7 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		var confirmed bool
 		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
 			&p.joinedMerge, &p.pendingJoiner, &confirmed, &p.carriedReceipts,
-			&p.repositoryID, &p.pullRequestID, &p.stateAt); err != nil {
+			&p.repositoryID, &p.pullRequestID, &p.stateAt, &p.stale); err != nil {
 			return err
 		}
 		if w.Plan != nil {

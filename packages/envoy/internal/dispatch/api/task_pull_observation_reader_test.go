@@ -9,14 +9,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // A pull an issue's task plan binds is read through its binding even before Dispatch attributes its
-// row again, but only with the repository proof of the row's current head; a row of another issue is
-// never read for the binding.
+// row again, but only with the repository proof of the row's current head and, while no observation
+// has proved the pull's immutable identity, on the branch the binding recorded. A row of another
+// issue is never read for the binding.
 func TestTheObservationReaderReadsAnUnassignedBoundRowOnlyWithItsProof(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/widgets", 73
@@ -27,6 +31,7 @@ func TestTheObservationReaderReadsAnUnassignedBoundRowOnlyWithItsProof(t *testin
 		{name: "an unassigned bound row with the proof of its head", change: "unassigned", want: true},
 		{name: "an unassigned bound row without that proof", change: "unproved"},
 		{name: "a bound row another issue holds", change: "other"},
+		{name: "an unassigned bound row with that proof on a branch the binding did not record", change: "branch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,6 +56,9 @@ func TestTheObservationReaderReadsAnUnassignedBoundRowOnlyWithItsProof(t *testin
 				other := rig.routeTour.issue(t)
 				seedExec(t, rig.database, "another issue holds the bound row",
 					`update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`, repo, number, other.Key)
+			case "branch":
+				seedExec(t, rig.database, "no issue holds the bound row, now on another branch with the proof of its head",
+					`update pull_request_heads set issue_key = null, head_ref = 'deps/other' where repo = $1 and number = $2`, repo, number)
 			}
 			got := readOriginalPullWorkflow(t, rig).PullRequests
 			t.Logf("%s: the workflow reads %+v", tc.change, got)
@@ -292,5 +300,189 @@ func TestTheObservationReaderAnswersWithTheLatestSpellingOfAPull(t *testing.T) {
 		if p := w.Pull(name, number); p == nil || p.Repository != current || p.Head != newHead {
 			t.Fatalf("the workflow answers %+v for %s#%d, want the latest observation %s at %s", p, name, number, current, newHead)
 		}
+	}
+}
+
+// Once an attributed observation proves a bound pull's immutable identity, an unassigned row of the
+// bound name is read by that identity, not by its branch: the proved pull is read on a renamed head
+// branch, and a row of another pull is never read, even on the branch the binding recorded.
+func TestTheObservationReaderReadsAnUnassignedBoundRowByItsProvedIdentity(t *testing.T) {
+	t.Parallel()
+	const repo, number, spelling = "acme/widgets", 73, "Acme/Widgets"
+	for _, tc := range []struct {
+		name, branch string
+		otherPull    bool
+	}{
+		{name: "the proved pull on a renamed branch", branch: "deps/renamed"},
+		{name: "another pull on the recorded branch", branch: "deps/x", otherPull: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+			serveOriginalPull(t, rig, http.StatusOK, repo)
+			rig.setPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": number})
+			repositoryID, pullID := testPullIDs(repo, number)
+			var holder string
+			if err := rig.database.Pool.QueryRow(t.Context(), `update pull_request_heads
+				set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2 and attribution_complete
+				returning coalesce(issue_key, '')`, repo, number, repositoryID, pullID).Scan(&holder); err != nil || holder != rig.issue.Key {
+				t.Fatalf("the bound row is held by %q (%v), want %s with a complete attribution", holder, err, rig.issue.Key)
+			}
+			unassignedPull := pullID
+			if tc.otherPull {
+				unassignedPull = testPullID(repositoryID, number+1)
+			}
+			newHead := strings.Repeat("d", 40)
+			seedExec(t, rig.database, "a later observation of the bound name that no issue holds yet", `insert into pull_request_heads
+				(repo, number, head_sha, head_ref, base_ref, state, attribution_complete, event_at, checked_at,
+				 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
+				values ($1, $2, $3, $4, 'main', 'open', false, now(), now(), $1, $3, now(), $5, $6)`,
+				spelling, number, newHead, tc.branch, repositoryID, unassignedPull)
+			w, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := w.Pull(repo, number)
+			t.Logf("the workflow reads %+v; current %+v", w.PullRequests, current)
+			if !tc.otherPull {
+				if current == nil || current.Repository != spelling || current.Head != newHead {
+					t.Fatalf("the workflow answers %+v for %s#%d, want the proved pull's later row %s at %s", current, repo, number, spelling, newHead)
+				}
+				return
+			}
+			if current != nil {
+				t.Errorf("the workflow answers %+v for %s#%d, want no current observation", current, repo, number)
+			}
+			for _, pull := range slices.Concat(w.PullRequests, w.PullRequestsForClose()) {
+				if pull.Head == newHead {
+					t.Errorf("the workflow reads another pull's row %s at %s for the binding", pull.Repository, pull.Head)
+				}
+			}
+		})
+	}
+}
+
+// Another issue's observation of a bound pull's name under another spelling, later than the issue's
+// own or of the same moment with other facts, leaves the pull's current observation unknown: the
+// workflow answers with neither row, whichever spelling orders first, shows nothing of the other
+// issue's row, and the close still weighs the issue's own observation.
+func TestTheObservationReaderLeavesAPullUnknownBesideAnotherIssuesSpelling(t *testing.T) {
+	t.Parallel()
+	const repo, number = "acme/widgets", 73
+	for _, tc := range []struct {
+		name string
+		tied bool
+	}{
+		{name: "a later spelling of another issue"},
+		{name: "a spelling of another issue at the same moment, ordered after the issue's own", tied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+			serveOriginalPull(t, rig, http.StatusOK, repo)
+			rig.setPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": number})
+			other := rig.routeTour.issue(t)
+			own, theirs := strings.ToUpper(repo), repo
+			ownHead, theirHead := strings.Repeat("e", 40), strings.Repeat("d", 40)
+			at := databaseNow(t, rig.database.Pool)
+			theirAt := at.Add(time.Hour)
+			if tc.tied {
+				theirAt = at
+			}
+			seedExec(t, rig.database, "forget the binding's first observation",
+				`delete from pull_request_heads where repo = $1 and number = $2`, repo, number)
+			observe := func(what, name, head, issue string, eventAt time.Time) {
+				t.Helper()
+				seedExec(t, rig.database, what, `insert into pull_request_heads
+					(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at,
+					 verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+					values ($1, $2, $3, 'deps/x', 'main', 'open', $4, true, $5, $1, $3, $5)`, name, number, head, issue, eventAt)
+			}
+			observe("the issue's own observation, under the spelling that orders first", own, ownHead, rig.issue.Key, at)
+			observe("another issue's observation of the same pull", theirs, theirHead, other.Key, theirAt)
+			seedExec(t, rig.database, "both observations checked at the same moment",
+				`update pull_request_heads set checked_at = $3 where lower(repo) = $1 and number = $2`, repo, number, at)
+			w, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forClose := w.PullRequestsForClose()
+			t.Logf("the workflow reads %+v; the close weighs %+v", w.PullRequests, forClose)
+			for _, name := range []string{own, theirs} {
+				if p := w.Pull(name, number); p != nil {
+					t.Errorf("the workflow answers %s at %s for %s#%d, want no current observation", p.Repository, p.Head, name, number)
+				}
+			}
+			for _, pull := range slices.Concat(w.PullRequests, forClose) {
+				if pull.Repository == theirs || pull.Head == theirHead {
+					t.Errorf("the workflow shows the other issue's row %s at %s", pull.Repository, pull.Head)
+				}
+			}
+			for _, pull := range readOriginalPullWorkflow(t, rig).PullRequests {
+				if pull.Repository == theirs || pull.Head == theirHead {
+					t.Errorf("the workflow snapshot shows the other issue's row %+v", pull)
+				}
+			}
+			if len(forClose) != 1 || forClose[0].Repository != own || forClose[0].Head != ownHead || forClose[0].State != "open" {
+				t.Errorf("the close weighs %+v, want the issue's own open observation %s#%d at %s", forClose, own, number, ownHead)
+			}
+		})
+	}
+}
+
+// An issue with no task plan reads its pulls through the positional reader (readLegacyTaskPulls).
+// The close still weighs the issue's own open observation of a pull that another issue observed
+// later under another spelling, and the order of two spellings observed at the same moment never
+// picks which of the issue's own observations decides the pull's delivery.
+func TestThePositionalReaderNeverPicksAnObservationByRowOrder(t *testing.T) {
+	t.Parallel()
+	const number = 71
+	for _, tc := range []struct {
+		name, project string
+		tied          bool
+	}{
+		{name: "another issue's later spelling", project: "VCLOL"},
+		{name: "the issue's own merged spelling at the same moment, ordered first", project: "VCLOT", tied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, tc.project)
+			rig.protectedMerge(t, 70)
+			at := databaseNow(t, rig.database.Pool)
+			observe := func(what, name, issue, state, merge string, eventAt time.Time) {
+				t.Helper()
+				seedExec(t, rig.database, what, `insert into pull_request_heads
+					(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_complete,
+					 event_at, merge_commit_sha, merged_at)
+					values ($1, $2, $3, 'legion/work', 'main', $4, $5, 'title', true, $6, $7,
+					        case when $4 = 'merged' then $6::timestamptz end)`,
+					name, number, newHeadCommit, state, issue, eventAt, merge)
+			}
+			observe("the issue's own open observation", closeRepo, rig.issue, "open", "", at)
+			other := strings.ToUpper(closeRepo)
+			if tc.tied {
+				observe("the issue's own merged observation at the same moment", other, rig.issue, "merged", mergeCommit, at)
+			} else {
+				another := requireCreatedIssue(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": rig.project, "title": "Another issue", "force": true}, "alice"))
+				observe("another issue's later observation", other, another.Key, "open", "", at.Add(time.Hour))
+			}
+			seedExec(t, rig.database, "both observations checked at the same moment",
+				`update pull_request_heads set checked_at = $3 where lower(repo) = $1 and number = $2`, closeRepo, number, at)
+			w, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("the workflow reads %+v; the close weighs %+v", w.PullRequests, w.PullRequestsForClose())
+			if p := w.Pull(closeRepo, number); p != nil {
+				t.Errorf("the workflow answers %s %s for %s#%d, want no current observation", p.Repository, p.State, closeRepo, number)
+			}
+			refusal := wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.ClosePullRequestOpen, closeRepo+"#71")
+			if !tc.tied && strings.Contains(refusal.Reason, other) {
+				t.Errorf("the refusal shows the other issue's spelling: %q", refusal.Reason)
+			}
+		})
 	}
 }
