@@ -17,7 +17,7 @@ const scratch = temporaryDirectory("skill-scenarios-judge-policy", {
 const rig = path.join(import.meta.dir, "rig.sh");
 const work = path.join(scratch, "judge-work");
 const key = path.join(scratch, "test-key");
-const omp = path.join(scratch, "omp");
+const omp = path.join(scratch, "judge-omp-bin", "omp");
 const childEnv: Record<string, string> = {
   ...bunCacheOff,
   ...JUDGE_OMP_ENVIRONMENT,
@@ -31,6 +31,7 @@ beforeAll(() => {
   mkdirSync(childEnv.HOME, { recursive: true });
   Object.assign(childEnv, callerMiseEnvironment(path.join(scratch, "mise-state")));
   writeFileSync(key, "sk-ant-rig-test-0000000000000000\n", { mode: 0o600 });
+  mkdirSync(path.dirname(omp));
   writeFileSync(omp, "#!/bin/sh\nexit 97\n", { mode: 0o755 });
 });
 
@@ -42,7 +43,8 @@ function freshDir(name: string): string {
 }
 
 function judgeDir(): string {
-  const dir = freshDir("job");
+  const dir = path.join(work, "judging", `job-${++dirs}`);
+  mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "prompt.txt"), "Write answer.json.\n");
   return dir;
 }
@@ -58,6 +60,7 @@ function judge(kind: string, dir: string, output: string, env: Record<string, st
         SKILL_SCENARIOS_WORK: work,
         SKILL_SCENARIOS_JUDGE_OMP: omp,
         LEGION_E2E_MODEL_ROUTE: "key-file",
+        LEGION_E2E_MODEL_BASE_URL: "http://127.0.0.1",
         LEGION_E2E_ANTHROPIC_KEY_FILE: key,
         ...env,
       },
@@ -115,14 +118,6 @@ describe("judge-omp command policy", () => {
     expect(existsSync(`${dir}.key`)).toBe(false);
   });
 
-  const [judgeImage, judgeDigestStart] = ((): [string, string] => {
-    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
-    const found = /^judge_image=(\S+@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(rig);
-    if (found?.[1] === undefined || found[2] === undefined) {
-      throw new Error("rig.sh assigns judge_image no digest reference");
-    }
-    return [found[1], found[2]];
-  })();
   function recordingDocker() {
     const bin = freshDir("judge-recording-docker");
     const calls = path.join(bin, "calls.txt");
@@ -147,8 +142,38 @@ describe("judge-omp command policy", () => {
     };
   }
 
+  const digestReference = /^[^\s@]+@sha256:([0-9a-f]{8})[0-9a-f]{56}$/;
+  let imageResult: typeof judgedCleanly;
+  let imageCalls: string[][];
+  beforeAll(() => {
+    const docker = recordingDocker();
+    const result = spawnWithin(
+      { ...JUDGE_OMP, part: "rig.sh judge-image" },
+      ["bash", rig, "judge-image"],
+      { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: docker.PATH } }
+    );
+    imageResult = judged(result);
+    imageCalls = docker.calls();
+  });
+
+  test("judge-image does not pull an image that is already present", () => {
+    expect(imageResult).toEqual(judgedCleanly);
+    expect(imageCalls).toEqual([["image", "inspect", expect.stringMatching(digestReference)]]);
+  });
+
+  function defaultImage() {
+    const judgeImage = imageCalls[0]?.[2] ?? "";
+    const judgeDigestStart = digestReference.exec(judgeImage)?.[1];
+    if (!judgeDigestStart) {
+      const observed = JSON.stringify({ imageResult, imageCalls });
+      throw new Error(`Expected a digest reference from judge-image: ${observed}`);
+    }
+    return { judgeImage, judgeDigestStart };
+  }
+
   test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
     const docker = recordingDocker();
+    const { judgeDigestStart } = defaultImage();
     const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${judgeDigestStart}`;
     const dir = judgeDir();
     const result = judge("bare", dir, "answer.json", {
@@ -178,17 +203,6 @@ describe("judge-omp command policy", () => {
     expect(calls.flat().join(" ")).not.toContain("@sha256:");
   });
 
-  test("judge-image does not pull an image that is already present", () => {
-    const docker = recordingDocker();
-    const result = spawnWithin(
-      { ...JUDGE_OMP, part: "rig.sh judge-image" },
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
-      { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: docker.PATH } }
-    );
-    expect(judged(result)).toEqual(judgedCleanly);
-    expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
-  });
-
   test("an invalid Bubblewrap path does not fall back to Docker", () => {
     const docker = recordingDocker();
     const bwrap = path.join(scratch, "missing-bwrap");
@@ -206,7 +220,9 @@ describe("judge-omp command policy", () => {
 
   test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
     const docker = recordingDocker();
-    const tag = "ghcr.io/cybermonklabs/legion/ci:ubuntu-00000000";
+    const { judgeImage, judgeDigestStart } = defaultImage();
+    const wrongDigest = judgeDigestStart.slice(0, 7) + (judgeDigestStart.endsWith("0") ? "1" : "0");
+    const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${wrongDigest}`;
     const result = judge("bare", judgeDir(), "answer.json", {
       ...SHORT,
       PATH: docker.PATH,
