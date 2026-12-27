@@ -3,6 +3,9 @@
 -- check_states_owe keeps the caller's rights, so a request cannot owe work by calling it.
 -- PostgreSQL checks the right to insert even where an insert finds no row, so every delete of an
 -- embedded row needs the owner's rights in meaning_vectors_embedding_delete_stmt.
+alter function public.record_project_made_private() security definer;
+alter function public.record_project_made_private() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.record_project_made_private() from public;
 alter function public.projects_session_projects_swept() security definer;
 alter function public.projects_session_projects_swept() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.projects_session_projects_swept() from public;

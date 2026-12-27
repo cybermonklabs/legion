@@ -362,10 +362,6 @@ A view without `security_invoker` reads its tables as its owner, past every poli
 A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
 So a migration that makes one revokes `EXECUTE` from `PUBLIC`, grants it only where required (`dispatch_app`), and pins `search_path` to `pg_catalog, public, pg_temp`.
 
-**Turning a project private needs the complete catalog.**
-`CheckRowSecurityKeys` compares the whole live catalog with the source-versioned PostgreSQL 18 expectation, including runtime partitions, policies, validated constraints and completed fills.
-Missing expectations, missing carriers and partial validation refuse activation.
-
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.

@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
@@ -111,8 +110,7 @@ var readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key,
-	       ` + asof.ApprovalFollowerActorsSQL("e") + `
+	       r.window_size, ri.key, ri.project_key
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -169,7 +167,6 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
-			&item.event.ApprovalFollowers,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
@@ -208,11 +205,6 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 					item.failure = fmt.Errorf("decode event refused destinations: %w", err)
 					item.failureLog = "dispatch outbox: decode event refused destinations"
 				}
-			}
-		}
-		if item.failure == nil && len(item.event.ApprovalFollowers) != 0 {
-			if payload, ok := item.event.Payload.(map[string]any); ok {
-				payload["approval_followers"] = item.event.ApprovalFollowers
 			}
 		}
 		pending = append(pending, item)

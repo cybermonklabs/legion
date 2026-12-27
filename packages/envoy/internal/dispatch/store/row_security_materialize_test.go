@@ -19,6 +19,11 @@ import (
 var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
 var groupServerRowSecurityOutput = flag.String("group-server-row-security-output", "", "Write the server-only session-group conversion SQL beside canonical stage generation")
 
+const viewerFunctionTablesSQL = `
+	create table public.projects (key text primary key, visibility text not null);
+	create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
+`
+
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {
