@@ -164,32 +164,32 @@ func precheckConfig(dsn string, throughProxy bool, settings precheckSettings) (*
 		return nil, false
 	}
 	host, port := file["host"], cmp.Or(file["port"], "5432")
-	tlsKeys := map[string]string{"sslmode": "disable", "sslcertmode": "allow"}
+	keys := map[string]string{
+		"connect_timeout": "0", "target_session_attrs": "any", "sslmode": "", "sslcertmode": "allow",
+		"sslrootcert": "", "sslcert": "", "sslkey": "", "sslpassword": "", "sslsni": "", "sslnegotiation": "",
+		"krbsrvname": "", "krbspn": "", "min_protocol_version": "", "max_protocol_version": "", "channel_binding": "", "require_auth": "",
+	}
+	for key, value := range file {
+		if key != "" && strings.Trim(key, "abcdefghijklmnopqrstuvwxyz_") == "" {
+			keys[key] = value
+		}
+	}
 	if throughProxy {
 		var err error
 		if host, port, err = net.SplitHostPort(settings.proxy); err != nil {
 			return nil, false
 		}
-	} else {
-		if host == "" {
-			return nil, false
-		}
-		tlsKeys = map[string]string{"sslmode": file["sslmode"], "sslcertmode": cmp.Or(file["sslcertmode"], "allow")}
-		for _, key := range []string{"sslrootcert", "sslcert", "sslkey", "sslpassword", "sslsni", "sslnegotiation"} {
-			tlsKeys[key] = file[key]
-		}
+		maps.Copy(keys, map[string]string{"sslmode": "disable", "sslcertmode": "allow",
+			"sslrootcert": "", "sslcert": "", "sslkey": "", "sslpassword": "", "sslsni": "", "sslnegotiation": ""})
+	} else if host == "" {
+		return nil, false
 	}
 	portNumber, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || portNumber == 0 {
 		return nil, false
 	}
-	keys := map[string]string{
-		"host": host, "port": port, "dbname": file["database"], "user": file["user"], "password": file["password"],
-		"passfile": "", "connect_timeout": "0", "target_session_attrs": "any",
-		"sslrootcert": "", "sslcert": "", "sslkey": "", "sslpassword": "", "sslsni": "", "sslnegotiation": "",
-		"krbsrvname": "", "krbspn": "", "min_protocol_version": "", "max_protocol_version": "", "channel_binding": "", "require_auth": "",
-	}
-	maps.Copy(keys, tlsKeys)
+	delete(keys, "database")
+	maps.Copy(keys, map[string]string{"host": host, "port": port, "dbname": file["database"], "user": file["user"], "password": file["password"], "passfile": ""})
 	config, err := pgx.ParseConfig(keywordDSN(keys))
 	if err != nil {
 		return nil, false
