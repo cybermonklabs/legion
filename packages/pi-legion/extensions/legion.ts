@@ -738,7 +738,10 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
             finalSave: { state, detail: saveLine(result).slice(0, 2048) },
           });
         } else if (result.scratchNotSaved) {
-          logger.warn("legion: the final workspace save omitted scratch", { session: sessionId });
+          logger.warn("legion: the final workspace save omitted scratch", {
+            session: sessionId,
+            scratchNotSaved: true,
+          });
         }
       }
       workspaceSaves.clear();

@@ -32,8 +32,8 @@ const READ_ONLY_TOOLS: Record<string, true> = {
 
 /**
  * The lsp actions that only read: omp's LSP_READONLY_ACTIONS, in
- * packages/coding-agent/src/lsp/servers.ts of the pinned oh-my-pi. Its other actions, such as
- * rename, code_actions and format, can edit files.
+ * packages/coding-agent/src/lsp/servers.ts of the pinned oh-my-pi. omp's lsp tool counts every
+ * other action as one that can write; rename, rename_file, code_actions and request can edit files.
  */
 const LSP_READ_ONLY_ACTIONS: Record<string, true> = {
   diagnostics: true,

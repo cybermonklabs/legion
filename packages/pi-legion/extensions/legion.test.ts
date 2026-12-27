@@ -1111,6 +1111,7 @@ describe.skipIf(skip)("a final workspace save", () => {
     await toolResults(pane, "lsp-hover", "lsp", { action: "hover", file: "a.ts" });
     await toolResults(pane, "the-write", "write");
     await toolResults(pane, "lsp-rename", "lsp", { action: "rename", file: "a.ts", new_name: "b" });
+    expect(requests).toHaveLength(3);
     const saved = (id: string) => requests.some((request) => request.includes(Buffer.from(id)));
     expect(saved("the-write")).toBe(true);
     expect(saved("lsp-rename")).toBe(true);
@@ -1176,7 +1177,9 @@ describe.skipIf(skip)("a final workspace save", () => {
     );
     expect(finalReports(pane)).toEqual([]);
     expect(warnings).toContainEqual(
-      expect.objectContaining({ context: { session: pane.context.sessionManager.getSessionId() } })
+      expect.objectContaining({
+        context: { session: pane.context.sessionManager.getSessionId(), scratchNotSaved: true },
+      })
     );
   });
 
