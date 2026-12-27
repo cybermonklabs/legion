@@ -12,11 +12,11 @@ import (
 
 // The held raise (spec R7) may lift ENVOY_NOTIFICATIONS' or ENVOY_MAILBOXES' byte limit by a
 // hold's W + P_src, and what it admitted stays stored above the declared limit until it ages out,
-// so each server keeps room for the n_r lossy recoveries in 72 hours (R1) and for the barriers of
+// so each server keeps room for the n_r raising holds in 72 hours (R1) and for the barriers of
 // every other hold in that time, nats-server's reservation check counting one replica on each
 // server.
 const (
-	clusteredHubLossyRecoveries = 3
+	clusteredHubRaisingHolds    = 3
 	clusteredHubBarriersPerHold = 2
 )
 
@@ -24,7 +24,7 @@ const (
 // bucket's limit plus the Nats-Stream-Source header of each message it holds) counts at R7's lower
 // bound: one head for each of the 8 contexts of each of ten times 2,169 live sessions, each sourced
 // copy at the largest stored source head, 91,815 B, of which the header takes its 4,608-byte bound.
-// A lossy recovery's W, a lost mark for each head, counts at P_src_max again.
+// The largest W of a raising hold counts at P_src_max again.
 const (
 	clusteredHubContextHeads      = 8 * 10 * 2_169
 	clusteredHubSourceHeadBytes   = 91_815
@@ -40,7 +40,7 @@ var clusteredHubPSrcMax = func() *big.Rat {
 
 // clusteredHubTable is what the sizing reads from the topology table once: every declared byte
 // limit but ENVOY_NOTIFICATIONS', which depends on streamMaxBytes, the barriers of the holds other
-// than the lossy recoveries, the subject count of every declared store, and the owed terms of
+// than the raising ones, the subject count of every declared store, and the owed terms of
 // each.
 type clusteredHubTable struct {
 	others, otherHolds *big.Rat
@@ -125,7 +125,7 @@ func otherHoldsBarriers(store topology.Store) (*big.Rat, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the topology table's hold barrier count of %s, %q: %w", store.Name(), term.Count.Value, err)
 		}
-		return big.NewRat(size*(count-clusteredHubBarriersPerHold*clusteredHubLossyRecoveries), 1), nil
+		return big.NewRat(size*(count-clusteredHubBarriersPerHold*clusteredHubRaisingHolds), 1), nil
 	}
 	return nil, fmt.Errorf("the topology table states no hold barriers for %s, whose held raise the hub's file store keeps room for", store.Name())
 }
@@ -152,8 +152,8 @@ func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, e
 	limits := new(big.Rat).Add(table.others, big.NewRat(notifications, 1))
 	need = new(big.Rat).Mul(limits, clusteredHubRaftHeadroom)
 	need.Add(need, limits)
-	lossy := new(big.Rat).Add(clusteredHubPSrcMax, clusteredHubPSrcMax)
-	need.Add(need, lossy.Mul(lossy, big.NewRat(clusteredHubLossyRecoveries, 1)))
+	raise := new(big.Rat).Add(clusteredHubPSrcMax, clusteredHubPSrcMax)
+	need.Add(need, raise.Mul(raise, big.NewRat(clusteredHubRaisingHolds, 1)))
 	need.Add(need, table.otherHolds)
 	if len(table.notificationsOwed) > 0 {
 		owed = append(owed, owedLimit(topology.Stream, notifications, table.notificationsOwed))
@@ -161,6 +161,6 @@ func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, e
 	pSrcMax := clusteredHubPSrcMax.FloatString(0)
 	owed = append(append(owed, table.owed...),
 		"P_src_max at "+pSrcMax+" B, R7's lower bound: the table declares no KV_envoy_context_records row and no context source",
-		"the largest W of a lossy recovery at P_src_max, "+pSrcMax+" B (R7)")
+		"the largest W of a raising hold at P_src_max, "+pSrcMax+" B (R7)")
 	return need, owed, nil
 }

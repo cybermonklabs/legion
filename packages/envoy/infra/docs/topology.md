@@ -156,12 +156,10 @@ It prints each refusal on its own line and exits 1, unless the hold applies (bel
 loses each write a listener acknowledged.
 It updates one the hub holds as any other store, and names a missing one with its repair, applies
 every other row and exits 1 under every hold value.
-`ENVOY_COPIED_BUCKET_REPAIR` selects the repair the line names: `create`, plain
-`envoy-infra buckets create`; `restore`, the held `envoy-infra buckets restore` from a backup; unset,
-the runbook's `buckets create` with `--break-glass`, as the listener names it; any other value is a
-usage error.
-Under `create` or `restore`, a missing `envoy_roles` names the held
-`envoy-infra buckets recreate envoy_roles` instead.
+`ENVOY_COPIED_BUCKET_REPAIR` selects the repair the line names, the one
+[the listener names](buckets.md#missing-buckets-and-replica-counts) for the same value: `create`,
+plain `envoy-infra buckets create`; `restore`, [Recovery of the hub](nats-hub.md#recovery-of-the-hub);
+unset, `buckets create` with `--break-glass`; any other value is a usage error.
 
 The rows of `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES` are reserved.
 `ENVOY_TOPOLOGY_HOLD` unset or `reserved` holds them.

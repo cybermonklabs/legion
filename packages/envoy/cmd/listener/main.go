@@ -523,7 +523,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets,
 			return
 		}
 		if names := missing.required(); len(names) > 0 {
-			writeHealth(w, waitingForBuckets(names), issuers)
+			writeHealth(w, waitingForBuckets(missing.finding(names)), issuers)
 			return
 		}
 		if starting != nil {
@@ -605,7 +605,7 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	}
 	if len(held) > 0 {
 		slices.Sort(held)
-		return missingBucketHealth(held)
+		return missingBucketHealth(missing.finding(held))
 	}
 	if stall, hookErr := d.client.HookStall(); stall >= bus.RepairGrace {
 		dependency, stalled, extra := hookStallHealth(stall, hookErr)
@@ -1116,7 +1116,7 @@ func main() {
 	}
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerGauges(met)
-	missing := &missingBuckets{}
+	missing := &missingBuckets{repair: cfg.CopiedBucketRepair}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 
 	mux := http.NewServeMux()
@@ -1361,6 +1361,7 @@ func main() {
 		client.Conn,
 		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
+		session.WithKnownSessionBucketRepair(cfg.CopiedBucketRepair),
 		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),

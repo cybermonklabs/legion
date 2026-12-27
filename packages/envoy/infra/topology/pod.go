@@ -6,11 +6,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
 	holdEnv          = "ENVOY_TOPOLOGY_HOLD"
-	repairEnv        = "ENVOY_COPIED_BUCKET_REPAIR"
 	reportEnv        = "ENVOY_TOPOLOGY_REPORT"
 	generationsEnv   = "ENVOY_TOPOLOGY_AUTH_GENERATIONS"
 	switchEnv        = "ENVOY_TOPOLOGY_AUTH_SWITCH"
@@ -48,7 +49,7 @@ type generation struct {
 type podInput struct {
 	hold           bool
 	holdValue      string
-	repair         string
+	repair         bus.CopiedBucketRepair
 	expect         grant
 	refusal        string
 	generationsDue bool
@@ -83,9 +84,10 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	default:
 		return podInput{}, fmt.Errorf("%s is %q: want reserved, off or unset", holdEnv, hold)
 	}
-	repair, _ := lookup(repairEnv)
-	if !slices.Contains([]string{"", "create", "restore"}, repair) {
-		return podInput{}, fmt.Errorf("%s is %q: want create, restore or unset", repairEnv, repair)
+	value, _ := lookup(bus.CopiedBucketRepairEnvVar)
+	repair, err := bus.ParseCopiedBucketRepair(value)
+	if err != nil {
+		return podInput{}, err
 	}
 	input.repair = repair
 	switchValue, _ := lookup(switchEnv)

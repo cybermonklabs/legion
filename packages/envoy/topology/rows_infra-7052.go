@@ -169,7 +169,7 @@ func legionTasksSizing() *Sizing {
 }
 
 // holdsIn72Hours is the writer holds that can run in 72 hours: the backup schedule's one every 30
-// minutes, 144, and R7's lossy recoveries, n_r = 3.
+// minutes, 144, and R1's raising holds, n_r = 3.
 const holdsIn72Hours = 72*2 + 3
 
 func streamHoldBarriers(stream, subject string, header []string) Term {
@@ -189,7 +189,7 @@ func streamHoldBarriers(stream, subject string, header []string) Term {
 		},
 		Count: &Number{
 			Value:  strconv.Itoa(2 * holdsIn72Hours),
-			Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): the stream keeps at most two barrier messages of each hold for 72 hours, two for each hold the schedule and R7 can run in 72 hours: the backup every 30 minutes (R7), 144, and the n_r = 3 lossy recoveries in 72 hours that R1's file-store headroom counts (INFRA-7055 v50 review, item 3)",
+			Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): the stream keeps at most two barrier messages of each hold for 72 hours, two for each hold the schedule and R7 can run in 72 hours: the backup every 30 minutes (R7), 144, and the n_r = 3 raising holds in 72 hours that R1's file-store headroom counts (INFRA-7055 v50 review, item 3)",
 		},
 	}
 }
