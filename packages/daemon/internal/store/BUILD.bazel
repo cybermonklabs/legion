@@ -46,6 +46,7 @@ go_library(
         "store.go",
         "tree_lifecycle.go",
         "update_asks.go",
+        "upgrade_precheck_result.go",
         "volume_notices.go",
         "wake.go",
         "worker_events.go",
