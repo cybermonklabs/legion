@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { roleSubject } from "@legion/contracts";
+import { agentSubject, roleSubject } from "@legion/contracts";
 import {
   ENVOY_MAILBOXES_STREAM,
+  ENVOY_POSITIONS_BUCKET,
   type FrameGap,
   gapDigest,
   gapRangeDigest,
@@ -19,7 +20,7 @@ import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
-import type { Msg, NatsConnection } from "@nats-io/nats-core";
+import { type ConnectionOptions, errors, type Msg, type NatsConnection } from "@nats-io/nats-core";
 import { connect as natsConnect } from "@nats-io/transport-node";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import {
@@ -28,6 +29,7 @@ import {
   STREAM_ID_METADATA_KEY,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
+import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { mintingStart, writeGenerationKey } from "../../test/native/generation-key";
 import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
@@ -56,6 +58,7 @@ import {
   PROJECT,
   readPosition,
   requestsAnswered,
+  requestsWaiting,
   SOURCE_STREAM,
   START_MS,
   sessionOptions,
@@ -144,6 +147,7 @@ const TEN = {
   markers: sessionUser("sess-roles-ten-markers"),
   owed: sessionUser("sess-roles-ten-owed"),
   reserve: sessionUser("sess-roles-ten-reserve"),
+  empty: sessionUser("sess-roles-ten-empty"),
   identity: sessionUser("sess-roles-ten-identity"),
   start: sessionUser("sess-roles-ten-start"),
 } as const;
@@ -171,6 +175,40 @@ const THIRTEEN_NEW = scopedFrom(THIRTEEN_OLD);
 /** The session of case 13's change of scope whose new context cannot dial, and that context. */
 const THIRTEEN_FAILED_OLD = sessionUser("sess-roles-thirteen-failed");
 const THIRTEEN_FAILED_NEW = scopedFrom(THIRTEEN_FAILED_OLD);
+/** The token of a second change of scope's new context, which sees one project more. */
+const WIDEST_TOKEN: TokenAnswer = { ...THIRTEEN_TOKEN, projects: [PROJECT, OTHER_PROJECT, "QA"] };
+/** The contexts of the session of row `row`, which gains a project at each change of access. */
+interface Access {
+  readonly o: NativeSessionUser;
+  readonly n: NativeSessionUser;
+  readonly m: NativeSessionUser;
+}
+const ACCESSES: Access[] = [];
+function access(row: string): Access {
+  const o = sessionUser(`sess-roles-access-${row}`);
+  const m = { sid: o.sid, ctx: tokenAnswerContextId(WIDEST_TOKEN, o.sid) };
+  const contexts = { o, n: scopedFrom(o), m };
+  ACCESSES.push(contexts);
+  return contexts;
+}
+const ACCESS = {
+  waitsHeld: access("waits-held"),
+  waitsLeft: access("waits-left"),
+  applied: access("receipt-applied"),
+  repeated: access("receipt-repeated"),
+  never: access("receipt-never"),
+  lateBefore: access("receipt-late-before"),
+  lateAfter: access("receipt-late-after"),
+  twice: access("twice-registered"),
+  twiceUnregistered: access("twice-unregistered"),
+  back: access("back"),
+  backFailed: access("back-failed"),
+  backRetiring: access("back-retiring"),
+  claimsInside: access("claims-inside"),
+  claimsAfter: access("claims-after"),
+  claimsNever: access("claims-never"),
+  claimsFail: access("claims-fail"),
+} as const;
 /** A mailbox no session reads, whose copies only move the stream's sequence. */
 const FILLER = sessionUser("sess-roles-filler");
 const LANE = {
@@ -248,6 +286,7 @@ function recording(
         log.push({ item: "gap", key: gap.recordKey, kind: gap.kind, answer });
         return answer;
       },
+      claimRoles: (context) => host.claimRoles(context),
       follows: () => host.follows(),
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
       savedSourcePlace: (session, ctx, place) => host.savedSourcePlace(session, ctx, place),
@@ -306,6 +345,7 @@ function receiptLog(standIn: RoleStandIn) {
         THIRTEEN_NEW,
         THIRTEEN_FAILED_OLD,
         THIRTEEN_FAILED_NEW,
+        ...ACCESSES.flatMap(({ o, n, m }) => [o, n, m]),
         ...Object.values(LANE),
         ...Object.values(UNAVAILABLE),
         UNAVAILABLE_STAGED,
@@ -1968,6 +2008,51 @@ function receiptLog(standIn: RoleStandIn) {
       expect(run.session.counters().roles).toMatchObject({ reserve_full: 2, buffer_full: 0 });
     });
 
+    test("(10, run 5) the mailbox holds nothing above the hold's position when its owed read is asked, and before the empty answer comes 25 live frames overflow the reserve of 20: the read goes on from the released head past the discarded frames, with no later message, and the host gets each copy once, in stored order", async () => {
+      const standIn = await standInFor(TEN.empty, "case-ten-empty");
+      const largest = ROLE_SERVICE_FRAME_MAX_BYTES;
+      const bounds = {
+        liveBuffer: { frames: 120, bytes: 3 * largest },
+        rolePage: { frames: 100, bytes: 2 * largest, reserve: { frames: 20, bytes: largest } },
+      };
+      let copies: RoleCopyStored[] = [];
+      // Frames 2 to 21 wait for 1 in the reserve, 22 to 25 find it full, and 1 then lets 1 to 21 go:
+      // the head stands at 21, no live frame waits, and only the discarded ones are left to read.
+      const gate = answerGate(async (_page, index) => {
+        if (index > 0) return;
+        copies = await backlog(standIn, 25);
+        const [first, ...rest] = copies;
+        for (const copy of [...rest, first as RoleCopyStored]) {
+          await standIn.sendFrame(copy.sequence);
+        }
+      });
+      const run = await begin(TEN.empty, standIn, { bounds, beforeAnswer: gate.beforeAnswer });
+      gate.bind(run.session, run.started);
+      hold(run.session, standIn);
+      await until(
+        "every copy's receipt",
+        () => copies.length === 25 && run.session.counters().receipts.completed === copies.length
+      );
+      expect(gate.seen[0]).toMatchObject({ drops: { reserve_full: 4, buffer_full: 0 } });
+      await until("the final empty page", () => run.reads.pages.length === 3);
+      await taken(run.session, "the session took the final page's answer");
+      expect(
+        run.reads.pages.map(({ request, frames }) => ({
+          position: request.position,
+          frames: [...frames],
+        }))
+      ).toEqual([
+        { position: 0n, frames: [] },
+        {
+          position: copies[20]?.sequence as bigint,
+          frames: copies.slice(21).map((copy) => copy.sequence),
+        },
+        { position: copies[24]?.sequence as bigint, frames: [] },
+      ]);
+      expect(run.reads.requests).toHaveLength(3);
+      expect(run.log.map((handed) => handed.key)).toEqual(copies.map((copy) => copy.digest));
+    });
+
     test("(10, start) a live buffer smaller than the role page and its reserve, in frames or in bytes, and a byte bound below the largest role service frame each fail the session's start before it dials; a buffer that holds both exactly starts", async () => {
       const largest = ROLE_SERVICE_FRAME_MAX_BYTES;
       const rolePage: RolePageBound = {
@@ -2482,6 +2567,488 @@ function receiptLog(standIn: RoleStandIn) {
       );
       expect([read.request.position, read.frames]).toEqual([c30.sequence, []]);
     });
+
+    type Run = Awaited<ReturnType<typeof begin>>;
+
+    /** The claim that `session` holds `standIn`'s mailbox, and those of `others`, projects of the
+     *  same role. */
+    function claimOf(session: string, standIn: RoleStandIn, ...others: readonly RoleStandIn[]) {
+      const [claim, ...rest] = [standIn, ...others].map((each) =>
+        grantedRoleClaim(each, session, PRESENCE.clientInstanceId ?? "")
+      );
+      const projects = Object.assign({}, ...rest.map((each) => each.projects));
+      return {
+        role: standIn.role,
+        claim: { ...claim, projects: { ...claim.projects, ...projects } },
+      };
+    }
+
+    /** The requests that waited for their answers when the row's last change began. */
+    let owed = 0;
+
+    /** A change of the session of `from` to context `to` of `token`, on `run`'s clock and host. */
+    function changeTo(
+      run: Run,
+      from: NativeSession,
+      to: NativeSessionUser,
+      options: {
+        readonly token?: TokenAnswer;
+        readonly roles?: ReturnType<typeof claimOf>[];
+        readonly connect?: (options: ConnectionOptions) => Promise<NatsConnection>;
+      } = {}
+    ) {
+      owed = requestsWaiting(run.clock, periods);
+      return changeNativeScope(
+        from,
+        sessionOptions({
+          cluster,
+          user: to,
+          token: options.token ?? THIRTEEN_TOKEN,
+          clock: run.clock,
+          host: run.host,
+          periods,
+          ...(options.roles === undefined ? {} : { roles: options.roles }),
+          ...(options.connect === undefined ? {} : { connect: options.connect }),
+        })
+      ).then((change) => {
+        sessions.push(change.context);
+        return change;
+      });
+    }
+
+    /** Waits until `user`'s context on `run`'s clock is registered, its requests answered but for
+     *  those that waited when the change began: its first tail check goes only then, since a new
+     *  context's first registration is answered with a challenge. */
+    async function registered(run: Run, user: NativeSessionUser): Promise<void> {
+      await until(`${user.ctx} registered`, () =>
+        service.requestsOf("tail", user).some(({ answer }) => answer !== undefined)
+      );
+      await requestsAnswered(run.clock, periods, owed);
+    }
+
+    /** Waits until copy `digest` was given to `run`'s host and answered `answer`. */
+    async function handed(run: Run, digest: string, answer: string, times = 1): Promise<void> {
+      await until(`${answer} for ${digest}`, () => {
+        const wait = run.clock.pending().find((timer) => timer.ms === periods.hostRetryMs);
+        if (wait !== undefined && answer !== "wait") run.clock.advance(wait.ms);
+        const answers = run.log.filter((each) => each.key === digest && each.answer === answer);
+        return answers.length >= times;
+      });
+    }
+
+    /** The reads of `standIn`'s mailbox that `user`'s context asked. */
+    function readsBy(run: Run, user: NativeSessionUser, standIn: RoleStandIn) {
+      return run.reads.requests.filter(
+        ({ ctx, request }) => ctx === user.ctx && request.project === standIn.project
+      );
+    }
+
+    /** `o`'s session holding `standIn`'s role with nothing above its handled position 10. */
+    async function holding(
+      o: NativeSessionUser,
+      role: string,
+      options: Parameters<typeof begin>[2] = {}
+    ) {
+      const standIn = await standInFor(o, role);
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const run = await begin(o, standIn, options);
+      await holdAndRead(run, standIn);
+      return { standIn, run, c10 };
+    }
+
+    for (const kept of [true, false]) {
+      test(`(access 1) a role message waits for its agent when the session changes to a context that ${kept ? "holds the role" : "holds it no more"}: the change ends, no receipt of it goes out, ${kept ? "it comes again under its digest" : "it does not come again"}, and the later mail comes`, async () => {
+        const { o, n } = kept ? ACCESS.waitsHeld : ACCESS.waitsLeft;
+        const { standIn, run } = await holding(o, `case-access-one-${kept}`);
+        const c20 = await roleCopy(standIn, "20");
+        run.record.waitOn(c20.digest);
+        await standIn.sendFrame(c20.sequence);
+        await handed(run, c20.digest, "wait");
+        const change = await settled(
+          "the change",
+          changeTo(run, run.session, n, { roles: kept ? [claimOf(o.sid, standIn)] : [] })
+        );
+        expect((await settled("the retirement", change.retirement)).retired).toBe(true);
+        expect(standIn.receipts).toEqual([]);
+        run.record.waitOn(undefined);
+        const later = await storeCopy(cluster, harness, n, { label: "later" });
+        await handed(run, later.digest, "applied");
+        if (kept) {
+          await handed(run, c20.digest, "applied");
+          await until("its receipt", () => standIn.receipts.length === 1);
+          expect(standIn.receipts[0]?.ctx).toBe(n.ctx);
+        } else {
+          expect(
+            run.log.filter((each) => each.key === c20.digest).map((each) => each.answer)
+          ).toEqual(["wait"]);
+          expect(standIn.receipts).toEqual([]);
+        }
+      });
+    }
+
+    for (const answer of ["applied", "already-applied"] as const) {
+      test(`(access 2) a role receipt owed after ${answer}: the change ends and session mail and another project's role mail go on; the new context reads none of that mailbox, and the old one keeps its connection, until the receipt is durable`, async () => {
+        const { o, n } = answer === "applied" ? ACCESS.applied : ACCESS.repeated;
+        const other = await standInFor(n, `case-access-two-${answer}`, OTHER_PROJECT);
+        const { standIn, run, c10 } = await holding(o, `case-access-two-${answer}`, {
+          more: [other],
+        });
+        const { role, claim } = claimOf(o.sid, standIn, other);
+        run.session.holdRole(role, JSON.stringify(claim));
+        await until("the second mailbox's read", () =>
+          run.reads.pages.some(({ request }) => request.project === OTHER_PROJECT)
+        );
+        await taken(run.session, "the session took the second mailbox's answer");
+        const c20 = await roleCopy(standIn, "20");
+        if (answer === "already-applied") {
+          await run.record.handle({
+            session: o.sid,
+            publicationDigest: c20.digest,
+            origin: { subject: roleSubject(PROJECT, standIn.role), project: PROJECT },
+            envelope: new Uint8Array(),
+            mailbox: { subject: standIn.mailbox, sequence: c20.sequence, mailboxStreamId: "" },
+            storedAtNs: 0n,
+            replay: false,
+          });
+        }
+        standIn.holdNext();
+        await standIn.sendFrame(c20.sequence);
+        await until("the held receipt", () => standIn.receipts.length === 1);
+        expect(run.log.map((each) => each.answer)).toEqual([answer]);
+        const change = await settled(
+          "the change",
+          changeTo(run, run.session, n, { roles: [claimOf(o.sid, standIn, other)] })
+        );
+        const later = await storeCopy(cluster, harness, n, { label: "later" });
+        await handed(run, later.digest, "applied");
+        const o1 = await roleCopy(other, "o1");
+        await other.sendFrame(o1.sequence);
+        await handed(run, o1.digest, "applied");
+        expect(readsBy(run, n, standIn)).toEqual([]);
+        expect(service.requestsOf("retire", o)).toEqual([]);
+        expect(standIn.releaseHeld()).toBe(1);
+        expect((await settled("the retirement", change.retirement)).retired).toBe(true);
+        const receipts = () =>
+          standIn.receipts.filter(({ request }) => request?.project === PROJECT);
+        await until("the new context's receipt", () => receipts().length === 2);
+        expect(readsBy(run, n, standIn)[0]?.request.position).toBe(c10.sequence);
+        expect(receipts().map((receipt) => receipt.ctx)).toEqual([o.ctx, n.ctx]);
+        expect(
+          run.log.filter((each) => each.key === c20.digest).map((each) => each.answer)
+        ).toEqual([answer, "already-applied"]);
+      });
+    }
+
+    test("(access 3) a role receipt that never reaches the role service is given up two heartbeats after the change started: the new context then reads the mailbox, with the old one's retirement not answered yet, the message comes again, answered already-applied, and its receipt lands", async () => {
+      const { o, n } = ACCESS.never;
+      const gate = connectionGate();
+      const { standIn, run, c10 } = await holding(o, "case-access-three", {
+        connect: gate.connect,
+      });
+      gate.hold("role.receipt");
+      gate.hold("retire");
+      const c20 = await roleCopy(standIn, "20");
+      await standIn.sendFrame(c20.sequence);
+      await until("the owed receipt", () => gate.held("role.receipt").length === 1);
+      const startedAt = run.clock.now();
+      const change = await settled(
+        "the change",
+        changeTo(run, run.session, n, { roles: [claimOf(o.sid, standIn)] })
+      );
+      await registered(run, n);
+      run.clock.advance(startedAt + 2 * periods.heartbeatMs - 1 - run.clock.now());
+      await harness.flush();
+      expect(readsBy(run, n, standIn)).toEqual([]);
+      expect(gate.held("retire")).toEqual([]);
+      run.clock.advance(1);
+      await handed(run, c20.digest, "already-applied");
+      await until("the new context's receipt", () => standIn.receipts.length === 1);
+      expect(readsBy(run, n, standIn)[0]?.request.position).toBe(c10.sequence);
+      expect(standIn.receipts[0]?.ctx).toBe(n.ctx);
+      gate.release("retire");
+      expect((await settled("the retirement", change.retirement)).retired).toBe(true);
+    });
+
+    for (const [when, { o, n }] of [
+      ["before", ACCESS.lateBefore],
+      ["after", ACCESS.lateAfter],
+    ] as const) {
+      // The library sends one receipt of a mailbox at a time, so the message still owed is the one
+      // behind the late receipt's.
+      test(`(access 3) a role receipt that lands late, ${when} the new context's read, with another message of the mailbox still owed: the position never passes that message, it comes, and the agent sees nothing twice`, async () => {
+        const gate = connectionGate();
+        const { standIn, run } = await holding(o, `case-access-late-${when}`, {
+          connect: gate.connect,
+        });
+        gate.hold("role.receipt");
+        const c20 = await roleCopy(standIn, "20");
+        await standIn.sendFrame(c20.sequence);
+        await until("the owed receipt", () => gate.held("role.receipt").length === 1);
+        const [late] = gate.held("role.receipt");
+        const change = await settled("the change", changeTo(run, run.session, n));
+        await registered(run, n);
+        run.clock.advance(2 * periods.heartbeatMs);
+        await settled("the retirement", change.retirement);
+        const c30 = await roleCopy(standIn, "30");
+        const land = async () => {
+          late?.land(roles);
+          await until("the late receipt", () =>
+            standIn.receipts.some((receipt) => receipt.ctx === o.ctx)
+          );
+        };
+        if (when === "before") {
+          await land();
+          expect(standIn.position).toBe(c20.sequence);
+        }
+        hold(change.context, standIn);
+        await handed(run, c30.digest, "applied");
+        await until("the message's receipt", () => standIn.position === c30.sequence);
+        if (when === "after") await land();
+        expect(standIn.position).toBe(c30.sequence);
+        const shown = run.log.filter((each) => each.answer === "applied").map((each) => each.key);
+        expect(shown).toEqual([c20.digest, c30.digest]);
+      });
+    }
+
+    /** `o`'s session with an open call and an owed role receipt, a copy queued behind the call, and
+     *  a change of it to `n` under way, `n`'s connection through `gate`. */
+    async function changing(
+      { o, n }: Access,
+      role: string,
+      gate: ConnectionGate,
+      connect?: (options: ConnectionOptions) => Promise<NatsConnection>
+    ) {
+      const call = Promise.withResolvers<void>();
+      let openDigest: string | undefined;
+      const { standIn, run } = await holding(o, role, {
+        beforeHandle: async (copy) => {
+          if (copy.publicationDigest === openDigest) await call.promise;
+        },
+        ...(connect === undefined ? {} : { connect }),
+      });
+      const c20 = await roleCopy(standIn, "20");
+      standIn.holdNext();
+      await standIn.sendFrame(c20.sequence);
+      await until("the held receipt", () => standIn.receipts.length === 1);
+      const publicationId = randomId128();
+      openDigest = publicationDigest(
+        "sender-session",
+        msgIdPublicationId(publicationId),
+        agentSubject(PROJECT, o.sid)
+      );
+      const open = await storeCopy(cluster, harness, o, { label: "open", publicationId });
+      expect(open.digest).toBe(openDigest);
+      await until("the open call", () => run.started.includes(open.digest));
+      const queued = await storeCopy(cluster, harness, o, { label: "queued" });
+      const first = changeTo(run, run.session, n, { connect: gate.connect }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      return { standIn, run, c20, open, queued, first, answer: () => call.resolve() };
+    }
+
+    for (const wasRegistered of [true, false]) {
+      test(`(access 4) the session changes to N and then to M while its first context has an open call and an owed receipt, N ${wasRegistered ? "registered" : "never registered"}: M hands over nothing before the call is answered, then all of it in order, the change to N rejects, and both earlier contexts are retired`, async () => {
+        const contexts = wasRegistered ? ACCESS.twice : ACCESS.twiceUnregistered;
+        const { o, n, m } = contexts;
+        const gate = connectionGate();
+        if (!wasRegistered) gate.hold("register");
+        const on = await changing(contexts, `case-access-twice-${wasRegistered}`, gate);
+        const { run, standIn, open, queued } = on;
+        if (wasRegistered) await registered(run, n);
+        else await until("N's registration held", () => gate.held("register").length === 1);
+        const second = changeTo(run, run.session, m, { token: WIDEST_TOKEN });
+        await registered(run, m);
+        expect(await settled("the change to N", on.first)).toBeInstanceOf(Error);
+        const later = await storeCopy(cluster, harness, m, { label: "later" });
+        expect(service.requestsOf("catchup", m)).toEqual([]);
+        expect(service.requestsOf("catchup", n)).toEqual([]);
+        on.answer();
+        const change = await settled("the change to M", second);
+        await handed(run, later.digest, "applied");
+        const shown = run.log.filter((each) => each.answer === "applied").map((each) => each.key);
+        // The first context had `queued` out beside `open`, which its host answered last.
+        expect(shown).toEqual([on.c20, queued, open, later].map((copy) => copy.digest));
+        expect(service.requestsOf("retire", o)).toEqual([]);
+        expect(standIn.releaseHeld()).toBe(1);
+        expect((await settled("the retirement", change.retirement)).retired).toBe(true);
+        await until("N's retirement", () => service.requestsOf("retire", n).length === 1);
+      });
+    }
+
+    /** A connection whose position writes are named `writer` in `log`. */
+    function namesWrites(log: string[], writer: string, gate: ConnectionGate) {
+      return async (options: ConnectionOptions) => {
+        const connection = await gate.connect(options);
+        const publish = connection.publish.bind(connection);
+        connection.publish = (subject, payload, publishOptions) => {
+          if (subject.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.`)) log.push(writer);
+          publish(subject, payload, publishOptions);
+        };
+        return connection;
+      };
+    }
+
+    test("(access 4) the session changes to N and back to its first access while its first context has an open call and an owed receipt: that context is not retired and its mail goes on in order, its earlier run writes nothing after the later run's first write, and N is retired", async () => {
+      const contexts = ACCESS.back;
+      const { o, n } = contexts;
+      const writes: string[] = [];
+      const on = await changing(
+        contexts,
+        "case-access-back",
+        connectionGate(),
+        namesWrites(writes, "earlier", connectionGate())
+      );
+      const { run, standIn, open, queued } = on;
+      await registered(run, n);
+      const connect = namesWrites(writes, "later", connectionGate());
+      let dialed = false;
+      const second = changeTo(run, run.session, o, {
+        token: TOKEN,
+        roles: [claimOf(o.sid, standIn)],
+        connect: (options) => {
+          dialed = true;
+          return connect(options);
+        },
+      });
+      // A run that did not wait for the open call dials before this round trip ends.
+      await harness.flush();
+      expect(dialed).toBe(false);
+      on.answer();
+      await settled("the change back", second);
+      expect(await settled("the change to N", on.first)).toBeInstanceOf(Error);
+      const later = await storeCopy(cluster, harness, o, { label: "later" });
+      await handed(run, later.digest, "applied");
+      const shown = run.log.filter((each) => each.answer === "applied").map((each) => each.key);
+      expect(shown).toEqual([on.c20, queued, open, later].map((copy) => copy.digest));
+      const heldReads = () => run.reads.requests.length;
+      const before = heldReads();
+      expect(standIn.releaseHeld()).toBe(1);
+      await until("the later run's read of the mailbox", () => heldReads() > before);
+      await until("N's retirement", () => service.requestsOf("retire", n).length === 1);
+      expect(await settled("the earlier run's end", run.session.ended)).toEqual({
+        reason: "closed",
+      });
+      expect(service.requestsOf("retire", o)).toEqual([]);
+      expect(writes.lastIndexOf("earlier")).toBeLessThan(writes.indexOf("later"));
+    });
+
+    test("(access 4) the session changes to N and, before N registered, back to its first access, whose start fails, while that context owes a role receipt that gets no answer: N takes the mail, and the first context gives the receipt up two heartbeats after the change back started and closes", async () => {
+      const contexts = ACCESS.backFailed;
+      const { o, n } = contexts;
+      const gate = connectionGate();
+      gate.hold("register");
+      const own = connectionGate();
+      const on = await changing(contexts, "case-access-back-failed", gate, own.connect);
+      own.hold("role.receipt");
+      const { run, standIn, open, queued } = on;
+      await until("N's registration held", () => gate.held("register").length === 1);
+      const back = changeTo(run, run.session, o, {
+        token: TOKEN,
+        connect: () => Promise.reject(new errors.AuthorizationError("Authorization Violation")),
+      });
+      on.answer();
+      const failure = await settled(
+        "the change back",
+        back.then(
+          () => undefined,
+          (error: unknown) => error
+        )
+      );
+      expect(failure).toBeInstanceOf(Error);
+      gate.release("register");
+      expect(await settled("the change to N", on.first)).toBeUndefined();
+      const later = await storeCopy(cluster, harness, n, { label: "later" });
+      await handed(run, later.digest, "applied");
+      const shown = run.log.filter((each) => each.answer === "applied").map((each) => each.key);
+      expect(shown).toEqual([on.c20, queued, open, later].map((copy) => copy.digest));
+      await registered(run, n);
+      run.clock.advance(2 * periods.heartbeatMs);
+      expect(await settled("the first context's end", run.session.ended)).toEqual({
+        reason: "closed",
+      });
+      expect(standIn.receipts).toHaveLength(1);
+    });
+
+    test("(access 4) the session changes back to its first access while that context's retirement is sent and not answered: the retirement goes again under its change id, the context registers only after its answer, the host gets one context_retired report, and its mail goes on", async () => {
+      const { o, n } = ACCESS.backRetiring;
+      const gate = connectionGate();
+      gate.holdAnswer("retire");
+      const { run } = await holding(o, "case-access-back-retiring", { connect: gate.connect });
+      const change = await settled("the change to N", changeTo(run, run.session, n));
+      await until("the retirement's held answer", () => gate.heldAnswers("retire") === 1);
+      const again = connectionGate();
+      again.holdAnswer("retire");
+      const registrations = service.requestsOf("register", o).length;
+      const back = changeTo(run, change.context, o, { token: TOKEN, connect: again.connect });
+      await until("the retirement sent again", () => again.heldAnswers("retire") === 1);
+      const changes = service
+        .requestsOf("retire", o)
+        .map(({ body }) => (body as { readonly change: string }).change);
+      expect(changes).toHaveLength(2);
+      expect(changes[1]).toBe(changes[0] as string);
+      expect(service.requestsOf("register", o)).toHaveLength(registrations);
+      again.releaseAnswers("retire");
+      await settled("the change back", back);
+      const later = await storeCopy(cluster, harness, o, { label: "later" });
+      await handed(run, later.digest, "applied");
+      const retired = run.record.reports().filter((gap) => gap.kind === "context_retired");
+      expect(retired).toHaveLength(1);
+      gate.releaseAnswers("retire");
+      expect(await settled("the earlier run's end", run.session.ended)).toEqual({
+        reason: "closed",
+      });
+    });
+
+    for (const [host, contexts] of [
+      ["claims inside the call", ACCESS.claimsInside],
+      ["claims only after the change", ACCESS.claimsAfter],
+      ["never answers the call", ACCESS.claimsNever],
+      ["fails the call", ACCESS.claimsFail],
+    ] as const) {
+      const never = host === "never answers the call";
+      test(`(access claims) a host that ${host} while the old context owes a role receipt: the session's mail does not wait for it, the new context reads the mailbox only once the receipt is durable, and the old context retires ${never ? "two heartbeats after the change started" : "after it"}`, async () => {
+        const { o, n } = contexts;
+        const { standIn, run, c10 } = await holding(o, `case-claims-${host.replaceAll(" ", "-")}`);
+        const c20 = await roleCopy(standIn, "20");
+        standIn.holdNext();
+        await standIn.sendFrame(c20.sequence);
+        await until("the held receipt", () => standIn.receipts.length === 1);
+        const calls: string[] = [];
+        run.record.onClaimRoles(async (context) => {
+          calls.push(context.context);
+          expect(service.requestsOf("retire", o)).toEqual([]);
+          if (host === "claims inside the call") hold(context, standIn);
+          if (host === "fails the call") throw new Error("the claim failed");
+          if (never) await new Promise(() => {});
+        });
+        const startedAt = run.clock.now();
+        const change = await settled("the change", changeTo(run, run.session, n));
+        expect(calls).toEqual([n.ctx]);
+        const later = await storeCopy(cluster, harness, n, { label: "later" });
+        await handed(run, later.digest, "applied");
+        if (host !== "claims inside the call") hold(change.context, standIn);
+        const read = await storeCopy(cluster, harness, n, { label: "after the hold" });
+        await handed(run, read.digest, "applied");
+        expect(readsBy(run, n, standIn)).toEqual([]);
+        expect(service.requestsOf("retire", o)).toEqual([]);
+        expect(standIn.releaseHeld()).toBe(1);
+        await until(
+          "the new context's receipt answered",
+          () => change.context.counters().receipts.completed === 1
+        );
+        expect(readsBy(run, n, standIn)[0]?.request.position).toBe(c10.sequence);
+        if (never) {
+          await registered(run, n);
+          run.clock.advance(startedAt + 2 * periods.heartbeatMs - 1 - run.clock.now());
+          expect(service.requestsOf("retire", o)).toEqual([]);
+          run.clock.advance(1);
+        }
+        expect((await settled("the retirement", change.retirement)).retired).toBe(true);
+        expect(standIn.receipts.map((receipt) => receipt.ctx)).toEqual([o.ctx, n.ctx]);
+      });
+    }
 
     /** What a role-lane case's mailbox holds: the copies the host gets, in stored order, and how
      *  many gap reports come before the first of them. */

@@ -6,6 +6,7 @@ import type {
   SESSION_GAP_KINDS,
 } from "@legion/contracts/envoy-native";
 import type { AcceptedGap } from "./frame-acceptance";
+import type { NativeSession } from "./session";
 
 /**
  * What the native library asks of its host, the agent host that shows messages to the agent: it
@@ -212,6 +213,13 @@ export interface NativeHost {
    *  record key: the library writes each item's receipt itself and waits on nothing the host
    *  does with the count. */
   withheldCopies(session: string, ctx: string, count: number): void;
+  /** Has the host claim each role it holds in `context`, the new context of a change of scope, and
+   *  hand each claim's answer to `context.holdRole`. It is called once the context is registered,
+   *  before the one it replaces stops, and answers once every claim has its answer. The replaced
+   *  context is retired only after that answer, a failure counted as one, or two heartbeats after
+   *  the change started; the session's mail waits for neither. A role claimed later is held then,
+   *  and the new context works its mailbox once the replaced one settled the receipts it owes. */
+  claimRoles(context: NativeSession): Promise<void>;
   /** The topics the host follows, which the context's first registration takes as the follow set
    *  the library holds from then on: `follow` and `unfollow` change it, and every later
    *  registration sends it. */

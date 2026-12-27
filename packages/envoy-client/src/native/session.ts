@@ -85,10 +85,12 @@ import {
   type LiveBufferBound,
   type RolePageBound,
 } from "./frame-acceptance";
+import { type HeldItem, HeldMail, sameItem, viewAdmits } from "./held-mail";
 import {
   contextGapRecordKey,
   HANDLE_OUTCOMES,
   type HandleOutcome,
+  type NativeCopy,
   type NativeGapReport,
   type NativeHost,
   type NativeReloadState,
@@ -136,9 +138,14 @@ import {
   RoleMailboxes,
 } from "./roles";
 import {
+  HANDOVER_HEARTBEATS,
+  type HandedOver,
+  type HeldContext,
   NATIVE_CONTEXT_ENDING,
   NATIVE_CONTEXT_HANDOVER,
+  NATIVE_RECEIPTS_SETTLED,
   NATIVE_ROLE_HANDOVER,
+  NATIVE_SCOPE_CHANGING,
   type NativeContextEnding,
 } from "./session-end";
 import { wireText } from "./wire-text";
@@ -398,14 +405,14 @@ export interface NativeSessionOptions {
 
 /** How a change of scope starts its new context (`changeNativeScope`, `./scope`). */
 export interface ScopedStart {
-  /** Resolves once the context the new one replaces has handed over: its handler stopped and its
-   *  last receipt durable. Until then the new context is registered and reads nothing. */
-  readonly handOver: Promise<void>;
-  /** The handover of role mailbox `mailbox` by the context the new one replaces: undefined when
-   *  that context no longer works it, else settles once each receipt that context owes for it is
-   *  durable or ended and no copy of it is with the host. Until then the new context neither
-   *  reads the mailbox nor hands its host a copy of it. */
+  /** The handover of role mailbox `mailbox` by the contexts before the new one: undefined when none
+   *  of them works it or owes a receipt for it, else settles once each such receipt is durable or
+   *  ended and no copy of it is with the host. Until then the new context neither reads the mailbox
+   *  nor hands its host a copy of it. */
   readonly roleHandOver: (mailbox: string) => Promise<void> | undefined;
+  /** The change id of a retirement of this same context that an earlier run of it sent and that got
+   *  no final answer, so it can still take effect. */
+  readonly retirement?: RandomId128;
 }
 
 export interface NativeSession {
@@ -464,6 +471,9 @@ type Work =
       readonly activated: boolean;
       readonly pairCheck: boolean;
       readonly viewAgain: boolean;
+      /** The context that accepted it, for an item the stream did not bring this view
+       *  (`offerHeld`). */
+      readonly heldFrom?: string;
     }
   /** A held role's copy, whose receipt goes under `hold` once the host has answered. */
   | { readonly kind: "role_copy"; readonly accepted: AcceptedCopy; readonly hold: RoleHold }
@@ -724,7 +734,7 @@ function marksRegistration(item: AcceptedFrame["frame"]["item"], position: Posit
   );
 }
 
-class Session implements NativeSession {
+class Session implements HeldContext {
   readonly session: string;
   readonly context: string;
   readonly admissionProfile: NativeAdmissionProfile;
@@ -799,6 +809,15 @@ class Session implements NativeSession {
   /** The write that started the merged view again, until it is durable (`viewStarted`). */
   private readGate: Promise<void> | undefined;
   private queue: Work[] = [];
+  /** Session mail accepted and not finished that left a queue: that of an earlier context at a
+   *  change of scope, or this one's own when its view started again. Each item stays until the view
+   *  brings it again or passes its place (`offerPassed`). */
+  private readonly held = new HeldMail();
+  /** The frames delivered since the view started reached the context's activation point. */
+  private pastActivation = false;
+  /** A change of scope's new context, until the contexts before it handed over: it reads and hands
+   *  its host no session mail, and works its role mailboxes. */
+  private mailHeld: boolean;
   private draining = false;
   /** The drain loop running now, which a hand-over waits out. */
   private drainDone: Promise<void> = Promise.resolve();
@@ -818,19 +837,26 @@ class Session implements NativeSession {
   /** The context hands its host items; a change of scope or a return to the legacy path takes
    *  its handler away. */
   private handing = true;
-  /** Settles once the handler is handed over, or the context stopped first. */
-  private readonly handlerStopped = Promise.withResolvers<void>();
-  /** The role mailboxes this context hands over to a change of scope's new context, each once
-   *  its receipts settle (`NATIVE_ROLE_HANDOVER`). */
-  private readonly roleHandovers = new Map<string, Promise<void>>();
-  /** A handover stopped the context but for those mailboxes' receipt queues, and no operation
-   *  has taken its hold yet. */
+  /** How many changes of the session's scope are under way (`NATIVE_SCOPE_CHANGING`). */
+  private scopeChanges = 0;
+  /** The `handle` and `reportGap` calls the host has not answered, which a handover waits for. */
+  private readonly openCalls = new Set<Promise<unknown>>();
+  /** The report of a challenge over this context, registered before in this run, that the host has
+   *  not saved. */
+  private unsavedChallenge: NativeGapReport | undefined;
+  /** Settles once the context stopped. */
+  private readonly halted = Promise.withResolvers<void>();
+  /** The one handover of the context, once a change of scope or a return to the legacy path asked
+   *  for it. */
+  private handover: Promise<HandedOver> | undefined;
+  /** The handover stopped the context but for its role receipts, and no operation has taken its
+   *  hold yet. */
   private handedOver = false;
-  /** A change of scope's new context: it reads nothing before the context it replaces has
-   *  handed over. */
   private readonly scoped: ScopedStart | undefined;
   /** Settles once the first registration is answered, or the session stopped first. */
   private readonly firstRegistration = Promise.withResolvers<void>();
+  /** The context was registered in this run. */
+  private wasRegistered = false;
   private readonly controlDrops = zeroCounts(AGENT_STREAM_CONTROL_DROP_REASONS);
   private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
   private envelopeRefused = 0;
@@ -851,6 +877,7 @@ class Session implements NativeSession {
 
   constructor(options: NativeSessionOptions, scoped?: ScopedStart) {
     this.scoped = scoped;
+    this.mailHeld = scoped !== undefined;
     // A caller that waits for the registration reads its failure there; no other caller does.
     this.firstRegistration.promise.catch(() => {});
     this.options = options;
@@ -912,8 +939,8 @@ class Session implements NativeSession {
     this.actRoles(decisions);
   }
 
-  /** Holds back each mailbox `held` names that this context does not hold yet and that the
-   *  context a change of scope replaces still works, until that context hands it over. */
+  /** Holds back each mailbox `held` names that this context does not hold yet and that a context
+   *  before it still works or owes a receipt for, until that context hands it over. */
   private awaitHandovers(held: HeldRole): void {
     const handOver = this.scoped?.roleHandOver;
     if (handOver === undefined) return;
@@ -985,44 +1012,106 @@ class Session implements NativeSession {
       newChangeId: () => client.newChangeId(),
       retire: (requestId, change) =>
         client.change(client.stageChange("retire", { change }), requestId),
-      recheck: () => this.recheckHeld(),
+      recheck: (open) => this.recheckHeld(open),
       close: () => this.release({ reason: "ended" }),
       suspend: () => this.release({ reason: "closed" }),
     };
   }
 
+  [NATIVE_SCOPE_CHANGING](underWay: boolean): void {
+    this.scopeChanges += underWay ? 1 : -1;
+  }
+
+  [NATIVE_CONTEXT_HANDOVER](
+    limit: Promise<void> = this.sleep(HANDOVER_HEARTBEATS * this.periods.heartbeatMs)
+  ): Promise<HandedOver> {
+    this.handover ??= this.handOver(limit);
+    return this.handover;
+  }
+
   /**
-   * A change of scope's or a return to the legacy path's handover of the context: it hands its
-   * host nothing more, waits until the item its host holds is done and every position write is
-   * durable, so its last receipt is, and then stops every background step but the receipt queues
-   * of the role mailboxes it hands over to a change of scope's new context, which run on until
-   * each settles. The counts of withheld copies still queued are told first, since no later
-   * context counts those copies. Its hold is then `NATIVE_CONTEXT_ENDING`'s to take.
+   * The context's handover to a change of scope's new context or to the legacy path. It hands its
+   * host nothing more and waits for every open host call, whose answer counts here: a `wait`, and
+   * a call that ends in an error, leaves its message to whoever takes over. Then the writes and
+   * dead letters those answers owe have until `limit`, or the end of the connection, to be
+   * durable; one that is not counts as not made. The context then stops but for its role
+   * receipts, which go on until `limit`. The counts of withheld copies still queued are told, since
+   * no later context counts those copies. What it resolves with is every copy of session mail
+   * left, though the stream should still have it, and every gap report the host has not saved.
    */
-  async [NATIVE_CONTEXT_HANDOVER](): Promise<void> {
-    if (this.stopped) return;
+  private async handOver(limit: Promise<void>): Promise<HandedOver> {
     this.handing = false;
-    await this.drainDone;
-    await this.keeper?.whenDurable();
+    while (this.openCalls.size > 0) await Promise.allSettled([...this.openCalls]);
+    const written = this.drainDone.then(() => this.keeper?.whenDurable());
+    await Promise.race([written, limit, this.halted.promise]);
     this.tellWithheld();
-    for (const work of this.queue) {
+    const left = [...this.queue];
+    this.handedOver = this.halt(true);
+    void limit.then(() => this.receipts?.close());
+    for (const work of left) {
       if (work.kind === "withheld") {
         this.host.withheldCopies(this.session, this.context, work.count);
       }
     }
-    this.handedOver = this.halt(new Set(this.roleHandovers.keys()));
+    const items = [
+      ...this.held.take(() => true),
+      ...left.flatMap((work) => this.heldItem(work) ?? []),
+    ];
+    const unsaved = this.unsavedChallenge === undefined ? [] : [this.unsavedChallenge];
+    return {
+      mail: items.filter(({ accepted }) => isAcceptedCopy(accepted)),
+      // A role mailbox's gap goes with the mailbox, whose next reader is told of it.
+      gaps: [
+        ...unsaved,
+        ...left.flatMap((work) =>
+          work.kind === "gap" && work.report.mailbox !== "role" ? [work.report] : []
+        ),
+        ...items.flatMap(({ accepted }) =>
+          isAcceptedGap(accepted) ? [this.markerReport(accepted)] : []
+        ),
+      ],
+    };
   }
 
-  /** Hands role mailbox `mailbox` over to a change of scope's new context once the handler is
-   *  handed over and each receipt this context owes for the mailbox is durable or ended; undefined
-   *  when this context stopped working the mailbox. */
+  /** Queue item `work` as session mail to hold: a copy, or a gap marker the host is told of, of a
+   *  mailbox of the session or of an ended one it follows, that is not finished. A replay is an
+   *  operator's and moves nothing, so none is held. */
+  private heldItem(work: Work): HeldItem | undefined {
+    if (work.kind !== "frame") return undefined;
+    const { accepted } = work;
+    const told = isAcceptedGap(accepted) && accepted.frame.item.gap.kind !== "withheld";
+    if (accepted.replay || this.finished(accepted) || !(isAcceptedCopy(accepted) || told)) {
+      return undefined;
+    }
+    return { accepted, context: work.heldFrom ?? this.context };
+  }
+
   [NATIVE_ROLE_HANDOVER](mailbox: string): Promise<void> | undefined {
-    const known = this.roleHandovers.get(mailbox);
-    if (known !== undefined) return known;
-    if (this.stopped || !this.roles.holds(mailbox)) return undefined;
-    const handover = this.handlerStopped.promise.then(() => this.receipts?.settled(mailbox));
-    this.roleHandovers.set(mailbox, handover);
-    return handover;
+    const works = !this.stopped && this.roles.holds(mailbox);
+    if (!works && this.receipts?.owes(mailbox) !== true) return undefined;
+    return this.halted.promise.then(() => this.receipts?.settled(mailbox));
+  }
+
+  [NATIVE_RECEIPTS_SETTLED](): Promise<void> {
+    return this.halted.promise.then(() => this.receipts?.settled());
+  }
+
+  /** A change of scope's new context takes what each context before it left, and reads its merged
+   *  view from now on. It tells the host the gaps they had not saved first, ahead of any mail, as
+   *  gaps of its own, so each is told again until it is saved. */
+  takeOver(left: readonly HandedOver[]): void {
+    this.held.keep(left.flatMap(({ mail }) => mail));
+    this.queue.push(
+      ...left.flatMap(({ gaps }) => gaps).map((report) => ({ kind: "gap", report }) as const)
+    );
+    this.mailHeld = false;
+    if (this.stopped) return;
+    this.pastActivation = this.acceptance?.activated() === true;
+    this.offerEarlierStreams();
+    if (this.startPairChecked) this.offerInherited();
+    if (this.catchupAgain) this.requestCatchup();
+    this.drain();
+    this.sendInherited();
   }
 
   /** Resolves once the context's first registration is answered; rejects when the registration
@@ -1247,19 +1336,17 @@ class Session implements NativeSession {
 
   // ---- registration ----
 
-  /** Step 4, then step 5 and the heartbeat and presence. A change of scope's new context goes on
-   *  past its registration only once the context it replaces has handed over. */
+  /** Step 4, then step 5 and the heartbeat and presence. */
   private async registerAndRun(): Promise<void> {
     try {
+      const retirement = this.scoped?.retirement;
+      if (retirement !== undefined) await this.finishRetirement(retirement);
       if (!(await this.register())) {
         this.firstRegistration.reject(new Error("the session stopped before it was registered"));
         return;
       }
       this.firstRegistration.resolve();
-      if (this.scoped !== undefined) {
-        await this.scoped.handOver;
-        if (this.stopped) return;
-      }
+      this.wasRegistered = true;
       this.registered = true;
       this.act((this.acceptance as FrameAcceptance).connected());
       this.writePresence();
@@ -1271,6 +1358,33 @@ class Session implements NativeSession {
     } catch (error) {
       this.firstRegistration.reject(error);
       await this.stop({ reason: "failed", error });
+    }
+  }
+
+  /** Sends retirement `change` of this context, which an earlier run of it sent, again under its
+   *  change id until the catch-up service answers it for good: until then it can still take effect,
+   *  and would retire what this run registers. */
+  private async finishRetirement(change: RandomId128): Promise<void> {
+    const client = this.client as CatchupClient;
+    const staged = client.stageChange("retire", { change });
+    const requestId = client.newRequestId();
+    while (!this.stopped) {
+      const outcome = await client.change(staged, requestId);
+      switch (outcome.type) {
+        case "answer": {
+          const reply = outcome.value;
+          if (!("refusal" in reply) || !isRetryChangeRefusal(reply.refusal)) return;
+          await this.sleep(reply.refusal.retry_after_ms);
+          break;
+        }
+        case "no_responders":
+          await this.sleep(this.periods.unavailableRetryMs);
+          break;
+        case "lost":
+          break;
+        case "closed":
+          return;
+      }
     }
   }
 
@@ -1427,6 +1541,7 @@ class Session implements NativeSession {
       }
     }
     const report = this.challengeReport(binding, topics);
+    if (this.wasRegistered) this.unsavedChallenge = report;
     for (;;) {
       const answer = await this.askHost(() => this.host.reportGap(report));
       if (!open()) return "closed";
@@ -1434,6 +1549,7 @@ class Session implements NativeSession {
       await this.sleep(this.periods.hostRetryMs);
       if (!open()) return "closed";
     }
+    this.unsavedChallenge = undefined;
     const keeper = this.keeper as PositionKeeper;
     const mailboxStreamId = keeper.current().mailbox_stream_id;
     if (!this.stopped && mailboxStreamId !== undefined) {
@@ -1744,15 +1860,16 @@ class Session implements NativeSession {
    * context's own connection. A challenge, or a refusal `retired` or `unknown`, registers the
    * context again with its follow set as `register` does, its challenge settled with the host
    * first; a check answered with the tail does neither. True once the retirement may be sent again;
-   * false when the context closed first, the registration was refused or the host failed.
+   * false when the context closed first, the registration was refused, the host failed or `open`
+   * turned false.
    */
-  private async recheckHeld(): Promise<boolean> {
+  private async recheckHeld(open: () => boolean): Promise<boolean> {
     const client = this.client as CatchupClient;
     try {
       const reply = await this.tailDecides(() => client.send("tail", client.newRequestId(), {}));
-      if (reply === undefined) return false;
+      if (reply === undefined || !open()) return false;
       if ("result" in reply) return true;
-      return await this.register(() => true, "challenge" in reply ? reply.challenge : undefined);
+      return await this.register(open, "challenge" in reply ? reply.challenge : undefined);
     } catch {
       return false;
     }
@@ -1779,6 +1896,7 @@ class Session implements NativeSession {
           }
           break;
         case "deliver":
+          this.offerPassed(decision.frame, decision.activated);
           this.queueGapBefore(decision.frame);
           this.countWithheld(decision.frame);
           this.queue.push({
@@ -1825,6 +1943,75 @@ class Session implements NativeSession {
     this.checkAttempt();
     this.drain();
     this.sendInherited();
+  }
+
+  // ---- held mail ----
+
+  /**
+   * The view brought `accepted`: it takes the place of the held item it is, one the host was
+   * already offered and has not taken among them, and every held item whose place it passed is
+   * queued before it. A merged read passes the items of every mailbox of the session up to the
+   * activation point; past that a frame passes its own mailbox's alone, and the rest wait for the
+   * read's end. An inherited read passes those of the ended session it reads.
+   */
+  private offerPassed(accepted: AcceptedFrame, activated: boolean): void {
+    if (accepted.replay) return;
+    this.held.brought(accepted);
+    this.queue = this.queue.filter(
+      (work) =>
+        work.kind !== "frame" ||
+        work.heldFrom === undefined ||
+        this.started.some((started) => started.work === work) ||
+        !sameItem(work.accepted, accepted)
+    );
+    const { frame } = accepted;
+    const predecessor = this.predecessorOf(accepted);
+    const ownAlone = predecessor === undefined && this.pastActivation;
+    if (activated) this.pastActivation = true;
+    this.offerHeld(
+      (held) =>
+        held.frame.mailbox_stream_id === frame.mailbox_stream_id &&
+        held.frame.sequence < frame.sequence &&
+        this.predecessorOf(held) === predecessor &&
+        (!ownAlone || held.frame.subject === frame.subject)
+    );
+  }
+
+  /** Queues each held item `passed` takes that this context's view admits; the others end here,
+   *  since the view left their places out. */
+  private offerHeld(passed: (accepted: AcceptedFrame) => boolean): void {
+    for (const item of this.held.take(passed)) {
+      const admitted = viewAdmits(item, {
+        session: this.session,
+        context: this.context,
+        mailbox: this.ownMailbox,
+        tokenAnswer: this.options.tokenAnswer,
+        follows: this.follows ?? [],
+      });
+      if (!admitted) continue;
+      this.queue.push({
+        kind: "frame",
+        accepted: item.accepted,
+        activated: false,
+        pairCheck: false,
+        viewAgain: false,
+        heldFrom: item.context,
+      });
+    }
+  }
+
+  /** Offers every held item of a stream other than the one the position counts in: no read of this
+   *  stream brings it by its place, and it moves no position. */
+  private offerEarlierStreams(): void {
+    const { mailbox_stream_id } = (this.keeper as PositionKeeper).current();
+    this.offerHeld((held) => held.frame.mailbox_stream_id !== mailbox_stream_id);
+  }
+
+  /** Offers every held item of an ended session's mailbox once no inherited read is owed or out:
+   *  catch-up has nothing more of them to send. */
+  private offerInherited(): void {
+    if (this.inheritedWanted || this.inherited !== undefined) return;
+    this.offerHeld((held) => this.predecessorOf(held) !== undefined);
   }
 
   /** Queues the retention gap `accepted`'s frame carries before its copy, if it carries one. */
@@ -1884,6 +2071,7 @@ class Session implements NativeSession {
     this.attempt = undefined;
     this.inherited = undefined;
     this.predecessorProgress.clear();
+    this.offerEarlierStreams();
     this.queue.push({
       kind: "gap",
       report: streamReplacedReport({
@@ -2070,6 +2258,7 @@ class Session implements NativeSession {
     keeper.apply({ type: "identity", mailboxStreamId: result.mailbox_stream_id });
     if (!this.registered || this.acceptance?.heldIdentity() !== result.mailbox_stream_id) return;
     if (result.predecessor_mail) this.inheritedWanted = true;
+    else if (!this.mailHeld) this.offerInherited();
     if (this.viewRestarting) return;
     if (this.accountedThrough === undefined || result.tail_seq > this.accountedThrough) {
       if (this.attempt === undefined || this.attempt.sentAt < sentAt) this.requestCatchup();
@@ -2081,6 +2270,7 @@ class Session implements NativeSession {
       // accounts for the mailbox through its tail.
       keeper.offerWatermark(result.mailbox_stream_id, result.tail_seq, result.tail_at);
     }
+    this.drain();
     this.sendInherited();
   }
 
@@ -2092,6 +2282,7 @@ class Session implements NativeSession {
     if (this.stopped) return;
     if (
       !this.registered ||
+      this.mailHeld ||
       this.acceptance?.heldIdentity() === undefined ||
       this.attempt !== undefined ||
       this.inherited !== undefined ||
@@ -2107,10 +2298,11 @@ class Session implements NativeSession {
   /**
    * A write that started the merged view again was applied: the read in flight and the accounting
    * queued for it belong to the view before, so neither its frames nor its tail move the new
-   * view's position or watermark. The queued frames of the session's mailboxes go with them: the
-   * new view's read brings each one it holds again, in stored order with the older copies the view
-   * before did not hold, and the host's record answers for one whose call is still out, which
-   * writes no receipt (`drainQueue`). A replay, a predecessor's frame and a frame of a stream since
+   * view's position or watermark. The queued frames of the session's mailboxes go with them, each
+   * unfinished item held (`held`): the new view's read brings each one the stream still has again,
+   * in stored order with the older copies the view before did not hold, and the host's record
+   * answers for one whose call is still out, which writes no receipt (`drainQueue`). A replay, a
+   * predecessor's frame and a frame of a stream since
    * replaced stay, since that read brings none of them. And no read goes until that write is
    * durable, since catch-up reads the durable record's watermark, and a copy that expired under
    * that write's first watermark is told as a retention gap, never hidden behind the watermark
@@ -2119,7 +2311,8 @@ class Session implements NativeSession {
   private viewStarted(): void {
     this.attempt = undefined;
     const { mailbox_stream_id } = (this.keeper as PositionKeeper).current();
-    this.queue = this.queue.filter((work) => {
+    const before = this.queue;
+    this.queue = before.filter((work) => {
       if (work.kind === "accounted" || work.kind === "page_end") return false;
       if (work.kind !== "frame" || work.accepted.replay) return true;
       return (
@@ -2127,6 +2320,10 @@ class Session implements NativeSession {
         this.predecessorOf(work.accepted) !== undefined
       );
     });
+    const dropped = before.filter((work) => !this.queue.includes(work));
+    this.held.keep(dropped.flatMap((work) => this.heldItem(work) ?? []));
+    this.pastActivation = false;
+    this.offerEarlierStreams();
     const gate: Promise<void> = (this.keeper as PositionKeeper).whenDurable().then(() => {
       if (this.readGate !== gate) return;
       this.readGate = undefined;
@@ -2243,6 +2440,15 @@ class Session implements NativeSession {
     this.attempt = undefined;
     const { answer } = attempt;
     this.tellWithheld();
+    if (!answer.bound_ended) {
+      // The read ended at its tail, so the stream has none of the items still held up to there.
+      this.offerHeld(
+        (held) =>
+          this.predecessorOf(held) === undefined &&
+          held.frame.mailbox_stream_id === answer.mailbox_stream_id &&
+          held.frame.sequence <= BigInt(answer.tail_seq)
+      );
+    }
     if (answer.gap !== null) {
       this.queue.push({
         kind: "gap",
@@ -2290,6 +2496,7 @@ class Session implements NativeSession {
     if (
       this.stopped ||
       !this.handing ||
+      this.mailHeld ||
       !this.inheritedWanted ||
       this.inheritedHeld ||
       this.inherited !== undefined ||
@@ -2388,6 +2595,7 @@ class Session implements NativeSession {
     const next = cause === "complete" ? (attempt.answer?.next ?? null) : attempt.from;
     this.inheritedFrom = next;
     this.inheritedWanted ||= cause !== "complete" || next !== null;
+    this.offerInherited();
   }
 
   /** The predecessor progress not yet reported, each predecessor once. */
@@ -2414,12 +2622,16 @@ class Session implements NativeSession {
   /**
    * An item of predecessor `predecessor`'s mailbox: a copy goes to the host, or to catch-up's
    * dead-letter intake when the host must never see it or ended it `unopened`, as any copy, and a
-   * gap marker of any kind
-   * or a retention gap item to the host as its gap (`tellPredecessorGap`); then the predecessor's
-   * progress passes it, never a position of the context's own. Any other item carries nothing for
-   * the host and passes at once.
+   * gap marker of any kind or a retention gap item to the host as its gap (`tellPredecessorGap`);
+   * then the predecessor's progress passes it, never a position of the context's own. Any other
+   * item carries nothing for the host and passes at once. A `held` item passes nothing: catch-up
+   * did not send it to this context, and has it no more.
    */
-  private async handleInherited(accepted: AcceptedFrame, predecessor: string): Promise<Handled> {
+  private async handleInherited(
+    accepted: AcceptedFrame,
+    predecessor: string,
+    held: boolean
+  ): Promise<Handled> {
     if (isAcceptedCopy(accepted)) {
       const verified = this.verifyCopy(accepted);
       if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
@@ -2441,9 +2653,8 @@ class Session implements NativeSession {
       if (!(await this.tellPredecessorGap(accepted))) return "wait";
     }
     const { frame } = accepted;
-    if (frame.mailbox_stream_id !== (this.keeper as PositionKeeper).current().mailbox_stream_id) {
-      return "done";
-    }
+    const { mailbox_stream_id } = (this.keeper as PositionKeeper).current();
+    if (held || frame.mailbox_stream_id !== mailbox_stream_id) return "done";
     const passed = this.predecessorProgress.get(predecessor);
     if (passed === undefined || frame.sequence > passed) {
       this.predecessorProgress.set(predecessor, frame.sequence);
@@ -2457,8 +2668,8 @@ class Session implements NativeSession {
    * again in every read until a progress report names it. True once the host was told. It starts
    * no tail check, registration or view, whatever its kind, since the context it may name is one of
    * the predecessor's. The library keeps no record of it across runs, so a run that stops before
-   * catch-up stores that progress tells it again, and the host, which keys the gap by the report's
-   * fields, answers `already-applied`.
+   * catch-up stores that progress tells it again, and the host, whose record is keyed by
+   * the report's `recordKey`, answers `already-applied`.
    */
   private async tellPredecessorGap(accepted: AcceptedGap): Promise<boolean> {
     const { frame } = accepted;
@@ -2469,10 +2680,21 @@ class Session implements NativeSession {
     return true;
   }
 
+  /** What `call`, a `handle` or `reportGap` call, answers, the call counted open until then. */
+  private async callHost<T>(call: () => Promise<T>): Promise<T> {
+    const answer = call();
+    this.openCalls.add(answer);
+    try {
+      return await answer;
+    } finally {
+      this.openCalls.delete(answer);
+    }
+  }
+
   /** Whether the host's record holds the gap `report` names, asked now: false for `wait`. Only
    *  `applied` and `already-applied` say so, and any other answer is an error. */
   private async tellGap(report: NativeGapReport): Promise<boolean> {
-    const answer: unknown = await this.host.reportGap(report);
+    const answer: unknown = await this.callHost(() => this.host.reportGap(report));
     if (answer === "applied" || answer === "already-applied") return true;
     if (answer === "wait") return false;
     throw new TypeError(`the host answered a gap report ${String(answer)}`);
@@ -2520,13 +2742,15 @@ class Session implements NativeSession {
    * HANDLE_CALLS_IN_FLIGHT calls are out when it makes one, and writes its receipt once every item
    * started before it wrote its own; any other item goes alone, once nothing started is out.
    * Nothing starts while the context is not registered, has handed its handler over or waits out
-   * a `wait`, nor once a started call was answered with no receipt or threw, until the drain comes
-   * to it: a copy answered `unopened` holds the later mail back until its dead letter is stored,
-   * which goes once every item before it is finished (`endUnopened`). A started item that a new
-   * start of the merged view took off the queue (`viewStarted`) writes no receipt. One answered
-   * `wait` stops the drain once the items before it wrote their receipts (`waitOut`); one whose
-   * call threw fails the session there. It clears `draining` in the same turn it finds nothing to
-   * do, so an item queued after that starts the next drain rather than waiting on this one.
+   * a `wait`, no session mail while a change of scope holds it back (`mailHeld`), and nothing once
+   * a started call was answered with no receipt or threw, until the drain comes to it: a copy
+   * answered `unopened` holds the later mail back until its dead letter is stored, which goes once
+   * every item before it is finished (`endUnopened`). A started item that a new start of the merged
+   * view took off the queue (`viewStarted`) writes no receipt. One answered `wait` stops the drain
+   * once the items before it wrote their receipts (`waitOut`); one whose call threw fails the
+   * session there, but for a change of scope's (`orWait`). It clears `draining` in the same turn it
+   * finds nothing to do, so an item queued after that starts the next drain rather than waiting on
+   * this one.
    */
   private async drainQueue(): Promise<void> {
     try {
@@ -2540,6 +2764,7 @@ class Session implements NativeSession {
           ? this.queue.find(
               (item) =>
                 !this.parked.has(this.orderOf(item)) &&
+                !(this.mailHeld && this.orderOf(item) === this.ownMailbox) &&
                 !this.started.some((started) => started.work === item)
             )
           : undefined;
@@ -2572,7 +2797,7 @@ class Session implements NativeSession {
           ]);
           continue;
         }
-        const answered = await head.answered;
+        const answered = await this.orWait(head.answered);
         if (answered === "wait") {
           await this.waitOut();
           return;
@@ -2621,9 +2846,21 @@ class Session implements NativeSession {
     this.started.push(started);
   }
 
+  /** What a call came to, one that threw while the session's scope changes, or the context hands
+   *  over, counted as `wait`: the message or the report is then asked again, by this context or by
+   *  whoever takes over, and the change goes on. */
+  private async orWait<T>(ended: Promise<T>): Promise<T | "wait"> {
+    try {
+      return await ended;
+    } catch (error) {
+      if (this.handing && this.scopeChanges === 0) throw error;
+      return "wait";
+    }
+  }
+
   /** Runs `work` alone; false when it waits for the host, which stops the drain. */
   private async runAlone(work: Work, alone: () => Promise<Handled>): Promise<boolean> {
-    const handled = await alone();
+    const handled = await this.orWait(alone());
     if (handled === "parked") {
       this.parked.add(this.orderOf(work));
       return true;
@@ -2735,7 +2972,8 @@ class Session implements NativeSession {
     const { accepted, activated, pairCheck, viewAgain } = work;
     const predecessor = this.predecessorOf(accepted);
     if (predecessor !== undefined) {
-      return { alone: () => this.handleInherited(accepted, predecessor) };
+      const held = work.heldFrom !== undefined;
+      return { alone: () => this.handleInherited(accepted, predecessor, held) };
     }
     if (viewAgain) return { alone: () => this.startViewAgain() };
     if (pairCheck) return { alone: () => this.checkPair(accepted, activated) };
@@ -2990,7 +3228,7 @@ class Session implements NativeSession {
   private async show(accepted: AcceptedCopy, origin: NativeOrigin): Promise<HandleOutcome> {
     const { frame, payload, replay, session } = accepted;
     const source = copySource(accepted);
-    const answer = await this.host.handle({
+    const copy: NativeCopy = {
       session,
       publicationDigest: frame.item.copy.publication_digest,
       origin,
@@ -3003,7 +3241,8 @@ class Session implements NativeSession {
       ...(source === undefined ? {} : { source }),
       storedAtNs: frame.stored_at_ns,
       replay,
-    });
+    };
+    const answer = await this.callHost(() => this.host.handle(copy));
     if (HANDLE_OUTCOMES.includes(answer)) return answer;
     throw new TypeError(`the host answered a copy ${String(answer)}`);
   }
@@ -3136,13 +3375,13 @@ class Session implements NativeSession {
    * `unopened`, naming its frame's sequence, mailbox stream identity and exact stored time, until
    * the catch-up service stores it: the same request again after a retry refusal's interval or a
    * lost answer, and after `unavailableRetryMs` where a refusal ends nothing and names no retry
-   * (DEAD_LETTER_HOLDS), counted by its code each time and logged once for the copy. `stored` once it is durable. `passed`,
-   * with nothing written, when the session stopped or holds another mailbox identity than the
-   * frame's, since the new stream's read brings the copy again. `excluded` after an explicit
-   * `copy_not_found` or `bad_request`: no dead letter can exist, so the refusal is counted by its
-   * code and logged, and the copy passes with no `refused` record. `recover` when it was refused
-   * `retired` or `unknown`, which speak of the context: nothing passes the copy, and the context
-   * registers again and meets the copy again.
+   * (DEAD_LETTER_HOLDS), counted by its code each time and logged once for the copy. `stored` once
+   * it is durable. `passed`, with nothing written, when the session stopped or holds another
+   * mailbox identity than the frame's, since the new stream's read brings the copy again.
+   * `excluded` after an explicit `copy_not_found` or `bad_request`: no dead letter can exist, so
+   * the refusal is counted by its code and logged, and the copy passes with no `refused` record.
+   * `recover` when it was refused `retired` or `unknown`, which speak of the context: nothing
+   * passes the copy, and the context registers again and meets the copy again.
    */
   private async deadLetter(
     accepted: AcceptedCopy,
@@ -3258,11 +3497,11 @@ class Session implements NativeSession {
   /**
    * Stops every step the session runs on its own: its waits and timers, the registration and the
    * registration again, the reconnect recovery, catch-up, handing items to the host, the role
-   * receipts but the queues of the mailboxes in `keep`, the position writes, the sends and its
-   * live and control subscriptions. The connection and the context inbox stay, for `release` or
-   * the end's retirement. False when the session had stopped already.
+   * receipts unless `keepReceipts`, the position writes, the sends and its live and control
+   * subscriptions. The connection and the context inbox stay, for `release` or the end's
+   * retirement. False when the session had stopped already.
    */
-  private halt(keep: ReadonlySet<string> = new Set()): boolean {
+  private halt(keepReceipts = false): boolean {
     if (this.stopped) return false;
     this.stopped = true;
     const key = servedKey(this.session, this.context);
@@ -3270,8 +3509,8 @@ class Session implements NativeSession {
     for (const cancel of this.timers) cancel();
     this.timers.clear();
     for (const wake of [...this.sleepers]) wake();
-    this.receipts?.close(keep);
-    this.handlerStopped.resolve();
+    if (!keepReceipts) this.receipts?.close();
+    this.halted.resolve();
     this.keeper?.close();
     for (const subscription of this.subscriptions) subscription.unsubscribe();
     this.subscriptions = [];
@@ -3308,17 +3547,28 @@ export async function startNativeSession(options: NativeSessionOptions): Promise
   return session;
 }
 
+/** A change of scope's new context, as `./scope` holds it. */
+export interface ScopedContext {
+  readonly context: HeldContext;
+  /** Its first registration, which rejects when it is refused or the context stops first. */
+  readonly registered: Promise<void>;
+  /** Hands it what each context before it left. */
+  takeOver(left: readonly HandedOver[]): void;
+}
+
 /**
- * Starts a change of scope's new context as `startNativeSession` does, going on past its
- * registration only once `scoped.handOver` resolves. It resolves with the context and its first
- * registration, which rejects when the registration is refused or the context stops first. The
- * package's entry does not export it.
+ * Starts a change of scope's new context as `startNativeSession` does, holding its session mail
+ * back until `takeOver`. The package's entry does not export it.
  */
 export async function startScopedContext(
   options: NativeSessionOptions,
   scoped: ScopedStart
-): Promise<{ readonly context: NativeSession; readonly registered: Promise<void> }> {
+): Promise<ScopedContext> {
   const session = new Session(options, scoped);
   await session.start();
-  return { context: session, registered: session.registeredOnce() };
+  return {
+    context: session,
+    registered: session.registeredOnce(),
+    takeOver: (left) => session.takeOver(left),
+  };
 }

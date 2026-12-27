@@ -113,19 +113,25 @@ export function clusterHooks(cluster: NativeCluster, hooks: ClusterHooks): NatsC
   return open;
 }
 
-/**
- * Waits until no request of the sessions on `clock` waits for its answer: every catch-up request,
- * position and presence write and position read is answered, so a move of `clock` fires no
- * request's wait and no late answer is counted as one to no pending request. A row moves a
- * session's clock by a period of its own (a heartbeat, an hour) only after this, unless it means
- * a request's wait to fire.
- */
-export async function requestsAnswered(clock: DrivenClock, periods: NativePeriods): Promise<void> {
+/** How many requests of the sessions on `clock` wait for their answers. */
+export function requestsWaiting(clock: DrivenClock, periods: NativePeriods): number {
   const waits = new Set([periods.requestTimeoutMs, periods.catchupAnswerWaitMs]);
-  await until(
-    "every request on the clock answered",
-    () => !clock.pending().some((timer) => waits.has(timer.ms))
-  );
+  return clock.pending().filter((timer) => waits.has(timer.ms)).length;
+}
+
+/**
+ * Waits until no request of the sessions on `clock` waits for its answer, or no more than the
+ * `owed` a row keeps unanswered: every catch-up request, position and presence write and position
+ * read is answered, so a move of `clock` fires no request's wait and no late answer is counted as
+ * one to no pending request. A row moves a session's clock by a period of its own (a heartbeat, an
+ * hour) only after this, unless it means a request's wait to fire.
+ */
+export async function requestsAnswered(
+  clock: DrivenClock,
+  periods: NativePeriods,
+  owed = 0
+): Promise<void> {
+  await until("every request on the clock answered", () => requestsWaiting(clock, periods) <= owed);
 }
 
 /**
@@ -308,7 +314,9 @@ export async function storeCopyToTheNanosecond(
   await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish: undefined });
   try {
     const publicationId = options.publicationId ?? randomId128();
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      // A clock that steps by 10 ns keeps one ninth digit for a few hundred milliseconds.
+      if (attempt > 0) await Bun.sleep(50);
       const stored = { ...options, publicationId, nonce: randomId128() };
       const copy = await storeCopy(cluster, harness, user, stored);
       const storedAt = await copyStoredAt(harness, copy.seq);

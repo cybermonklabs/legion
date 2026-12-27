@@ -164,8 +164,8 @@ export class RoleReceipts {
   private readonly queues = new Map<string, Queue>();
   private readonly counts: Record<RoleReceiptCounter, number>;
   private closed = false;
-  /** Each wait for a mailbox's queue to settle (`settled`). */
-  private waits: { readonly mailbox: string; readonly resolve: () => void }[] = [];
+  /** Each wait for a mailbox's queue, or for every queue, to settle (`settled`). */
+  private waits: { readonly mailbox: string | undefined; readonly resolve: () => void }[] = [];
 
   constructor(options: RoleReceiptsOptions) {
     this.session = options.session;
@@ -240,32 +240,35 @@ export class RoleReceipts {
     }
   }
 
-  /** Resolves once the queue of role mailbox `mailbox` holds no receipt, each one durable or
-   *  ended, or the mailbox has no queue. */
-  settled(mailbox: string): Promise<void> {
+  /** Whether the queue of role mailbox `mailbox` holds a receipt that is neither durable nor
+   *  ended. */
+  owes(mailbox: string): boolean {
+    const queue = this.queues.get(mailbox);
+    return queue !== undefined && !queue.ended && queue.receipts.length > 0;
+  }
+
+  /** Resolves once the queue of role mailbox `mailbox`, or every queue where none is given, holds
+   *  no receipt, each one durable or ended. */
+  settled(mailbox?: string): Promise<void> {
     const { promise, resolve } = Promise.withResolvers<void>();
     this.waits.push({ mailbox, resolve });
     this.wake();
     return promise;
   }
 
-  /** Stops every queue but those of the mailboxes in `keep`, which go on; no outcome of a stopped
-   *  queue changes anything after this. */
-  close(keep: ReadonlySet<string> = new Set()): void {
-    if (keep.size === 0) this.closed = true;
-    for (const [mailbox, queue] of this.queues) {
-      if (keep.has(mailbox)) continue;
-      this.next(queue, "idle");
-      this.queues.delete(mailbox);
-    }
+  /** Stops every queue; no outcome of one changes anything after this. */
+  close(): void {
+    this.closed = true;
+    for (const queue of this.queues.values()) this.next(queue, "idle");
+    this.queues.clear();
     this.wake();
   }
 
-  /** Resolves each wait whose mailbox's queue has settled. */
+  /** Resolves each wait whose queues have settled. */
   private wake(): void {
     this.waits = this.waits.filter(({ mailbox, resolve }) => {
-      const queue = this.queues.get(mailbox);
-      if (queue !== undefined && !queue.ended && queue.receipts.length > 0) return true;
+      const mailboxes = mailbox === undefined ? [...this.queues.keys()] : [mailbox];
+      if (mailboxes.some((each) => this.owes(each))) return true;
       resolve();
       return false;
     });

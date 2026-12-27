@@ -229,6 +229,7 @@ function recording(host: HostStandIn): {
       reportGap: (gap) => host.reportGap(gap),
       follows: () => host.follows(),
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+      claimRoles: (context) => host.claimRoles(context),
       savedSourcePlace: (session, ctx, place) => host.savedSourcePlace(session, ctx, place),
       withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
       contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),

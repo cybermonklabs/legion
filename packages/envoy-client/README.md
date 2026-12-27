@@ -599,8 +599,9 @@ claim moved the live push to this context still reaches the host; a reconnect an
 identity each owe that read again. A page of the read is released only once it is whole: frames of
 as many sequences of its own request as its answer's `frames` counts arrived; otherwise nothing of
 it is released, no gap either, and it is asked again under a new request id. The owed read ends at
-a whole page with no frame whose `last_seq` is not above the position it was asked from, so a page
-of expired copies alone, which sends no frame, does not end it.
+a whole page with no frame whose `last_seq` is not above the position it was asked from, once that
+position has reached the last live frame the context discarded, so neither a page of expired copies
+alone, which sends no frame, nor an empty page asked below a discarded frame ends it.
 An `unavailable` answer cancels the page's answer wait and releases none of its frames or gaps.
 The next attempt uses a new request id after the full `retry_after_ms`, from the released head
 then current, including progress made by live traffic meanwhile. Intervals longer than one
@@ -635,8 +636,10 @@ new stream's read brings the copy again. A held role's copy goes to the role ser
 receipt instead. A copy whose envelope names a newer `format` waits for a newer reader: no
 receipt, no dead letter and no position move, with nothing after it handed over, counted once
 (`newerFormat`) and reported once to the host's `waitsForNewerReader`.
-`prepareSend(subject, body)` reads a send's body once and draws its
-publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id.
+`prepareSend(subject, body)` reads a send's subject and body once and draws its publication id, or
+answers `refused` with nothing charged or published: for the reason `subject`, a subject that is no
+literal one under `notifications.` within the contracts' bound, a role send's among them, since the
+library offers none; for `empty` and `envelope`, a body no recipient can read; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id.
 Each `publish()` of an `agent` send first takes one charge of the sender budget through
 catch-up's `charge`, whether or not the deployment sets a rate, which only catch-up knows; nothing
 gives a charge back, and a send past the server's max payload is refused before its charge. A
@@ -678,11 +681,20 @@ or `unknown` with no tail check, no report and no registration again, while a co
 only suspends it.
 `changeNativeScope(from, to)` moves a session to a new context, which reads its merged view up to
 its activation point while the old one is retired, a retirement refused either word taking the
-tail check and the registration again as a change does. A role mailbox the new context holds
-while the old one still works it is held at once but waits: the old context sends on the receipts
-it owes for it, and only once each is durable or ended does the new context read it from its
-claim's handled position and send receipts of it, while the new context's other mailboxes go on;
-the old context retires only after that, unless `endNativeSession` ends the session first.
+tail check and the registration again as a change does. Once the new context is registered, the
+library calls the host's `claimRoles(context)` with it, in which the host claims each of its roles
+for that context and hands each answer to `context.holdRole`; the old context is retired only after
+that call is answered, or two heartbeats after the change started. The change waits for the calls
+the old context's host has open, whose answers count there, and for at most two heartbeats for its
+position writes, dead letters and role receipts. A message answered `wait` does not hold it up: the
+new context hands it over again under the same digest where its access permits. The new context
+also takes over what the stream may no longer have: the copies the old one had not finished, and
+the gap reports its host had not saved. A role mailbox the new context holds while an earlier one
+still works it, or owes a receipt for it, is held at once but waits: only once each receipt is
+durable or ended does the new context read it from its claim's handled position, while its other
+mailboxes and its session mail go on. A second change can start before the first ended: the last
+context to register takes over from all of them, and an earlier change that had taken no mail yet
+rejects. A change back to an earlier access is that same context, started again and not retired.
 `returnToLegacy(contexts, delivery)` stops native delivery and builds the legacy relay's
 registration. Every time the library reads and every wait it arms goes through the `NativeClock`
 and `NativePeriods` its caller hands it (`systemClock` and `nativePeriods()` outside tests), so

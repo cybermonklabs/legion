@@ -4,6 +4,8 @@ import {
   isRetryChangeRefusal,
 } from "./catchup-client";
 import { after, type NativeClock } from "./clock";
+import type { HeldItem } from "./held-mail";
+import type { NativeGapReport } from "./host";
 import type { RandomId128 } from "./ids";
 import type { NativeSession } from "./session";
 
@@ -75,9 +77,29 @@ export const NATIVE_CONTEXT_ENDING: unique symbol = Symbol("native context endin
  *  return to the legacy path (`./scope`). The package's entry does not export it. */
 export const NATIVE_CONTEXT_HANDOVER: unique symbol = Symbol("native context handover");
 
+/** The key of the method by which a change of scope tells a context that it is under way
+ *  (`./scope`). The package's entry does not export it. */
+export const NATIVE_SCOPE_CHANGING: unique symbol = Symbol("native scope changing");
+
 /** The key of the method by which a context hands one role mailbox over to a change of scope's
  *  new context (`./scope`). The package's entry does not export it. */
 export const NATIVE_ROLE_HANDOVER: unique symbol = Symbol("native role handover");
+
+/** The key of the method by which a context that handed over says that it settled every role
+ *  receipt it owes (`./scope`). The package's entry does not export it. */
+export const NATIVE_RECEIPTS_SETTLED: unique symbol = Symbol("native receipts settled");
+
+/** How many of the library's heartbeats a write, a dead letter or a role receipt holds a handover
+ *  up for at most. */
+export const HANDOVER_HEARTBEATS = 2;
+
+/** What a context leaves to whoever takes the session's mail over. */
+export interface HandedOver {
+  /** The copies of session mail it accepted and had not finished. */
+  readonly mail: readonly HeldItem[];
+  /** The gap reports the host had not saved, in the order it owes them. */
+  readonly gaps: readonly NativeGapReport[];
+}
 
 /** A context the end operation holds: its background steps stopped, its connection and inbox
  *  kept. */
@@ -92,8 +114,9 @@ export interface NativeContextEnding {
   /** A retirement refused `retired` or `unknown` while the session runs on in another context:
    *  the tail check, and where it answers a challenge, or is refused `retired` or `unknown`, the
    *  host's report of it and then the registration again with the context's follow set and
-   *  `acknowledges` set to its binding. True once the retirement may be sent again. */
-  recheck(): Promise<boolean>;
+   *  `acknowledges` set to its binding. True once the retirement may be sent again; false, with
+   *  nothing more sent, once `open` turned false. */
+  recheck(open: () => boolean): Promise<boolean>;
   /** Closes the inbox and the connection, and resolves the context's `ended` as `ended`. */
   close(): Promise<void>;
   /** Closes the inbox and the connection with no retirement, and resolves the context's `ended`
@@ -108,23 +131,33 @@ export interface HeldContext extends NativeSession {
    *  already stopped. A context a handover stopped gives its hold once, and its receipt queues
    *  stop then. */
   [NATIVE_CONTEXT_ENDING](): NativeContextEnding | undefined;
-  /** Stops handing its host items, waits until the item its host holds is done and its last
-   *  position durable, and then stops every background step but the receipt queues of the role
-   *  mailboxes it hands over (`NATIVE_ROLE_HANDOVER`). Its hold is then `NATIVE_CONTEXT_ENDING`'s
-   *  to take. */
-  [NATIVE_CONTEXT_HANDOVER](): Promise<void>;
+  /** A change of the session's scope is under way, or, `false`, one failed: while any is, a host
+   *  call that ends in an error counts as answered `wait`, so that it cannot stop the context and
+   *  the change with it. */
+  [NATIVE_SCOPE_CHANGING](underWay: boolean): void;
+  /** Hands the session's mail over, once, a context that already stopped included: it hands its
+   *  host nothing more, waits for every open host call, and for its writes and dead letters until
+   *  `limit`, HANDOVER_HEARTBEATS of its own heartbeats unless given, passes or its connection
+   *  ends; and stops every background step but its role receipts, which it gives up at `limit`.
+   *  Its hold is then `NATIVE_CONTEXT_ENDING`'s to take. */
+  [NATIVE_CONTEXT_HANDOVER](limit?: Promise<void>): Promise<HandedOver>;
   /** Hands role mailbox `mailbox` over to a change of scope's new context: undefined when this
-   *  context no longer works it, else settles once its handler has handed over and each receipt
-   *  it owes for the mailbox is durable or ended. */
+   *  context neither works it nor owes a receipt for it, else settles once its handler has handed
+   *  over and each receipt it owes for the mailbox is durable or ended. */
   [NATIVE_ROLE_HANDOVER](mailbox: string): Promise<void> | undefined;
+  /** Settles once the context's handler has handed over and each role receipt it owes is durable
+   *  or ended. */
+  [NATIVE_RECEIPTS_SETTLED](): Promise<void>;
 }
 
 /** Whether `context` is one the library started. */
 function isHeldContext(context: NativeSession): context is HeldContext {
   return (
     NATIVE_CONTEXT_ENDING in context &&
+    NATIVE_SCOPE_CHANGING in context &&
     NATIVE_CONTEXT_HANDOVER in context &&
-    NATIVE_ROLE_HANDOVER in context
+    NATIVE_ROLE_HANDOVER in context &&
+    NATIVE_RECEIPTS_SETTLED in context
   );
 }
 
@@ -171,39 +204,57 @@ export function notRetired(context: string): ContextRetirement {
  */
 export type RetirementRefusalRule = "report" | "recheck";
 
+/** How far a retirement came, which a session that goes back to the context goes on from. */
+export interface RetirementProgress {
+  /** Its change id, from when a request of it may have reached the service until an answer that
+   *  ends it: until then it may still take effect. */
+  unanswered?: RandomId128;
+  /** Nothing more of it is sent. */
+  dropped: boolean;
+}
+
 /** Retires one held context on its own connection, one change, sending the same request again
  *  after each retry refusal's interval on the context's clock, and after a refusal `retired` or
- *  `unknown` as `rule` says, and reports every answer. */
+ *  `unknown` as `rule` says, and reports every answer. It keeps `progress` as it goes, goes on
+ *  under the change id that names, and stops once it is dropped. */
 export async function retireContext(
   ending: NativeContextEnding,
-  rule: RetirementRefusalRule
+  rule: RetirementRefusalRule,
+  progress: RetirementProgress = { dropped: false }
 ): Promise<ContextRetirement> {
   const { clock } = ending;
   const requestId = ending.newRequestId();
-  const change = ending.newChangeId();
+  const change = progress.unanswered ?? ending.newChangeId();
   const attempts: RetirementAttempt[] = [];
-  for (;;) {
+  while (!progress.dropped) {
     const sentAt = clock.now();
+    const before = progress.unanswered;
+    progress.unanswered = change;
     const outcome = await ending.retire(requestId, change);
     if (outcome.type !== "answer") {
+      if (outcome.type === "no_responders") progress.unanswered = before;
       attempts.push({ type: outcome.type, requestId, sentAt, endedAt: clock.now() });
       return { context: ending.context, attempts, retired: false };
     }
     const reply = outcome.value;
     attempts.push({ type: "answer", requestId, sentAt, answeredAt: clock.now(), reply });
+    if ("refusal" in reply && isRetryChangeRefusal(reply.refusal)) {
+      await after(clock, reply.refusal.retry_after_ms);
+      continue;
+    }
+    progress.unanswered = undefined;
     if ("result" in reply) return { context: ending.context, attempts, retired: true };
     if ("serviceError" in reply) return { context: ending.context, attempts, retired: false };
-    const { refusal } = reply;
-    if (isRetryChangeRefusal(refusal)) {
-      await after(clock, refusal.retry_after_ms);
-    } else if (
+    const { refused } = reply.refusal;
+    if (
       rule === "report" ||
-      (refusal.refused !== "retired" && refusal.refused !== "unknown") ||
-      !(await ending.recheck())
+      (refused !== "retired" && refused !== "unknown") ||
+      !(await ending.recheck(() => !progress.dropped))
     ) {
-      return { context: ending.context, attempts, retired: refusal.refused === "retired" };
+      return { context: ending.context, attempts, retired: refused === "retired" };
     }
   }
+  return { context: ending.context, attempts, retired: false };
 }
 
 /**

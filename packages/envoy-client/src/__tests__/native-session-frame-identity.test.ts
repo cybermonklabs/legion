@@ -184,6 +184,7 @@ const ROLE = "reviewer";
                   },
                   reportGap: (gap) => host.reportGap(gap),
                   waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+                  claimRoles: (context) => host.claimRoles(context),
                   savedSourcePlace: (session, ctx, place) =>
                     host.savedSourcePlace(session, ctx, place),
                   withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A native context whose view starts again no longer loses an unfinished copy or gap marker that has
+  left the stream meanwhile.
+time: 2026-12-27T07:40:00Z
+custom:
+  Issue: INFRA-9025

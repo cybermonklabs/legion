@@ -469,10 +469,22 @@ _NATIVE_PARTS = [
         "%s10, " % _NATIVE_RETENTION,
     ),
     (
+        "service_retention_access",
+        "service",
+        ["native-roles-retention"],
+        "%saccess " % _NATIVE_RETENTION,
+    ),
+    (
         "service_retention",
         "service",
         ["native-roles-retention"],
-        "^(?!%s(9(, position above the tail)?[)]|10, ))" % _NATIVE_RETENTION[1:],
+        "^(?!%s(9(, position above the tail)?[)]|10, |access ))" % _NATIVE_RETENTION[1:],
+    ),
+    (
+        "service_access_change",
+        "service",
+        ["native-access-change"],
+        None,
     ),
     (
         "service_session_end_full_store",

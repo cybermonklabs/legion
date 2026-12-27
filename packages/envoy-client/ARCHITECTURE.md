@@ -93,13 +93,27 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A page's frames travel apart from its answer, and its gaps can come with no frame, so only that count tells a page of gaps alone from one whose frames were lost; of a page that is not whole nothing is released, no gap either, and the mailbox is asked again under a new request id.
   A live frame that finds the reserve full is discarded and read by a later page, never a frame of the page, so a backlog larger than the buffer is read in pages and never loops.
   Each role mailbox a claim gives a context at a pair it does not hold it at is read once from the claim's handled position, with no host call, since a message stored just before the claim moved the live push reaches no subject the session listens on; a reconnect and a new mailbox identity each owe such a read too.
-  An owed read ends only at a whole page with no frame whose `last_seq` is not above the head it was asked from, since a page of expired copies alone sends no frame and the mailbox goes on past it.
+  An owed read ends only at a whole page with no frame whose `last_seq` is not above the head it was asked from, since a page of expired copies alone sends no frame and the mailbox goes on past it; and only once that head has reached the last live frame the context discarded, since only a later page brings that one.
   An unavailable page releases no staged frames or gaps and cancels its answer wait.
   Its full retry interval is preserved across bounded timer arms, then the mailbox is read under a new request id from its released head at that time, so live progress made meanwhile is kept.
 
 - Two contexts never work one role mailbox at once.
-  A change of scope's new context holds a mailbox the old one still works at once, but reads, decides and receipts nothing of it until the old context has handed it over: no copy of it with the host, and each receipt the old context owes for it durable or ended.
-  The old context's receipt queue of that mailbox outlives its handover, and the old context retires only after it has handed over each mailbox the new context holds, unless the session ends first.
+  A change of scope's new context holds a mailbox that an earlier context still works, or owes a receipt for, at once, but reads, decides and receipts nothing of it until that context has handed it over: no copy of it with the host, and each receipt it owes for it durable or ended.
+  Each mailbox is handed over by itself, and none waits for session mail or holds it up.
+
+- A change of scope always ends.
+  What it waits for is what the earlier contexts owe: an open host call, with no bound, since only the host can end it, and a position write, a dead letter or a role receipt for at most two heartbeats from the change's start, or not at all once their connection ended.
+  An act past that bound counts as not made and may still land, which repeats at most a message the host finished and answers `already-applied`.
+  A message that waits for its agent holds nothing up: the new context meets it again.
+  A host call that ends in an error meanwhile counts as `wait`, so it cannot stop the change.
+
+- A change of scope loses no session mail in silence.
+  The new context takes every copy that an earlier one accepted and had not finished, and every gap report its host had not saved, since the stream may hold neither by then; `HeldMail` keeps the copies, and a context keeps its own there too when its view starts again.
+  The stream still decides order and place: a copy the new view brings takes the held one's place, and a held copy goes to the host only once the view passed its place without it.
+  A held copy is admitted by the same rule as its stored twin, and one whose access the library cannot tell is not handed over: only catch-up can look up a GitHub copy's repository or a project's visibility.
+
+- The contexts of a session form one line in `scope.ts`, and the last to register takes over from every one before it, whether or not a change between them ended.
+  A change back to an earlier context's access is that context again, since the access gives the context its id, so its earlier run hands over before the later one reads the position: a position record has one writer.
 
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
   So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.

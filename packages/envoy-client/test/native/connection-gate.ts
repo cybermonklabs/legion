@@ -1,5 +1,7 @@
 import {
   ENVOY_CATCHUP_PREFIX,
+  ENVOY_POSITIONS_BUCKET,
+  ENVOY_ROLE_SERVICE_PREFIX,
   FRAME_HEADER,
   NATS_SEQUENCE_HEADER,
 } from "@legion/contracts/envoy-native";
@@ -21,15 +23,20 @@ import { connect } from "@nats-io/transport-node";
  * has not seen it; and it holds or loses what the service sent the session, the answer to a request
  * or a catch-up frame, before the session reads it, as a slow or lossy route would. The service
  * answers each request it gets itself; the gate touches only what crosses the session's connection.
+ *
+ * It takes a session's other durable acts as it does a catch-up request: a write of a position
+ * record is verb `position`, and a request to the role service `role.<verb>`.
  */
 
-/** A catch-up request the gate holds: its verb, its subject, the reply subject the session's
- *  inbox reads its answer on, and its body as text, which a row decodes as that verb's request. */
+/** A request the gate holds: its verb, its subject, the reply subject the session's inbox reads its
+ *  answer on, and its body as text, which a row decodes as that verb's request. */
 export interface HeldRequest {
   readonly verb: string;
   readonly subject: string;
   readonly reply: string;
   readonly data: string;
+  /** Sends the request on `connection` as the session did, as a route that delivers it late does. */
+  readonly land: (connection: NatsConnection) => void;
 }
 
 /** Which requests of a verb a rule takes: the next `count` whose body `which` takes, each one
@@ -97,11 +104,20 @@ interface Held {
   readonly pass: () => void;
 }
 
-/** The verb a session request's subject names, `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`. */
+/** The verb a session request's subject names: `<verb>` of
+ *  `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`, `role.<verb>` for the role service's, and
+ *  `position` for a write of a position record. */
 function sessionVerb(subject: string): string | undefined {
-  if (!subject.startsWith(ENVOY_CATCHUP_PREFIX)) return undefined;
-  const [verb, kind] = subject.slice(ENVOY_CATCHUP_PREFIX.length).split(".");
-  return kind === "session" ? verb : undefined;
+  if (subject.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.`)) return "position";
+  for (const [prefix, group] of [
+    [ENVOY_CATCHUP_PREFIX, ""],
+    [ENVOY_ROLE_SERVICE_PREFIX, "role."],
+  ] as const) {
+    if (!subject.startsWith(prefix)) continue;
+    const [verb, kind] = subject.slice(prefix.length).split(".");
+    return kind === "session" ? `${group}${verb}` : undefined;
+  }
+  return undefined;
 }
 
 /** The stream sequence a catch-up frame names, undefined for any other message. */
@@ -191,6 +207,10 @@ export function connectionGate(): ConnectionGate {
           subject,
           reply,
           data: new TextDecoder().decode(body),
+          land: (other) => {
+            const headers = options?.headers;
+            other.publish(subject, body, { reply, ...(headers === undefined ? {} : { headers }) });
+          },
           key: verb,
           pass: () => {
             if (!connection.isClosed()) publish(subject, payload, options);
@@ -225,6 +245,7 @@ export function connectionGate(): ConnectionGate {
           subject: request.subject,
           reply: request.reply,
           data: request.data,
+          land: request.land,
         })),
     release(verb) {
       const kept = requestRules.filter((each) => verb !== undefined && each.verb !== verb);
