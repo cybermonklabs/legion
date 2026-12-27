@@ -810,17 +810,19 @@ The answer the socket bridge writes itself for a frame the edge withholds carrie
 Neither the delivery count nor a consumer's delivered position tells a message an earlier relay framed: the count starts again at a restart that finds messages waiting for an acknowledgement, and a recreated consumer reports only the position it starts from.
 So each relay keeps a boundary H for each stream identity: the stream's last sequence, read by the consumer start itself (`bus.SessionConsumerStart.LastSeq`).
 H is the reading of the relay's first start on that stream.
-Each later start of any of the relay's runs that recreated the consumer raises that stream's H to its own reading where that is higher, and a start that kept the consumer leaves H.
-The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s `last_seq` and `boundary`.
+Each later start of any of the relay's runs that recreated the consumer, or found unconfirmed messages on the one it kept and had the server put them back, raises that stream's H to its own reading where that is higher, and any other start leaves H.
+A start that had messages put back raises H also to the delivered position it read, since another relay's pull can have been given a message between its two readings.
+The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s and `boundary_raised`'s `last_seq` and `boundary`.
 The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing.
-The consumer's delivered position before a start kept or recreated it (`PriorDelivered`) classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
+`PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back, as its last update answered.
+A first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
 Neither a boundary nor a prior-delivered position from another stream classifies a new stream's messages.
 A copy of a message another relay framed counts as a first send, not as `redelivered`, when this relay has not sent it before, receives it as delivery 1, and holds it at a sequence above every delivered position its starts read, since no record across listeners says that an earlier relay framed it.
 Such a copy comes from a reset of the consumer's history between the two relays' pulls of the message, in either order and whichever relay frames it first, by a recreation or by a delete and a new create at any process, or, in the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`), from a replaced consumer that still delivers to one relay while a later consumer of the session delivers to the other, from the replacement's publication until the replaced consumer's delete, which can come late or fail.
 
 An earlier relay stops framing only when its listener's session cache hears of the move, through the cache's KV watch (`sessionRelays.onChange` and `wanted`), and nothing bounds when it hears: `relayPruneInterval`, 30 s, bounds only lapsed records.
-While two relays of one session overlap, a new relay that kept the consumer can be sent a message after the earlier relay took its receipt, and both count it as delivered ("Moves", below).
+While two relays of one session overlap, a new relay that kept the consumer can be sent a message after the earlier relay took its receipt, and both count it as delivered unless a start of the new one that had messages put back raised its H first ("Moves", below).
 
 ### Open receipts
 
@@ -1176,10 +1178,11 @@ So the records of sessions whose events interleave split by listener, process, r
 | `relay_start` | the relay's first successful consumer start | `cause`: `binding` for a relay a gain made, `registration` for one a registration made, `cache` for one a cache change outside a gain made, or `other`, and where notices combine, `binding` comes before `registration` and `registration` before `cache`; `last_seq`; `move_kind`, on every start: `machine` or `binding`, the kind of the move its judgment counted in `envoy_session_relay_moves_total`, or `none` for a start that counted none; for a start a gain made, `bind_id`, `consumer_created`, `consumer_delivered` and `move_counted`, the inputs and the result of its move judgment |
 | `run_replaced` | a new run replaces a run of the same relay | `cause`: `new_epoch`, `resumed_after_end`, `returning` or `other` |
 | `consumer_recreated` | a successful start recreates the consumer | `last_seq` and the resulting `boundary` |
+| `boundary_raised` | a successful start that kept the consumer leaves H above its value before that start, or, on a relay's first start, above that start's `last_seq` | `last_seq` and the resulting `boundary` |
 | `forget` | a run forgets its frames | `cause`: `pause`, `pull_end`, `hand_over` or `other`; `stream_seqs`, the stored sequences of the frames it forgot |
 | `relay_end` | the relay finisher ends the relay | `cause`: `not_ours`, `session_gone`, `binding_lost`, `listener_stopping` or `other`; `open_receipts`, the count the end adds to `envoy_session_delivery_open_receipts_total` |
 
-A reconnect's new pass writes no `relay_start` and no `run_replaced`: it writes the `consumer_recreated` of a recreation it makes, and the retirement of a pause's probe before it writes the `forget` of the probe's token where the session has not answered the probe `done` or `nak`.
+A reconnect's new pass writes no `relay_start` and no `run_replaced`: it writes the `consumer_recreated` of a recreation it makes or the `boundary_raised` of a raise, and the retirement of a pause's probe before it writes the `forget` of the probe's token where the session has not answered the probe `done` or `nak`.
 A run canceled before any successful start writes no start and no end, and counts no open receipt.
 A relay end's `cause` is the one whose decision the run recorded first: the run's own lookup of its session, or a stop of the run by the relay loop or by the listener's stop, so a stop that comes after that decision records nothing and does not change it.
 A run that replaces one whose end was decided for a cause that ends its relay, as a registration of a new epoch heard after that decision does, starts a relay of its own, which writes `relay_start` rather than `run_replaced`.

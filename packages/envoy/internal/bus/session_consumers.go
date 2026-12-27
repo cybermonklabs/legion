@@ -556,7 +556,8 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
 		return keepFailed(err)
 	}
-	if info.NumAckPending > 0 {
+	redeliver := info.NumAckPending > 0
+	if redeliver {
 		config, _ := s.updated(info.Config, filters)
 		requeued, err := s.requeueUnacked(ctx, name, config)
 		if err != nil {
@@ -568,7 +569,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 	}
 	s.setPendingStart(name, 0)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, Requeued: info.NumAckPending}.withPrior(info), "", nil, nil
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending}.withPrior(info), "", nil, nil
 }
 
 type judgedEnd struct {
