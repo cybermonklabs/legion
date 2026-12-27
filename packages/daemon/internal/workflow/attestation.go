@@ -129,7 +129,8 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 			if task.State != record.TaskPassed || !joinedCurrent(stored, task) ||
 				!taskAttested(stored, task.Task, evidence, onMain) ||
 				!attesterCovered(stored, task.Task, task.Task, evidence, onMain) ||
-				!containsAttestationHeads(stored, task, evidence) {
+				!containsAttestationHeads(stored, task, evidence) ||
+				!independentPassStands(stored, task.Task, evidence) {
 				continue
 			}
 			done, err := e.inputsDone(ctx, tx, issue, stored, task)
@@ -426,7 +427,8 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 		return false, err
 	}
 	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence, onMain) ||
-		!attesterCovered(stored, task.Task, task.Task, evidence, onMain) || !containsAttestationHeads(stored, task, evidence) {
+		!attesterCovered(stored, task.Task, task.Task, evidence, onMain) || !containsAttestationHeads(stored, task, evidence) ||
+		!everyMergedImplementationIndependent(stored, task.Task, evidence) {
 		return false, nil
 	}
 	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)

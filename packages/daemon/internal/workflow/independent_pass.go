@@ -1,0 +1,87 @@
+package workflow
+
+import (
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// planAuthors are the agents that wrote an implementation of the task, read from its implementing
+// steps. It reports known false where the task has no implementing step or one of them names no
+// agent: an author the plan cannot name cannot be compared with an attester.
+func planAuthors(stored *record.StoredPlan, task string) (authors []string, known bool) {
+	if stored == nil {
+		return nil, false
+	}
+	wrote := false
+	for _, step := range stored.Steps[task] {
+		if step.Type != plan.TypeImplementation {
+			continue
+		}
+		wrote = true
+		name := string(step.AgentName())
+		if name == "" {
+			return nil, false
+		}
+		if !slices.Contains(authors, name) {
+			authors = append(authors, name)
+		}
+	}
+	return authors, wrote
+}
+
+// attesterAgent is the agent of the step an attestation was made at. It reads the plan's agent,
+// never the run's claim, which in this engine is the role's and carries no authorship.
+func attesterAgent(stored *record.StoredPlan, a record.Attestation) string {
+	if stored == nil {
+		return ""
+	}
+	for _, step := range stored.Steps[a.Attester] {
+		if step.Position == a.Position {
+			return string(step.AgentName())
+		}
+	}
+	return ""
+}
+
+// independentPassStands maps the stored plan and its evidence into the one decision both gates
+// ask, core.IndependentPassStands. It reads records and decides nothing of its own.
+func independentPassStands(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return false
+	}
+	authors, known := planAuthors(stored, task)
+	var passes []core.AttestedPass
+	for _, a := range evidence {
+		if a.Task != task {
+			continue
+		}
+		passes = append(passes, core.AttestedPass{Agent: attesterAgent(stored, a),
+			Current: stored.CurrentAttestationPass(a, row.PassedHead)})
+	}
+	return core.IndependentPassStands(authors, known, passes)
+}
+
+// mergedImplementationsOf are the implementations a merge of the task carries: those it joined,
+// and its own where it implements.
+func mergedImplementationsOf(stored *record.StoredPlan, task string) []string {
+	included := stored.ImplementationInputs(task)
+	if stored.Implements(task) && !slices.Contains(included, task) {
+		included = append(included, task)
+	}
+	return included
+}
+
+// everyMergedImplementationIndependent reports whether every implementation the merge carries
+// holds a current pass from a named agent that wrote none of it.
+func everyMergedImplementationIndependent(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
+	for _, id := range mergedImplementationsOf(stored, task) {
+		if !independentPassStands(stored, id, evidence) {
+			return false
+		}
+	}
+	return true
+}
