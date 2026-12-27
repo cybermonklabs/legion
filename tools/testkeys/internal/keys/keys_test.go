@@ -1900,6 +1900,37 @@ func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t 
 	}
 }
 
+// No file of any package changes here, only the reason to refuse the binary, so a kept run learns of
+// it from the binary's own key. This test gives auditedC a list of its own and runs alone.
+func TestAFileTheRepositoryGainsTakesTheKeyFromAKeptRun(t *testing.T) {
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{
+		"third.go": "package third\n\nfunc N() int64\n",
+		"third.s":  "#include \"one.h\"\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $ONE, ret+0(FP)\n\tRET\n",
+		"one.h":    "#define ONE 1\n",
+	})
+	c := newUser(t, proxy, nil)
+	c.track()
+	bin := c.load(golist.Options{})
+	i := slices.IndexFunc(bin.Packages, func(p *golist.Package) bool { return p.Path == "example.com/third" })
+	saved := auditedC
+	t.Cleanup(func() { auditedC = saved })
+	auditedC = append(slices.Clone(saved), bin.Packages[i].Module)
+	e := &Engine{Store: store.NewMemory(), Analyser: "test"}
+	for name, key := range byName(runOn(t, e, bin)) {
+		if len(key) != 64 {
+			t.Fatalf("%s has no key: %s", name, key)
+		}
+	}
+	c.write("lib/one.h", "")
+	c.track()
+	for name, key := range byName(runOn(t, e, bin)) {
+		if !strings.Contains(key, "its include of one.h could name the repository's lib/one.h") {
+			t.Errorf("the repository now holds lib/one.h and the kept run gives %s %q, want no key", name, key)
+		}
+	}
+}
+
 func TestCAuditReadsEverySourceAndRejectsForbiddenIncludes(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string]map[string]string{
