@@ -40,10 +40,12 @@ python3 - "$work"/out/*.jsonl <<'PY'
 import collections, json, sys
 rows = [json.loads(l) for f in sys.argv[1:] for l in open(f)]
 made = [r for r in rows if not r.get("skipped")]
-print(f"{'change':58} made bite  kept-tests-run  of them testkeys runs  wrong keeps")
+def wrong(rows, named):
+    return sum(w["named"] == named for r in rows for w in r.get("wrong_keeps") or [])
+print(f"{'change':58} made bite  kept-tests-run  of them testkeys runs  wrong: named  silent  flaky")
 for kind in sorted({r["change"] for r in rows}) + [None]:
     some = [r for r in made if kind in (None, r["change"])]
-    print(f"{kind or 'all':58} {len(some):4} {sum(r['bites'] for r in some):4} {sum(r['kept'] for r in some):15} {sum(r['kept_and_testkeys_runs'] for r in some):23} {sum(len(r.get('wrong_keeps') or []) for r in some):12}")
+    print(f"{kind or 'all':58} {len(some):4} {sum(r['bites'] for r in some):4} {sum(r['kept'] for r in some):15} {sum(r['kept_and_testkeys_runs'] for r in some):23} {wrong(some, True):13} {wrong(some, False):7} {sum(len(r.get('flaky') or []) for r in some):6}")
 print("not made:", dict(collections.Counter(r["skipped"].split(":")[0] for r in rows if r.get("skipped"))))
 for r in made:
     print(json.dumps(r))

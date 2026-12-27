@@ -35,18 +35,31 @@ import (
 
 // report is one change and what came of it.
 type report struct {
-	Change  string   `json:"change"`
-	Decl    string   `json:"decl"`
-	Skipped string   `json:"skipped,omitempty"`
-	Kept    int      `json:"kept"`
-	Finer   int      `json:"kept_and_testkeys_runs"`
-	Runs    int      `json:"runs"`
-	Bites   bool     `json:"bites"`
-	Broke   string   `json:"broke,omitempty"`
-	Wrong   []string `json:"wrong_keeps,omitempty"`
-	Flaky   []string `json:"flaky,omitempty"`
-	KeptRan int      `json:"kept_passed"`
-	Seconds float64  `json:"seconds"`
+	Change  string  `json:"change"`
+	Decl    string  `json:"decl"`
+	Skipped string  `json:"skipped,omitempty"`
+	Kept    int     `json:"kept"`
+	Finer   int     `json:"kept_and_testkeys_runs"`
+	Runs    int     `json:"runs"`
+	Bites   bool    `json:"bites"`
+	Broke   string  `json:"broke,omitempty"`
+	Wrong   []wrong `json:"wrong_keeps,omitempty"`
+	Flaky   []wrong `json:"flaky,omitempty"`
+	KeptRan int     `json:"kept_passed"`
+	Seconds float64 `json:"seconds"`
+}
+
+// wrong is a kept test that failed after the change. Fails and Before are how many of Of runs of the test alone fail with
+// the change and without it. A test need not take the changed path in each run, so one failure more than before counts.
+//
+// Named says that the test can reach the changed declaration by mention from what it used. Then a keep names that
+// declaration as one that the recorded run did not run, and the keep is not silent.
+type wrong struct {
+	Test   string `json:"test"`
+	Named  bool   `json:"named"`
+	Fails  int    `json:"fails"`
+	Before int    `json:"before"`
+	Of     int    `json:"of"`
 }
 
 type bench struct {
@@ -56,8 +69,9 @@ type bench struct {
 	limit                     time.Duration
 	base                      string
 	options                   analysis.Options
-	// kept are the tests that the engine keeps with no change.
+	// kept are the tests that the engine keeps with no change, and ran the tests of which each declaration is in the record.
 	kept []string
+	ran  map[string]map[string]bool
 }
 
 func main() {
@@ -102,8 +116,7 @@ func run() error {
 	if b.was.Unknown != "" {
 		return fmt.Errorf("nothing can be kept: %s", b.was.Unknown)
 	}
-	ran, err := b.settle(ctx)
-	if err != nil {
+	if b.ran, err = b.settle(ctx); err != nil {
 		return err
 	}
 	for _, p := range b.was.Packages {
@@ -120,7 +133,7 @@ func run() error {
 		return err
 	}
 	defer log.Close()
-	all, err := changes(b.was, ran)
+	all, err := changes(b.was, b.ran)
 	if err != nil {
 		return err
 	}
@@ -344,24 +357,49 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 		if slices.Contains(passed, name) {
 			continue
 		}
-		// One failure can be chance. A keep is wrong where the test fails alone three times with the change
-		// and passes alone three times without it.
-		failures, passes := 0, 0
-		for range 3 {
-			if again, _ := b.tests(ctx, binary, []string{name}); len(again) == 0 {
-				failures++
-			}
-			if again, _ := b.tests(ctx, b.base, []string{name}); len(again) == 1 {
-				passes++
-			}
-		}
-		if failures == 3 && passes == 3 {
-			r.Wrong = append(r.Wrong, name)
+		one := b.compare(ctx, binary, name)
+		one.Named = b.reaches(name, c.decl)
+		if one.Before == 0 && one.Fails > 0 {
+			r.Wrong = append(r.Wrong, one)
 		} else {
-			r.Flaky = append(r.Flaky, fmt.Sprintf("%s: alone it fails %d of 3 with the change and passes %d of 3 without", name, failures, passes))
+			r.Flaky = append(r.Flaky, one)
 		}
 	}
 	return r, nil
+}
+
+// compare runs a test alone with the change and without it, in turn. Three failures against three passes are enough. Else
+// it goes on, because a test that takes the changed path in one run of three can well pass three times.
+func (b *bench) compare(ctx context.Context, binary, name string) wrong {
+	const few, many = 3, 40
+	one := wrong{Test: name}
+	for one.Of < many {
+		if again, _ := b.inOne(ctx, binary, []string{name}); len(again) == 0 {
+			one.Fails++
+		}
+		if again, _ := b.inOne(ctx, b.base, []string{name}); len(again) == 0 {
+			one.Before++
+		}
+		if one.Of++; one.Of == few && one.Fails == few && one.Before == 0 {
+			break
+		}
+	}
+	return one
+}
+
+// reaches says whether a test reaches a declaration by mention from what its record holds.
+func (b *bench) reaches(test, decl string) bool {
+	var from []int32
+	to := int32(-1)
+	for i, u := range b.was.Uses {
+		if b.ran[u.ID][test] || u.Runs || u.ID == b.was.Path+"."+test || u.ID == b.was.Path+"_test."+test {
+			from = append(from, int32(i))
+		}
+		if u.ID == decl {
+			to = int32(i)
+		}
+	}
+	return slices.Contains(analysis.Closure(b.was.Uses, from...), to)
 }
 
 var ended = regexp.MustCompile(`(?m)^\x16--- (PASS|FAIL|SKIP): (\S+)`)

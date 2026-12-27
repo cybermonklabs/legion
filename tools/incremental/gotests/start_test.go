@@ -333,9 +333,11 @@ func TestDoubtAFileThatOnlyTheCompilerRefuses(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			doubt{
 				files: map[string]string{"p.go": helped, "p_test.go": answers, "words.txt": "one"},
-				test:  "TestAnswer",
-				sees:  writing("q.go", "package project\n\nvar words int = \"one\"\n"),
-				miss:  writing("q.go", "package project\n\n"+text),
+				// The stand-in host takes no build that fails.
+				engine: true,
+				test:   "TestAnswer",
+				sees:   writing("q.go", "package project\n\nvar words int = \"one\"\n"),
+				miss:   writing("q.go", "package project\n\n"+text),
 			}.run(t)
 		})
 	}
@@ -365,11 +367,11 @@ func TestDoubtAPackageThatIsInAnotherDirectory(t *testing.T) {
 func TestAFlagOfTheTestsInGOFLAGSIsRefused(t *testing.T) {
 	engine := program(t)
 	for flags, refused := range map[string]string{
-		"-mod=mod":                 "",
-		"-mod=mod -count=1 -v":     "",
-		"-mod=mod -short":          "-short",
-		"-short=true -mod=mod":     "-short=true",
-		"-mod=mod --timeout=5m":    "--timeout=5m",
+		"-mod=mod":                  "",
+		"-mod=mod -count=1 -v":      "",
+		"-mod=mod -short":           "-short",
+		"-short=true -mod=mod":      "-short=true",
+		"-mod=mod --timeout=5m":     "--timeout=5m",
 		"'-run=TestOther' -mod=mod": "-run=TestOther",
 	} {
 		h := only(t, map[string]string{"p.go": helped, "p_test.go": answers})

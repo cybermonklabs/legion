@@ -90,7 +90,7 @@ var ofTests = regexp.MustCompile(`(^|[\s'"])--?(bench\w*|cover\w*|cpu|exec|failf
 // compiles says why the compiler refuses the test binary. It refuses more than go/types does, such as a //go:embed where
 // embed is not imported, and then go test runs no test at all. The go command keeps each package that it compiled.
 func compiles(ctx context.Context, root, path string, f flags) error {
-	_, err := command(ctx, root, "go", append(append([]string{"list", "-test", "-export", "-f", ""}, f.args()...), path)...)
+	_, err := command(ctx, root, "go", append(append([]string{"list", "-test", "-export", "-f", `{{""}}`}, f.args()...), path)...)
 	return err
 }
 
