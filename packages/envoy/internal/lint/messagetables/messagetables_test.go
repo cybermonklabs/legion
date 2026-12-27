@@ -27,7 +27,8 @@ var testAllowed = []string{
 // module, words of a sentence, a column chosen at run time (the base's history step), an entry of
 // Allowed, an exemption, an exemption of one file (the copy of the moved posts, whose holder's name
 // in another file of its package, and an init there, are refused), a test file, a helper package of
-// tests and the migrations.
+// tests and the migrations. Outside Dispatch's own packages, one that imports a Postgres driver or a
+// package of Dispatch's is judged alike, and one that imports neither is not.
 func TestTheRuleRefusesEachFormThatNamesAMessageTable(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), newAnalyzer(testAllowed),
@@ -36,7 +37,10 @@ func TestTheRuleRefusesEachFormThatNamesAMessageTable(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/store",
 		"github.com/sjawhar/envoy/internal/dispatch/store/storetest",
 		"github.com/sjawhar/envoy/internal/dispatch/store/migrations",
-		"github.com/sjawhar/envoy/cmd/dispatch-seed")
+		"github.com/sjawhar/envoy/cmd/dispatch-seed",
+		"github.com/sjawhar/envoy/cmd/merge-bot-check",
+		"github.com/sjawhar/envoy/going/eval",
+		"github.com/sjawhar/envoy/agentloop/anthropicsdk")
 }
 
 // An entry of Allowed whose reader names no message table any more is reported at its

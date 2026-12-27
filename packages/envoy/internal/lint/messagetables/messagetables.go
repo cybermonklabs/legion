@@ -4,9 +4,10 @@
 // triggers alone carry an act between the two, so a Go statement that reads a message table reads
 // what a comment already holds, and one that writes it writes past the comment.
 //
-// The rule reads every Go string of each non-test file of the module, but those of a helper
-// package of tests (a package whose name ends in test, such as storetest) and of the migrations,
-// as package sqltext folds it, and refuses:
+// The rule reads every Go string of each non-test file of the packages that can send SQL to
+// Dispatch's database (reachesTheDatabase), but those of a helper package of tests (a package whose
+// name ends in test, such as storetest) and of the migrations, as package sqltext folds it, and
+// refuses:
 //
 //   - a message table (Tables) after from, join, into, update, table, references or using, or
 //     after a comma in a from list;
@@ -52,7 +53,7 @@ var Analyzer = newAnalyzer(Allowed)
 func newAnalyzer(allowed []string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "messagetables",
-		Doc:      "reports, in a non-test file of a package that is no helper of tests, a Go string whose SQL names a message table or a column that names a message (messagetables.Tables, messagetables.ColumnTables) outside messagetables.Exemptions and messagetables.Allowed, and an entry of messagetables.Allowed that names none",
+		Doc:      "reports, in a non-test file of a package that can send SQL to Dispatch's database and is no helper of tests, a Go string whose SQL names a message table or a column that names a message (messagetables.Tables, messagetables.ColumnTables) outside messagetables.Exemptions and messagetables.Allowed, and an entry of messagetables.Allowed that names none",
 		Requires: []*analysis.Analyzer{sqltext.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, allowed) },
 	}
@@ -106,11 +107,6 @@ var Exemptions = []Exemption{
 	{Package: "internal/dispatch/releaseonepin", File: "base_senders.go", Holder: "LaterReleasePostSQL", Reason: baseSendersReason},
 	{Package: "internal/dispatch/releaseonepin", File: "base_senders.go", Holder: "LaterReleaseMessageAttemptSQL", Reason: baseSendersReason},
 	{Package: "internal/dispatch/releaseonepin", File: "guard_skips.go", Holder: "GuardSkips", Reason: baseSendersReason},
-	{Package: "internal/lint/itemwriters", Holder: "itemRowTables", Reason: "a code rule's own list of the tables it holds writers of"},
-	{Package: "internal/lint/searchlabel", Holder: "Columns", Reason: "a code rule's own list of the tables it holds writers of"},
-	{Package: "internal/lint/lockwaits", Holder: "Exemptions", Reason: "a code rule's own list of the statements that wait for a lock on purpose, which names the copy of the moved posts' reads of the message tables"},
-	{Package: "internal/lint/messagetables", Holder: "Tables", Reason: "this rule's own list of the tables it refuses"},
-	{Package: "internal/lint/messagetables", Holder: "ColumnTables", Reason: "this rule's own list of the tables it refuses"},
 }
 
 // Allowed is every reader of a message table that the base release this one stands on holds and
@@ -170,8 +166,21 @@ func NamesMessage(statement string) (string, bool) {
 const readComments = "every stored message is a comment with the same id, and the bridge's triggers alone carry an act between the two: " +
 	"read and write the comment side, or, for a reader of the base release that its own change has not moved yet, name it in messagetables.Allowed"
 
+// reachesTheDatabase is whether pkg, a package of the module, can send SQL to Dispatch's database: it is
+// one of Dispatch's own, or it imports one, or it imports a Postgres driver.
+func reachesTheDatabase(pkg *types.Package) bool {
+	return ofDispatch(pkg.Path()) || report.InModule(pkg.Path()) && slices.ContainsFunc(pkg.Imports(), func(imported *types.Package) bool {
+		return ofDispatch(imported.Path()) || imported.Path() == "database/sql" || strings.HasPrefix(imported.Path(), "github.com/jackc/pgx/")
+	})
+}
+
+// ofDispatch is whether the package at path is one of the Dispatch server's or of its commands.
+func ofDispatch(path string) bool {
+	return strings.HasPrefix(path, report.ModulePath+"/internal/dispatch/") || strings.HasPrefix(path, report.ModulePath+"/cmd/dispatch")
+}
+
 func run(pass *analysis.Pass, allowed []string) error {
-	if !report.InModule(pass.Pkg.Path()) || strings.HasSuffix(pass.Pkg.Name(), "test") {
+	if !reachesTheDatabase(pass.Pkg) || strings.HasSuffix(pass.Pkg.Name(), "test") {
 		return nil
 	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
