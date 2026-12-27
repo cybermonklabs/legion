@@ -20,38 +20,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	laterDirect   = "s-direct"
-	laterCarried  = "s-carried"
-	laterRetried  = "s-retried"
-	laterCast     = "s-cast"
-	laterTaken    = "s-taken"
-	laterRolled   = "s-rolled"
-	laterMoved    = "s-moved"
-	laterEdited   = "s-edited"
-	laterReplied  = "s-replied"
-	laterLate     = "s-late"
-	laterFlaky    = "s-flaky"
-	laterEarly    = "s-early"
-	laterWindow   = "s-window"
-	laterAdopted  = "s-adopted"
-	laterMirror   = "s-mirrored"
-	laterNamed    = "s-named"
-	laterRaced    = "s-raced"
-	laterPaired   = "s-paired"
-	laterHeld     = "s-held"
-	laterHeldRole = "later-held"
+	laterDirect  = "s-direct"
+	laterCarried = "s-carried"
+	laterRetried = "s-retried"
+	laterCast    = "s-cast"
+	laterTaken   = "s-taken"
+	laterRolled  = "s-rolled"
+	laterMoved   = "s-moved"
+	laterEdited  = "s-edited"
+	laterReplied = "s-replied"
+	laterLate    = "s-late"
+	laterFlaky   = "s-flaky"
+	laterEarly   = "s-early"
+	laterWindow  = "s-window"
+	laterAdopted = "s-adopted"
+	laterMirror  = "s-mirrored"
+	laterNamed   = "s-named"
+	laterRaced   = "s-raced"
 )
 
 const (
 	laterRounds          = 5
 	laterPassChain       = 20
-	laterNextPassRead    = "min(d.next_attempt_at)"
+	laterNextPassRead    = "then now() else d.next_attempt_at"
 	laterDueReadMark     = "false as past_bound"
 	laterRenewalMark     = "upd_intents as ("
 	laterRelayLockedRead = "d.requested_by, d.claimed_at + "
@@ -64,125 +59,6 @@ var laterPassRead = []string{"from delivery_intents newer", "union all"}
 
 var laterPlanSizes = []int{1000, 16000}
 
-// TestTheOutboxLeavesARelease1PostAlone: while this build serves one database beside a later
-// release that keeps direct messages as comments, the outbox leaves every row only that release
-// writes or relays as it found it - no send, no settle, no claim, no renewal of a claim, no
-// adoption - and none of them holds back a row of this build behind it on its lane.
-//
-// The later release's rows are written by SQL, comments_one_owner dropped in the test's own
-// database and T-1 routed to s-edited, each with an intent of this build behind it on its lane
-// where it has an intent, and each comment intent of that release on a post with a message side
-// under the message's own key (model.MessageIdempotencyKey), as that release commits it:
-//   - a direct post (a comment with no issue and no document) to s-direct whose two attempts have no
-//     claim, the first opened 30 hours ago and the second, a Retry's, 10 minutes ago, each with
-//     its intent on agent:s-direct: the first's committed 30 hours ago and first tried in its
-//     first minute, past the day of an intent tried inside it, the second's waiting out a back-off
-//     (one intent to an attempt, as delivery_intents_attempt allows), with two direct messages to
-//     s-direct behind them;
-//   - two carried posts (a comment and a message of one id, with no comment.created) whose
-//     attempts are mirrored on the message side and named there by their comment intents, due on
-//     T-1's lane to s-carried - the first's new attempt under a lapsed claim, its first attempt
-//     abandoned behind it, the second's attempt with no claim - with an issue comment to s-carried
-//     behind them;
-//   - a carried direct message whose new attempt a Retry of this build in the same mode took over
-//     through the route, its claim aged past the claims' renewal on both sides, its message intent
-//     due on agent:s-retried beside the later release's comment intent of the same attempt, with a
-//     direct message to s-retried behind it;
-//   - a carried broadcast copy to s-cast in the same state, the Retry's intent a broadcast one, with
-//     a direct message to s-cast behind it;
-//   - the comment-side pair a rollback can leave, on a reply of its own on T-1 to s-taken in the
-//     carried thread, with its comment.created and its messages row: attempt 2, a Retry of this
-//     build as a message whose message intent is due under the claim it took, and its copy on the
-//     comment side that release's comment Retry took over with its claim, aged past the claims'
-//     renewal, on both sides and its comment intent, also due, with an issue comment to s-taken
-//     behind them;
-//   - the shape a rollback leaves, on a reply of its own on T-1 to s-rolled in the carried thread:
-//     attempt 2, named by a Retry of this build in its mode whose message intent is due under the
-//     claim it took, and by that release's comment intent over its mirror, which took the attempt
-//     with a claim of its own, aged past the claims' renewal, on both sides and waits out a
-//     back-off, with an issue comment to s-rolled behind them;
-//   - a carried post whose own first attempt only the adoption's comment arm owes;
-//   - the first carried post's edit adding a mention of s-edited, T-1's session, its event still
-//     to be published;
-//   - a reply in the carried thread (a message and a comment of one id, with its comment.created,
-//     still to be published), whose thread s-replied follows, whose comment intent the outbox
-//     relays under its own key; then, with this build's relay of its message intents and its
-//     claims' renewal held, the later release mirrors that attempt, sent, to the message side, a
-//     Retry of this build in aside through the route opens message attempt 2 under a message
-//     intent, that release mirrors attempt 2 to the comment side in step, both claims and the
-//     opening of attempt 2 lapse, an adoption pass takes nothing, and the hold ends;
-//   - two full batches (batchSize each), older than any attempt an older build left and owed but
-//     for an intent that names each, which only the adoption's read leaves out: replies on T-1 to
-//     s-mirrored, each with a Retry of this build as a message, pending under a claim that lapsed
-//     66 hours ago, its message intent waiting out a back-off three hours out, which the later
-//     release mirrored to the comment side in step; and posts on T-1 the later release carried
-//     into comments, to s-named, whose message attempt and its comment side are pending in step
-//     under a claim that lapsed 65 hours ago, named by a comment intent that waits out a back-off;
-//   - two posts to the role later-kept that it carried into comments, one on no issue and no
-//     document and one on T-2, each with its attempt on both sides queued with no session and no
-//     reply under the copy of its delivery kept on the role's kept lane, which names it as a
-//     comment; their expiry notices come in that order, the first's with its forward unconfirmed,
-//     and then the notices of two posts of this build on T-1 to the role, a comment's and then a
-//     message's, each with its attempt queued under a copy of its own.
-//
-// Beside them go a carried message to s-moved whose pending attempt, its claim lapsed and its
-// comment side copied in step, no comment intent names, which this build adopts and sends, leaving
-// the copy as it was; two direct messages of this build whose intents committed 30 hours ago and
-// were never tried, one to s-late behind a direct message whose event is not published yet and one
-// to s-flaky, whose listener is down until the test brings it up; one to s-early committed 30
-// hours ago and first tried in its first minute; one to s-window committed 73 hours ago and never
-// tried; and one to s-adopted that an older build left pending 60 hours ago, whose listener answers
-// maybe_stored. The outbox reads the kept lanes and the expiry notices from the test's NATS server.
-//
-// The outbox's first intent pass adopts the messages to s-moved and to s-adopted, past the batches
-// of later attempts older than them; sends each message of this build behind an intent of the later
-// release, and the one to s-moved, each by its one relay in that pass; tries the messages to s-flaky
-// and to s-adopted and backs them off, not failed; and fails the messages to s-early, past the day
-// it was first tried in, and to s-window, past its window, with no send. While another transaction
-// holds T-2's owner lock, the expiry pass reads past every notice of later-kept, queueing behind
-// that lock at none, and records the end of each copy as its notice names it, which the later
-// release reads to settle its own attempts, and settles the attempt of each post of this build
-// behind the carried posts; once the ends are past their 73 hours, the prune deletes those of this
-// build's posts and keeps the carried posts'. After a pass the test woke, the message to s-late is
-// not sent ahead of the one before it. Once the earlier event is published and s-flaky's listener
-// is up, both messages to s-late are sent, in their lane's order, and the one to s-flaky is sent.
-// Once the adopted message's attempt is past its 72 hours, its intent is failed by a relay that
-// read it past its bound and sent nothing. With the holder at rest the edit's event is published
-// to T-1's topic and not to s-edited's, whose attempt only the later release sends, with no relay
-// destination for its intent, and the reply's event is published with no copy to s-replied, which
-// its mention reached, and no fallback copy held of it. Each intent of this build and the reply's
-// is settled. Then, after three more passes,
-// each run to its end and followed by a claim renewal, and a read of when the intent pass is next
-// due, every one of the later release's rows reads as it did - the mirrored replies' posts and
-// comment attempts, the carried message to s-moved but for the attempt this build adopts, and the
-// reply's comment, mention, message, fallback copies and the message side of its attempt 1 among
-// them -, the stand-in listener took one send of each intent of this build, its Retry of the reply
-// in aside among them, and of the reply's, and nothing else but the failed tries of the messages
-// to s-flaky and to s-adopted, this build's Retries of the carried direct message and broadcast
-// copy were neither tried nor sent and keep their aged claims, no send went under either key of
-// the comment-side pair's attempt or of the rollback shape's, the pass names its next wake at the
-// back-off of this build's Retries of the mirrored replies and none earlier for the back-offs of
-// the later release's intents, the abandoned attempt is not settled, and, with comments, messages
-// and events at the row counts of the package's plan test and every table they and their delivery
-// rows are in analyzed, none of the outbox's reads scans them whole or reads them by no index
-// condition.
-// The adoption's read is planned with sequential scans discouraged: at 1,000 rows the planner may
-// read messages whole as the inner side of its message arm's join, a choice of main's join that a
-// fixture this small makes cheap, so its row shows that each of its reads of the posts tables has
-// an index path.
-//
-// A comment intent of a mirrored attempt that a relay pass's due read hands on, before a Retry of
-// this build in the same mode commits a message intent over that attempt, whose claim had lapsed -
-// the Retry's claim mirrored to the comment side and lapsed on both sides and on the message
-// intent, the comment intent's own claim older - is reached by the pass's relay and neither
-// claimed nor sent, and the post's rows read as they did; so is one whose relay's locked read
-// queues behind a transaction that takes the attempt with a new claim and commits such a message
-// intent, its back-off, claim and tries left as they were; with no Retry it is sent once, under
-// its own key. With only the later release's intents waiting out a back-off, each one the pass may
-// take, beside a pending message attempt that only a comment intent names, the intent pass names
-// no time to wake and no adoption; once an intent of this build waits out one, it names that
-// back-off. Each of the three renewals moves a claim of this build aged past the renewal
-// threshold, beside the aged claims it leaves.
 func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("a comment intent whose attempt a message intent comes to name after the due read is neither claimed nor sent", func(t *testing.T) {
@@ -209,16 +85,15 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
 		seedLaterDirectPost(t, db)
 		thread := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, which the replies answer.", laterCarried)
-		seedLaterRetriedByBoth(t, db, rig, thread, laterTaken, "s-taken, a reply in the moved thread that both builds retried.",
-			model.IntentPostMessage)
 		seedLaterRetriedByBoth(t, db, rig, thread, laterRolled,
 			"s-rolled, a reply in the moved thread both builds retried before a rollback.", model.IntentPostComment)
 		seedLaterNamedMessageAttempts(t, db, 1)
+		passedOver := model.IntentPassedOverSQL(false, "d")
 		var skipped, eligible, others, unnamed int
 		if err := db.Pool.QueryRow(ctx, `
-			select count(*) filter (where `+model.LaterReleaseIntentSQL("d")+`),
-			       count(*) filter (where `+model.LaterReleaseIntentSQL("d")+` and `+intentPassEligibleSQL+`),
-			       count(*) filter (where not `+model.LaterReleaseIntentSQL("d")+`),
+			select count(*) filter (where `+passedOver+`),
+			       count(*) filter (where `+passedOver+` and `+intentPassEligibleSQL+`),
+			       count(*) filter (where not `+passedOver+`),
 			       (select count(*) from message_deliveries m
 			        where m.state = 'pending' and m.claimed_at < now() - `+model.DeliveryClaimLapseInterval+`
 			          and not exists (select 1 from delivery_intents i
@@ -228,12 +103,11 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		`).Scan(&skipped, &eligible, &others, &unnamed); err != nil {
 			t.Fatalf("read the pending intents waiting out a back-off: %v", err)
 		}
-		if skipped != 5 || eligible != skipped || others != 0 || unnamed != 1 {
-			t.Fatalf("%d of the later release's intents wait out a back-off, %d of them ones the pass may take, beside %d "+
-				"of this build's, and %d pending message attempts under a lapsed claim have no message intent, want the "+
-				"direct post's two, the comment-side pair's message intent, the rollback shape's comment intent and the "+
-				"comment intent of the message attempt that no message intent names, each one the pass may take, none "+
-				"of this build's, and that one message attempt", skipped, eligible, others, unnamed)
+		if skipped != 4 || eligible != skipped || others != 0 || unnamed != 1 {
+			t.Fatalf("%d intents that the pass leaves alone wait out a back-off, %d of them ones it could otherwise take, beside "+
+				"%d that it takes, and %d pending message attempts under a lapsed claim have no message intent, want the direct "+
+				"post's two, the comment intent of the pair and the comment intent of the message attempt that no message "+
+				"intent names, none that it takes, and that one message attempt", skipped, eligible, others, unnamed)
 		}
 		outbox := New(rig.deps(t))
 		if due := outbox.nextIntentPass(ctx, false, time.Time{}); due.relaying || due.adopting {
@@ -289,7 +163,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	moved := seedLaterCarriedMessageOwed(t, db)
 	owedCopy := seedLaterCopyTheCommentArmOwes(t, db)
 	adopted := seedOldBuildMessage(t, db, rig)
-	edit := seedLaterEdit(t, db, rig, carried)
+	edited := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, then edited.", laterCarried)
+	edit := seedLaterEdit(t, db, rig, edited)
 	reply, replyKey := seedLaterReply(t, db, rig, carried)
 	chooseThread(t, db, carried, laterReplied, true)
 	earlier := rig.directMessage(t, laterLate, "s-late, a message whose event is not published yet.")
@@ -324,6 +199,22 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			intents["the reply in the carried thread"] = read
 		}
 	}
+	pairedComments := map[string]model.DeliveryIntent{}
+	for name, post := range map[string]string{
+		"the attempt that both builds retried":                   takenOver,
+		"the attempt that both builds retried before a rollback": rolled,
+	} {
+		for _, read := range intentsOfPost(t, db, post) {
+			if read.PostKind == model.IntentPostComment {
+				pairedComments[name] = read
+			} else {
+				intents[name] = read
+			}
+		}
+	}
+	for _, read := range intentsOfPost(t, db, edited) {
+		intents["the mention that the edit gave the carried message"] = read
+	}
 	earlierIntent := requireCommittedIntents(t, db, earlier, 1)[0]
 	oldIntent := requireCommittedIntents(t, db, old, 1)[0]
 	flakyIntent := requireCommittedIntents(t, db, flaky, 1)[0]
@@ -355,7 +246,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the earlier message's event, held unpublished",
 		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
 
-	laterPosts := append([]string{direct.post, direct.abandonedPost, carried, claimFree, retried, cast, takenOver, rolled, owedCopy}, named...)
+	laterPosts := append([]string{direct.post, direct.abandonedPost, carried, claimFree, retried, cast, owedCopy}, named...)
 	laterPosts = append(laterPosts, roleExpiries.carried...)
 	before := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...)
 	mirroredBefore := laterPostRows(t, db, mirrors, laterPostTables, laterMirrorsReads...)
@@ -562,17 +453,15 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		t.Errorf("the carried post's edit %d reached no copy on %s", edit, topic)
 	}
 	if rig.published.tookOn(contracts.LegacyAgentSubject(laterEdited), edit) {
-		t.Errorf("the carried post's edit %d went to %s's subject, which T-1's route names, want no copy there: the later "+
-			"release delivers the edit's mention when it relays the attempt", edit, laterEdited)
+		t.Errorf("the carried post's edit %d went to %s's subject, which T-1's route names, want no copy there: its mention "+
+			"reached that session", edit, laterEdited)
 	}
 	var destinations []string
 	if err := db.Pool.QueryRow(ctx, `select published_destinations from events where id = $1`, edit).Scan(&destinations); err != nil {
 		t.Fatalf("read where the edit %d went: %v", edit, err)
 	}
-	for _, destination := range destinations {
-		if strings.HasPrefix(destination, intentSubjectPrefix) {
-			t.Errorf("the edit %d went to %v, a relay destination of the later release's intent among them", edit, destinations)
-		}
+	if !slices.ContainsFunc(destinations, func(destination string) bool { return strings.HasPrefix(destination, intentSubjectPrefix) }) {
+		t.Errorf("the edit %d went to %v, want its mention's intent relayed among them", edit, destinations)
 	}
 	replyEvent := eventOfPost(t, db, "comment.created", reply)
 	replyPublished := publishedAt(t, db, replyEvent)
@@ -653,19 +542,9 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			}
 		}
 	}
-	for _, shape := range []struct {
-		name, post, session string
-	}{
-		{"the comment-side pair's attempt", takenOver, laterTaken},
-		{"the attempt of the shape a rollback leaves", rolled, laterRolled},
-	} {
-		for _, key := range []string{
-			model.MessageIdempotencyKey(shape.post, "steer"), model.CommentMentionIdempotencyKey(shape.post, "session:"+shape.session, "steer"),
-		} {
-			if taken := listener.sendsUnder(key); len(taken) > 0 {
-				t.Errorf("the stand-in took %v under %s, a key of %s: the message's own, which both builds' intents "+
-					"carry, or its mention's", taken, key, shape.name)
-			}
+	for name, paired := range pairedComments {
+		if relayed := relays.of(paired.ID); len(relayed) != 0 {
+			t.Errorf("the comment intent of %s was relayed %+v, want it left alone while its message intent sends", name, relayed)
 		}
 	}
 
@@ -742,132 +621,6 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 }
 
-// TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt: a reply in a thread the later
-// release carried onto T-1 mentions s-paired, its comment.created still to be published, and
-// s-paired's attempt of it is one that only that release will send. T-1 routes to s-paired, so
-// the event's route copy is bound for the session the attempt is for. The rows:
-//   - the reply's attempt 1, pending on both sides under a claim that lapsed, named by that
-//     release's comment intent on the event and by the message intent a Retry of this build in
-//     steer committed over it, opened 10 minutes ago, which a reading of the mention's attempts
-//     would hold the copy back for as a send still under way, and opened 73 hours ago, which it
-//     would read abandoned and settle;
-//   - that release's mirror of a reply whose comment.created names no intent, its attempt 2 a
-//     message attempt of a Retry of this build, mirrored to the comment side and named there by
-//     that release's comment intent, which the old mention rule reads;
-//   - a reply whose mirrored attempt 2 a comment Retry of this build took, its comment intent on
-//     the event beside the message intent of the same attempt, which the copy decision reads;
-//   - a reply whose own intent of attempt 1 waits behind a newer pending intent of its key that
-//     both builds' intents of attempt 2 leave to that release.
-//
-// The role rows mention the role later-held, which s-held holds, in place of s-paired, and s-held
-// claims T-1, so the event's claimant copy is bound for the role's holder and its route copy for
-// s-paired, which holds no role:
-//   - the carried post's own edit, its attempt of the role pending and naming no session under
-//     that release's comment intent on the edit, which the copy decision reads;
-//   - that release's mirror of a reply whose comment.created names no intent, its attempt of the
-//     role a pair naming no session, which the old mention rule reads.
-//
-// In each, the outbox publishes the event and sends the session the attempt is bound for no copy
-// of it, that release delivering the post when it relays the attempt, sends the route copy of a
-// role row to s-paired, holds no fallback copy of the post, and the post's rows on both sides, its
-// intents and attempts among them, read as they did.
-func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T) {
-	t.Parallel()
-	pairedOpened := func(opened time.Duration) func(*testing.T, *store.Store, *relayRig, string, string) (string, int64) {
-		return func(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
-			return seedLaterPairedReply(t, db, rig, thread, session, opened)
-		}
-	}
-	for _, row := range []struct {
-		name   string
-		seed   func(*testing.T, *store.Store, *relayRig, string, string) (string, int64)
-		role   bool
-		lapsed bool
-	}{
-		{"a paired attempt a mention reading would hold the copy back for", pairedOpened(10 * time.Minute), false, false},
-		{"a paired attempt a mention reading would settle as abandoned", pairedOpened(73 * time.Hour), false, false},
-		{"a mirror whose comment.created names no intent, its attempt 2 a pair", seedLaterMirroredPair, false, false},
-		{"a pair a comment Retry of this build made over the mirror of attempt 2", seedLaterRetriedOverItsMirror, false, false},
-		{"an intent of attempt 1 held behind a newer pair of its key", seedLaterHeldBehindAPair, false, false},
-		{"the carried post's edit mentioning a role, its attempt naming no session", seedLaterRoleEdit, true, false},
-		{"a mirror whose comment.created names no intent, its role attempt a pair", seedLaterRolePair, true, false},
-		{"a carried edit whose unpinned role claim still names a lapsed holder", seedLaterRoleEdit, true, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			bound, mentioned, holders := laterPaired, laterPaired, map[string]string(nil)
-			if row.role {
-				bound, mentioned, holders = laterHeld, laterHeldRole, map[string]string{laterHeldRole: laterHeld}
-			}
-			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterPaired: answersStored}, holders))
-			db := rig.database
-			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-			laterExec(t, db, "T-1's route to s-paired",
-				`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
-			if row.role {
-				claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterHeld})
-			}
-			thread := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, which the reply answers.", laterCarried)
-			post, event := row.seed(t, db, rig, thread, mentioned)
-			posts, events := []string{post}, []int64{event}
-			if row.lapsed {
-				legacyPost, legacyEvent := seedLaterRolePair(t, db, rig, thread, mentioned)
-				posts = append(posts, legacyPost)
-				events = append(events, legacyEvent)
-			}
-			sides := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
-			before := storetest.LaterReleaseRows(t, db, posts, sides...)
-
-			publisher := &laterRolePublisher{lanePublisher: rig.published}
-			deps := rig.deps(t)
-			deps.Publisher = publisher
-			if row.lapsed {
-				holder := roleClaimStub{
-					holder: bound, seenAgo: 2 * session.GoneHorizon, windows: roles.Windows{Now: roleRigNow},
-				}
-				deps.RoleClaims, deps.Sessions = holder, holder
-				resolved, err := roles.ResolveHolder(context.Background(), deps.RoleClaims, deps.Sessions, mentioned)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if resolved.State != roles.Lapsed || resolved.Holder != bound {
-					t.Fatalf("the role resolved to state %q and holder %q, want lapsed with holder %q", resolved.State, resolved.Holder, bound)
-				}
-			}
-			stop, atRest := runResting(t, New(deps), clocktest.New(time.Time{}))
-			t.Cleanup(stop)
-			atRest("the holder resting once it read the post's event")
-			for _, ev := range events {
-				if publishedAt(t, db, ev) == nil {
-					t.Errorf("the post's event %d is unpublished with the holder at rest, want it published: a copy of it "+
-						"waits on the later release's attempt", ev)
-				}
-				if count := publisher.copies(contracts.LegacyAgentSubject(bound), ev); count != 0 {
-					t.Errorf("the post's event %d went to %s's subject %d times, the session the later release's attempt is bound for, "+
-						"want no copy there: that release delivers the post when it relays the attempt", ev, bound, count)
-				}
-				if row.role {
-					if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), ev); count != 1 {
-						t.Errorf("the post's event %d reached %s's subject %d times, which T-1's route names and which holds "+
-							"no role, want exactly one route copy: the later release's attempt of the role decides only its "+
-							"holder's copy", ev, laterPaired, count)
-					}
-				}
-			}
-			if fallbacks := storetest.LaterReleaseRows(t, db, posts, storetest.PostFallbackCopiesRead)["fallback copies"]; fallbacks != "0" {
-				t.Errorf("the outbox holds %s fallback copies of the post, want none: a copy of it waits on the later "+
-					"release's attempt", fallbacks)
-			}
-			if sends := rig.listener.allSends(); len(sends) != 0 {
-				t.Errorf("listener took relay sends %+v, want none", sends)
-			}
-			if after := storetest.LaterReleaseRows(t, db, posts, sides...); !maps.Equal(after, before) {
-				t.Errorf("the post's rows changed while the outbox published its event:\n%s", storetest.LaterReleaseDiff(before, after))
-			}
-		})
-	}
-}
-
 type laterExpiryPass struct {
 	waits  int64
 	queued []uint32
@@ -895,7 +648,7 @@ func requireCarriedEndsOutliveThePrune(t *testing.T, db *store.Store, holder uui
 	t.Helper()
 	laterExec(t, db, "the 74 hours since each end was recorded",
 		`update kept_delivery_expiries set recorded_at = recorded_at - interval '74 hours'`)
-	if _, err := deleteKeptDeliveryExpiries(context.Background(), db.Pool, holder); err != nil {
+	if _, err := pruneDeliveryRecords(context.Background(), db, holder); err != nil {
 		t.Fatalf("prune the recorded ends of kept deliveries: %v", err)
 	}
 	want := maps.Clone(expiries.ends)

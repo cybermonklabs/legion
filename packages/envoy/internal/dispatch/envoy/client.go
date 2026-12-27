@@ -1077,7 +1077,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	}
 	var answer listenerwire.SendResponse
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return SendResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, sendRoute, err)
+		return SendResult{}, answerLostError{fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, sendRoute, err)}
 	}
 	return SendResult{
 		EnvelopeID: answer.EventID, Recipient: answer.Recipient, Duplicate: answer.Duplicate,
@@ -1187,7 +1187,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	}
 	var answer listenerwire.PublishResponse
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return RolePublishResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, publishRoute, err)
+		return RolePublishResult{}, answerLostError{fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, publishRoute, err)}
 	}
 	result := RolePublishResult{EnvelopeID: answer.EventID, KeptUntil: answer.KeptUntil}
 	switch {
@@ -1231,7 +1231,7 @@ func (input SendInput) described() string {
 func keptSend(response *http.Response) (SendResult, error) {
 	var answer listenerwire.KeptSendResponse
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return SendResult{}, fmt.Errorf("%w: decode POST /v1/messages/send response: %v", ErrUnavailable, err)
+		return SendResult{}, answerLostError{fmt.Errorf("%w: decode POST /v1/messages/send response: %v", ErrUnavailable, err)}
 	}
 	if !answer.Kept {
 		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send answered 202 naming no kept copy", ErrUnavailable)
@@ -1240,11 +1240,27 @@ func keptSend(response *http.Response) (SendResult, error) {
 }
 
 func sendTransportError(route string, err error, requestWritten bool) error {
-	timedOut := nettimeout.InChain(err)
-	if requestWritten && timedOut {
+	switch {
+	case requestWritten && nettimeout.InChain(err):
 		return unreachable(fmt.Errorf("%w: %w: POST %s: %w", ErrUnavailable, ErrReceiptTimeout, route, err))
+	case requestWritten:
+		return answerLostError{unreachable(fmt.Errorf("%w: POST %s: %w", ErrUnavailable, route, err))}
 	}
 	return unreachable(fmt.Errorf("%w: POST %s: %w", ErrUnavailable, route, err))
+}
+
+type answerLostError struct{ err error }
+
+func (e answerLostError) Error() string { return e.err.Error() }
+func (e answerLostError) Unwrap() error { return e.err }
+
+// SendResultUnknown reports whether err, of Send or PublishToRole, leaves open that the listener
+// stored the message: the listener missed the client's window (ErrReceiptTimeout), it answered that
+// the message may be stored (ErrStoreUnconfirmed), or it was given the whole request and its answer
+// was lost or cannot be read.
+func SendResultUnknown(err error) bool {
+	var lost answerLostError
+	return errors.Is(err, ErrReceiptTimeout) || errors.Is(err, ErrStoreUnconfirmed) || errors.As(err, &lost)
 }
 
 func listenerResponseError(response *http.Response) error {

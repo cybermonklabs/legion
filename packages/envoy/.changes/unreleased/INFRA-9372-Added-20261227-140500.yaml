@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch can serve beside a later build that keeps messages as comments. Where the database holds that build's columns, Dispatch marks each send of a comment, names in each copy the sends that may already have reached a session, and reads every message attempt at the target it was sent to. It also sends the mention that an edit gives to a message the later build moved into comments, and leaves to that build only the attempts that it alone sends. With today's schema every frame, key and id stays as it was. On any schema a person's Retry, a send whose result is not known and the sequence of a kept copy are now stored with the attempt.
+time: 2026-12-27T14:05:00Z
+custom:
+  Issue: INFRA-9372

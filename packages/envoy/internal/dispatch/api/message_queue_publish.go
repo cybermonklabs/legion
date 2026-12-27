@@ -20,12 +20,12 @@ import (
 )
 
 func (s *server) mayQueueForUnknownSession(
-	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
+	target string, pending pendingMessageDelivery, connectedOnly bool, failure string,
 ) bool {
 	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
-	route, err := model.ParseRoute(messageTarget(message.Target))
+	route, err := model.ParseRoute(target)
 	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
 }
 

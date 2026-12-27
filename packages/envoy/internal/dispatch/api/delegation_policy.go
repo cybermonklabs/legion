@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -356,11 +357,16 @@ func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
 	if !fitsIntegerColumn(attempt) {
 		return delegationRefusal("the conversation reply names no delivery for this subject")
 	}
+	stored, err := s.readSendSchema(r.Context(), s.deps.Store.Pool)
+	if err != nil {
+		return err
+	}
 	var session *string
-	var state string
+	var target, state string
 	err = s.deps.Store.Pool.QueryRow(r.Context(), `
-		select session_id, state from message_deliveries where message_id = $1 and attempt = $2
-	`, message.ID, attempt).Scan(&session, &state)
+		select coalesce(`+model.MessageAttemptTargetSQL(stored.witness, "d")+`, ''), d.session_id, d.state
+		from message_deliveries d where d.message_id = $1 and d.attempt = $2
+	`, message.ID, attempt).Scan(&target, &session, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return delegationRefusal("the conversation reply names no delivery for this subject")
 	}
@@ -371,22 +377,22 @@ func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
 	if session != nil && *session == actor.ID {
 		return nil
 	}
-	roleReply, err := s.lookUpRoleHolderReply(r.Context(), messageTarget(message.Target), session, actor, s.callerPrincipal(r))
+	roleReply, err := s.lookUpRoleHolderReply(r.Context(), target, session, actor, s.callerPrincipal(r))
 	if err != nil {
 		return err
 	}
-	if roleReply.allows(messageTarget(message.Target)) {
+	if roleReply.allows(target) {
 		return nil
 	}
 	sessionID := ""
 	if session != nil {
 		sessionID = *session
 	}
-	kept, err := s.keptMessageReplier(r.Context(), message.ID, attempt)
+	kept, err := s.keptMessageReplier(r.Context(), stored, message.ID, attempt)
 	if err != nil {
 		return err
 	}
-	if kept.takes(messageTarget(message.Target), sessionID, state, actor.ID) {
+	if kept.takes(target, sessionID, state, actor.ID) {
 		return nil
 	}
 	return delegationRefusal("the conversation delivery is not authorized for this subject")

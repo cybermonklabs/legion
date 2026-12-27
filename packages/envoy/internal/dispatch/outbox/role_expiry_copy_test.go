@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -224,5 +225,62 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 	seeing.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
 		t.Fatalf("event %d's expiries are %+v once the reader answers the identity, want its notice recorded and kept again", event.ID, rows)
+	}
+}
+
+func TestAMarkedKeepEndsWithTheNoticeOfItsOwnOrALaterCopy(t *testing.T) {
+	t.Parallel()
+	ended := compatibleAttempt{state: model.DeliveryStateFailed, failure: model.KeptDeliveryExpiredError(false)}
+	for _, row := range []struct {
+		name   string
+		before bool
+		later  int
+		stands bool
+	}{
+		{name: "the notice comes before the record", before: true},
+		{name: "the notice comes after the record"},
+		{name: "a takeover put the send back on the lane", later: 5},
+		{name: "the notice names an older copy", later: -1, stands: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			target := "role:" + unheldRole
+			rig := newCompatibleRig(t, nil, nil)
+			moved := rig.moved(t, untargeted("The message before the move."))[0]
+			rig.listener.refuseKeeps(unheldRole, true)
+			reply := rig.mention(t, "Can the reviewer take this?", map[string]any{"reply_to": moved}, target)
+			rig.scan(t)
+			if first := commentAttempt(t, rig.database, reply, target, 1); first.state != model.DeliveryStateFailed {
+				t.Fatalf("the reply's first attempt reads %+v, want failed", first)
+			}
+			rig.listener.refuseKeeps(unheldRole, false)
+			attempt := rig.retry(t, "messages", reply, map[string]any{"delivery": "steer"})
+			sequence := rig.listener.nextKeep()
+			if row.before {
+				rig.endKeep(t, reply, unheldRole, keptEnvelope(sequence), sequence)
+			}
+			rig.pass(t)
+			sends := rig.listener.allSends()
+			if len(sends) == 0 {
+				t.Fatal("the listener was sent nothing for the Retry, want a keep for the role")
+			}
+			if last := sends[len(sends)-1]; last.role != unheldRole || last.post != "comment/"+reply {
+				t.Errorf("the Retry was kept as %+v, want a keep for the role that names the comment %s", last, reply)
+			}
+			if !row.before {
+				if comment, message := rig.sides(t, reply, target, attempt); comment.state != model.DeliveryStateQueued || message.state != model.DeliveryStateQueued {
+					t.Fatalf("the kept Retry reads %+v on the comment and %+v on the message, want queued on both", comment, message)
+				}
+				rig.endKeep(t, reply, unheldRole, keptEnvelope(sequence), sequence+row.later)
+			}
+			want := ended
+			if row.stands {
+				want, _ = rig.sides(t, reply, target, attempt)
+				want.state = model.DeliveryStateQueued
+			}
+			if comment, message := rig.sides(t, reply, target, attempt); comment != want || message != want {
+				t.Errorf("the attempt reads %+v on the comment and %+v on the message, want %+v on both", comment, message, want)
+			}
+		})
 	}
 }
