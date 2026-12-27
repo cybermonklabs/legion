@@ -264,8 +264,8 @@ Slack's `url_verification` challenge included, and answers `401` to one that doe
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
-The two history scopes are what a thread read needs: Slack's `conversations.replies`, which the
-Legion controller calls to read the thread of a mention posted inside one, needs
+The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
+agent calls to read the thread of a mention posted inside one, needs
 `channels:history` in a public channel and `groups:history` in a private one, and answers
 `missing_scope` without them. An app made from an earlier version of the manifest, which listed
 only `app_mentions:read` and `chat:write`, does not hold them: an operator adds them to the app's
@@ -280,9 +280,7 @@ notifications.slack.<team>.<channel>.thread.<root ts>.mention  a mention inside 
 ```
 
 Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a thread) and
-`bot_id` (when a bot posted it). The controller the Legion daemon launches
-(`controller: daemon`) subscribes to `notifications.slack.*.<channel>.mention` for each channel its
-project's `slack_channels` names, for as long as it holds the controller role.
+`bot_id` (when a bot posted it).
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
