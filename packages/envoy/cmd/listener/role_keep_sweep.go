@@ -86,11 +86,13 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return
 		}
 		lanes := walk.lanes[role]
+		starts := map[keptLane]keptLaneStart{}
 		var left []keptLane
 		for _, keepFor := range slices.Sorted(maps.Keys(lanes)) {
 			lane := keptLane{role: role, keepFor: keepFor}
 			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold) {
 				left = append(left, lane)
+				starts[lane] = hold.start
 			}
 		}
 		records, takenRole := taken[role]
@@ -104,7 +106,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			continue
 		}
 		admitted := cfg.roleKeepDrains.run(func(context.Context) {
-			waiting := handOverSweptRole(ctx, cfg, role, records, left, release)
+			waiting := handOverSweptRole(context.WithValue(ctx, keptLaneStartsKey{}, starts), cfg, role, records, left, release)
 			if len(waiting) != 0 {
 				raiseKeptRoleWake(ctx, cfg, role, waiting)
 			}
@@ -155,43 +157,39 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint6
 	if through == 0 || through < from {
 		return walk, nil
 	}
-	for _, filter := range [...]string{bus.KeptRoleSubject(">"), bus.KeptRoleForSubjects(">")} {
-		last, err := client.LastStoredSequence(ctx, filter)
-		if err != nil {
-			return walk, fmt.Errorf("read the end of the kept copies on %s: %w", filter, err)
+	const filter = bus.KeptTopicPrefix + ">"
+	last, err := client.LastStoredSequence(ctx, filter)
+	if err != nil {
+		return walk, fmt.Errorf("read the end of the kept messages on %s: %w", filter, err)
+	}
+	if last == 0 {
+		return walk, nil
+	}
+	last = min(last, through)
+	for next := from; next <= last; {
+		stored, err := nextStoredThrough(ctx, client, filter, next, last)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			break
 		}
-		if last == 0 {
+		if err != nil {
+			return walk, fmt.Errorf("read the kept messages on %s from %d: %w", filter, next, err)
+		}
+		next = stored.Sequence + 1
+		lane, ok := keptLaneOf(stored.Subject)
+		if !ok {
 			continue
 		}
-		last = min(last, through)
-		for next := from; next <= last; {
-			stored, err := nextStoredThrough(ctx, client, filter, next, last)
-			if errors.Is(err, nats.ErrMsgNotFound) {
-				break
-			}
-			if err != nil {
-				return walk, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
-			}
-			next = stored.Sequence + 1
-			lane, ok := keptLaneOf(stored.Subject)
-			if !ok {
-				continue
-			}
-			walked := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
-			walk.copies++
-			if walked.seq > walk.last.seq {
-				walk.last = walked
-			}
-			if walk.lanes == nil {
-				walk.lanes = make(map[string]map[time.Duration][]walkedKeptCopy)
-			}
-			lanes := walk.lanes[lane.role]
-			if lanes == nil {
-				lanes = make(map[time.Duration][]walkedKeptCopy)
-				walk.lanes[lane.role] = lanes
-			}
-			lanes[lane.keepFor] = append(lanes[lane.keepFor], walked)
+		walk.last = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
+		walk.copies++
+		if walk.lanes == nil {
+			walk.lanes = make(map[string]map[time.Duration][]walkedKeptCopy)
 		}
+		lanes := walk.lanes[lane.role]
+		if lanes == nil {
+			lanes = make(map[time.Duration][]walkedKeptCopy)
+			walk.lanes[lane.role] = lanes
+		}
+		lanes[lane.keepFor] = append(lanes[lane.keepFor], walk.last)
 	}
 	return walk, nil
 }
@@ -229,6 +227,19 @@ type keptSweepHold struct {
 	reason     string
 	lanes      []keptSweepHeldLane
 	finishedBy walkedKeptCopy
+	start      keptLaneStart
+}
+
+type keptLaneStart struct{ judged, first uint64 }
+
+type keptLaneStartsKey struct{}
+
+func nextKeptRead(ctx context.Context, lane keptLane, kept uint64) uint64 {
+	starts, _ := ctx.Value(keptLaneStartsKey{}).(map[keptLane]keptLaneStart)
+	if start := starts[lane]; kept >= start.judged {
+		return max(kept+1, start.first)
+	}
+	return kept + 1
 }
 
 type keptSweepHeldLane struct {
@@ -279,8 +290,10 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	if head.cursorSeq != 0 && walked[0].seq <= head.cursor.Kept {
 		hold.finished(walkedKeptCopy{seq: head.cursorSeq, stored: head.written})
 	}
+	hold.start = keptLaneStart{}
 	if first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return c.seq > head.cursor.Kept }); first >= 0 {
 		hold.at(lane.role, keptSweepHoldLeft, walked[first:])
+		hold.start = keptLaneStart{judged: head.cursor.Kept, first: walked[first].seq}
 	}
 	if !head.left {
 		return false
