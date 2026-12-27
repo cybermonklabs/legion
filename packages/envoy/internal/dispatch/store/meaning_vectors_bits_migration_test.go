@@ -36,7 +36,7 @@ func TestTheBitsMigrationEmptiesTheVectorsOnlyWhereTheirFillNeverRan(t *testing.
 			t.Parallel()
 			ctx := testwait.Context(t)
 			db := openMigratedTestStore(t, meaningVectorsBitsVersion-1)
-			execFixture(t, ctx, db, "make the project", `insert into projects (key, name) values ('LABL', 'LABL')`)
+			execFixture(t, ctx, db, "make the project", `insert into projects (key, name, default_assignee) values ('LABL', 'LABL', 'alice')`)
 			execFixture(t, ctx, db, "copy a vector as a trigger does", insertBitsMigrationVector, textRepeatDocument)
 			execFixture(t, ctx, db, "set the fill", `update meaning_vectors_fill set `+test.fill)
 			migrate := func() error { return db.migrate(ctx, migrationsThrough(t, meaningVectorsBitsVersion)) }
