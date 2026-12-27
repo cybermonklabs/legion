@@ -506,7 +506,11 @@ impl Store {
         let dir = self.dir.join("halves");
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let note = entry.on(dir.display())?.path();
-            let half = PathBuf::from(OsString::from_vec(fs::read(&note).on(note.display())?));
+            // An engine in another project may be done with its note by now.
+            let half = match fs::read(&note) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                half => PathBuf::from(OsString::from_vec(half.on(note.display())?)),
+            };
             let is_half = half.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
             if is_half && half.starts_with(root) {
                 remove(&half)?;

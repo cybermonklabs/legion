@@ -334,6 +334,12 @@ impl World {
         parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
     }
 
+    /// A path below the root as it is in each checkout of the project.
+    pub fn from_root(&self, path: &str) -> String {
+        let below = Path::new(path).strip_prefix(&self.root).ok().and_then(Path::to_str);
+        below.unwrap_or(path).to_owned()
+    }
+
     /// The root.
     pub fn root(&self) -> &Path {
         &self.root

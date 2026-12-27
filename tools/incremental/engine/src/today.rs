@@ -89,6 +89,8 @@ pub struct Today {
     /// The answers that a host gave, in whatever form it writes them.
     given: Set<Key>,
     began: Option<Moment>,
+    /// How many units had ended when this attempt began.
+    ended: u64,
     /// What the layers did.
     pub counts: Counts,
 }
@@ -113,8 +115,7 @@ pub struct Difference {
 pub enum Made {
     /// None. Whoever read the answer may have read something half made.
     Counts,
-    /// Those that a plug-in names with [`Question::Made`]. The engine hears of the end of a unit only between two
-    /// decisions, and a unit is decided when all that it can see is settled. So they are none within a decision.
+    /// Those that a plug-in names with [`Question::Made`]. They are none while no unit ends.
     Named,
     /// Those, and what is at the path of an output of a unit that ended.
     All,
@@ -155,10 +156,17 @@ impl Today {
 
     /// Forgets each answer, but no layer. An answer counts for a unit only if it was given, or what it rests on was looked
     /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled.
-    pub fn begin(&mut self, now: Moment) {
+    pub fn begin(&mut self, now: Moment, ended: u64) {
+        self.ended = ended;
         self.found = Map::default();
         self.given = Set::default();
         self.began = Some(now);
+    }
+
+    /// Which changes count for nothing among the answers of this attempt. A unit can end between two of them.
+    pub fn made(&self, from: &Sources) -> Made {
+        let ended = from.plugin.as_ref().map_or(0, |plugin| plugin.ended());
+        if ended == self.ended { Made::Named } else { Made::Counts }
     }
 
     /// How an answer that was found is since a moment, as far as that shows in what it rests on.
@@ -220,12 +228,12 @@ impl Today {
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
     /// Such a layer rests on too little: something changed the answer and nothing that it rests on. It is dropped.
-    pub fn check(&mut self, from: &mut Sources, now: Moment) -> Result<(usize, Vec<Difference>)> {
+    pub fn check(&mut self, from: &mut Sources, now: Moment, ended: u64) -> Result<(usize, Vec<Difference>)> {
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
         for (asker, question) in self.layers.keys() {
             of_asker.entry(*asker).or_default().push(*question);
         }
-        self.begin(now);
+        self.begin(now, ended);
         for (asker, questions) in &of_asker {
             self.find(from, *asker, questions)?;
         }
@@ -511,12 +519,13 @@ impl Today {
             self.found.insert(*key, found.clone());
         }
         let mut seen = Map::default();
+        let made = self.made(from);
         for (key, found, rests_on) in layers {
             let mut steady = found.answer != Answer::Unknown || found.by_asker;
             let mut notes = Vec::with_capacity(rests_on.len());
             for rest in rests_on {
                 let answer = self.answer(asker, rest).clone();
-                let since = self.began.map(|began| self.since(from, (asker, rest), began, Made::Named, &mut seen));
+                let since = self.began.map(|began| self.since(from, (asker, rest), began, made, &mut seen));
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
             }

@@ -218,14 +218,24 @@ impl<'a> Engine<'a> {
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
     pub fn check(&mut self) -> Result<(usize, Vec<Difference>)> {
-        let now = self.now()?;
+        let (now, ended) = (self.now()?, self.ended());
         let (today, mut from) = self.sources();
-        today.check(&mut from, now)
+        today.check(&mut from, now, ended)
     }
 
     /// A moment that has begun. What changed right before it can count as changed since then, which only costs time.
     fn now(&self) -> Result<Moment> {
         self.store.moment().map(Moment::now)
+    }
+
+    fn ended(&self) -> u64 {
+        self.plugin.as_ref().map_or(0, |plugin| plugin.ended())
+    }
+
+    /// Forgets which outputs are of units that are not among these.
+    pub fn only<'u>(&mut self, units: impl Iterator<Item = &'u str>) {
+        let units: BTreeSet<&str> = units.collect();
+        self.made.retain(|_, unit| units.contains(unit.as_str()));
     }
 
     /// Makes these units run, also where a record holds.
@@ -309,7 +319,7 @@ impl<'a> Engine<'a> {
     pub fn units(&mut self, of: Option<&str>) -> Result<Vec<Unit>> {
         let question = self.number(Question::Units(of.map(str::to_owned)));
         let now = self.now()?;
-        self.today.begin(now);
+        self.today.begin(now, self.ended());
         self.find(None, &[question])?;
         let units = self.read(question)?;
         units.ok_or_else(|| Error::new(format!("{} has no value", text(self.store.facts.questions.get(question)))))
@@ -327,7 +337,7 @@ impl<'a> Engine<'a> {
             self.turn += 1;
             let at = self.store.tick().map(Moment::now)?;
             let withdrawn = self.store.withdrawn()?;
-            self.today.begin(at);
+            self.today.begin(at, self.ended());
             for (asker, question, given) in &given {
                 self.take(asker.as_deref(), question, given)?;
             }
@@ -573,7 +583,8 @@ impl<'a> Engine<'a> {
         let depends: Set<QuestionNo> = depends.collect();
         let mut seen = Map::default();
         let (today, from) = self.sources();
-        let mut is_same = |key| today.since(&from, key, at, Made::Named, &mut seen) == Since::Same;
+        let made = today.made(&from);
+        let mut is_same = |key| today.since(&from, key, at, made, &mut seen) == Since::Same;
         // The two answers to a question were found one after the other. They belong together only if nothing changed.
         if !depends.iter().all(|question| is_same((None, *question)) && is_same((candidate.asker, *question))) {
             return None;
@@ -727,8 +738,7 @@ impl<'a> Engine<'a> {
         for (name, kept) in &outputs {
             if let Kept::Path(path, content) = kept
                 && !self.world.has(path, content)
-                && self.world.is_below(path)
-                && !self.store.restore(content, &self.world.place(path))?
+                && !(self.world.is_below(path) && self.store.restore(content, &self.world.place(path))?)
             {
                 return Ok(Verdict::Run(Why::OutputLost(name.clone())));
             }
@@ -893,7 +903,7 @@ impl<'a> Engine<'a> {
                 Err(format!("it says that it made {path:?}, which is no path below the project"))
             }
             Output::Path(path) => match self.store.put(&self.world.place(path))? {
-                Some(content) => Ok(Kept::Path(path.clone(), content)),
+                Some(content) => Ok(Kept::Path(self.world.from_root(path), content)),
                 None => Err(format!("it says that it made {path}, which is not there")),
             },
         })
@@ -969,7 +979,7 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         let now = self.now()?;
-        self.today.begin(now);
+        self.today.begin(now, self.ended());
         for (asker, questions) in of_asker {
             self.find(asker, &questions.into_iter().collect::<Vec<_>>())?;
         }
@@ -1229,7 +1239,7 @@ impl<'a> Engine<'a> {
         }
         let Some(at) = self.pending_at else { return Ok(()) };
         let now = self.now()?;
-        self.today.begin(now);
+        self.today.begin(now, self.ended());
         self.find(None, &questions)?;
         let mut seen = Map::default();
         let (today, from) = self.sources();

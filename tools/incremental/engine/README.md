@@ -90,6 +90,8 @@ Beside `"by_asker": true` give the answer for all: what every module of the proj
 While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
 Say for both answers what they rest on, or the engine has to ask the asker each time.
 If they change only when a unit ends, that is `"rests_on": [{"made": null}], "complete": true`.
+A unit has ended when you have written its `ran` line, so let your answers change only after that.
+The records of units with a standpoint are written together, once a minute at the latest, so an engine that is killed can lose the results of a minute.
 
 ### `run`: do this work
 
@@ -133,6 +135,7 @@ Your program lives until the engine ends, so it can keep workers warm between re
 
 - `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions that belong to no unit alone, such as those of the start-up of one process.
   They count for each unit that names them.
+  Write the line before the `ran` lines that name it, or the results are lost if a time limit ends your program in between.
 
 - `parts` names files that the process opened and used only in part, with one list of questions that stand for them all: `[{"files": ["words.idx"], "asked": [0, 1]}]`.
   These questions count, and the files as a whole do not.

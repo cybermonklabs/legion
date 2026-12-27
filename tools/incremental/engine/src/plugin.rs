@@ -18,6 +18,8 @@ pub trait Plugin {
     fn version(&self) -> &str;
     /// How many `run` requests it can have open.
     fn takes(&self) -> usize;
+    /// How many units it said to have ended so far, whether [`Plugin::event`] gave them already or not.
+    fn ended(&self) -> u64;
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
     /// rested on before.
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>>;
@@ -121,6 +123,7 @@ pub struct Program {
     name: String,
     version: String,
     takes: usize,
+    ended: u64,
 }
 
 impl Program {
@@ -141,6 +144,7 @@ impl Program {
             name,
             version: String::new(),
             takes: 1,
+            ended: 0,
         };
         plugin.greet()?;
         Ok(plugin)
@@ -198,6 +202,7 @@ impl Program {
                 if !self.open.values_mut().any(|units| units.remove(&ran.unit)) {
                     return Err(self.wrong(&format!("it says that {} ended, which does not run", ran.unit)));
                 }
+                self.ended += 1;
                 Event::Ran(self.said.ran(ran)?)
             }
             Reply::Done(id) => match self.open.remove(&id) {
@@ -244,6 +249,10 @@ impl Plugin for Program {
 
     fn takes(&self) -> usize {
         self.takes
+    }
+
+    fn ended(&self) -> u64 {
+        self.ended
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {

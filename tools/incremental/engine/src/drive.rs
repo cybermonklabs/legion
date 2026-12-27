@@ -135,8 +135,9 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
     for (unit, record) in sample.iter().zip(before) {
         let failed = match ends.remove(unit) {
             Some(end) if end.is_good() => None,
-            Some(End::Failed(_, why) | End::CannotRun(why)) => Some(why),
-            _ => Some("it did not run".to_owned()),
+            Some(End::Failed(_, why)) => Some(why),
+            // It did not run, because of another one.
+            _ => continue,
         };
         let now = engine.outputs(unit).filter(|_| failed.is_none()).cloned().unwrap_or_default();
         if failed.is_some() || now != record.outputs {
@@ -248,6 +249,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         loop {
             let ready = self.plan.take(true);
             if ready.is_empty() {
+                self.engine.only(self.plan.all());
                 return Ok(self.plan.release() || self.plan.waiting().next().is_some());
             }
             for unit in ready {
