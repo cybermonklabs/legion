@@ -271,11 +271,10 @@ type intentLane struct {
 // here: a pass waiting on a send would let them lapse.
 //
 // Returns full (more intents may be due at once), failed (a read or a relay failed), fenced (the
-// publisher hold was lost or its deadline passed) and adopted, how many attempts its adoption
-// took.
+// publisher hold was lost or its deadline passed) and adopted, what its adoption did.
 func (o *Outbox) relayDueIntents(
 	ctx context.Context, hold fence, adopt bool,
-) (full, failed, fenced bool, adopted int) {
+) (full, failed, fenced bool, adopted adoption) {
 	if o.deps.Intents == nil || ctx.Err() != nil {
 		return false, false, false, adopted
 	}
@@ -286,8 +285,9 @@ func (o *Outbox) relayDueIntents(
 	if adopt {
 		var lost bool
 		var err error
-		adopted, lost, err = o.adoptOldBuildAttempts(ctx, hold)
+		adopted.took, lost, err = o.adoptOldBuildAttempts(ctx, hold)
 		if err != nil {
+			adopted.failed = true
 			if ctx.Err() == nil {
 				slog.Error("dispatch outbox: adopt old-build delivery attempts", "instance", o.instance, "error", err)
 			}
@@ -650,6 +650,18 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool) intentPassDue 
 // and whose sender is gone has lapsed by the next.
 const adoptEvery = model.DeliveryClaimLapse
 
+// adoptRetry is when an adoption that failed runs again. A pass whose adoption fails relays
+// nothing, so the retry leaves room for a pass that only relays (nextIntentPass, after
+// retry.BaseDelay): an adoption that keeps failing holds up no send.
+const adoptRetry = 2 * retry.BaseDelay
+
+// adoption is what the adoption of one pass did: how many attempts it took, and whether it failed.
+// It is the zero value where the pass ran none.
+type adoption struct {
+	took   int
+	failed bool
+}
+
 // intentPasses runs the intent pass beside the holder's scan, under the same hold, until ctx ends
 // or the hold is lost (publish starts it for either loop, and stops it before the hold goes
 // back). A pass at once, then one on each wake - a dispatch_delivery_intents notice, every batch
@@ -661,7 +673,8 @@ const adoptEvery = model.DeliveryClaimLapse
 //
 // The first pass adopts, and so does each pass that starts adoptEvery or more after the last one
 // that did, whatever started it: neither steady wakes nor full batches can put the adoption off.
-// An adoption that took an attempt is followed by another at once, since its batch is bounded.
+// An adoption that took an attempt is followed by another at once, since its batch is bounded, and
+// one that failed by another after adoptRetry.
 //
 // A pass whose fence was refused closes lost, which the holder's loop answers by giving the hold
 // up (serve, serveRelayOnly).
@@ -699,10 +712,13 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 				close(lost)
 				return
 			}
-			if adopted > 0 {
+			switch {
+			case adopted.took > 0:
 				adoptAt = time.Time{}
+			case adopted.failed:
+				adoptAt = now.Add(adoptRetry)
 			}
-			due = full || adopted > 0
+			due = full || adopted.took > 0
 			stopTimer()
 			if due {
 				// More is due at once: what it is next due for is read when nothing is, so a

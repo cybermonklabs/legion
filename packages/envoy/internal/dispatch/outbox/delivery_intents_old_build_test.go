@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -352,6 +354,29 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 	}
 }
 
+// seedMessageAttempt writes a message to session and the pending first attempt that a build before
+// the delivery intents leaves: claimed age ago, with no intent. It returns the message's id.
+func seedMessageAttempt(t *testing.T, database *store.Store, session string, age time.Duration) string {
+	t.Helper()
+	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
+	if err != nil {
+		t.Fatalf("encode the message's author: %v", err)
+	}
+	message := uuid.NewString()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, 'A message.', $4)
+	`, message, relayIssue, author, "session:"+session); err != nil {
+		t.Fatalf("seed a message: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
+		values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $4::interval)
+	`, message, session, author, age); err != nil {
+		t.Fatalf("seed the message's pending attempt: %v", err)
+	}
+	return message
+}
+
 // TestSteadyWakesDoNotPutOffTheAdoption: every pass arms the timer again, so an adoption that only
 // the timer could start would wait for ever behind wakes that come faster. The clock is moved
 // without firing a timer, so what adopts here is a woken pass.
@@ -360,30 +385,10 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	const session = "s-old-under-load"
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 	rig := newRelayRig(t, listener)
-	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
-	if err != nil {
-		t.Fatalf("encode the messages' author: %v", err)
-	}
-	seedMessage := func(target string, age time.Duration) string {
-		t.Helper()
-		message := uuid.NewString()
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, 'A message.', $4)
-		`, message, relayIssue, author, "session:"+target); err != nil {
-			t.Fatalf("seed a message: %v", err)
-		}
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
-			values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $4::interval)
-		`, message, target, author, age); err != nil {
-			t.Fatalf("seed the message's pending attempt: %v", err)
-		}
-		return message
-	}
 	// While an intent waits on its back-off, each pass reports the wait it read, which is how this
 	// test reads that a pass has ended (afterIntentPassArmed).
 	const later = "s-later"
-	waiting := seedMessage(later, 0)
+	waiting := seedMessageAttempt(t, rig.database, later, 0)
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		insert into delivery_intents (
 			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at
@@ -419,7 +424,7 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	atRest("the holder resting after the pass of its first hold")
 	awaitPass("the hold's first pass, which adopts, to end")
 
-	old := seedMessage(session, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2)
+	old := seedMessageAttempt(t, rig.database, session, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2)
 	const wakes = 6
 	for range wakes {
 		select {
@@ -431,6 +436,64 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 		timers.StepWall(adoptEvery / 4)
 	}
 	waitFor(t, "the attempt an old build left to be adopted under steady wakes", func() bool {
+		return len(intentsOfPost(t, rig.database, old)) == 1
+	})
+	awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, old)[0].ID)
+	if sends := listener.sendsUnder(old + ":steer"); len(sends) != 1 {
+		t.Fatalf("the stand-in took %v for the adopted attempt, want one send", sends)
+	}
+}
+
+// TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend: a pass whose adoption fails relays nothing. So
+// while the adoption keeps failing, passes between its tries still send what is due, and once it
+// can work again the old attempt waits for adoptRetry and not for adoptEvery.
+func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
+	t.Parallel()
+	const oldSession, newSession = "s-old-after-failure", "s-new-beside-failure"
+	listener := newStandInListener(t, map[string]string{oldSession: answersStored, newSession: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	old := seedMessageAttempt(t, rig.database, oldSession, 2*model.DeliveryClaimLapse)
+	due := seedMessageAttempt(t, rig.database, newSession, 2*model.DeliveryClaimLapse)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into delivery_intents (
+			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at
+		)
+		values ('message', $1, $2, 1, $3, 'direct', 'steer', $4, now())
+	`, due, "session:"+newSession, newSession, due+":steer"); err != nil {
+		t.Fatalf("seed the intent that is due: %v", err)
+	}
+
+	// The adoption's read names artifacts, and the relay of a message does not.
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
+			t.Fatalf("rename %s: %v", from, err)
+		}
+	}
+	rename("artifacts", "artifacts_away")
+
+	timers := clocktest.New(time.Time{})
+	tracer := &statementTracer{}
+	deps := rig.deps(t)
+	deps.IntentStore = tracedStore(t, rig.database, tracer)
+	outbox := New(deps)
+	outbox.clock = timers
+	t.Cleanup(runOn(t, outbox))
+	waitFor(t, "the first pass's adoption to fail", func() bool { return len(tracer.matching(adoptionRead)) > 0 })
+
+	timers.StepWall(retry.BaseDelay)
+	outbox.signalIntents()
+	waitFor(t, "the due intent to be sent while the adoption fails", func() bool {
+		return len(listener.sendsUnder(due+":steer")) == 1
+	})
+	if got := intentsOfPost(t, rig.database, old); len(got) != 0 {
+		t.Fatalf("the old attempt has the intents %+v while the adoption cannot read, want none", got)
+	}
+
+	rename("artifacts_away", "artifacts")
+	timers.StepWall(adoptRetry - retry.BaseDelay)
+	outbox.signalIntents()
+	waitFor(t, "the old attempt to be adopted adoptRetry after the failure", func() bool {
 		return len(intentsOfPost(t, rig.database, old)) == 1
 	})
 	awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, old)[0].ID)
