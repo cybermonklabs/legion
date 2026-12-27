@@ -18,6 +18,8 @@ const (
 	jetStreamAPI  = "$JS.API.>"
 	jetStreamAcks = "$JS.ACK.>"
 	replyInboxes  = "_INBOX.>"
+	// prefixedReplies is the session pattern's publish of replies under Dispatch's inbox prefixes.
+	prefixedReplies = "_INBOX_envoy.dispatch.*.session.*.>"
 )
 
 // explicitDaemonDelete is the consumer delete a daemon user configured through explicit
@@ -106,7 +108,7 @@ func TestTheHeldGrantsHoldNoJetStreamRequest(t *testing.T) {
 		{"daemon", natsgrant.Daemon, daemon, heldDaemonCut, &natsgrant.Permissions{
 			Publish: []string{natsgrant.HeldNoPublish}, Subscribe: natsgrant.Daemon().Subscribe,
 		}},
-		{"session", natsgrant.SessionPattern, session, func(entry string) bool { return entry == replyInboxes }, &natsgrant.Permissions{
+		{"session", natsgrant.SessionPattern, session, func(entry string) bool { return entry == replyInboxes || entry == prefixedReplies }, &natsgrant.Permissions{
 			Publish: []string{contracts.AgentStreamFramesSubject("*")}, Subscribe: natsgrant.SessionPattern().Subscribe,
 		}},
 		{"explicit-daemon", explicitDaemon, natsgrant.HeldAPI, heldDaemonCut, &natsgrant.Permissions{
@@ -150,6 +152,8 @@ func TestTheHeldGrantsHoldNoJetStreamRequest(t *testing.T) {
 			if row.name == "session" {
 				require.True(t, serverPublishes(given, "_INBOX.held.ses_a"))
 				require.False(t, serverPublishes(held, "_INBOX.held.ses_a"), "the held session grant publishes a reply inbox")
+				require.True(t, serverPublishes(given, "_INBOX_envoy.dispatch.held.session.ses_a.token"))
+				require.False(t, serverPublishes(held, "_INBOX_envoy.dispatch.held.session.ses_a.token"), "the held session grant publishes a prefixed reply inbox")
 			}
 
 			for _, entry := range given.Publish {

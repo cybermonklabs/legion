@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -26,12 +27,13 @@ func HeldDaemon() Permissions {
 	return built(grant)
 }
 
-// HeldSession is SessionPattern() with no publish of a reply inbox (_INBOX.>): the session user's
-// grant in the held render. It keeps the agent stream frames' publish, which no stream captures,
-// and SessionPattern()'s subscribe.
+// HeldSession is SessionPattern() with no publish of a reply inbox, neither _INBOX.> nor the
+// replies under Dispatch's inbox prefixes: the session user's grant in the held render. It keeps
+// the agent stream frames' publish, which no stream captures, and SessionPattern()'s subscribe.
 func HeldSession() Permissions {
 	grant := SessionPattern()
-	grant.Publish = heldPublish(grant.Publish, func(entry string) bool { return entry == inboxes })
+	prefixed := bus.PrefixedSessionReplies(dispatchReplyPrefixes, "*")
+	grant.Publish = heldPublish(grant.Publish, func(entry string) bool { return entry == inboxes || entry == prefixed })
 	return built(grant)
 }
 
