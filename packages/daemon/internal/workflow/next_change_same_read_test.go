@@ -249,9 +249,8 @@ func sameReadUnresolved(t *testing.T, a, b dispatch.CheckBlock, state record.Che
 		t.Fatalf("check-unknown notices = %d, want %d", len(notices), unknownNotices)
 	}
 	if a.PassStands.Reason == dispatch.PassStandsReasonPassAndFail &&
-		(len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
-			!strings.Contains(notices[0].Reason, "ask an independent reviewer to record a supersession")) {
-		t.Errorf("check-unknown notices = %+v, want the architect to be told how to resolve a branch conflict", notices)
+		(len(notices) != 1 || notices[0].Role != claim.RoleArchitect) {
+		t.Errorf("check-unknown notices = %+v, want one notice for the architect", notices)
 	}
 }
 

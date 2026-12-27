@@ -30,6 +30,24 @@ func resultsFixture(t *testing.T, name string) []byte {
 	return body
 }
 
+func TestReadsAsReadFailed(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		want   bool
+	}{
+		{"same_recorded_time", false},
+		{"not_placed", false},
+		{"read_failed", true},
+		{"unrecognized_reason", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			if got := ReadsAsReadFailed(tc.reason); got != tc.want {
+				t.Errorf("ReadsAsReadFailed(%q) = %t, want %t", tc.reason, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
 		document    = "00000000-0000-4000-8000-000000000001"

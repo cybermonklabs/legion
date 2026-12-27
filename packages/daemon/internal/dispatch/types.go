@@ -340,7 +340,7 @@ const (
 func ReadsAsReadFailed(reason string) bool {
 	switch reason {
 	case "", PassStandsReasonFail, PassStandsReasonNoResult, PassStandsReasonPassAndFail, PassStandsReasonNotPlaced,
-		PassStandsReasonProgramNotNamed, PassStandsReasonNoDeploy, PassStandsReasonDeployNotMerged,
+		PassStandsReasonSameRecordedTime, PassStandsReasonProgramNotNamed, PassStandsReasonNoDeploy, PassStandsReasonDeployNotMerged,
 		PassStandsReasonNoResultFromDeploy, PassStandsReasonNoPullRequestOnBranches:
 		return false
 	}

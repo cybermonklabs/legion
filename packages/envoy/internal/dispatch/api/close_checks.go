@@ -372,7 +372,15 @@ func (read *closeCheckRead) lockDeployInputs(ctx context.Context, tx pgx.Tx) err
 	if len(ids) == 0 {
 		return nil
 	}
-	return store.ExecLockWait(ctx, tx, `select id from deploys where id = any($1) order by id for share`, ids)
+	if err := store.ExecLockWait(ctx, tx, `select id from deploys where id = any($1) order by id for share`, ids); err != nil {
+		return err
+	}
+	// Fan-out skips locked rows. Wake it after this transaction releases any
+	// pinned rows that still need to announce their deployment.
+	_, err := tx.Exec(ctx, `select pg_notify($1, '') where exists (
+		select from deploys where id = any($2) and fanned_out_at is null
+	)`, delivery.DeployFanOutChannel, ids)
+	return err
 }
 
 func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key string, read *closeCheckRead) (recheck bool, err error) {

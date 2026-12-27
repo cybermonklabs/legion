@@ -1489,7 +1489,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed") {
+  if (event.type === "result.superseded" || event.type === "check.state_changed") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }

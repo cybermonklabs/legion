@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -140,6 +141,47 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 			},
 		},
 	})
+}
+
+func TestClosingWithAnUnannouncedDeploymentWakesFanOutAfterCommit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	listener, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(ctx, "listen "+delivery.DeployFanOutChannel); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := database.Pool.QueryRow(ctx, `
+		insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by, fanned_out_at)
+		values ('example/wait', 'renderer', '0123456789abcdef0123456789abcdef01234567', now(), 'route', '{"kind":"user","id":"alice"}', null)
+		returning id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	read := &closeCheckRead{deploys: map[string]closeDeployRead{
+		"example/wait": {before: []displaymodel.Deploy{{ID: id}}, programs: []string{"renderer"}},
+	}}
+	if err := read.lockDeployInputs(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	n, err := listener.Conn().WaitForNotification(wait)
+	if err != nil || n.Channel != delivery.DeployFanOutChannel {
+		t.Fatalf("fan-out did not wake after a close held its unannounced deployment: %+v, %v", n, err)
+	}
 }
 
 //nolint:paralleltest // it runs the move's wait under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push past.

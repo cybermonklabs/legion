@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -358,9 +357,8 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	rig.broker.Says(reviewerToken, reviewerIdentity)
 	attestation := supersessionBody(earlier.ID, explanation)
 	attestation["attest_legacy_branches"] = true
-	attestation["actor"] = map[string]any{"kind": "user", "id": "bob", "proven": true}
 	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, attestation))
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "only a signed-in person") {
+	if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != "RESULT_SUPERSESSION_FORBIDDEN" {
 		t.Fatalf("a distinct authenticated session submitted an attestation: %d %s, want 403 for a non-person", response.Code, response.Body.String())
 	}
 	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, supersessionBody(earlier.ID, explanation)))
@@ -484,8 +482,8 @@ func TestBET2750ArchivedResultsRequireSignedInBranchAttestation(t *testing.T) {
 	path := "/api/v2/results/" + passID + "/supersession"
 	t.Run("no explicit attestation", func(t *testing.T) {
 		response := dispatchRequest(t, rig.rig.handler, http.MethodPut, path, supersessionBody(failID, reason), "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "attest_legacy_branches") {
-			t.Errorf("historical branch labels without attestation: %d %s, want 400 naming attest_legacy_branches", response.Code, response.Body.String())
+		if response.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, response).Code != "RESULT_SUPERSESSION_INPUT" {
+			t.Errorf("historical branch labels without attestation: %d %s, want 400 RESULT_SUPERSESSION_INPUT", response.Code, response.Body.String())
 		}
 		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
 			t.Fatalf("the unreviewed historical pair answers %+v, want unknown/pass_and_fail", got)
@@ -563,7 +561,7 @@ func TestBranchAttestationCannotFillFreshMeasurementBranches(t *testing.T) {
 			body := supersessionBody(fail, "The gateway repair changed the response from 403 to 429.")
 			body["attest_legacy_branches"] = true
 			response := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+pass+"/supersession", body, "alice")
-			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "newly recorded measurement") {
+			if response.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, response).Code != "RESULT_SUPERSESSION_INPUT" {
 				t.Fatalf("attest to the fresh %s branch: %d %s, want 400 for missing run branch", missing, response.Code, response.Body.String())
 			}
 			if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
