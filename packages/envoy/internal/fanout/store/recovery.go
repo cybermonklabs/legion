@@ -328,7 +328,11 @@ func HoldMarks(conn *nats.Conn) (uint64, error) {
 // answers the recovery as Recover does from the checkpoint the partition last committed: its
 // boundary is ENVOY_NOTIFICATIONS' last sequence read now, whatever source the owner had reached.
 // reached, the source the owner had reached, places only the source that owns the rebuild's writes
-// (Recovery), since a commit during the rebuild names it.
+// (Recovery), since a commit during the rebuild names it. The recovery owes a restore of
+// envoy_fanout only where the checkpoint read is one the restore put back, so a checkpoint an
+// ordinary commit stored after the restore hides it; the owner's arm reads the partition's state keys
+// at a new witness after each recovery in place, whatever it owes (WitnessRepair, ReadState), and
+// makes them what its own state holds (CommitRepair).
 func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Position) (*Recovery, error) {
 	if err := w.owner.Err(); err != nil {
 		return nil, err

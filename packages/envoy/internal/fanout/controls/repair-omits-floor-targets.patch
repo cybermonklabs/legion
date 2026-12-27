@@ -1,0 +1,32 @@
+Control repair-omits-floor-targets writes no live visibility floor the arm's state does not name in a repair after a recovery in place.
+It must fail TestAnInPlaceRepairStoresALiveFloorWhosePassIsUndecided:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairStoresALiveFloorWhosePassIsUndecided$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/store/repair.go
++++ b/packages/envoy/internal/fanout/store/repair.go
+@@ -1,7 +1,6 @@
+ package store
+ 
+ import (
+-	"bytes"
+ 	"context"
+ 	"maps"
+ 	"slices"
+@@ -123,18 +122,6 @@
+ 	}
+ 	writes := make(map[string][]byte, len(state))
+ 	maps.Copy(writes, state)
+-	for key, f := range o.floors {
+-		if _, ok := writes[key]; ok {
+-			continue
+-		}
+-		value, err := o.floorTarget(key, f, restored[key])
+-		if err != nil {
+-			return nil, nil, err
+-		}
+-		if !bytes.Equal(value, restored[key]) {
+-			writes[key] = value
+-		}
+-	}
+ 	if err := o.checkAdvanceLocked(checkpoint, writes); err != nil {
+ 		return nil, nil, err
+ 	}

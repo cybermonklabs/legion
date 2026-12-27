@@ -1,0 +1,32 @@
+Control repair-reuses-witness reads the restored state keys again at the first witness of the recovery in place after a read that decided nothing, rather than at a new one.
+It must fail TestAnInPlaceRepairWitnessesAgainAfterAChunkWithoutItsWitness:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairWitnessesAgainAfterAChunkWithoutItsWitness$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -223,6 +223,7 @@
+ 	waiting []protocol.Source
+ 	offered int
+ 	reset   bool
++	witness uint64
+ }
+ 
+ // snapshot is a state of the core and the presence reader's position the state holds, which a
+@@ -1037,11 +1038,14 @@
+ // readRestoredDisk reads the partition's context, authority and wake keys of envoy_fanout at a
+ // new witness of its checkpoint (store.Owner.WitnessRepair, store.ReadState), from the first chunk.
+ func (p *Partition) readRestoredDisk(ctx context.Context) (map[string][]byte, error) {
+-	witness, err := p.owner.WitnessRepair(ctx)
+-	if err != nil {
+-		return nil, err
++	if p.pendingInPlace.witness == 0 {
++		witness, err := p.owner.WitnessRepair(ctx)
++		if err != nil {
++			return nil, err
++		}
++		p.pendingInPlace.witness = witness
+ 	}
+-	return store.ReadState(ctx, p.client, p.log, witness, store.ContextPrefix(p.partition), store.AuthorityKey(p.partition, ""), store.WakePrefix(p.partition))
++	return store.ReadState(ctx, p.client, p.log, p.pendingInPlace.witness, store.ContextPrefix(p.partition), store.AuthorityKey(p.partition, ""), store.WakePrefix(p.partition))
+ }
+ 
+ // repairReadFailed answers err, a failure of readRestoredDisk: the owner's stop, ctx's error once

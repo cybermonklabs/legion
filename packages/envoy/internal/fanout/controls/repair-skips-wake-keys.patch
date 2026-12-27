@@ -1,0 +1,15 @@
+Control repair-skips-wake-keys writes back no owed-wake key that an in-place restore of envoy_fanout removed or changed.
+It must fail both rows of TestAnInPlaceRepairRestoresAppliedAuthorityAndOwedWakes at the wake key:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairRestoresAppliedAuthorityAndOwedWakes$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -263,6 +263,9 @@
+ 		want[store.WakeKey(p.partition, sid)] = encoded
+ 	}
+ 	for key, encoded := range want {
++		if strings.HasPrefix(key, store.WakePrefix(p.partition)) {
++			continue
++		}
+ 		if _, ok := changed[key]; ok {
+ 			continue
+ 		}

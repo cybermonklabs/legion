@@ -298,42 +298,28 @@ const maxBatchMessages = 1000
 // came with its own state. Advance waits for no write. The checkpoint carries the fields this
 // release does not know of the one it replaces (unknown), whatever checkpoint's Unknown holds.
 // Its head (Recovery points in the package comment) becomes the partition's recovery point only
-// once that checkpoint commits.
+// once that checkpoint commits. A repair after a recovery in place (CommitRepair) advances its last
+// batch through the same checks.
 func (o *Owner) Advance(_ context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if stop := o.stopped.Load(); stop != nil {
-		return stop
-	}
-	floor, from := o.accepted, o.acceptedStream
-	if n := len(o.pending); n > 0 {
-		floor, from = o.pending[n-1].sourceSeq, o.pending[n-1].sourceStream
-	}
-	if from != "" && checkpoint.SourceStreamID != from {
-		mapped, linked := o.notifications.Map(from, floor)
-		if !linked || checkpoint.SourceStreamID != o.notifications.Identity {
-			return fmt.Errorf("store: partition %d's checkpoint names %s, to which no recovery record of %s links %s", o.cfg.Partition, checkpoint.SourceStreamID, o.notifications.Stream, from)
-		}
-		floor = mapped
-	}
-	if checkpoint.SourceSeq < floor {
-		return fmt.Errorf("store: partition %d's checkpoint goes back from %d to %d", o.cfg.Partition, floor, checkpoint.SourceSeq)
-	}
-	for key, value := range state {
-		if err := o.checkStateKey(key); err != nil {
-			return err
-		}
-		if value == nil && !strings.HasPrefix(key, ContextPrefix(o.cfg.Partition)) && !strings.HasPrefix(key, WakePrefix(o.cfg.Partition)) {
-			return fmt.Errorf("store: a state batch purges only a context or wake key of partition %d, not %q", o.cfg.Partition, key)
-		}
+	_, err := o.advanceLocked(checkpoint, state)
+	return err
+}
+
+// advanceLocked is Advance under mu, which its caller holds, and answers the pending batch that
+// takes the progress.
+func (o *Owner) advanceLocked(checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) (*progress, error) {
+	if err := o.checkAdvanceLocked(checkpoint, state); err != nil {
+		return nil, err
 	}
 	if len(state)+1 > maxBatchMessages {
-		return fmt.Errorf("store: partition %d's progress changes %d keys, past the %d one state batch takes beside its checkpoint", o.cfg.Partition, len(state), maxBatchMessages-1)
+		return nil, fmt.Errorf("store: partition %d's progress changes %d keys, past the %d one state batch takes beside its checkpoint", o.cfg.Partition, len(state), maxBatchMessages-1)
 	}
 	checkpoint.Unknown = o.unknown
 	encoded, err := listenerwire.EncodeFanout(checkpoint)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var last *progress
 	if n := len(o.pending); n > 0 && !o.pending[n-1].sealed {
@@ -359,6 +345,38 @@ func (o *Owner) Advance(_ context.Context, checkpoint listenerwire.FanoutCheckpo
 		last.head = &head
 	}
 	maps.Copy(last.state, state)
+	return last, nil
+}
+
+// checkAdvanceLocked refuses the progress Advance refuses but for its size: a stopped owner, a
+// checkpoint that goes back or names an identity no recovery record links, and a key a state
+// batch may not write or purge. Its caller holds mu.
+func (o *Owner) checkAdvanceLocked(checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
+	}
+	floor, from := o.accepted, o.acceptedStream
+	if n := len(o.pending); n > 0 {
+		floor, from = o.pending[n-1].sourceSeq, o.pending[n-1].sourceStream
+	}
+	if from != "" && checkpoint.SourceStreamID != from {
+		mapped, linked := o.notifications.Map(from, floor)
+		if !linked || checkpoint.SourceStreamID != o.notifications.Identity {
+			return fmt.Errorf("store: partition %d's checkpoint names %s, to which no recovery record of %s links %s", o.cfg.Partition, checkpoint.SourceStreamID, o.notifications.Stream, from)
+		}
+		floor = mapped
+	}
+	if checkpoint.SourceSeq < floor {
+		return fmt.Errorf("store: partition %d's checkpoint goes back from %d to %d", o.cfg.Partition, floor, checkpoint.SourceSeq)
+	}
+	for key, value := range state {
+		if err := o.checkStateKey(key); err != nil {
+			return err
+		}
+		if value == nil && !strings.HasPrefix(key, ContextPrefix(o.cfg.Partition)) && !strings.HasPrefix(key, WakePrefix(o.cfg.Partition)) {
+			return fmt.Errorf("store: a state batch purges only a context or wake key of partition %d, not %q", o.cfg.Partition, key)
+		}
+	}
 	return nil
 }
 
@@ -559,23 +577,11 @@ func (o *Owner) nextBatch() (*progress, []batchEntry, time.Time, error) {
 	batch.sealed = true
 	entries := make([]batchEntry, 0, len(batch.state)+2)
 	for _, key := range slices.Sorted(maps.Keys(batch.state)) {
-		value := batch.state[key]
-		if value == nil {
-			ttl := nonceMarkerTTL
-			if strings.HasPrefix(key, WakePrefix(o.cfg.Partition)) {
-				ttl = wakeMarkerTTL
-			}
-			entries = append(entries, batchEntry{key: key, purgeTTL: ttl})
-			continue
+		entry, err := o.stateEntryLocked(key, batch.state[key])
+		if err != nil {
+			return nil, nil, time.Time{}, err
 		}
-		if f, ok := o.floors[key]; ok {
-			carried, err := f.carriedBy(value)
-			if err != nil {
-				return nil, nil, time.Time{}, fmt.Errorf("store: partition %d's state batch: %s: %w", o.cfg.Partition, key, err)
-			}
-			value = carried
-		}
-		entries = append(entries, batchEntry{key: key, value: value})
+		entries = append(entries, entry)
 	}
 	var pointAt time.Time
 	now := o.clock.Now()
@@ -585,6 +591,27 @@ func (o *Owner) nextBatch() (*progress, []batchEntry, time.Time, error) {
 	}
 	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: batch.checkpoint})
 	return batch, entries, pointAt, nil
+}
+
+// stateEntryLocked is key's message in a state batch that writes value: a purge marker with its
+// key kind's TTL for a nil value, and otherwise value with the visibility floor the owner stored
+// for the key on it (AuthorityWriter.storeFloors). Its caller holds mu.
+func (o *Owner) stateEntryLocked(key string, value []byte) (batchEntry, error) {
+	if value == nil {
+		ttl := nonceMarkerTTL
+		if strings.HasPrefix(key, WakePrefix(o.cfg.Partition)) {
+			ttl = wakeMarkerTTL
+		}
+		return batchEntry{key: key, purgeTTL: ttl}, nil
+	}
+	if f, ok := o.floors[key]; ok {
+		carried, err := f.carriedBy(value)
+		if err != nil {
+			return batchEntry{}, fmt.Errorf("store: partition %d's state batch: %s: %w", o.cfg.Partition, key, err)
+		}
+		value = carried
+	}
+	return batchEntry{key: key, value: value}, nil
 }
 
 func (o *Owner) land(batch *progress, pointAt time.Time) uint64 {

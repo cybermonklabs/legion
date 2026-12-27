@@ -37,10 +37,13 @@
 //
 // An owner writes the partition's state and checkpoint in one NATS atomic batch on envoy_fanout's
 // stream, each message conditional on the owner key's last sequence being the owner's revision, so
-// a batch commits whole only while the owner key is the owner's. It never writes the owner key in a
-// batch. It acknowledges a source only once a batch it committed carries a checkpoint at or past
-// it, a source with no recipients included, so a source a new owner must process again stays on the
-// partition's durable.
+// a batch commits whole only while the owner key is the owner's. A repair after a recovery in place
+// that writes more than maxRepairKeys keys (Owner.CommitRepair) sends batches of state alone first,
+// each conditional the same way, and the checkpoint in its last batch with the rest of the state,
+// so state and checkpoint are then not one batch, and no checkpoint lands before the state it
+// covers. It never writes the owner key in a batch. It acknowledges a source only once a batch it
+// committed carries a checkpoint at or past it, a source with no recipients included, so a source a
+// new owner must process again stays on the partition's durable.
 //
 // # Copies and markers
 //

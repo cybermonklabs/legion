@@ -6,9 +6,9 @@ It must fail the unknown-field test in both arms:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -287,7 +287,9 @@
+@@ -316,7 +316,9 @@
  	if len(state)+1 > maxBatchMessages {
- 		return fmt.Errorf("store: partition %d's progress changes %d keys, past the %d one state batch takes beside its checkpoint", o.cfg.Partition, len(state), maxBatchMessages-1)
+ 		return nil, fmt.Errorf("store: partition %d's progress changes %d keys, past the %d one state batch takes beside its checkpoint", o.cfg.Partition, len(state), maxBatchMessages-1)
  	}
 -	checkpoint.Unknown = o.unknown
 +	// Control checkpoint-drops-unknown: each checkpoint is written with no field this release
@@ -16,4 +16,4 @@ It must fail the unknown-field test in both arms:
 +	checkpoint.Unknown = nil
  	encoded, err := listenerwire.EncodeFanout(checkpoint)
  	if err != nil {
- 		return err
+ 		return nil, err
