@@ -11,14 +11,21 @@ import (
 // test name the program. An edit to a program that they do not name moves nothing.
 func TestAnEditToAProgramThatTheTestRunsMovesItsKeys(t *testing.T) {
 	const main, other = "tools/quality/cmd/quality/main.go", "tools/quality/cmd/other/main.go"
-	unnamed := func(c *captured) { c.set(qualityTest, "env", map[string]string{"GO_TEST_RUN_FROM_BAZEL": "1"}) }
-	grouped := func(c *captured) {
-		const group = "//tools/quality:programs"
-		unnamed(c)
-		c.add(quality, group, "filegroup")
-		c.take(group, "srcs", quality)
-		c.take(qualityTest, "data", append(slices.DeleteFunc(c.labels(qualityTest, "data"), func(l string) bool { return l == quality }), group)...)
-		c.cut(qualityTest, quality)
+	const binary, group, alias = qualityTest + "_inner", "//tools/quality:programs", "//tools/quality:alias"
+	// only leaves one name of the program, in the data of this rule: its own, or that of a group or an alias.
+	only := func(by, label string) func(c *captured) {
+		return func(c *captured) {
+			c.set(qualityTest, "env", map[string]string{"GO_TEST_RUN_FROM_BAZEL": "1"})
+			for _, rule := range []string{qualityTest, binary} {
+				c.set(rule, "data", slices.DeleteFunc(c.labels(rule, "data"), func(l string) bool { return l == quality }))
+				c.cut(rule, quality)
+			}
+			c.add(quality, group, "filegroup")
+			c.take(group, "srcs", quality)
+			c.add(quality, alias, "alias")
+			c.take(alias, "actual", quality)
+			c.take(by, "data", append(c.labels(by, "data"), label)...)
+		}
 	}
 	// second adds one more program, and names it in this attribute of this rule, if any.
 	second := func(by, attribute string) func(c *captured) {
@@ -41,9 +48,11 @@ func TestAnEditToAProgramThatTheTestRunsMovesItsKeys(t *testing.T) {
 		"a source of a library in it":                            {qualityTest, "tools/quality/internal/report/report.go", asCaptured, true},
 		"the versions of the modules in it":                      {qualityTest, "tools/go.mod", asCaptured, true},
 		"the checksums of the modules in it":                     {qualityTest, "tools/go.sum", asCaptured, true},
-		"a source of a program that only the data names":         {qualityTest, main, unnamed, true},
-		"a source of a program in a group that only data names":  {qualityTest, main, grouped, true},
-		"a source of a program in the data of the binary's rule": {qualityTest, other, second(qualityTest+"_inner", "data"), true},
+		"a source of a program that only the test's data names":  {qualityTest, main, only(qualityTest, quality), true},
+		"a source of one that only its binary's data names":      {qualityTest, main, only(binary, quality), true},
+		"a source of one in a group that only its data names":    {qualityTest, main, only(qualityTest, group), true},
+		"a source of one that only its data names, by an alias":  {qualityTest, main, only(qualityTest, alias), true},
+		"a source of a program that only a group names":          {qualityTest, main, only(group, "//tools/quality:x.txt"), false},
 		"a source of a program that a program carries":           {qualityTest, other, second(quality, "data"), true},
 		"a source of a program that a program embeds":            {qualityTest, other, second(quality, "embedsrcs"), true},
 		"the script that a shell check calls":                    {jwsTest, "packages/envoy/scripts/database-skips.sh", asCaptured, true},
