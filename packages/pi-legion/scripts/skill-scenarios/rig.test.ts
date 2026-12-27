@@ -18,9 +18,11 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
+import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { OWNER_WALK_STAGES } from "./owner-walk";
@@ -39,9 +41,10 @@ import { mountsOf } from "./visible-world";
 
 const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch} world_project=${WORLD_PROJECT.key} worker_login='${RIG_WORLD.botLogin}'`;
 
-rowWaits(
-  fileLimit(Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP)))
+const rigFileLimit = fileLimit(
+  Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP))
 );
+rowWaits(rigFileLimit);
 
 const root = path.resolve(import.meta.dir, "../../../..");
 const fn = scriptFunctions(
@@ -2453,6 +2456,7 @@ export default function routeProbe(pi) {
   test.skipIf(skipOmp)(
     "every model of the built-in provider a providers file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host",
     async () => {
+      useRowGuard(caseHookTimeout({ "//packages/pi-legion:bun_test": 300_000 }) ?? rigFileLimit);
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const gateways: { stop: () => void }[] = [];
       const profiled = (

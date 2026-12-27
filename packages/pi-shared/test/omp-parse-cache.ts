@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { chmod, copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
-import { holdLock, nativesCache, parseCachePath } from "./omp-natives";
+import { holdLock, nativesCache, parseCachePath, requireOmpCacheTime } from "./omp-natives";
 
 const PARSE_CACHE = path.join(".omp", "cache", "legacy-pi-extension-cache.db");
 
@@ -16,6 +16,29 @@ export async function seedParseCache(kept: string, home: string): Promise<void> 
   await mkdir(path.dirname(into), { recursive: true, mode: 0o755 });
   await copyFile(kept, into);
   await chmod(into, 0o644);
+}
+
+/** Only the fresh HOME may be ordered; a published shared database belongs to its lock holder. */
+export async function preparePrewarmParseCache(home: string): Promise<void> {
+  requireOmpCacheTime("fresh plugin parse cache validation");
+  const from = path.join(home, PARSE_CACHE);
+  if (!(await exists(from))) {
+    throw new Error(`Oh My Pi's start kept no parse of the plugins under ${from}`);
+  }
+  requireOmpCacheTime("fresh plugin parse cache ordering");
+  const database = new Database(from);
+  try {
+    if (answers(database) === 0) {
+      throw new Error(`Oh My Pi's start kept no parse of the plugins under ${from}`);
+    }
+    database.run("CREATE TEMP TABLE parsed AS SELECT * FROM extension_parse_cache");
+    database.run("DELETE FROM extension_parse_cache");
+    database.run("INSERT INTO extension_parse_cache SELECT * FROM parsed ORDER BY cache_key");
+    database.run("VACUUM");
+  } finally {
+    database.close();
+  }
+  requireOmpCacheTime("fresh plugin parse cache ordering completion");
 }
 
 export async function keepParseCache(kept: string, home: string): Promise<void> {
@@ -34,7 +57,7 @@ export async function keepParseCache(kept: string, home: string): Promise<void> 
   );
 }
 
-/** Snapshots into one Bazel action's exclusively owned output, not a shared runtime cache. */
+/** Exclusively owned snapshots need neither a shared-cache lock nor a caller deadline. */
 export async function snapshotPrivateBuildParseCache(kept: string, home: string): Promise<void> {
   await snapshotParseCache(
     kept,
