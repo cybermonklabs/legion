@@ -248,11 +248,12 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // for every reader and for a reader who may see few. Positive-change crossing cases exercise
 // both a retained crowd and a changed crowd. Equal-version ordinary-message exchanges preserve
 // the cumulative changed-owner and version counts at both change steps. Each pair of readers
-// copies a completed all-reader mutation of the same scenario template; that mutation replays
-// every preceding reader and change transition in order (cutReadsCaseChanges). The few reader
-// applies its own visibility transition, preserving visible-owner and visible-version totals
-// while keeping the crowd visible. Each reader's copy, pools and servers close with its case
-// because PostgreSQL backends retain the memory of their largest statement.
+// copies a completed all-reader mutation of the same scenario template; that mutation applies
+// every preceding change transition up to the case's rate in order (cutReadsApplyMutations),
+// without replaying earlier cases' few-reader visibility writes. The few reader applies its own
+// visibility transition, preserving visible-owner and visible-version totals while keeping the
+// crowd visible. Each reader's copy, pools and servers close with its case because PostgreSQL
+// backends retain the memory of their largest statement.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
@@ -581,7 +582,7 @@ func cutScenarioCaseFilled(t *testing.T, crossing bool, every int, crowd cutCrow
 				written := readCutScenario(t, database, crossing)
 				cohort = newCutCrowdCohort(t, database, written.crossingMessage, crowd == cutCrowdChanged)
 			}
-			cutReadsCaseChanges(t, database, cutReadsCase{every: every}, cohort)
+			cutReadsApplyMutations(t, database, every, cohort)
 			return nil
 		},
 	}
@@ -901,13 +902,7 @@ func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T
 func cutReadsSchedule(t *testing.T, database *store.Store, cohort *cutCrowdCohort, visit func(c cutReadsCase) bool) {
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
-		if every > 0 {
-			if cohort == nil {
-				cutReadsChangeEvery(t, database, every, cutReadsExchange{})
-			} else {
-				cohort.changeEvery(t, database, every)
-			}
-		}
+		cutReadsApplyRate(t, database, every, cohort)
 		for _, c := range cutReadsCasesOf(every) {
 			if c.few {
 				cutReadsFewItems(t, database, true)
@@ -928,15 +923,29 @@ func cutReadsSchedule(t *testing.T, database *store.Store, cohort *cutCrowdCohor
 	}
 }
 
-func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, cohort *cutCrowdCohort) {
+func cutReadsApplyMutations(t *testing.T, database *store.Store, target int, cohort *cutCrowdCohort) {
 	t.Helper()
-	reached := false
-	cutReadsSchedule(t, database, cohort, func(at cutReadsCase) bool {
-		reached = at == c
-		return !reached
-	})
-	if !reached {
-		t.Fatalf("cutReadsEachCase runs no case %s", c.name())
+	for _, every := range cutReadsChangeEveries {
+		cutReadsApplyRate(t, database, every, cohort)
+		if cohort != nil {
+			cohort.holds(t, database, every)
+		}
+		if every == target {
+			return
+		}
+	}
+	t.Fatalf("cutReadsChangeEveries has no change rate one in %d", target)
+}
+
+func cutReadsApplyRate(t *testing.T, database *store.Store, every int, cohort *cutCrowdCohort) {
+	t.Helper()
+	if every == 0 {
+		return
+	}
+	if cohort == nil {
+		cutReadsChangeEvery(t, database, every, cutReadsExchange{})
+	} else {
+		cohort.changeEvery(t, database, every)
 	}
 }
 
@@ -1542,8 +1551,10 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	if len(blocks) < 2 {
 		t.Fatalf("message %s of two paragraphs has %d blocks, want 2: its windows cover real blocks", message.ID, len(blocks))
 	}
+	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(message.ID), project,
 		searchWindowCandidates+3, angledVector(0.999, 2), blocks[:2]...)
+	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	var rows, exact int
 	if err := database.Pool.QueryRow(ctx, `select count(*),
 		count(*) filter (where covers = array[case when substring(id from '#c([0-9]+)$')::int % 2 = 0 then $2::text else $3::text end])
