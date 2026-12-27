@@ -144,6 +144,11 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(self.clock.sleeps, [30, 5])
         self.assertEqual(self.records, [reply, reply])
 
+    def test_a_build_without_the_counts_loop_reads_coverage_at_once(self):
+        self.assertEqual(self.wait(READY, counted=None), READY)
+        self.assertEqual(self.clock.sleeps, [])
+        self.assertEqual(self.records, [READY])
+
 
 if __name__ == "__main__":
     unittest.main()

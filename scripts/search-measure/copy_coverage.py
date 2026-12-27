@@ -61,8 +61,9 @@ def counts_ended(log):
 def wait_for_coverage(read, identity, poll, emit, deadline, *, counted, clock=time):
     """Frame every read; return only on current coverage while the process is alive.
 
-    It reads nothing until counted() is true. A copy's rows are loaded with triggers off, so until the
-    server's first count ends the report holds too few items and can look current.
+    When counted is given, it reads nothing until counted() is true. A copy's rows are loaded with
+    triggers off, so until a build with the counts loop finishes its first count the report holds
+    too few items and can look current. Builds from before the counts loop pass counted=None.
     """
     def remaining():
         status = poll()
@@ -73,8 +74,9 @@ def wait_for_coverage(read, identity, poll, emit, deadline, *, counted, clock=ti
             raise CoverageError("Run deadline spent during the coverage wait")
         return left
 
-    while not counted():
-        clock.sleep(min(COUNT_SECONDS, remaining()))
+    if counted is not None:
+        while not counted():
+            clock.sleep(min(COUNT_SECONDS, remaining()))
     while True:
         answer = read(min(15, remaining()))
         emit(answer)
