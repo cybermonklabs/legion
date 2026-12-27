@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { closeSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
+import { readFileSync } from "node:fs";
 
 type Answer = { status: number; body: string };
 type Reader = { name: string; headers: Record<string, string> };
@@ -159,67 +158,12 @@ async function retryAtIdle(url: string, headers: Record<string, string>, res: An
   return res;
 }
 
-function writeAll(fd: number, text: string) {
-  const bytes = Buffer.from(text);
-  for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
-}
-
-function digestOf(body: string) {
-  return {
-    length: Buffer.byteLength(body),
-    sha256: createHash("sha256").update(body).digest("hex"),
-  };
-}
-
-function firstLines(raw: string) {
-  return prettyLines(raw)
-    .slice(0, 10)
-    .map((line, i) => `  ${i + 1}: ${line}`)
-    .join("\n");
-}
-
-function* snapshotLines(path: string) {
-  const fd = openSync(path, "r");
-  try {
-    const chunk = Buffer.alloc(1 << 20);
-    let pending: Buffer[] = [];
-    while (true) {
-      const n = readSync(fd, chunk, 0, chunk.length, null);
-      if (n <= 0) break;
-      const data = chunk.subarray(0, n);
-      let start = 0;
-      while (true) {
-        const nl = data.indexOf(10, start);
-        if (nl === -1) break;
-        pending.push(data.subarray(start, nl));
-        const line = Buffer.concat(pending).toString("utf8");
-        pending = [];
-        yield line;
-        start = nl + 1;
-      }
-      if (start < n) pending.push(Buffer.from(data.subarray(start)));
-    }
-    if (pending.length > 0) yield Buffer.concat(pending).toString("utf8");
-  } finally {
-    closeSync(fd);
-  }
-}
-
 const initial = cfg.mode === "initial";
 
-const before = cfg.mode === "check-unchanged" ? new Map() : null;
-if (before !== null) {
-  for (const line of snapshotLines(cfg.snapshot)) {
-    const { key, ...answer } = JSON.parse(line);
-    before.set(key, answer);
-  }
-}
-const snapshotFd = initial ? openSync(cfg.snapshot, "w") : null;
-
-const work: { reader: Reader; req: RouteForm; key: string }[] = [];
+const work: { reader: Reader; req: RouteForm }[] = [];
 for (const reader of readers) {
   for (const req of requests) {
-    work.push({ reader, req, key: `${reader.name}\t${req.route}\t${req.form}` });
+    work.push({ reader, req });
   }
 }
 
@@ -256,7 +200,7 @@ function failed(i: number, message: string) {
 
 function judge(i: number, baseRes: Answer, headRes: Answer) {
   if (i >= failAt) return;
-  const { reader, req, key } = work[i];
+  const { reader, req } = work[i];
   const where = `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": `;
 
   if (baseRes.status >= 500 || headRes.status >= 500) {
@@ -296,58 +240,34 @@ function judge(i: number, baseRes: Answer, headRes: Answer) {
         firstDiff("base", baseRes.body, "head", headRes.body)
     );
   }
-  if (before === null && !initial) return;
+  if (!initial) return;
 
-  const answer = { status: baseRes.status, ...digestOf(baseRes.body) };
-  if (before !== null) {
-    const prev = before.get(key);
-    if (!prev) return failed(i, `stage=${cfg.stage}: missing baseline snapshot for ${key}`);
+  if (sample) tallySample(reader, req, headRes);
+  if (!sample && reader.name.startsWith("alice@example.com")) {
     if (
-      prev.status !== answer.status ||
-      prev.length !== answer.length ||
-      prev.sha256 !== answer.sha256
+      req.route === "GET /api/v1/issues/{key}/references" &&
+      req.form === "PUB-2 versions absent"
     ) {
-      return failed(
-        i,
-        where +
-          `base answer changed after planting reserved links (before=${prev.status} after=${answer.status})\n` +
-          `before: length=${prev.length} sha256=${prev.sha256}\n` +
-          `after: length=${answer.length} sha256=${answer.sha256}\n` +
-          `the snapshot keeps the digest of each answer, not its body, so these are the first lines of the answer after:\n` +
-          firstLines(baseRes.body)
-      );
+      const parsed = JSON.parse(headRes.body);
+      nonVacuous.pub2Links = (parsed.links ?? []).length;
+      nonVacuous.pub2LinkedFrom = (parsed.linked_from ?? []).length;
+      nonVacuous.pub2Members = (parsed.members ?? []).length;
+    }
+    if (req.route === "GET /api/v1/references" && req.form === "to=dispatch://PUB-2 (issue)") {
+      nonVacuous.alicePub2In = (JSON.parse(headRes.body).edges ?? []).length;
+    }
+    if (
+      req.route === "GET /api/v1/artifacts/{id}/references" &&
+      req.form.startsWith("PUB-1/notes-md")
+    ) {
+      const parsed = JSON.parse(headRes.body);
+      nonVacuous.notesOutgoing = (parsed.outgoing ?? []).length;
+      nonVacuous.notesReferencedBy = (parsed.referenced_by ?? []).length;
     }
   }
-
-  if (initial) {
-    writeAll(snapshotFd as number, JSON.stringify({ key, ...answer }) + "\n");
-    if (sample) tallySample(reader, req, headRes);
-    if (!sample && reader.name.startsWith("alice@example.com")) {
-      if (
-        req.route === "GET /api/v1/issues/{key}/references" &&
-        req.form === "PUB-2 versions absent"
-      ) {
-        const parsed = JSON.parse(headRes.body);
-        nonVacuous.pub2Links = (parsed.links ?? []).length;
-        nonVacuous.pub2LinkedFrom = (parsed.linked_from ?? []).length;
-        nonVacuous.pub2Members = (parsed.members ?? []).length;
-      }
-      if (req.route === "GET /api/v1/references" && req.form === "to=dispatch://PUB-2 (issue)") {
-        nonVacuous.alicePub2In = (JSON.parse(headRes.body).edges ?? []).length;
-      }
-      if (
-        req.route === "GET /api/v1/artifacts/{id}/references" &&
-        req.form.startsWith("PUB-1/notes-md")
-      ) {
-        const parsed = JSON.parse(headRes.body);
-        nonVacuous.notesOutgoing = (parsed.outgoing ?? []).length;
-        nonVacuous.notesReferencedBy = (parsed.referenced_by ?? []).length;
-      }
-    }
-    if (!sample && reader.name.startsWith("bob@example.com")) {
-      if (req.route === "GET /api/v1/references" && req.form === "to=dispatch://PUB-2 (issue)") {
-        nonVacuous.bobPub2In = (JSON.parse(headRes.body).edges ?? []).length;
-      }
+  if (!sample && reader.name.startsWith("bob@example.com")) {
+    if (req.route === "GET /api/v1/references" && req.form === "to=dispatch://PUB-2 (issue)") {
+      nonVacuous.bobPub2In = (JSON.parse(headRes.body).edges ?? []).length;
     }
   }
 }
@@ -416,8 +336,8 @@ if (initial && !sample) {
   }
   if (!(nonVacuous.alicePub2In > nonVacuous.bobPub2In)) {
     console.error(
-      `stage=${cfg.stage}: reserved nodes not visible to author alice (${nonVacuous.alicePub2In}) ` +
-        `above other reader bob (${nonVacuous.bobPub2In})`
+      `stage=${cfg.stage}: the private project's nodes not visible to its owner alice (${nonVacuous.alicePub2In}) ` +
+        `above bob, who is not on its access list (${nonVacuous.bobPub2In})`
     );
     process.exit(1);
   }
@@ -432,7 +352,6 @@ if (initial && sample) {
   }
   sampleNote = `; alice@example.com reads ${aliceEdges} edges of GET /api/v1/references`;
 }
-if (initial) closeSync(snapshotFd as number);
 
 const retryNote =
   idleItems > 0

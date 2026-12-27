@@ -23,15 +23,7 @@ export function sourceKey(edge: GraphEdge): string {
 }
 
 export function referencedByRowKey(edge: GraphEdge): string {
-  return [
-    edge.node.kind,
-    edge.node.id,
-    edge.kind,
-    edge.direction,
-    edge.block?.id ?? "",
-    edge.created_at,
-    edge.source_seq ?? "",
-  ].join(":");
+  return `${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`;
 }
 
 export function citesFromIssueConversation(edge: GraphEdge, issueKey: string): boolean {

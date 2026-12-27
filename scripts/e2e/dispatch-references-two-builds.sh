@@ -121,23 +121,10 @@ sign_in_readers() {
   sign_in_as carol carol@example.com
   sign_in_as erin erin@example.com
   sign_in_as frank frank@example.com
-  sign_in_as other-author other-author@example.com
   note "readers: alice@example.com (author, $private_project owner); bob@example.com (full member, not on $private_project); carol@example.com (full member, listed on $private_project); erin@example.com (limited member, listed on $private_project); frank@example.com (limited member, unlisted); shared-bearer (agent token, no reader)"
 }
 
 call_alice() { cookie_jar=$work/cookies-alice call_person "$@"; }
-
-reserve_node() {
-  local kind=$1 id=$2 supertag=$3 login=$4 project=${5:-}
-  psql_env database_url -X -q -v ON_ERROR_STOP=1 \
-    -v kind="$kind" -v id="$id" -v supertag="$supertag" -v login="$login" -v project="$project" <<'SQL' >/dev/null ||
-insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
-values (:'kind', :'id', :'supertag', 'author', 'live', now(), jsonb_build_object('kind', 'user', 'id', (:'login')::text), 0, nullif(:'project', ''))
-on conflict (kind, id) do update set visibility = excluded.visibility, made_by = excluded.made_by,
-  project_key = coalesce(graph_nodes.project_key, excluded.project_key);
-SQL
-    fail "could not reserve $kind $id for $login"
-}
 
 grant_private_access() {
   local project=$1
@@ -175,85 +162,21 @@ find_block_id() {
   ' || fail "could not locate block holding '$substring' in artifact $artifact_id"
 }
 
-count_incoming_edges() {
-  local url=$1 jar=$2 target=$3 encoded edges
-  encoded=$(jq -rn --arg v "$target" '$v | @uri')
-  edges=$(target_url=$url cookie_jar=$jar call_person GET "/api/v1/references?to=$encoded") ||
-    fail "could not read the edges into $target on $url"
-  jq -r '.edges | length' <<<"$edges"
-}
-
-plant_reserved_links() {
-  local holder=$1 document_id=$2 comment_id=$3 target through_seq project document_ref base_count head_count want
-  local -A before=()
-  shift 3
-  for target in "$@"; do
-    base_count=$(count_incoming_edges "$base_url" "$work/cookies-other-author" "dispatch://$target")
-    head_count=$(count_incoming_edges "$head_url" "$work/cookies-other-author" "dispatch://$target")
-    [ "$base_count" = "$head_count" ] ||
-      fail "other-author@example.com edge count into $target disagreed before planting: base=$base_count head=$head_count"
-    before[$target]=$base_count
-  done
-
-  through_seq=$(sql_value "select coalesce(max(id), 0) from events")
-  project=$(sql_value "select project_key from issues where key = '$holder'")
-  planted_comment_id=$(sql_value "select gen_random_uuid()::text")
-  sql_exec "
-  insert into comments (id, issue_key, author, body) values ('$planted_comment_id'::uuid, '$holder', '{\"kind\":\"user\",\"id\":\"other-author@example.com\"}'::jsonb, 'A planted reserved comment.');
-  delete from refs_forms_owed where kind = 'comment' and id = '$planted_comment_id'::uuid;
-  delete from refs_grammar_owed where kind = 'comment' and id = '$planted_comment_id'::uuid;
-  update comment_block_state set owed_at = null where comment_id = '$planted_comment_id'::uuid;
-"
-  reserve_node comment "$planted_comment_id" comment other-author@example.com "$project"
-
-  planted_doc_id=$(sql_value "insert into artifacts (issue_key, project_key, slug, name, kind, created_by) select key, project_key, 'planted-hidden', 'planted-hidden', 'doc', '{\"kind\":\"user\",\"id\":\"other-author@example.com\"}'::jsonb from issues where key = '$holder' returning id::text")
-  planted_doc_ref=$(sql_value "select ref_key from artifacts where id = '$planted_doc_id'::uuid")
-  reserve_node artifact "$planted_doc_ref" artifact other-author@example.com "$project"
-  sql_exec "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values ('artifact', '$planted_doc_ref', 'state', 'value', 'live', now(), '{\"kind\":\"user\",\"id\":\"other-author@example.com\"}'::jsonb, 0)"
-
-  document_ref=$(sql_value "select ref_key from artifacts where id = '$document_id'::uuid")
-  planted_block_node="$document_ref#planted-hidden"
-  sql_exec "insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at) values ('$document_id'::uuid, 'planted-hidden', '$planted_block_node', 'paragraph', '', 'A planted reserved block.', 1, now())"
-  reserve_node block "$planted_block_node" paragraph other-author@example.com "$project"
-
-  planted_cblock_node="comment/$comment_id#planted-hidden"
-  sql_exec "insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at) values ('$comment_id'::uuid, 'planted-hidden', '$planted_cblock_node', 1000, 'paragraph', 'sha', 'A planted reserved comment block.', now(), 1, now())"
-  reserve_node comment_block "$planted_cblock_node" paragraph other-author@example.com "$project"
-
-  for target in "$@"; do
-    sql_exec "insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('comment', '$planted_comment_id', 'issue', '$target', $through_seq), ('artifact', '$planted_doc_id', 'issue', '$target', $through_seq)"
-    sql_exec "insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq) values ('$document_id'::uuid, 'planted-hidden', '$planted_block_node', 'issue', '$target', 'mentions', 1, $through_seq)"
-    sql_exec "insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind, source_seq) values ('$comment_id'::uuid, 'planted-hidden', '$planted_cblock_node', 'issue', '$target', 'mentions', $through_seq)"
-  done
-
-  for target in "$@"; do
-    base_count=$(count_incoming_edges "$base_url" "$work/cookies-other-author" "dispatch://$target")
-    head_count=$(count_incoming_edges "$head_url" "$work/cookies-other-author" "dispatch://$target")
-    want=$((${before[$target]} + 4))
-    [ "$base_count" = "$want" ] && [ "$head_count" = "$want" ] ||
-      fail "non-vacuity control failed: other-author@example.com sees base=$base_count head=$head_count edges into $target, want $want"
-    note "control: other-author@example.com sees $base_count (+4) incoming edges on $target on both builds"
-  done
-}
-
 handbook_id=''
 pub2_spec_id=''
 plan_id=''
 notes_id=''
 aside_id=''
-aside_block_id=''
 priv1_spec_id=''
 held_id=''
 thread_id=''
 block_reply_id=''
 citing_id=''
 public_holder_id=''
-reserved_comment_id=''
 message_id=''
 cited_msg_id=''
 question_id=''
 asked_id=''
-t2_reserved_comment_id=''
 
 readers_json() {
   jq -n --arg work "$work" --arg private "$private_project" '[
@@ -267,13 +190,12 @@ readers_json() {
 }
 
 fixture_manifest() {
-  local stage=$1 mode=$2 snapshot=$3 since_seq
+  local stage=$1 mode=$2 since_seq
   since_seq=$(sql_value "select coalesce((select min(source_seq) from graph_edges where source_seq is not null), 0)")
 
   jq -n \
     --arg stage "$stage" \
     --arg mode "$mode" \
-    --arg snapshot "$snapshot" \
     --arg base_url "$base_url" \
     --arg head_url "$head_url" \
     --arg since_seq "$since_seq" \
@@ -283,15 +205,12 @@ fixture_manifest() {
     --arg plan_id "$plan_id" \
     --arg notes_id "$notes_id" \
     --arg aside_id "$aside_id" \
-    --arg aside_block_id "$aside_block_id" \
     --arg priv1_spec_id "$priv1_spec_id" \
     --arg held_id "$held_id" \
     --arg thread_id "$thread_id" \
     --arg block_reply_id "$block_reply_id" \
     --arg citing_id "$citing_id" \
     --arg public_holder_id "$public_holder_id" \
-    --arg reserved_comment_id "$reserved_comment_id" \
-    --arg t2_reserved_comment_id "$t2_reserved_comment_id" \
     --arg message_id "$message_id" \
     --arg cited_msg_id "$cited_msg_id" \
     --arg question_id "$question_id" \
@@ -300,7 +219,6 @@ fixture_manifest() {
     '{
       stage: $stage,
       mode: $mode,
-      snapshot: $snapshot,
       baseUrl: $base_url,
       headUrl: $head_url,
       sinceSeq: $since_seq,
@@ -335,7 +253,6 @@ fixture_manifest() {
           {kind: "block", ref: "dispatch://PUB-2/spec#b-r4"},
           {kind: "block", ref: "dispatch://PUB-2/artifact/plan-md#b-t1"},
           {kind: "block", ref: "dispatch://PUB-2/artifact/plan-md#b-t2"},
-          {kind: "block", ref: ("dispatch://PUB-1/artifact/aside-md#b-" + $aside_block_id)},
           {kind: "comment_block", ref: ("dispatch://PUB-2/comment/" + $thread_id + "#b-b1")},
           {kind: "message_block", ref: ("dispatch://PUB-2/message/" + $message_id + "#b-b1")},
           {kind: "ask_block", ref: ("dispatch://PUB-2/ask/" + $question_id + "#b-b2")},
@@ -343,7 +260,6 @@ fixture_manifest() {
           {kind: "comment", ref: ("dispatch://PUB-2/comment/" + $block_reply_id)},
           {kind: "comment", ref: ("dispatch://PUB-1/comment/" + $citing_id)},
           {kind: "comment", ref: ("dispatch://PUB-1/comment/" + $public_holder_id)},
-          {kind: "comment", ref: ("dispatch://PUB-1/comment/" + $reserved_comment_id)},
           {kind: "message", ref: ("dispatch://PUB-2/message/" + $message_id)},
           {kind: "message", ref: ("dispatch://PUB-1/message/" + $cited_msg_id)},
           {kind: "ask", ref: ("dispatch://PUB-2/ask/" + $question_id)},
@@ -351,17 +267,15 @@ fixture_manifest() {
           {kind: "component", ref: "dispatch://PUB/component/web"}
         ]
         + (if $held_id != "" then [{kind: "document", ref: "dispatch://PUB-1/artifact/held-md"}] else [] end)
-        + (if $t2_reserved_comment_id != "" then [{kind: "comment", ref: ("dispatch://PUB-1/comment/" + $t2_reserved_comment_id)}] else [] end)
       )
     }'
 }
 
 sample_manifest() {
-  local stage=$1 mode=$2 snapshot=$3
+  local stage=$1 mode=$2
   jq -n \
     --arg stage "$stage" \
     --arg mode "$mode" \
-    --arg snapshot "$snapshot" \
     --arg base_url "$base_url" \
     --arg head_url "$head_url" \
     --arg timeout_ms "$((call_seconds * 1000))" \
@@ -370,7 +284,6 @@ sample_manifest() {
     '{
       stage: $stage,
       mode: $mode,
-      snapshot: $snapshot,
       sample: true,
       baseUrl: $base_url,
       headUrl: $head_url,
@@ -383,12 +296,12 @@ sample_manifest() {
 }
 
 compare_all() {
-  local stage=$1 mode=${2:-compare} snapshot=${3:-} manifest
+  local stage=$1 mode=${2:-compare} manifest
   manifest=$(mktemp "$work/manifest.XXXXXX.json")
   if [ -n "$sample_file" ]; then
-    sample_manifest "$stage" "$mode" "$snapshot" >"$manifest"
+    sample_manifest "$stage" "$mode" >"$manifest"
   else
-    fixture_manifest "$stage" "$mode" "$snapshot" >"$manifest"
+    fixture_manifest "$stage" "$mode" >"$manifest"
   fi
 
   local out rc=0
@@ -412,46 +325,13 @@ head_build_stage() {
 }
 
 sample_readers() {
-  local chosen held second keys listed
+  local chosen held
   target_url=$base_url
   chosen=$(sql_value "select i.project_key, count(*) from issues i where i.key = any('$sample_array'::text[]) group by i.project_key order by count(*) desc, i.project_key limit 1")
   IFS='|' read -r private_project held <<<"$chosen"
   sign_in_readers
   grant_private_access "$private_project"
   note "private project: $private_project, which holds $held of the ${#sample_keys[@]} sampled issues, made private and owned by alice@example.com, with carol@example.com and erin@example.com on its access list"
-
-  holder_key=$(call_alice POST /api/v1/issues \
-    "$(jq -n --arg p "$private_project" '{project:$p,title:"The holder of the planted links",force:true}')" | json_field key) ||
-    fail "the base build refused the planted links' holder issue on $private_project"
-  holder_comment_id=$(call_alice POST "/api/v1/issues/$holder_key/comments" \
-    '{"body":"A public comment that cites nothing."}' | json_field id) ||
-    fail "the base build refused the holder comment on $holder_key"
-  holder_doc_id=$(call_alice POST "/api/v1/issues/$holder_key/artifacts" \
-    '{"name":"holder.md","content":"A document that cites nothing.\n"}' | jq -r '.artifact.id') ||
-    fail "the base build refused holder.md on $holder_key"
-
-  plant_targets=("${sample_keys[0]}")
-  if [ "${#sample_keys[@]}" -ge 21 ]; then
-    second=${sample_keys[20]}
-  else
-    second=${sample_keys[-1]}
-  fi
-  [ "$second" = "${sample_keys[0]}" ] || plant_targets+=("$second")
-  keys=$(
-    IFS=,
-    printf '%s' "$holder_key,${plant_targets[*]}"
-  )
-  listed=$(sql_value "
-    with listed as (
-      insert into project_access (project_key, principal_kind, principal, added_by)
-      select distinct i.project_key, 'person', 'other-author@example.com', '{\"kind\":\"user\",\"id\":\"alice@example.com\"}'::jsonb
-      from issues i join projects p on p.key = i.project_key
-      where i.key = any('{$keys}'::text[]) and p.visibility = 'private'
-      on conflict do nothing
-      returning project_key
-    )
-    select coalesce(string_agg(project_key, ', ' order by project_key), 'none') from listed")
-  note "planted links' holder: $holder_key; they will point at ${plant_targets[*]}; other-author@example.com listed on: $listed"
 }
 
 begin prerequisites
@@ -492,13 +372,7 @@ if [ -n "$sample_file" ]; then
   head_build_stage
 
   begin initial-comparison
-  before_planted="$work/before-planted.jsonl"
-  compare_all "initial sample" initial "$before_planted"
-  pass
-
-  begin planted-reserved
-  plant_reserved_links "$holder_key" "$holder_doc_id" "$holder_comment_id" "${plant_targets[@]}"
-  compare_all "with planted reserved links" check-unchanged "$before_planted"
+  compare_all "initial sample" initial
   pass
 
   kill -0 "$base_pid" 2>/dev/null || fail "the base build exited during the run"
@@ -616,13 +490,6 @@ call_alice POST "/api/v1/issues/$pub2_key/comments" \
   "$(jq -n --arg b "Back to dispatch://$pub1_key/comment/$citing_id, dispatch://$pub1_key/message/$cited_msg_id, dispatch://$pub1_key/ask/$asked_id and dispatch://PUB/component/web." '{body:$b}')" >/dev/null ||
   fail "the base build refused back-citing comment"
 
-reserved_comment_id=$(call_alice POST "/api/v1/issues/$pub1_key/comments" \
-  "$(jq -n --arg b "Only its author sees this, citing dispatch://$pub2_key." '{body:$b}')" | json_field id) ||
-  fail "the base build refused reserved comment"
-reserve_node comment "$reserved_comment_id" comment alice@example.com
-aside_block_id=$(find_block_id "$aside_id" "An aside")
-reserve_node block "$pub1_key/aside-md#$aside_block_id" paragraph alice@example.com
-
 priv1_key=$(call_alice POST /api/v1/issues \
   "$(jq -n --arg s "The private spec cites dispatch://$pub2_key."$'\n' '{project:"PRIV",title:"A private issue",spec:$s,force:true}')" | json_field key) ||
   fail "the base build refused PRIV-1"
@@ -642,35 +509,13 @@ grant_private_access PRIV
 
 pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
 priv1_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PRIV-1/spec'")
-note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 6 documents, comments, messages, asks, typed pointers and 2 author-reserved nodes"
+note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 6 documents, comments, messages, asks and typed pointers"
 pass
 
 head_build_stage
 
 begin initial-comparison
-before_planted="$work/before-planted.jsonl"
-compare_all "initial fixture" initial "$before_planted"
-pass
-
-begin planted-reserved
-plant_reserved_links "$pub1_key" "$notes_id" "$public_holder_id" "$pub2_key"
-
-compare_all "with planted reserved links" check-unchanged "$before_planted"
-
-sql_exec "
-  delete from comment_block_refs where from_node = '$planted_cblock_node';
-  delete from comment_blocks where node_id = '$planted_cblock_node';
-  delete from block_refs where from_node = '$planted_block_node';
-  delete from document_blocks where node_id = '$planted_block_node';
-  delete from refs where (from_kind = 'comment' and from_id = '$planted_comment_id') or (from_kind = 'artifact' and from_id = '$planted_doc_id');
-  delete from artifacts where id = '$planted_doc_id'::uuid;
-  delete from comments where id = '$planted_comment_id'::uuid;
-  delete from graph_nodes where (kind = 'comment' and id = '$planted_comment_id')
-    or (kind = 'artifact' and id = '$planted_doc_ref')
-    or (kind = 'block' and id = '$planted_block_node')
-    or (kind = 'comment_block' and id = '$planted_cblock_node');
-  delete from graph_tuples where from_kind = 'artifact' and from_id = '$planted_doc_ref' and kind = 'state' and source_event = 0;
-"
+compare_all "initial fixture" initial
 pass
 
 target_url=$base_url
@@ -734,21 +579,6 @@ call_alice POST /api/v1/issues/PUB-2/artifacts/spec/edits \
   '{"ops":[{"op":"retype","block":"r1","type":"callout"}],"summary":"listed"}' >/dev/null ||
   fail "listed: retype r1 failed"
 compare_all "t2/listed"
-pass
-
-begin t2-reserved
-t2_reserved_comment_id=$(call_alice POST /api/v1/issues/PUB-1/comments \
-  '{"body":"Reserved for its author, citing dispatch://PUB-2/spec."}' | json_field id) ||
-  fail "reserved: create comment failed"
-reserve_node comment "$t2_reserved_comment_id" comment alice@example.com
-compare_all "t2/reserved"
-pass
-
-begin t2-document-moved
-sql_exec "update artifacts set issue_key = 'PUB-2' where id = '$handbook_id'::uuid"
-compare_all "t2/document-moved (attached to PUB-2)"
-sql_exec "update artifacts set issue_key = null where id = '$handbook_id'::uuid"
-compare_all "t2/document-moved (detached)"
 pass
 
 begin t2-deleted

@@ -15,7 +15,6 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
-  createProjectDocument,
   userHeaders,
 } from "./api";
 import { openIssueDetails } from "./issue-details";
@@ -93,13 +92,20 @@ const CITING_COMMENTS = 25;
 
 const FEWEST_ROWS = 2 * PAGE_ROWS + 5;
 
-const SEEDED_EDGE_KINDS: readonly string[] = ["attached_to", "blocked_by", "child_of", "mentions"];
+const SEEDED_EDGE_KINDS: readonly string[] = [
+  "attached_to",
+  "blocked_by",
+  "child_of",
+  "mentions",
+  "part_of",
+];
 const SEEDED_NODE_KINDS: readonly string[] = [
   "artifact",
   "ask",
   "block",
   "comment",
   "issue",
+  "lens",
   "message",
 ];
 
@@ -208,10 +214,17 @@ export async function seedReferencedBy(): Promise<ReferencedBySeed> {
     ],
     question: `First, does ${reference} decide it?`,
   });
-  const reserved = await createProjectDocument("OPS", {
-    content: `These notes read ${reference} for alice alone.\n`,
-    name: "private-notes.md",
+  const lens = await fetch(new URL(`/api/v1/issues/${issue.key}/lenses`, baseUrl), {
+    body: JSON.stringify({ kind: "pre-mortem", on: reference, visibility: "author" }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
   });
+  if (lens.status !== 201) {
+    throw new Error(
+      `POST of alice's reserved lens on ${issue.key} answered ${lens.status}: ${await lens.text()}`
+    );
+  }
+  await lens.body?.cancel();
   await createMessage(issue.key, { body: `The issue's own message reads ${reference}.` });
   await createComment(issue.key, { body: `The issue's own comment reads ${reference}.` });
   await createAsk(issue.key, { question: `Does the issue's own ask read ${reference}?` });
@@ -223,30 +236,15 @@ export async function seedReferencedBy(): Promise<ReferencedBySeed> {
   await createComment(hidden.key, { body: `The private issue's comment reads ${reference}.` });
   await createMessage(citing.key, { body: `The citing issue's message reads ${reference} last.` });
 
-  const reservedBlocks = `(select from_node from block_refs
-     where artifact_id = ${sqlLiteral(reserved.artifact.id)}::uuid
-       and to_kind = 'issue' and to_id = ${sqlLiteral(issue.key)})`;
   await sql(
     `update issue_links set created_at = (select created_at from issues where key = ${sqlLiteral(second.key)})
      where issue_key = ${sqlLiteral(waiting.key)} and kind = 'blocked_by' and target_key = ${sqlLiteral(issue.key)}`,
     `update artifacts set created_at = (select created_at - interval '1 millisecond' from issues where key = ${sqlLiteral(child.key)})
      where id = ${sqlLiteral(attached.artifact.id)}::uuid`,
-    `update graph_nodes set visibility = 'author' where kind = 'block' and id in ${reservedBlocks}`,
-    `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-     select kind, id, 'visibility', 'value', 'author', now(), made_by, 0, null, true
-     from graph_nodes where kind = 'block' and id in ${reservedBlocks}`,
     `update projects set owner = 'alice', visibility = 'private' where key = ${sqlLiteral(PRIVATE_PROJECT)}`,
     `insert into project_access (project_key, principal_kind, principal, added_by)
      values (${sqlLiteral(PRIVATE_PROJECT)}, 'person', 'alice', '{"kind":"user","id":"alice"}')`
   );
-  const reservations = await sql(
-    `select count(*) from graph_nodes where kind = 'block' and visibility = 'author' and id in ${reservedBlocks}`
-  );
-  if (reservations.trim() !== "1") {
-    throw new Error(
-      `the private notes' blocks that cite ${issue.key} are ${reservations.trim()} reserved nodes of the store, not one`
-    );
-  }
   const seeded = { citing: citing.key, hidden: hidden.key, issue: issue.key, reference };
   await expectSeedRead(seeded, hidden.primary_artifact_id);
   return seeded;
@@ -296,9 +294,9 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
     )
     .map(referencedByRowKey);
   const bobsAlone = [...bobsKeys].filter((key) => !alicesKeys.has(key));
-  if (alicesAlone.length !== 1 || !alicesAlone[0]?.startsWith("block:") || bobsAlone.length > 0) {
+  if (alicesAlone.length !== 1 || !alicesAlone[0]?.startsWith("lens:") || bobsAlone.length > 0) {
     refuse(
-      `alice alone reads [${alicesAlone.join(", ")}] and bob alone [${bobsAlone.join(", ")}] beside the private project's rows, where the one block reserved for alice is the one difference`
+      `alice alone reads [${alicesAlone.join(", ")}] and bob alone [${bobsAlone.join(", ")}] beside the private project's rows, where the one lens reserved for alice is the one difference`
     );
   }
   for (const login of READERS) {
