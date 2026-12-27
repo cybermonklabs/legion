@@ -256,13 +256,19 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []ques
 	for _, file := range b.Versions {
 		add("file", file)
 	}
-	// The go command looks for a module and a workspace in each directory above the one it runs in.
-	for dir := root; ; dir = filepath.Dir(dir) {
-		add("file", filepath.Join(dir, "go.mod"))
-		add("file", filepath.Join(dir, "go.work"))
-		if dir == filepath.Dir(dir) {
-			break
+	// The go command looks for a module and for a workspace in the directory it runs in and in each one above it, up to
+	// the first that it finds.
+	upwards := func(name string) {
+		for dir := root; ; dir = filepath.Dir(dir) {
+			add("file", filepath.Join(dir, name))
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil || dir == filepath.Dir(dir) {
+				return
+			}
 		}
+	}
+	upwards("go.mod")
+	if os.Getenv("GOWORK") == "" {
+		upwards("go.work")
 	}
 	env, err := command(ctx, root, "go", "env", "-json")
 	if err != nil {

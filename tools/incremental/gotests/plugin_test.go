@@ -471,7 +471,7 @@ func edits(h *host, settle func() []string) {
 	expect("a new file in a directory that one test lists", "TestCount")
 	h.write("config.txt", "there")
 	expect("a file that one test looked for and did not find", "TestConfig")
-	h.env = []string{"PROJECT_NAME=you"}
+	h.env = append(h.env, "PROJECT_NAME=you")
 	expect("a variable that one function reads", "TestGreeting", "ExampleGreeting")
 
 	h.write("shape/aaa.go", "package shape\n\nfunc init() {}\n")

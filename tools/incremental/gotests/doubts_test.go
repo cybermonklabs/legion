@@ -51,6 +51,8 @@ func only(t *testing.T, files map[string]string) *host {
 	t.Helper()
 	h := newHost(t)
 	h.root = t.TempDir()
+	// Without a workspace, nothing above the project is behind the analysis. Other programs make files there.
+	h.env = []string{"GOWORK=off"}
 	h.write("go.mod", module)
 	for name, text := range files {
 		h.write(name, text)
@@ -65,19 +67,28 @@ func (d doubt) run(t *testing.T) {
 	}{{"sees", d.sees}, {"misses", d.miss}} {
 		t.Run(way.name, func(t *testing.T) {
 			h := only(t, d.files)
-			h.args, h.env = append(h.args, d.args...), d.env
+			h.args, h.env = append(h.args, d.args...), append(h.env, d.env...)
 			if d.make != nil {
 				d.make(h)
 			}
 			// kept says whether a build now keeps the test.
 			kept := func() bool { return h.settle()[d.test] == "" }
+			// Before the edit the engine must also need no new analysis, or it asks everything again and shows nothing.
+			settled := kept
 			if d.engine || os.Getenv("DOUBT_ENGINE") != "" {
 				engine, store := program(t), t.TempDir()
-				kept = func() bool { return h.keptBy(engine, store, d.test) }
+				kept = func() bool {
+					held, _ := h.keptBy(engine, store, d.test)
+					return held
+				}
+				settled = func() bool {
+					held, analysed := h.keptBy(engine, store, d.test)
+					return held && analysed == 0
+				}
 			}
 			held, rounds := false, 0
-			for ; !held && rounds < 4; rounds++ {
-				held = kept()
+			for ; !held && rounds < 6; rounds++ {
+				held = settled()
 			}
 			if d.alone == failsAlone {
 				if now := h.goTest(d.test); held || now != "FAIL" {
@@ -134,25 +145,26 @@ func (h *host) goTest(test string) string {
 	return word
 }
 
-// keptBy says whether the engine's own program keeps this test. Unlike host.engine it takes a failing test, or a
+// keptBy says whether the engine's own program keeps this test, and how often the plug-in analysed the binary. Unlike host.engine it takes a failing test, or a
 // tree that does not build, as an answer.
-func (h *host) keptBy(engine, store, test string) bool {
+func (h *host) keptBy(engine, store, test string) (held bool, analysed int) {
 	h.t.Helper()
 	cmd := exec.Command(engine, "run", "--store", store, "--root", h.root, "--", os.Args[0])
 	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	analysed = strings.Count(stderr.String(), "gotests: analysed ")
 	for line := range strings.Lines(string(out)) {
 		// Such as "kept      example.com/project TestArea: seen by the plug-in".
 		if words := strings.Fields(line); len(words) > 2 && words[0] == "kept" && words[2] == test+":" {
-			return true
+			return true, analysed
 		}
 	}
 	if err != nil {
 		h.t.Logf("the engine: %v\n%s%s", err, out, stderr.String())
 	}
-	return false
+	return false, analysed
 }
 
 func editing(name, from, to string) func(*host) {
@@ -859,8 +871,8 @@ func TestDoubtTheseEditsAreSeen(t *testing.T) {
 	})
 	engine, store := program(t), t.TempDir()
 	settled := func(test string) bool {
-		for range 4 {
-			if h.keptBy(engine, store, test) {
+		for range 6 {
+			if held, analysed := h.keptBy(engine, store, test); held && analysed == 0 {
 				return true
 			}
 		}
@@ -897,7 +909,7 @@ func TestDoubtTheseEditsAreSeen(t *testing.T) {
 			continue
 		}
 		one.edit(h)
-		if h.keptBy(engine, store, one.test) {
+		if held, _ := h.keptBy(engine, store, one.test); held {
 			t.Errorf("WRONG KEEP: %s is kept after an edit to %s", one.test, one.what)
 		}
 	}

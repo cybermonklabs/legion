@@ -27,6 +27,18 @@ func program(t *testing.T) string {
 	return engine
 }
 
+// kept runs the engine until it needs no new analysis. Only then does an edit that it does not see show here: before,
+// each run asks everything again, and no missing entry in the list of what stands behind an analysis matters.
+func (h *host) kept(engine, store string) {
+	h.t.Helper()
+	for range 5 {
+		if ran, analysed := h.engine(engine, store); len(ran) == 0 && analysed == 0 {
+			return
+		}
+	}
+	h.t.Fatal("the engine keeps no analysis with no edit, so this test would show nothing")
+}
+
 // A module of the workspace that no package of the binary comes from can still decide the version of one
 // that is in it.
 func TestTheEngineAsksAgainWhereAnotherModuleOfTheWorkspaceChanged(t *testing.T) {
@@ -41,15 +53,37 @@ func TestTheEngineAsksAgainWhereAnotherModuleOfTheWorkspaceChanged(t *testing.T)
 		h.write(dir+"/x.go", "package x\n\nfunc Name() string { return \""+name+"\" }\n")
 	}
 	h.write("x_test.go", "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/x\"\n)\n\nfunc TestVersion(t *testing.T) { t.Log(x.Name()) }\n")
+	h.edit("project_test.go", `func TestSkips(t *testing.T) { t.Skip("not today") }`, "")
 	store := t.TempDir()
-	h.engine(engine, store)
-	h.engine(engine, store)
-	if ran, _ := h.engine(engine, store); slices.Contains(ran, "TestVersion") {
-		t.Fatalf("with no edit %v ran", ran)
-	}
+	h.kept(engine, store)
 	h.edit("other/go.mod", "v1.0.0", "v1.1.0")
 	if ran, _ := h.engine(engine, store); !slices.Contains(ran, "TestVersion") {
 		t.Errorf("another module now asks for a newer version of what a test uses, and only %v ran", ran)
+	}
+}
+
+// Go looks for a workspace in each directory above, up to the first that it finds.
+func TestTheAnalysisNamesEachPlaceWhereAWorkspaceIsLookedFor(t *testing.T) {
+	root := project(t)
+	t.Setenv("GOWORK", "")
+	t.Setenv("GOFLAGS", "")
+	above := question{kind: "file", of: filepath.Join(filepath.Dir(root), "go.work")}
+	names := func() bool {
+		t.Helper()
+		a, err := analyse(t.Context(), root, ".", "", flags{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(a.rests, above)
+	}
+	if !names() {
+		t.Errorf("%s is not behind the analysis, and one there would change it", above.of)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.24\n\nuse .\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if names() {
+		t.Errorf("%s is behind the analysis, and go does not look there", above.of)
 	}
 }
 
@@ -68,14 +102,11 @@ func TestTheEngineAsksAgainWhereTheGoCommandReadsOtherSettings(t *testing.T) {
 	}
 	// A variable counts before the settings file, so the process must not hold one of its own.
 	h.unset = []string{"GOFLAGS", "GOENV"}
-	h.env = []string{"XDG_CONFIG_HOME=" + filepath.Join(config, "without")}
+	h.env = []string{"GOWORK=off", "XDG_CONFIG_HOME=" + filepath.Join(config, "without")}
+	h.edit("project_test.go", `func TestSkips(t *testing.T) { t.Skip("not today") }`, "")
 	store := t.TempDir()
-	h.engine(engine, store)
-	h.engine(engine, store)
-	if ran, _ := h.engine(engine, store); slices.Contains(ran, "TestArea") {
-		t.Fatalf("with no edit %v ran", ran)
-	}
-	h.env = []string{"XDG_CONFIG_HOME=" + filepath.Join(config, "with")}
+	h.kept(engine, store)
+	h.env = []string{"GOWORK=off", "XDG_CONFIG_HOME=" + filepath.Join(config, "with")}
 	if ran, _ := h.engine(engine, store); !slices.Contains(ran, "TestArea") {
 		t.Errorf("the settings file now brings a file into the binary, and only %v ran", ran)
 	}

@@ -36,6 +36,7 @@ func TestAnEditRunsTheSameTestsUnderTheEngine(t *testing.T) {
 		t.Skip("INCREMENTAL_ENGINE names no program")
 	}
 	h := newHost(t)
+	h.env = []string{"GOWORK=off"}
 	store := t.TempDir()
 	edits(h, func() []string {
 		ran, _ := h.engine(program, store)
@@ -51,6 +52,8 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 		t.Skip("INCREMENTAL_ENGINE names no program")
 	}
 	h := newHost(t)
+	// Without a workspace, nothing above the project is behind the analysis. Other programs make files there.
+	h.env = []string{"GOWORK=off"}
 	store := t.TempDir()
 	h.engine(program, store)
 	expect := func(what string, analysed int, tests ...string) {
@@ -80,15 +83,11 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 	h.write("shape/named_windows.go", "package shape\n\nvar Named = make([]int, len(\"x\"))\n")
 	expect("a new file of another system", 1)
 	// Nothing but the variable changes here, so nothing else can make the engine ask again.
-	h.env = []string{"GOFLAGS=-tags=special"}
+	h.env = append(h.env, "GOFLAGS=-tags=special")
 	expect("a variable that changes how the go command builds", 1, "all")
 	h.edit("go.mod", "go 1.24", "go 1.25")
 	expect("the language version of the module", 1, "all")
 
 	h.edit("project_test.go", `func TestSkips(t *testing.T) { t.Skip("not today") }`, "")
-	h.engine(program, store)
-	ran, analysed := h.engine(program, store)
-	if len(ran) != 0 || analysed != 0 {
-		t.Errorf("with nothing to run, %v ran and the plug-in analysed the binary %d times", ran, analysed)
-	}
+	h.kept(program, store)
 }
