@@ -3,8 +3,10 @@
 package publish_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"slices"
 	"testing"
 	"time"
@@ -60,6 +62,32 @@ func TestALostAcceptedAcknowledgementDoesNotHideADenialAfterGrantRevocation(t *t
 	require.Equal(t, uint64(1), r.messages(t))
 }
 
+type pingDialer struct {
+	net.Dialer
+	pings chan struct{}
+}
+
+func (d *pingDialer) Dial(network, address string) (net.Conn, error) {
+	conn, err := d.Dialer.Dial(network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &pingConn{Conn: conn, pings: d.pings}, nil
+}
+
+type pingConn struct {
+	net.Conn
+	pings chan struct{}
+}
+
+func (c *pingConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if bytes.Contains(b[:n], []byte("PING\r\n")) {
+		c.pings <- struct{}{}
+	}
+	return n, err
+}
+
 func TestACanceledFencePublishesNothingAndTheRetryStillRecognizesADenial(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)
@@ -67,7 +95,8 @@ func TestACanceledFencePublishesNothingAndTheRetryStillRecognizesADenial(t *test
 	r.createStream(t, nil, subject)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 	denials := make(chan error, 1)
-	conn, wire := r.wiredAt(t, proxy.URL(), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { denials <- err }))
+	dial := &pingDialer{pings: make(chan struct{}, 100)}
+	conn := r.daemonAt(t, proxy.URL(), natsgo.SetCustomDialer(dial), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { denials <- err }))
 	p, fake := publisher(t, conn)
 	stream, err := r.admin.Stream(r.ctx, bus.Stream)
 	require.NoError(t, err)
@@ -78,16 +107,16 @@ func TestACanceledFencePublishesNothingAndTheRetryStillRecognizesADenial(t *test
 	testwait.Receive(t, "the first stored acknowledgement", ack.Held())
 	fake.Advance(publish.DefaultAcknowledgementWait)
 	requireOutage(t, testwait.Receive(t, "the expired first call", result), publish.ReasonNoAcknowledgement)
-	wire.published()
-	for len(wire.pings) != 0 {
-		<-wire.pings
+	sent := conn.Stats().OutMsgs
+	for len(dial.pings) != 0 {
+		<-dial.pings
 	}
 	proxy.FreezeServerReplies()
 	t.Cleanup(proxy.Restore)
 	ctx, cancel := context.WithCancel(r.ctx)
 	second := newRow(t, subject, "after-canceled-fence")
 	go func() { _, err := second.stored(ctx, p); result <- err }()
-	testwait.Receive(t, "the successor's PING fence written", wire.pings)
+	testwait.Receive(t, "the successor's PING fence written", dial.pings)
 	cancel()
 	requireOutage(t, testwait.Receive(t, "the canceled fence", result), publish.ReasonNoAcknowledgement)
 	proxy.Restore()
@@ -96,10 +125,9 @@ func TestACanceledFencePublishesNothingAndTheRetryStillRecognizesADenial(t *test
 	r.reloadGrant(t, grant)
 	heldRetry := proxy.Withhold(subject, "")
 	go func() { _, err := second.stored(r.ctx, p); result <- err }()
-	testwait.Receive(t, "the retry's PING fence written", wire.pings)
+	testwait.Receive(t, "the retry's PING fence written", dial.pings)
 	testwait.Receive(t, "the retry published only after its fence", heldRetry.Held())
-	sent := slices.DeleteFunc(wire.published(), func(s string) bool { return s != subject })
-	require.Len(t, sent, 1, "the publishes of the canceled call and its retry, of which the retry alone publishes")
+	require.Equal(t, sent+1, conn.Stats().OutMsgs, "the publishes of the canceled call and its retry, of which the retry alone publishes")
 	heldRetry.Release()
 	testwait.Receive(t, "the retry's real denial", denials)
 	fake.Advance(publish.DefaultAcknowledgementWait)

@@ -40,7 +40,6 @@ go_test(
         "snapshot_live_test.go",
         "stored_live_test.go",
         "stuck_send_live_test.go",
-        "wire_live_test.go",
     ],
     args = [
         "-test.skip",
