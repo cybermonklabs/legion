@@ -254,6 +254,8 @@ async function fixture(
             role: "implementer",
             startedAt: cut.from,
             endedAt: cut.to,
+            claimFrom: cut.from,
+            claimTo: cut.to,
             evidence: ["claim"],
             claimPeriods: [
               [String(cut.from + 10), String(cut.from + 20)],
@@ -338,6 +340,8 @@ async function fixture(
                   role: "implementer",
                   startedAt: cut.from,
                   endedAt: null,
+                  claimFrom: cut.from,
+                  claimTo: null,
                   evidence: ["title", "folder", "parent", "claim"],
                 },
                 // Rows the schema refuses: no evidence word at all, and a start of the wrong shape.
@@ -349,6 +353,8 @@ async function fixture(
                   role: null,
                   startedAt: index % 2 === 0 ? cut.from : "soon",
                   endedAt: null,
+                  claimFrom: cut.from,
+                  claimTo: null,
                   evidence: index % 2 === 0 ? [] : ["title"],
                 })),
               ]
@@ -365,12 +371,32 @@ async function fixture(
   }
 }
 
+// Where an event stands in the store's order of an issue's events (issue time, event ID, write
+// time), as the read's text that sorts in that order.
+const eventOrder = (issuedAt: number, eventId: number, writtenAt: number) =>
+  `${String(issuedAt).padStart(15, "0")}${String(eventId).padStart(20, "0")}${String(writtenAt).padStart(15, "0")}`;
+
 test("distinguishes no snapshot from known empty ancestors", async () => {
+  const newest = eventOrder(cut.from, 7, cut.from + 1);
   await fixture(
     async (source) => {
       expect(await collect(source.issues(cut, new AbortController().signal))).toEqual([
-        { key: "DEMO-1", project: "DEMO", title: "Root", status: "todo", ancestors: [] },
-        { key: "FARM-DEMO-9", project: "FARM-DEMO", title: null, status: null, ancestors: null },
+        {
+          key: "DEMO-1",
+          project: "DEMO",
+          title: "Root",
+          status: "todo",
+          ancestors: [],
+          order: { newest, snapshot: newest },
+        },
+        {
+          key: "FARM-DEMO-9",
+          project: "FARM-DEMO",
+          title: null,
+          status: null,
+          ancestors: null,
+          order: { newest, snapshot: null },
+        },
       ]);
     },
     [
@@ -381,17 +407,81 @@ test("distinguishes no snapshot from known empty ancestors", async () => {
         status: "todo",
         ancestors: [],
         hasSnapshot: true,
+        newestEvent: newest,
+        snapshotEvent: newest,
       },
       {
         key: "FARM-DEMO-9",
-        project: null,
+        project: "FARM-DEMO",
         title: null,
         status: null,
         ancestors: [],
         hasSnapshot: false,
+        newestEvent: newest,
+        snapshotEvent: "",
       },
     ]
   );
+});
+
+// A full read takes every event; a read after a previous refresh takes the events the store wrote
+// since that refresh's observation, and those issued since its window's end.
+test("reads the issue events written or issued since the previous refresh", async () => {
+  await fixture(async (source, requests) => {
+    const read = async (issueCut: ReadCut) => {
+      await collect(source.issues(issueCut, new AbortController().signal));
+      const form = requests.at(-1);
+      return [form?.get("param_previous"), form?.get("param_previousTo")];
+    };
+    expect(await read(cut)).toEqual(["0", "0"]);
+    expect(
+      await read({ ...cut, observedAt: cut.to + 5, previous: cut.to - 10, previousTo: cut.to - 20 })
+    ).toEqual([String(cut.to - 10), String(cut.to - 20)]);
+  });
+});
+
+// A read after a previous refresh takes the Dispatch marks of the events written or issued since,
+// each with its whole history in the window; a full read takes every mark of the window.
+test("reads the Dispatch marks of the events written or issued since the previous refresh", async () => {
+  const seen: [string, unknown, unknown][] = [];
+  const read: StoreReader = async function* (sql, params) {
+    if (sql === queries.markers || sql === queries.changedMarkers)
+      seen.push([sql === queries.markers ? "window" : "changed", params.previous, params.previousTo]);
+  };
+  const source = createSources({}, read);
+  await collect(source.markers(cut, new AbortController().signal));
+  await collect(
+    source.markers(
+      { ...cut, observedAt: cut.to + 5, previous: cut.to - 10, previousTo: cut.to - 20 },
+      new AbortController().signal
+    )
+  );
+  expect(seen).toEqual([
+    ["window", undefined, undefined],
+    ["changed", cut.to - 10, cut.to - 20],
+  ]);
+});
+
+// A full read takes every claim; one after a previous refresh takes the claims written or issued
+// since it.
+test("reads the claims written or issued since the previous refresh", async () => {
+  const seen: unknown[][] = [];
+  const read: StoreReader = async function* (sql, params) {
+    if (sql === queries.claims) seen.push([params.previous, params.previousTo]);
+  };
+  const { claims } = createSources({}, read);
+  if (!claims) throw new Error("The source reads no claims.");
+  await collect(claims(cut, new AbortController().signal));
+  await collect(
+    claims(
+      { ...cut, observedAt: cut.to + 5, previous: cut.to - 10, previousTo: cut.to - 20 },
+      new AbortController().signal
+    )
+  );
+  expect(seen).toEqual([
+    [0, 0],
+    [cut.to - 10, cut.to - 20],
+  ]);
 });
 
 test("rejects malformed projects reported by a public event", async () => {
@@ -409,6 +499,8 @@ test("rejects malformed projects reported by a public event", async () => {
         status: null,
         ancestors: [],
         hasSnapshot: false,
+        newestEvent: eventOrder(cut.from, 1, cut.from),
+        snapshotEvent: "",
       },
     ]
   );
@@ -427,6 +519,7 @@ test("reads the canonical membership identity and preserves each evidence kind",
         endedAt: null,
         evidence: ["title", "folder", "parent", "claim"],
         claimPeriods: [],
+        claimSpan: { from: cut.from, to: null },
       },
     ]);
     // Before the store has `claim_periods`, the reader does not name it.
@@ -550,6 +643,7 @@ test("reads each claim period of a root claim row once the store has the column"
             { from: cut.from + 10, to: cut.from + 20 },
             { from: cut.from + 30, to: null },
           ],
+          claimSpan: { from: cut.from, to: cut.to },
         },
       ]);
       expect(String(requests.at(-1)?.get("query")).replaceAll("\r\n", "\n")).toBe(

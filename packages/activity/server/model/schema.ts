@@ -41,6 +41,16 @@ export const tables = {
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
     PRIMARY KEY (host, session_id)`,
   membership_claims: membershipClaimColumns,
+  // Each issue with public events: where its newest event and its newest snapshot stand in the
+  // order of its events (`IssueRecord.order`). `snapshot_event` null: no snapshot.
+  issue_events: `issue_key TEXT PRIMARY KEY, newest_event TEXT NOT NULL, snapshot_event TEXT`,
+  // The classifier revision read's answer for each member session (`IntervalRevision`), as the
+  // store gave it: `interval_revisions` holds the revision the writer counts, which can be older.
+  revision_answers: `host TEXT NOT NULL, session_id TEXT NOT NULL, revision TEXT NOT NULL,
+    certified INTEGER NOT NULL, refused INTEGER NOT NULL, PRIMARY KEY (host, session_id)`,
+  // Every claim of an issue by a session that the claims read gave (`ClaimRecord`).
+  issue_claims: `issue_key TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (issue_key, session_id, at)`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -55,6 +65,9 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   coverage: "source, host, through, state, detail, complete_through",
   session_work_coverage: "host, session_id, complete_through",
   membership_claims: "issue_key, host, session_id, from_at, to_at",
+  issue_events: "issue_key, newest_event, snapshot_event",
+  revision_answers: "host, session_id, revision, certified, refused",
+  issue_claims: "issue_key, session_id, at",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -266,6 +279,42 @@ const surfaceHistoryStatus: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+// Where each issue's newest event and newest snapshot stand in the order of its events, so a
+// refresh reads only the events written since the previous one. A writer from before this table
+// publishes without it, so the stamp tells the next refresh whether its rows describe the
+// generation; one that does not reads every issue's events.
+const issueEvents: Migration = {
+  id: "core.022",
+  sql: `CREATE TABLE issue_events (
+    issue_key TEXT PRIMARY KEY, newest_event TEXT NOT NULL, snapshot_event TEXT
+  ) STRICT;
+  ALTER TABLE generation ADD COLUMN issue_events_generation_id TEXT;`,
+};
+
+// The classifier revision read's answers, so a refresh reads only the sessions a store write moved
+// since. A writer from before this table publishes without it; the stamp then makes the next
+// refresh read every member's revision.
+const revisionAnswers: Migration = {
+  id: "core.023",
+  sql: `CREATE TABLE revision_answers (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, revision TEXT NOT NULL,
+    certified INTEGER NOT NULL, refused INTEGER NOT NULL, PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN revision_answers_generation_id TEXT;`,
+};
+
+// The claims of issues by sessions, so a refresh reads only the claims written since the previous
+// one. A writer from before this table publishes without it; the stamp then makes the next refresh
+// read every claim.
+const issueClaims: Migration = {
+  id: "core.024",
+  sql: `CREATE TABLE issue_claims (
+    issue_key TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (issue_key, session_id, at)
+  ) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN issue_claims_generation_id TEXT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -289,6 +338,9 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     workHistory,
     surfaceHistoryStatus,
     heldSessions,
+    issueEvents,
+    revisionAnswers,
+    issueClaims,
     ...migrations,
   ];
   const ids = new Set<string>();

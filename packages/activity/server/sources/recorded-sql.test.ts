@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { queries } from "./queries";
-import { fixtureQuery, verifyRecoveryResets } from "./sql-controls";
+import { fixtureQuery, verifyIssueChanges, verifyRecoveryResets } from "./sql-controls";
 import { type Recording, replaySql, runSqlWorkload, sqlCut } from "./sql-workload";
 
 const recordingsFile = new URL("./testdata/recorded-sql.json", import.meta.url);
@@ -15,6 +15,7 @@ test("replays exact ClickHouse responses without widening issue or experiment sc
   const replay = replaySql(await recordings());
   await runSqlWorkload(replay.read);
   await verifyRecoveryResets(replay.read);
+  await verifyIssueChanges(replay.read);
   replay.assertUsed();
 });
 

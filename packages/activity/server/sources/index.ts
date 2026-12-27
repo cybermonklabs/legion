@@ -34,18 +34,18 @@ const session = z.object({ host: key, sessionId: key });
 const issue = z
   .object({
     key: issueKeySchema,
-    project: projectKeySchema.nullable(),
+    project: projectKeySchema,
     title: nullableText,
     status: nullableText,
     ancestors: z.array(key),
     hasSnapshot: z.boolean(),
+    newestEvent: key,
+    snapshotEvent: text,
   })
-  .transform(({ key, project, title, status, ancestors, hasSnapshot }) => ({
-    key,
-    project: project ?? key.slice(0, key.lastIndexOf("-")),
-    title,
-    status,
+  .transform(({ ancestors, hasSnapshot, newestEvent, snapshotEvent, ...row }) => ({
+    ...row,
     ancestors: hasSnapshot ? ancestors : null,
+    order: { newest: newestEvent, snapshot: hasSnapshot ? snapshotEvent : null },
   }));
 const membership = session
   .extend({
@@ -56,11 +56,15 @@ const membership = session
     endedAt: nullableInteger,
     evidence: z.array(z.enum(["title", "folder", "parent", "claim", "other"])).min(1),
     claimPeriods: z.array(z.tuple([integer, nullableInteger])).optional(),
+    claimFrom: integer,
+    claimTo: nullableInteger,
   })
-  .transform(({ claimPeriods, ...row }) => ({
+  .transform(({ claimPeriods, claimFrom, claimTo, ...row }) => ({
     ...row,
     claimPeriods: (claimPeriods ?? []).map(([from, to]) => ({ from, to })),
+    claimSpan: { from: claimFrom, to: claimTo },
   }));
+const claim = z.object({ issueKey: key, sessionId: text, at: integer });
 const columnCount = z.object({ n: integer });
 const activity = session.extend({ at: integer, count: integer.refine((n) => n > 0) });
 const revisionId = text.regex(/^\d+$/);
@@ -159,6 +163,18 @@ function parameters(cut: ReadCut): CutParameters {
 }
 
 type SessionBatch = CutParameters & { hosts: string[]; sessions: string[] };
+
+/**
+ * The previous refresh's observation and window end, when a read takes only what the store wrote
+ * since (both set), or zeros, which make the same read take everything.
+ */
+function since(cut: ReadCut, observedAt: number) {
+  const { previous, previousTo } = cut;
+  if (previous === null || previousTo === undefined) return { previous: 0, previousTo: 0 };
+  if (!Number.isSafeInteger(previous) || !Number.isSafeInteger(previousTo) || previous > observedAt)
+    throw new RangeError("Use valid source checkpoints in observation order.");
+  return { previous, previousTo };
+}
 
 const recoveryPacketKeys = 16;
 const recoveryPacketIntervals = 250_000;
@@ -514,7 +530,22 @@ export function createSources(
   return {
     experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
     issues(cut, signal) {
-      return read(queries.issues, parameters(cut), decoder("issue", issue), signal);
+      const params = parameters(cut);
+      return read(
+        queries.issues,
+        { ...params, ...since(cut, params.observedAt) },
+        decoder("issue", issue),
+        signal
+      );
+    },
+    claims(cut, signal) {
+      const params = parameters(cut);
+      return read(
+        queries.claims,
+        { ...params, ...since(cut, params.observedAt) },
+        decoder("claim", claim),
+        signal
+      );
     },
     async *memberships(cut, signal) {
       // A later store version adds `claim_periods`; read it once it is there.
@@ -561,7 +592,12 @@ export function createSources(
     },
     async *markers(cut, signal) {
       const decode = decoder("marker", marker);
-      yield* read(queries.markers, parameters(cut), decode, signal);
+      const params = parameters(cut);
+      // After a previous refresh, the Dispatch marks of the events it did not read.
+      const changes = since(cut, params.observedAt);
+      if (changes.previous > 0)
+        yield* read(queries.changedMarkers, { ...params, ...changes }, decode, signal);
+      else yield* read(queries.markers, params, decode, signal);
       if (cut.sessions === undefined) {
         yield* read(queries.allCompactions, parameters(cut), decode, signal);
       } else {
@@ -745,6 +781,27 @@ export function createSources(
           yield* readRange(start, Math.min(start + revisionRangeSessions, keys.length));
       }
       if (unread.length > 0) throw new UnreadSessionsError(unread, lastCode);
+    },
+    async revisionChanges(cut, since, signal) {
+      const { previous } = cut;
+      const { observedAt } = parameters(cut);
+      if (
+        previous === null ||
+        !Number.isSafeInteger(previous) ||
+        previous > observedAt ||
+        !revisionId.safeParse(since).success
+      )
+        throw new RangeError("Use valid source checkpoints in observation order.");
+      for await (const { n } of read(
+        queries.epochChanges,
+        { previous },
+        decoder("epoch count", columnCount),
+        signal
+      ))
+        if (n > 0) return null;
+      return Array.fromAsync(
+        read(queries.revisionChanges, { since }, decoder("session key", session), signal)
+      );
     },
     async *activity(cut, signal) {
       const decode = decoder("activity", activity);

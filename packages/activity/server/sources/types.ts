@@ -10,12 +10,24 @@ export interface ReadCut {
   issueKeys?: readonly string[];
 }
 
+/**
+ * An issue as its public events give it: the project of its newest event and the title, status
+ * and ancestors of its newest snapshot (`ancestors` null: no snapshot).
+ */
 export interface IssueRecord {
   key: string;
   project: string;
   title: string | null;
   status: string | null;
   ancestors: string[] | null;
+  /**
+   * Where the events that gave the project and the snapshot stand in the store's order of the
+   * issue's events (issue time, event ID, write time), as text that sorts in that order. A read
+   * after a previous refresh (`previous` set) gives an issue from its new events only, so the
+   * writer keeps the newer of its kept and new answers by these. A row without them is the whole
+   * answer for its issue.
+   */
+  order?: { newest: string; snapshot: string | null };
 }
 
 /** `other` is a link kind the store gave that this version does not name. */
@@ -57,6 +69,19 @@ export interface MembershipRecord extends SessionKey {
   evidence: Evidence[];
   /** The store's claim periods of a root claim row; none before the store records them. */
   claimPeriods?: readonly ClaimPeriod[];
+  /**
+   * The link's span in whole milliseconds rounded up, against which the time of a claim of its
+   * issue by its session is tested: a claim in it adds the word `claim`. Without it, the span is
+   * `startedAt` to `endedAt`.
+   */
+  claimSpan?: { from: number; to: number | null };
+}
+
+/** A claim of an issue by a session, at the claim's issue time. */
+export interface ClaimRecord {
+  issueKey: string;
+  sessionId: string;
+  at: number;
 }
 
 export interface ActivityRecord extends SessionKey {
@@ -138,6 +163,12 @@ export interface TranscriptRecord extends TranscriptCursor {
 export interface Sources {
   changedSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
   intervalRevisions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<IntervalRevision>;
+  /**
+   * The sessions with a classifier result from run `since` on (a revision is the run that wrote
+   * the result, and the classifier runs one at a time), or null when the store wrote a classifier
+   * epoch since `cut.previous`, which can move every session's answer.
+   */
+  revisionChanges?(cut: ReadCut, since: string, signal: AbortSignal): Promise<SessionKey[] | null>;
   workReplacements?(
     cut: ReadCut,
     candidates: readonly WorkReplacementCandidate[],
@@ -149,6 +180,12 @@ export interface Sources {
     signal: AbortSignal
   ): AsyncIterable<SessionIntervals>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;
+  /**
+   * Claims of issues by sessions: every claim, or after a previous refresh (`previous` and
+   * `previousTo` set) those the store wrote since its observation or that were issued since its
+   * window's end. The writer keeps the claims it read and marks links with them.
+   */
+  claims?(cut: ReadCut, signal: AbortSignal): AsyncIterable<ClaimRecord>;
   memberships(cut: ReadCut, signal: AbortSignal): AsyncIterable<MembershipRecord>;
   experiments?(cut: ReadCut, signal: AbortSignal): AsyncIterable<ExperimentMembership>;
   experimentHosts?: { modern: string; legacy: string | null };

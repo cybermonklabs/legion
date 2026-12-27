@@ -6,16 +6,25 @@ const issueFilter = "(empty({issueKeys:Array(String)}) OR issue_key IN {issueKey
 const pairs = "(SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)})))";
 // The store does not move the end it keeps with a link when the session works on, so a link also
 // enters the generation when its session's transcript, as loaded by the observation, overlaps the
-// window. The stored span still admits a link whose session has no transcript row.
-const activeSessions = `(SELECT host, session_id FROM transcripts.sessions
-    WHERE started_at < ${upper} AND ended_at > ${lower}
+// window. The stored span still admits a link whose session has no transcript row. `named` limits
+// the transcripts read to given sessions, which the store finds by its sort key.
+function activeSessionsOf(named = "") {
+  return `(SELECT host, session_id FROM transcripts.sessions
+    WHERE ${named}started_at < ${upper} AND ended_at > ${lower}
       AND (host, batch) IN (SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed}))`;
+}
+const activeSessions = activeSessionsOf();
 const memberBounds = `((started_at < ${upper} AND (ended_at IS NULL OR ended_at > ${lower}))
     OR (host, session_id) IN ${activeSessions})`;
 const canonicalIssue = "match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]*$')";
 const liveMembers = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${memberBounds} AND ${issueFilter}`;
 const memberRows = `${liveMembers} AND ${canonicalIssue} AND host != ''`;
 const memberPairs = `(SELECT host, session_id ${memberRows})`;
+// The member rows of the given sessions (`pairs`).
+const namedMemberRows = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND (host, session_id) IN ${pairs}
+    AND ((started_at < ${upper} AND (ended_at IS NULL OR ended_at > ${lower}))
+      OR (host, session_id) IN ${activeSessionsOf(`(host, session_id) IN ${pairs} AND `)})
+    AND ${issueFilter} AND ${canonicalIssue} AND host != ''`;
 // A run of consecutive member keys, named by its first and last key. A part of any size is then a
 // short request, and the store skips by its sort key in every table that has this filter.
 const memberRange = `(host, session_id) >= ({lowHost:String}, {lowSession:String})
@@ -53,13 +62,15 @@ function transcriptSpans(selected: string) {
   ORDER BY host, sessionId`;
 }
 
-function compactions(selected: string) {
+// The compactions of the sessions `sessions` names, marked on each issue that `members` links them
+// to; each of the two is read once.
+function compactions(members: string, sessions: string) {
   return `WITH members AS (
-    SELECT issue_key, host, session_id ${memberRows} ${selected}
+    SELECT issue_key, host, session_id ${members}
   ), native AS (
     SELECT host, session_id, seq, ts FROM transcripts.messages
     WHERE kind = 'system' AND role = 'compaction' AND ts >= ${lower} AND ts < ${upper}
-      AND (host, session_id) IN (SELECT host, session_id FROM members)
+      AND (host, session_id) IN ${sessions}
       AND (host, batch) IN (SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed})
   )
   SELECT DISTINCT m.issue_key AS issueKey,
@@ -72,6 +83,9 @@ function compactions(selected: string) {
 
 // The classifier's cuts select candidates, not the live input rows it reads. A
 // later or unproven write means the retained result cannot certify this observation.
+// `events.session_batches` is ordered by host and batch, so a read of a session's batches scans
+// its host's batches, and ClickHouse evaluates a CTE again at each reference: the loads join
+// takes the hosts' loads (a small table) so that `member_batches` is read once.
 function intervalRevisions(selected: string, scanned = "") {
   return `WITH
     (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
@@ -81,7 +95,6 @@ function intervalRevisions(selected: string, scanned = "") {
     ), committed AS (
       SELECT host, batch, toInt64(_block_number) AS block, toNullable(loaded_at) AS loaded_at
       FROM transcripts.loads
-      WHERE (host, batch) IN (SELECT host, batch FROM member_batches)
     ), latest_load AS (
       SELECT b.host AS host, b.session_id AS session_id, max(l.block) AS latest_block,
         count() AS batch_count,
@@ -115,11 +128,14 @@ function intervalRevisions(selected: string, scanned = "") {
 // `ended_at`, and each claim of the issue in `claim_periods`. The column arrives with that
 // migration, so the reader asks for it only when `claimPeriodsColumn` finds it.
 // A link gets one word per kind it holds: `title` and `folder` from the session's own title and
-// working directory, `parent` and `claim` from the store's kind or its claims, and `other` for a
-// kind this version does not name, so a new kind never leaves a link without a word.
+// working directory, `parent` and `claim` from the store's kind or its claim periods, and `other`
+// for a kind this version does not name, so a new kind never leaves a link without a word.
 // A kind this version does not name is a tie of its own, so such a link keeps its whole span; a
 // row whose claims name it is a claim row, even with no kind, and belongs during its claim
-// periods.
+// periods. A claim event of the issue by the session in the link's span also gives `claim`: the
+// writer adds that word from the claims it keeps (`claims`), testing them against `claimFrom` and
+// `claimTo`, the span in whole milliseconds rounded up, which a claim's millisecond time is in
+// exactly when it is in the span.
 function members(claimPeriods: boolean) {
   return `WITH members AS (
     SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role${claimPeriods ? ", claim_periods" : ""}
@@ -128,29 +144,21 @@ function members(claimPeriods: boolean) {
     SELECT host, session_id, title, cwd
     FROM transcripts.sessions_latest
     WHERE (host, session_id) IN (SELECT host, session_id FROM members)
-  ), claims AS (
-    SELECT issue_key,
-      coalesce(nullIf(JSONExtractString(payload, 'claim', 'actor', 'act', 'session'), ''),
-        nullIf(JSONExtractString(payload, 'claim', 'actor', 'id'), ''), actor_id) AS session_id,
-      groupUniqArray(issued_at) AS claim_times
-    FROM events.dispatch_events_public
-    WHERE type = 'issue.claimed' AND actor_kind = 'session' AND issued_at < ${upper}
-      AND written_at < ${observed} AND ${issueFilter}
-      AND (issue_key, session_id) IN (SELECT issue_key, session_id FROM members)
-    GROUP BY issue_key, session_id
   )
   SELECT m.issue_key AS issueKey, toString(m.host) AS host, m.session_id AS sessionId,
     nullIf(s.title, '') AS title,
     coalesce(nullIf(toString(m.worker_role), ''), nullIf(m.role, '')) AS role,
     toUnixTimestamp64Milli(m.started_at) AS startedAt, toUnixTimestamp64Milli(m.ended_at) AS endedAt,
+    intDiv(toUnixTimestamp64Nano(m.started_at) + 999999, 1000000) AS claimFrom,
+    if(isNull(m.ended_at), NULL,
+      intDiv(toUnixTimestamp64Nano(assumeNotNull(m.ended_at)) + 999999, 1000000)) AS claimTo,
     arrayFilter(x -> x != '', [
       if(m.found_by = 'title' OR extract(ifNull(s.title, ''), '^Legion [a-z][a-z0-9-]* · ([A-Z][A-Z0-9]*-[0-9]+)$') = m.issue_key, 'title', ''),
       if(m.found_by = 'cwd' OR upper(extract(ifNull(s.cwd, ''),
         '^/legion/workspaces/[^/]+/[^/]+/([a-z][a-z0-9]*-[0-9]+)(?:/|$)')) = m.issue_key
         OR upper(extract(ifNull(s.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
       if(m.found_by = 'parent', 'parent', ''),
-      if(m.found_by = 'claim'${claimPeriods ? " OR length(m.claim_periods) > 0" : ""}
-        OR arrayExists(t -> t >= m.started_at AND (isNull(m.ended_at) OR t < m.ended_at), c.claim_times), 'claim', ''),
+      if(m.found_by = 'claim'${claimPeriods ? " OR length(m.claim_periods) > 0" : ""}, 'claim', ''),
       if(m.found_by NOT IN ('title', 'cwd', 'parent', 'claim')${claimPeriods ? " AND length(m.claim_periods) = 0" : ""}, 'other', '')
     ]) AS evidence${
       claimPeriods
@@ -162,10 +170,11 @@ function members(claimPeriods: boolean) {
     }
   FROM members AS m
   LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)
-  LEFT JOIN claims AS c ON (m.issue_key, m.session_id) = (c.issue_key, c.session_id)
   ORDER BY issueKey, host, sessionId`;
 }
 
+// The batches are read once for the reason given at `intervalRevisions`. The chosen version's
+// intervals are read by its key, so the store reads no other stored version's array.
 function recoverableWork(withIntervals: boolean) {
   const candidates = `WITH
     (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
@@ -190,7 +199,7 @@ function recoverableWork(withIntervals: boolean) {
         groupArray((toInt64(l._block_number), l.loaded_at)) AS commits
       FROM member_batches AS b INNER JOIN (
         SELECT host, batch, _block_number, loaded_at FROM transcripts.loads
-        WHERE (host, batch) IN (SELECT host, batch FROM member_batches)
+        WHERE host IN {hosts:Array(String)}
       ) AS l ON (b.host, b.batch) = (l.host, l.batch)
       GROUP BY b.host, b.session_id
     ), reset_batches AS (
@@ -202,7 +211,7 @@ function recoverableWork(withIntervals: boolean) {
         countIf(isNull(l.loaded_at) OR l.loaded_at >= ${observed}) AS unproven_resets
       FROM reset_batches AS b LEFT JOIN (
         SELECT host, batch, toInt64(_block_number) AS block, toNullable(loaded_at) AS loaded_at
-        FROM transcripts.loads WHERE (host, batch) IN (SELECT host, batch FROM reset_batches)
+        FROM transcripts.loads WHERE host IN {hosts:Array(String)}
       ) AS l ON (b.host, b.batch) = (l.host, l.batch)
       GROUP BY b.host, b.session_id
     ), invalidations AS (
@@ -211,11 +220,10 @@ function recoverableWork(withIntervals: boolean) {
       FROM events.session_invalidations WHERE (host, session_id) IN ${pairs}
       GROUP BY host, session_id
     ), candidates AS (
-      SELECT s.host AS host, s.session_id AS session_id, s.classifier AS classifier,
-        s.version AS version,${withIntervals ? " s.intervals AS intervals," : ""}
+      SELECT s.host AS host, s.session_id AS session_id, s.version AS version,
         arrayMax(x -> if(x.1 <= s.cut_loads, x.2, ${earliestTime}), h.commits) AS frontier
       FROM (
-        SELECT host, session_id, classifier, version, ${withIntervals ? "intervals, " : ""}cut_loads, cut_inval
+        SELECT host, session_id, version, cut_loads, cut_inval
         FROM events.session_state_sets
         PREWHERE (host, session_id) IN ${pairs} AND outcome = 'ok'
         WHERE epoch = active_epoch AND cut_loads <= observed_loads
@@ -249,39 +257,123 @@ function recoverableWork(withIntervals: boolean) {
       toUnixTimestamp64Milli(least(classified_to, frontier)) AS classifiedTo,
       toUnixTimestamp64Milli(frontier) AS completeThrough
     FROM (
-      SELECT *,
-        arrayMin(x -> if(${countedInterval}, tupleElement(x, 'started_at'), ${latestTime}), intervals) AS classified_from,
-        arrayMax(x -> if(${countedInterval}, tupleElement(x, 'ended_at'), ${earliestTime}), intervals) AS classified_to
-      FROM candidates
+      SELECT s.host AS host, s.session_id AS session_id, s.classifier AS classifier,
+        s.version AS version, s.intervals AS intervals,
+        arrayMax(x -> if(x.1 <= s.cut_loads, x.2, ${earliestTime}), h.commits) AS frontier,
+        arrayMin(x -> if(${countedInterval}, tupleElement(x, 'started_at'), ${latestTime}), s.intervals) AS classified_from,
+        arrayMax(x -> if(${countedInterval}, tupleElement(x, 'ended_at'), ${earliestTime}), s.intervals) AS classified_to
+      FROM (
+        SELECT host, session_id, classifier, version, cut_loads, intervals
+        FROM events.session_state_sets
+        PREWHERE (host, session_id, version) IN (SELECT host, session_id, version FROM candidates)
+          AND outcome = 'ok'
+        LIMIT 1 BY host, session_id
+      ) AS s
+      INNER JOIN host_commits AS h ON s.host = h.host
     ) ARRAY JOIN intervals AS i
     WHERE i.clock = 'whole' AND i.counted = 1 AND i.ended_at > i.started_at
       AND i.started_at < least(${upper}, frontier) AND least(i.ended_at, frontier) > ${lower}`;
 }
 
-export const queries = {
-  issues: `WITH public_issues AS (
-    SELECT issue_key, argMax(toString(project), tuple(issued_at, event_id, written_at)) AS eventProject,
-      argMaxIf(payload, tuple(issued_at, event_id, written_at), ${snapshotType}) AS snapshot,
-      countIf(${snapshotType}) > 0 AS observedSnapshot
+/** The start of the ID of a Dispatch event's mark. */
+export const dispatchMarkerId = "dispatch-";
+
+// A mark is the newest stored version of one event. With `changedOnly`, the Dispatch marks are
+// those of the events that the store wrote since the previous observation or that were issued since
+// the previous window's end, each from every version of that event in the window, so a version
+// already read can still win; the writer keeps the window's other Dispatch marks. Pull request
+// marks have no write time, so every read takes the window's.
+function markers(changedOnly: boolean) {
+  return `WITH markers AS (
+    SELECT issue_key AS issueKey, concat('${dispatchMarkerId}', toString(event_id)) AS id, issued_at AS ts,
+      toString(type) AS kind, substringUTF8(coalesce(nullIf(JSONExtractString(payload, 'body'), ''),
+        nullIf(JSONExtractString(payload, 'question'), ''), nullIf(JSONExtractString(payload, 'status'), ''), toString(type)), 1, 601) AS label,
+      concat('dispatch://', issue_key, multiIf(
+        type = 'comment.created' AND JSONExtractString(payload, 'id') != '', concat('/comment/', JSONExtractString(payload, 'id')),
+        startsWith(type, 'ask.') AND JSONExtractString(payload, 'ask_id') != '', concat('/ask/', JSONExtractString(payload, 'ask_id')),
+        type = 'ask.opened' AND JSONExtractString(payload, 'id') != '', concat('/ask/', JSONExtractString(payload, 'id')),
+        type = 'artifact.created' AND JSONExtractString(payload, 'slug') != '', concat('/artifact/', JSONExtractString(payload, 'slug')),
+        '')) AS href, written_at AS revisionAt
     FROM events.dispatch_events_public
-    WHERE issue_key != '' AND written_at < ${observed} AND issued_at < ${upper} AND ${issueFilter}
-    GROUP BY issue_key
-  ), member_issues AS (
-    SELECT DISTINCT issue_key ${memberRows}
+    WHERE issued_at >= ${lower} AND issued_at < ${upper} AND written_at < ${observed}
+      AND ${issueFilter} AND issue_key != ''${
+        changedOnly
+          ? `
+      AND event_id IN (
+        SELECT event_id FROM events.dispatch_events_public
+        WHERE (written_at >= ${previous} OR issued_at >= fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
+          AND written_at < ${observed} AND issued_at < ${upper} AND issue_key != ''
+      )`
+          : ""
+      }
+      AND type IN ('issue.created', 'issue.closed', 'issue.claimed', 'issue.released', 'issue.unclaimed', 'comment.created',
+                   'artifact.created', 'ask.opened', 'ask.answered', 'ask.resolved', 'issue.updated')
+      AND (type != 'issue.updated' OR has(JSONExtract(payload, 'changed', 'Array(String)'), 'status'))
+    UNION ALL
+    SELECT issue_key, concat('pull-', repo, '-', toString(number), '-', step.1), assumeNotNull(step.2),
+      concat('pull.', step.1), concat('#', toString(number), ' ', step.1),
+      concat('https://github.com/', repo, '/pull/', toString(number)), assumeNotNull(step.2)
+    FROM events.issue_pull_requests_public
+    ARRAY JOIN [('opened', opened_at), ('merged', merged_at), ('closed', closed_at)] AS step
+    WHERE step.2 >= ${lower} AND step.2 < ${upper} AND ${issueFilter}
   )
-  SELECT coalesce(nullIf(p.issue_key, ''), m.issue_key) AS key,
-    if(empty(ifNull(p.issue_key, '')), NULL, p.eventProject) AS project,
-    nullIf(JSONExtractString(ifNull(p.snapshot, ''), 'title'), '') AS title,
-    nullIf(JSONExtractString(ifNull(p.snapshot, ''), 'status'), '') AS status,
+  SELECT issueKey, id, toUnixTimestamp64Milli(row.1) AS at, row.2 AS kind, row.3 AS label, row.4 AS href
+  FROM (
+    SELECT issueKey, id, argMax((ts, kind, label, href), (revisionAt, ts, kind, label, ifNull(href, ''))) AS row
+    FROM markers GROUP BY issueKey, id
+  ) ORDER BY at, issueKey, id`;
+}
+
+export const queries = {
+  // Each issue with public events, with the project of its newest event and its newest snapshot,
+  // each with its event's place in the order of the issue's events as text that sorts in that
+  // order. A read after a previous refresh takes only the events that refresh did not: those the
+  // store wrote since its observation, and those issued since its window's end. Its answer for an
+  // issue is then that of the new events, which the writer sets against the one it keeps. A read
+  // with `previous` and `previousTo` 0 takes every event. An issue known only through a link or a
+  // mark is the writer's to add.
+  issues: `WITH public_issues AS (
+    SELECT issue_key, argMax(toString(project), event_order) AS event_project, max(event_order) AS newest_event,
+      argMaxIf(payload, event_order, ${snapshotType}) AS snapshot,
+      maxIf(event_order, ${snapshotType}) AS snapshot_event,
+      countIf(${snapshotType}) > 0 AS observed_snapshot
+    FROM (
+      SELECT issue_key, project, type, payload, concat(
+          leftPad(toString(toUnixTimestamp64Milli(issued_at)), 15, '0'),
+          leftPad(toString(event_id), 20, '0'),
+          leftPad(toString(toUnixTimestamp64Milli(written_at)), 15, '0')) AS event_order
+      FROM events.dispatch_events_public
+      WHERE issue_key != '' AND written_at < ${observed} AND issued_at < ${upper} AND ${issueFilter}
+        AND (written_at >= ${previous} OR issued_at >= fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
+    )
+    GROUP BY issue_key
+  )
+  SELECT issue_key AS key, event_project AS project,
+    nullIf(JSONExtractString(snapshot, 'title'), '') AS title,
+    nullIf(JSONExtractString(snapshot, 'status'), '') AS status,
     arrayDistinct(arrayFilter(x -> x != '', arrayPushBack(
-      JSONExtract(ifNull(p.snapshot, ''), 'ancestors', 'Array(String)'),
-      JSONExtractString(ifNull(p.snapshot, ''), 'parent')))) AS ancestors,
-    CAST(ifNull(p.observedSnapshot, 0), 'Bool') AS hasSnapshot
-  FROM public_issues AS p FULL OUTER JOIN member_issues AS m ON p.issue_key = m.issue_key
+      JSONExtract(snapshot, 'ancestors', 'Array(String)'),
+      JSONExtractString(snapshot, 'parent')))) AS ancestors,
+    CAST(observed_snapshot, 'Bool') AS hasSnapshot, newest_event AS newestEvent,
+    snapshot_event AS snapshotEvent
+  FROM public_issues
   ORDER BY key`,
 
   members: members(false),
   membersWithClaimPeriods: members(true),
+  // Every claim of an issue by a session, or with `previous` and `previousTo` those the store wrote
+  // since the previous observation or that were issued since its window's end. Reading a claim's
+  // session reads the event's payload, which the view reads for every event, so only a write-time
+  // bound keeps the read small.
+  claims: `SELECT DISTINCT issue_key AS issueKey,
+    coalesce(nullIf(JSONExtractString(payload, 'claim', 'actor', 'act', 'session'), ''),
+      nullIf(JSONExtractString(payload, 'claim', 'actor', 'id'), ''), actor_id) AS sessionId,
+    toUnixTimestamp64Milli(issued_at) AS at
+  FROM events.dispatch_events_public
+  WHERE type = 'issue.claimed' AND actor_kind = 'session' AND issued_at < ${upper}
+    AND written_at < ${observed} AND ${issueFilter} AND issue_key != ''
+    AND (written_at >= ${previous} OR issued_at >= fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
+  ORDER BY issueKey, sessionId, at`,
   claimPeriodsColumn: `SELECT count() AS n FROM system.columns
   WHERE database = 'events' AND table = 'issue_sessions' AND name = 'claim_periods'`,
 
@@ -352,7 +444,7 @@ export const queries = {
       AND (host, batch) IN (SELECT host, batch FROM committed)
     UNION ALL
     SELECT host, session_id, assumeNotNull(ts) AS ts
-    FROM transcripts.messages WHERE (host, session_id) IN ${pairs}
+    FROM transcripts.messages WHERE kind IN ('assistant', 'system') AND (host, session_id) IN ${pairs}
       AND ts >= ${lower} AND ts < ${upper} AND (kind = 'assistant' OR role = 'compaction')
       AND (host, batch) IN (SELECT host, batch FROM committed)
   ), buckets AS (
@@ -370,14 +462,25 @@ export const queries = {
     `(SELECT host, session_id ${memberRows} AND ${memberRange})`,
     `${memberRange} AND `
   ),
-  intervalSizes: `SELECT toString(host) AS host, session_id AS sessionId, sum(intervals.size0) AS intervals
+  // A state set's version is the classifier run that wrote it, so the sessions with a result from
+  // a run on are those a run since then classified. The store keeps an order by version.
+  revisionChanges: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId
+  FROM events.session_state_sets WHERE version >= {since:UInt64}
+  ORDER BY host, sessionId`,
+  epochChanges: `SELECT count() AS n FROM events.session_intervals_epochs WHERE at >= ${previous}`,
+  // A read takes one stored version of each session, so the read of the largest stored version
+  // bounds its size. The array size is a subcolumn: this reads no interval.
+  intervalSizes: `SELECT toString(host) AS host, session_id AS sessionId, max(intervals.size0) AS intervals
   FROM events.session_state_sets
   PREWHERE (host, session_id) IN ${pairs}
   GROUP BY host, session_id`,
 
-  // Filter on the sort key before decoding interval arrays. SQLite does not need rows in input order.
-  // The session's first and last classified times come from the whole array, so a gap at a window
-  // edge is residual when the classifier covered time beyond that edge.
+  // The store keeps every version that a classifier run wrote for a session until it merges them,
+  // each with the session's whole interval array. The newest version is found from the sort key
+  // and the version alone, and read by its key, so no older version's array is read. SQLite does
+  // not need rows in input order. The session's first and last classified times come from the
+  // whole array, so a gap at a window edge is residual when the classifier covered time beyond
+  // that edge.
   intervals: `SELECT toString(host) AS host, session_id AS sessionId,
     toUnixTimestamp64Milli(i.started_at) AS \`from\`, toUnixTimestamp64Milli(i.ended_at) AS \`to\`,
     toString(i.state) AS state, toString(classifier) AS classifier, toString(version) AS revision,
@@ -386,8 +489,12 @@ export const queries = {
     SELECT host, session_id, classifier, intervals, outcome, version,
       arrayMin(x -> if(${countedInterval}, tupleElement(x, 'started_at'), ${latestTime}), intervals) AS classified_from,
       arrayMax(x -> if(${countedInterval}, tupleElement(x, 'ended_at'), ${earliestTime}), intervals) AS classified_to
-    FROM events.session_state_sets FINAL PREWHERE (host, session_id) IN ${pairs}
-    QUALIFY version = max(version) OVER (PARTITION BY host, session_id)
+    FROM events.session_state_sets
+    PREWHERE (host, session_id, version) IN (
+      SELECT host, session_id, max(version) FROM events.session_state_sets
+      WHERE (host, session_id) IN ${pairs} GROUP BY host, session_id
+    )
+    LIMIT 1 BY host, session_id, outcome
   ) ARRAY JOIN intervals AS i
   WHERE outcome = 'ok' AND i.clock = 'whole' AND i.counted = 1 AND i.ended_at > i.started_at
     AND i.started_at < ${upper} AND i.ended_at > ${lower}`,
@@ -405,10 +512,11 @@ export const queries = {
     SELECT host, session_id, classifier, intervals, version,
       arrayMin(x -> if(${countedInterval}, tupleElement(x, 'started_at'), ${latestTime}), intervals) AS classified_from,
       arrayMax(x -> if(${countedInterval}, tupleElement(x, 'ended_at'), ${earliestTime}), intervals) AS classified_to
-    FROM events.session_state_sets PREWHERE (host, session_id) IN ${pairs}
-    WHERE outcome = 'ok' AND (host, session_id, toString(version)) IN (
-      SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)}, {revisions:Array(String)}))
-    )
+    FROM events.session_state_sets
+    PREWHERE (host, session_id, version) IN (
+      SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)},
+        arrayMap(r -> toUInt64OrNull(r), {revisions:Array(String)})))
+    ) AND outcome = 'ok'
     LIMIT 1 BY host, session_id
   ) ARRAY JOIN intervals AS i
   WHERE i.clock = 'whole' AND i.counted = 1 AND i.ended_at > i.started_at
@@ -422,38 +530,11 @@ export const queries = {
   FROM (${latestVisibleSessions(["started_at"], `(host, session_id) IN ${pairs}`)})
   ORDER BY host, sessionId`,
   allTranscriptSpans: transcriptSpans(memberPairs),
-  compactions: compactions(`AND (host, session_id) IN ${pairs}`),
-  allCompactions: compactions(""),
+  compactions: compactions(namedMemberRows, pairs),
+  allCompactions: compactions(memberRows, "(SELECT host, session_id FROM members)"),
 
-  markers: `WITH markers AS (
-    SELECT issue_key AS issueKey, concat('dispatch-', toString(event_id)) AS id, issued_at AS ts,
-      toString(type) AS kind, substringUTF8(coalesce(nullIf(JSONExtractString(payload, 'body'), ''),
-        nullIf(JSONExtractString(payload, 'question'), ''), nullIf(JSONExtractString(payload, 'status'), ''), toString(type)), 1, 601) AS label,
-      concat('dispatch://', issue_key, multiIf(
-        type = 'comment.created' AND JSONExtractString(payload, 'id') != '', concat('/comment/', JSONExtractString(payload, 'id')),
-        startsWith(type, 'ask.') AND JSONExtractString(payload, 'ask_id') != '', concat('/ask/', JSONExtractString(payload, 'ask_id')),
-        type = 'ask.opened' AND JSONExtractString(payload, 'id') != '', concat('/ask/', JSONExtractString(payload, 'id')),
-        type = 'artifact.created' AND JSONExtractString(payload, 'slug') != '', concat('/artifact/', JSONExtractString(payload, 'slug')),
-        '')) AS href, written_at AS revisionAt
-    FROM events.dispatch_events_public
-    WHERE issued_at >= ${lower} AND issued_at < ${upper} AND written_at < ${observed}
-      AND ${issueFilter} AND issue_key != ''
-      AND type IN ('issue.created', 'issue.closed', 'issue.claimed', 'issue.released', 'issue.unclaimed', 'comment.created',
-                   'artifact.created', 'ask.opened', 'ask.answered', 'ask.resolved', 'issue.updated')
-      AND (type != 'issue.updated' OR has(JSONExtract(payload, 'changed', 'Array(String)'), 'status'))
-    UNION ALL
-    SELECT issue_key, concat('pull-', repo, '-', toString(number), '-', step.1), assumeNotNull(step.2),
-      concat('pull.', step.1), concat('#', toString(number), ' ', step.1),
-      concat('https://github.com/', repo, '/pull/', toString(number)), assumeNotNull(step.2)
-    FROM events.issue_pull_requests_public
-    ARRAY JOIN [('opened', opened_at), ('merged', merged_at), ('closed', closed_at)] AS step
-    WHERE step.2 >= ${lower} AND step.2 < ${upper} AND ${issueFilter}
-  )
-  SELECT issueKey, id, toUnixTimestamp64Milli(row.1) AS at, row.2 AS kind, row.3 AS label, row.4 AS href
-  FROM (
-    SELECT issueKey, id, argMax((ts, kind, label, href), (revisionAt, ts, kind, label, ifNull(href, ''))) AS row
-    FROM markers GROUP BY issueKey, id
-  ) ORDER BY at, issueKey, id`,
+  markers: markers(false),
+  changedMarkers: markers(true),
   // Stage visits, read one project at a time, in parts of the project's issue keys. The view
   // keeps its rows under FINAL in a table keyed by project and issue, so both predicates inside
   // reach that key; a read of a whole project passes the store's per-query memory limit, because

@@ -135,7 +135,7 @@ const tables: Record<string, string> = {
     ('${h}','${s}',3,'call',${time(120_000)},'tool',NULL,'outside',1),
     ('${h}','late-tool',3,'late-call',${time(25)},'tool',NULL,'unobserved replacement',2),
     ('${experimentHost}','${experimentSession}',1,'run-call',${time(60_030)},'tool',NULL,'synthetic check',1))`,
-  "events.session_intervals_epochs": "values('epoch UInt64', (6), (7))",
+  "events.session_intervals_epochs": `values('epoch UInt64, at DateTime64(3)', (6, ${time(-1000)}), (7, ${time(-500)}))`,
   "events.session_state_sets": `values('host String, session_id String, classifier String, outcome String, version UInt64, cut_loads Int64, cut_inval Int64, epoch UInt64, intervals Array(Tuple(state String, started_at DateTime64(3), ended_at DateTime64(3), clock String, counted UInt8))',
     ('${h}','${s}','r-old','ok',1,10,0,6,[('model',${time(8)},${time(900)},'whole',1)]),
     ('${h}','${s}','r6-2026-12-22.2','ok',2,30,10,7,[('stalled',${time(8)},${time(900)},'whole',1),('tool_work',${time(900)},${time(1000)},'120',1)]),
@@ -164,9 +164,9 @@ const tables: Record<string, string> = {
 const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast char coalesce concat count countif distinct empty extract extractall from greatest
-   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
-   least length match max maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
-   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tuple
+   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnull join jsonextract jsonextractstring
+   least leftpad length match max maxif maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
+   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tounixtimestamp64nano tuple
    tupleelement upper using nullable prewhere where with`.split(/\s+/)
 );
 
@@ -176,7 +176,7 @@ export function fixtureQuery(
   replaced: Record<string, string> = {}
 ): string {
   const resetFixture =
-    (sql === queries.recoverableWork || sql === queries.recoverableWorkProofs) &&
+    [queries.recoverableWork, queries.recoverableWorkProofs, queries.intervalSizes].includes(sql) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
   const skillFixture =
     sql === skillCallsQuery || sql === skillPriorCallsQuery || sql === skillHistoryCallsQuery;
@@ -265,10 +265,12 @@ export function fixtureQuery(
   for (const { start, end, replacement } of edits.sort((a, b) => b.start - a.start)) {
     sql = sql.slice(0, start) + replacement + sql.slice(end);
   }
-  // The inline relations have no MergeTree marks. Keep the same predicate as a logical filter.
+  // The inline relations have no MergeTree marks. Keep the same predicates as logical filters.
   if (sql.includes(" PREWHERE ")) {
-    assert.equal((sql.match(/\bPREWHERE\b/g) ?? []).length, 1);
-    sql = sql.replace(" PREWHERE (host, session_id) IN ", " WHERE (host, session_id) IN ");
+    sql = sql.replace(
+      /\s+PREWHERE \((host, session_id(?:, version)?)\) IN /g,
+      (_, key) => ` WHERE (${key}) IN `
+    );
     if (skillFixture) {
       sql = sql
         .replace("PREWHERE host = ", "WHERE host = ")
@@ -338,6 +340,81 @@ const recoveryResetRelations = {
     ('${recoveryHost}','covered','fixture','ok',2,20,0,7,[('model',${time(200)},${time(430)},'whole',1)]))`,
 };
 
+type IssueRow = {
+  key: string;
+  project: string;
+  title: string | null;
+  ancestors: string[];
+  hasSnapshot: boolean;
+  newestEvent: string;
+  snapshotEvent: string;
+};
+
+/**
+ * The issue read after a previous refresh takes the events that refresh did not read, and its
+ * answer set against the earlier one, newer against older as the writer does, equals a whole read
+ * at the new cut. The earlier refresh observed at `at + 30` with its window ending there; the
+ * fixture's DEMO-1 then has a new artifact (written at 40 and again at 50), a comment issued past
+ * the window's end and an update written at the observation, which neither read takes.
+ */
+export async function verifyIssueChanges(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const issues = async (cut: { to: number; observedAt: number; previous: number; previousTo: number }) =>
+    (
+      await read(
+        queries.issues,
+        Object.entries({
+          from: String(sqlCut.from),
+          to: String(cut.to),
+          observedAt: String(cut.observedAt),
+          issueKeys: "[]",
+          previous: String(cut.previous),
+          previousTo: String(cut.previousTo),
+        })
+      )
+    )
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as IssueRow);
+  const earlier = await issues({ to: at + 30, observedAt: at + 30, previous: 0, previousTo: 0 });
+  const changed = await issues({ to: sqlCut.to, observedAt: sqlCut.observedAt, previous: at + 30, previousTo: at + 30 });
+  const whole = await issues({ to: sqlCut.to, observedAt: sqlCut.observedAt, previous: 0, previousTo: 0 });
+  const order = (issuedAt: number, eventId: number, writtenAt: number) =>
+    `${String(issuedAt).padStart(15, "0")}${String(eventId).padStart(20, "0")}${String(writtenAt).padStart(15, "0")}`;
+  assert.deepEqual(
+    changed.map(({ key, hasSnapshot, newestEvent }) => [key, hasSnapshot, newestEvent]),
+    [["DEMO-1", false, order(at + 55, 5, at + 50)]]
+  );
+  const merged = new Map(earlier.map((row) => [row.key, row]));
+  for (const row of changed) {
+    const kept = merged.get(row.key);
+    if (kept === undefined) {
+      merged.set(row.key, row);
+      continue;
+    }
+    const newer = row.newestEvent > kept.newestEvent ? row : kept;
+    const snapshot = row.snapshotEvent > kept.snapshotEvent ? row : kept;
+    merged.set(row.key, {
+      ...snapshot,
+      project: newer.project,
+      newestEvent: newer.newestEvent,
+      hasSnapshot: kept.hasSnapshot || row.hasSnapshot,
+    });
+  }
+  assert.deepEqual([...merged.values()], whole);
+  assert.deepEqual(
+    whole.map(({ key, title, hasSnapshot }) => [key, title, hasSnapshot]),
+    [
+      ["DEMO-1", "Child", true],
+      ["DEMO-2", null, false],
+      ["DEMO-3", "Top level", true],
+      ["DEMO-4", null, false],
+    ]
+  );
+}
+
 export async function verifyRecoveryResets(
   read: (sql: string, params: BoundParameters) => string | Promise<string>
 ) {
@@ -393,6 +470,22 @@ export async function verifyRecoveryResets(
       completeThrough: 1_900_000_021_000,
     },
   ]);
+  // A read takes one stored version of each session, so its size is that of the largest stored
+  // version: `covered` keeps two versions of one interval each.
+  const sizeNdjson = await read(
+    queries.intervalSizes,
+    params.filter(([name]) => name !== "revisions")
+  );
+  const sizes = sizeNdjson
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .map(({ sessionId, intervals }) => [sessionId, Number(intervals)])
+    .sort(([a], [b]) => String(a).localeCompare(String(b)));
+  assert.deepEqual(
+    sizes,
+    recoverySessions.map((id) => [id, 1])
+  );
 }
 
 function readClickHouse(tq: string, sql: string) {
@@ -408,7 +501,7 @@ function readClickHouse(tq: string, sql: string) {
   );
   assert(
     output.success,
-    `Synthetic ClickHouse read failed (${output.exitCode}): ${output.stderr.toString()}`
+    `Synthetic ClickHouse read failed (${output.exitCode ?? output.signalCode}): ${output.stderr.toString()}\n${sql.slice(0, 300)}`
   );
   return output.stdout.toString();
 }
@@ -788,6 +881,7 @@ if (import.meta.main) {
     `Experiment members: ${modernOnly} published without legacy config, ${configured} published with it, ${afterCut} read after the observation cut`
   );
   await verifyRecoveryResets(recording.read);
+  await verifyIssueChanges(recording.read);
   const rows = recording.recordings();
   console.log(
     `${rows.length} exact source requests: ClickHouse → reader → writer → Timeline and its summary`

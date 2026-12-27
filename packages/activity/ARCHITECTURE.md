@@ -87,6 +87,10 @@ The reader retries only an unavailable store, so a read the store refuses costs 
 A missing measure would make numbers wrong, so every other core read keeps the rule above.
 The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: for the core's reads, five tries over about two minutes, at the same pinned cut; for a surface step's reads, four tries over 17 s at most, so a refusal fails only that surface inside its budget.
 A read worker makes one try, so a request still answers inside its deadline; when the door refuses that read or its connection fails before a row, the request answers 503 `unavailable` with `Retry-After`, and the browser tries it again.
+Issues are all of Dispatch's public history, which the window does not bound, so the writer keeps where each issue's newest event and newest snapshot stand in the order of its events (`issue_events`).
+A refresh after a generation whose writer kept them reads only the events that generation did not: those the store wrote since its observation and those issued since its window's end.
+Each issue it reads keeps the newer of its kept and new answers, for its project and for its snapshot apart, and every other issue keeps its rows; a writer from before that table publishes without it, so the next refresh reads every issue's events.
+A link gets the word `claim` when a claim event of its issue by its session falls in its span, so the writer also keeps every such claim (`issue_claims`): reading a claim's session reads the event's payload, which the store's view reads for every event, so a refresh after a generation whose writer kept the claims reads only those written or issued since, the same way.
 The service reports the selected window, generation, and source coverage together.
 The age of a generation is not the import age of its sources.
 The Timeline indexes hold packed activity timestamps.
@@ -154,6 +158,9 @@ A read sums the whole hours in a window and decodes only the two edge hours, so 
 The writer derives time outside the classifier from each session's transcript span before it discards the intervals.
 A gap at a window edge counts as residual when the classifier's whole result covers time beyond that edge.
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
+A full refresh, and one after a new classifier epoch, reads every member's revision; a refresh after a generation whose writer kept the read's answers (`revision_answers`) reads only the members a store write moved since: those with a new batch, load, reset or invalidation (`changed_sessions`), those with a classifier result from the newest run that the last read saw on, and those with no kept answer.
+A revision is the classifier run that wrote the result, and the classifier runs one at a time, so a run the last read saw only in part is read again whole; every other member keeps its answer.
+A read of a session's intervals takes the one stored version it needs by its key, because the store keeps the whole interval array of every classifier run until it merges them.
 The writer counts new work when the intervals match the certified revision.
 An unchanged session can extend its certificate without an interval read when it already reached the previous host frontier and that frontier was inside the saved window.
 A changed member can reuse its certificate when the same revision covers the requested time within its saved measurement.
