@@ -25,11 +25,14 @@ import (
 // over a missing head (challenged); or registered, with the resolved pair, the change id of the
 // registration in force and the captured watermark triple.
 
-// sendTail sends a tail request for purpose. At the session's end the connection carries the
-// retirements alone.
+// sendTail sends a tail request for purpose, or leaves it to the one that waits out the interval an
+// unavailable answer named. At the session's end the connection carries the retirements alone.
 func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) {
 	if !c.subscribed || m.ending {
 		c.tail = nil
+		return
+	}
+	if t := c.tail; t != nil && !t.pending && m.isArmed(c, TimerTail) {
 		return
 	}
 	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed, pair: c.pairMarker != nil, registrations: c.registrations, progress: slices.Clone(c.inherited.progress)}

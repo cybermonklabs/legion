@@ -670,6 +670,49 @@ func TestAnUnavailableRestoreTailWaitsForASuccessfulAnswer(t *testing.T) {
 	r.restoredMarker(read, registrationMarkerHeader(streamB, registrationSeq), 3, 2, true)
 }
 
+func TestNoTailCheckGoesWithinTheIntervalOfAnUnavailableAnswer(t *testing.T) {
+	t.Parallel()
+	wait := uint64(10_000)
+	refused := func(t *testing.T, r *rig, id string) time.Time {
+		t.Helper()
+		effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+			RequestID: id, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait},
+		}})
+		none[nativeclient.SendTail](t, effects)
+		at := r.armedAt(effects, nativeclient.TimerTail)
+		if want := r.now.Add(10 * time.Second); !at.Equal(want) {
+			t.Fatalf("the tail check goes again at %s, want %s, the interval the answer names", at, want)
+		}
+		return at
+	}
+	t.Run("the context's own loss marker", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(4))
+		r.settle()
+		at := refused(t, r, one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat))).Request.RequestID)
+		g := one[nativeclient.ReportGap](t, r.live(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 5, 4, nil)))
+		r.live(r.liveCopy(6, 5))
+		effects := r.host(g.Ticket, nativeclient.HostApplied)
+		none[nativeclient.SendTail](t, effects)
+		effects = r.written(one[nativeclient.WritePosition](t, effects).Write)
+		none[nativeclient.SendTail](t, effects)
+		none[nativeclient.Deliver](t, effects)
+		check := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerTail, at)).Request.RequestID
+		read := one[nativeclient.SendCatchup](t, r.tailOK(check, streamA, 6)).Request.RequestID
+		if d := one[nativeclient.Deliver](t, r.live(r.catchCopy(read, r.mailbox, 6, 5))); d.Copy.MailboxSeq != 6 {
+			t.Fatalf("delivered copy %d after the tail check, want 6", d.Copy.MailboxSeq)
+		}
+	})
+	t.Run("a position found under another identity", func(t *testing.T) {
+		t.Parallel()
+		r, tail, first := startedWithNoRecord(t)
+		at := refused(t, r, tail)
+		found := *activatedPosition(r.ctx, 12)
+		none[nativeclient.SendTail](t, r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: first.Write, Position: found}))
+		one[nativeclient.SendTail](t, r.fire(nativeclient.TimerTail, at))
+	})
+}
+
 // Rule 7, markers and gaps: a retention gap a read's answer names goes to the host before the
 // read's first copy at or above its first_seq, among the copies the host has not yet been given.
 // The bug it catches is a client that shows the gap after the copies the service placed it before.
