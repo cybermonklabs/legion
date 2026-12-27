@@ -9,6 +9,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -204,12 +206,17 @@ func machineLoginToken(jkt string) ciphertoken.Introspection {
 type brokerCaller struct {
 	caller *ciphertokentest.Caller
 	jkt    string
+	key    *ecdsa.PrivateKey
 }
 
 func newBrokerCaller(t *testing.T) *brokerCaller {
 	t.Helper()
-	caller := ciphertokentest.NewCaller(t)
-	return &brokerCaller{caller: caller, jkt: caller.JKT()}
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatalf("mint the caller's key: %v", err)
+	}
+	caller := ciphertokentest.NewCallerWith(t, key)
+	return &brokerCaller{caller: caller, jkt: caller.JKT(), key: key}
 }
 
 func (c *brokerCaller) presenting(t *testing.T, method, path, token string, body any) *http.Request {
@@ -279,9 +286,13 @@ func newBrokerTokenRigOn(t *testing.T, serving testServerOptions, options ...fun
 }
 
 func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+	return stubBrokerTokensAt(t, broker.Server.URL, options...)
+}
+
+func stubBrokerTokensAt(t *testing.T, brokerURL string, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
-			BrokerURL:         broker.Server.URL,
+			BrokerURL:         brokerURL,
 			Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 			Origins:           []string{testServerURL},
 			Replay:            dpopreplay.NewDPoPProofs(database.Pool),

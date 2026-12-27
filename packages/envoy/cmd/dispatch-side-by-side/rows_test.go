@@ -1,0 +1,180 @@
+package main
+
+import (
+	"slices"
+	"testing"
+)
+
+var tableKeys = map[string]tableShape{
+	"comments":         {Key: []string{"id"}},
+	"issue_followers":  {Key: []string{"issue_key", "session"}},
+	"issues":           {Key: []string{"key"}},
+	"events":           {Key: []string{"id"}, Serial: map[string]string{"id": "events.id"}},
+	"issue_last_event": {Key: []string{"issue_key"}, Serial: map[string]string{"event_id": "events.id"}},
+}
+
+func row(fields ...any) map[string]any {
+	values := map[string]any{}
+	for k := 0; k < len(fields); k += 2 {
+		values[fields[k].(string)] = fields[k+1]
+	}
+	return values
+}
+
+func TestAColumnAWriteStoresAnotherValueInIsNamedByTableAndColumn(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.rows(0, tableKeys,
+		[]change{{Table: "comments", Op: "INSERT", New: row("id", "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "body", "hello", "author", "alice")}},
+		[]change{{Table: "comments", Op: "INSERT", New: row("id", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902", "body", "hello", "author", "bob")}})
+	want := []difference{{Request: 0, Where: "table comments column author", Row: "id=5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", Base: `"alice"`, Head: `"bob"`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAnInsertTheHeadLeavesOutIsNamedByTable(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.rows(0, tableKeys,
+		[]change{
+			{Table: "issue_followers", Op: "INSERT", New: row("issue_key", "ACME-1", "session", "ses_a")},
+			{Table: "issue_followers", Op: "INSERT", New: row("issue_key", "ACME-1", "session", "ses_b")},
+		},
+		[]change{{Table: "issue_followers", Op: "INSERT", New: row("issue_key", "ACME-1", "session", "ses_a")}})
+	want := []difference{
+		{Request: 0, Where: "table issue_followers", Base: "inserted", Head: absent, Row: "issue_key=ACME-1 session=ses_b"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestRowsPairWhateverOrderEachSideWroteThemIn(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.rows(0, tableKeys,
+		[]change{
+			{Table: "comments", Op: "INSERT", New: row("id", "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "body", "first")},
+			{Table: "comments", Op: "INSERT", New: row("id", "c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "body", "second")},
+		},
+		[]change{
+			{Table: "comments", Op: "INSERT", New: row("id", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902", "body", "second")},
+			{Table: "comments", Op: "INSERT", New: row("id", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "body", "first")},
+		})
+	if len(got) != 0 {
+		t.Fatalf("got %+v, want no difference", got)
+	}
+	if paired := run.ids["5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01"]; paired != "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" {
+		t.Fatalf("the base's first comment is paired with %q, want the head's comment of the same body", paired)
+	}
+}
+
+func TestAnUpdateIsComparedOnTheColumnsEitherSideChanged(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	same := run.rows(0, tableKeys,
+		[]change{{Table: "issues", Op: "UPDATE",
+			Old: row("key", "ACME-1", "status", "open", "touched", "2026-12-26T09:00:00+00:00"),
+			New: row("key", "ACME-1", "status", "closed", "touched", "2026-12-27T10:00:00.5+00:00")}},
+		[]change{{Table: "issues", Op: "UPDATE",
+			Old: row("key", "ACME-1", "status", "open", "touched", "2026-12-26T09:00:00+00:00"),
+			New: row("key", "ACME-1", "status", "closed", "touched", "2026-12-27T10:00:02.5+00:00")}})
+	if len(same) != 0 {
+		t.Fatalf("the same update: got %+v, want no difference", same)
+	}
+	got := run.rows(0, tableKeys,
+		[]change{{Table: "issues", Op: "UPDATE", Old: row("key", "ACME-2", "status", "open", "title", "x"), New: row("key", "ACME-2", "status", "closed", "title", "x")}},
+		[]change{{Table: "issues", Op: "UPDATE", Old: row("key", "ACME-2", "status", "open", "title", "x"), New: row("key", "ACME-2", "status", "open", "title", "y")}})
+	want := []difference{
+		{Request: 0, Where: "table issues column status", Row: "key=ACME-2", Base: `"closed"`, Head: `"open"`},
+		{Request: 0, Where: "table issues column title", Row: "key=ACME-2", Base: `"x"`, Head: `"y"`},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("an update that sets another column: got %+v, want %+v", got, want)
+	}
+}
+
+func event(id int, owner, key string, seq int, kind, payload string) change {
+	values := row("id", id, "seq", seq, "type", kind, "payload", payload, "issue_key", nil, "artifact_id", nil, "project_key", nil)
+	values[owner] = key
+	return change{Table: "events", Op: "INSERT", New: values}
+}
+
+func TestAnEventTheHeadDropsIsNamedByItsTypeNumberAndOwner(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.rows(0, tableKeys,
+		[]change{
+			event(41, "issue_key", "ACME-1", 4, "comment.created", `{"body":"hello"}`),
+			event(42, "issue_key", "ACME-1", 5, "issue.updated", `{"title":"x"}`),
+		},
+		[]change{event(41, "issue_key", "ACME-1", 4, "comment.created", `{"body":"hello"}`)})
+	want := []difference{{Request: 0, Where: "event issue.updated #5 of issue ACME-1", Base: "written", Head: absent}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAnEventsChangedPayloadIsNamedByTheEventAndColumn(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.rows(0, tableKeys,
+		[]change{event(41, "artifact_id", "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", 2, "artifact.updated", `{"version":3}`)},
+		[]change{event(41, "artifact_id", "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", 2, "artifact.updated", `{"version":4}`)})
+	want := []difference{{Request: 0, Where: "event artifact.updated #2 of document 5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01 column payload",
+		Base: `"{\"version\":3}"`, Head: `"{\"version\":4}"`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAnEventNumberedOtherwiseIsNamed(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.rows(0, tableKeys,
+		[]change{event(41, "project_key", "ACME", 7, "project.updated", `{}`)},
+		[]change{event(41, "project_key", "ACME", 8, "project.updated", `{}`)})
+	want := []difference{
+		{Request: 0, Where: "event project.updated #7 of project ACME", Base: "written", Head: absent},
+		{Request: 0, Where: "event project.updated #8 of project ACME", Base: absent, Head: "written"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestASerialNumberMatchesThroughTheMapOnceAnEarlierRowShiftedIt(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	shifted := run.rows(0, tableKeys,
+		[]change{
+			event(41, "issue_key", "ACME-1", 4, "comment.created", `{}`),
+			{Table: "issue_last_event", Op: "UPDATE", Old: row("issue_key", "ACME-1", "event_id", 40), New: row("issue_key", "ACME-1", "event_id", 41)},
+		},
+		[]change{
+			event(42, "issue_key", "ACME-1", 4, "comment.created", `{}`),
+			{Table: "issue_last_event", Op: "UPDATE", Old: row("issue_key", "ACME-1", "event_id", 40), New: row("issue_key", "ACME-1", "event_id", 42)},
+		})
+	if len(shifted) != 0 {
+		t.Fatalf("an event numbered one later on the head, and the row that names it: got %+v, want no difference", shifted)
+	}
+	got := run.rows(0, tableKeys,
+		[]change{{Table: "issue_last_event", Op: "UPDATE", Old: row("issue_key", "ACME-2", "event_id", 40), New: row("issue_key", "ACME-2", "event_id", 41)}},
+		[]change{{Table: "issue_last_event", Op: "UPDATE", Old: row("issue_key", "ACME-2", "event_id", 40), New: row("issue_key", "ACME-2", "event_id", 43)}})
+	want := []difference{{Request: 0, Where: "table issue_last_event column event_id", Row: "issue_key=ACME-2", Base: "41", Head: "43"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a row that names another event: got %+v, want %+v", got, want)
+	}
+}
+
+func TestALeftOutTableIsNotCompared(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.rows(0, tableKeys,
+		[]change{{Table: "duty_holds", Op: "UPDATE", Old: row("name", "dispatch-outbox", "holder", "a"), New: row("name", "dispatch-outbox", "holder", "b")}},
+		nil)
+	if len(got) != 0 {
+		t.Fatalf("got %+v, want no difference", got)
+	}
+}

@@ -46,7 +46,12 @@ func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 
 func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.VerifierSet {
 	t.Helper()
-	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
+	return serviceVerifierAt(t, ti.URL())
+}
+
+func serviceVerifierAt(t *testing.T, issuer string) *oidc.VerifierSet {
+	t.Helper()
+	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer}}, serviceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 }
 
 func (ti *serviceTokenIssuer) discoveredVerifier(t *testing.T) *oidc.VerifierSet {

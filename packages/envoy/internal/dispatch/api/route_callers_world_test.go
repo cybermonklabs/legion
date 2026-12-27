@@ -132,6 +132,7 @@ const callerIAPEmail = "alice@example.com"
 type callerIAP struct {
 	keys     *oidctest.Issuer
 	signing  *oidctest.Key
+	keysURL  string
 	verifier *oidc.IAPVerifier
 }
 
@@ -140,7 +141,13 @@ func newCallerIAP(t *testing.T) *callerIAP {
 	keys := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "callers-iap-key")
 	keys.Publish(signing)
-	return &callerIAP{keys: keys, signing: signing, verifier: oidc.NewIAPVerifier(callerIAPAudience, oidc.NewKeysAt(keys.URL()+"/keys"))}
+	iap := callerIAPAt(keys.URL() + "/keys")
+	iap.keys, iap.signing = keys, signing
+	return iap
+}
+
+func callerIAPAt(keysURL string) *callerIAP {
+	return &callerIAP{keysURL: keysURL, verifier: oidc.NewIAPVerifier(callerIAPAudience, oidc.NewKeysAt(keysURL))}
 }
 
 func (iap *callerIAP) identity(database *store.Store) identity.IAPIdentity {
@@ -190,6 +197,98 @@ type callerWorld struct {
 	tour                           *routeTour
 	listener                       *httptest.Server
 	signIns                        map[string]*callerWorld
+	fakes                          callerFakes
+	appKey                         string
+}
+
+// callerFakes are the addresses of the fakes a caller world's server calls. The side-by-side run's
+// served worlds call the recorder's (side_by_side_test.go).
+type callerFakes struct {
+	GitHub        string `json:"github"`
+	GitHubOAuth   string `json:"github_oauth,omitempty"`
+	Envoy         string `json:"envoy"`
+	AgentSecrets  string `json:"agent_secrets"`
+	Broker        string `json:"broker"`
+	ServiceIssuer string `json:"service_issuer"`
+	IAPKeys       string `json:"iap_keys"`
+	Model         string `json:"model,omitempty"`
+}
+
+func callerSignIn(database *store.Store, iapKeys, login string, principal auth.Principal) *callerIdentity {
+	return &callerIdentity{
+		cookie: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
+		iap:    callerIAPAt(iapKeys).identity(database),
+		header: &onePrincipalIdentity{header: headerIdentity(database), login: login, principal: principal},
+	}
+}
+
+// callerReadsOptions are the options of a reads world's server, on its fakes.
+func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, database *store.Store, appKey string) testServerOptions {
+	t.Helper()
+	stream := agentstream.NewMemory()
+	stream.SetHistory(plannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
+		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, plannerSessionID)))
+	return testServerOptions{
+		store:                    database,
+		testHooks:                server.hooks,
+		issueCreateScope:         server.issueCreateScope,
+		searchItemsWorkerRuns:    true,
+		app:                      &auth.AppConfig{ClientID: driveAppClientID, PEM: appKey},
+		githubAPIBase:            fakes.GitHub,
+		identity:                 callerSignIn(database, fakes.IAPKeys, drivePerson, drivePrincipal),
+		githubOAuth:              githuboauth.New(driveAppClientID, driveAppClientSecret, fakes.GitHubOAuth, fakes.GitHubOAuth),
+		envoyURL:                 fakes.Envoy,
+		mergeWindowRepos:         []string{driveWindowRepo},
+		mergeWindowQueueCaps:     mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
+		dashboardAssets:          holdingSourceMap(driveSourceMap),
+		ciStamps:                 stampedCIStamps{},
+		oidc:                     serviceVerifierAt(t, fakes.ServiceIssuer),
+		projectRepositoryReaders: callerProjectRepositoryReaders,
+		privacyStores:            callerPrivacyStores,
+		accessAccounts:           callerProjectRepositoryReaders,
+		sessionMoveConsumers:     callerProjectRepositoryReaders,
+		admins:                   callerAdmins,
+		exclusionRosterReaders:   callerExclusionRosterReaders,
+		agentStream:              stream,
+		agentSecretsURL:          fakes.AgentSecrets,
+		brokerTokens:             stubBrokerTokensAt(t, fakes.Broker),
+		listenerRosterUncached:   true,
+		logger:                   callerQuiet,
+		documentLogger:           callerQuiet,
+	}
+}
+
+// callerWritesOptions are the options of a writes world's server, on its fakes.
+func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, database *store.Store, appKey string) testServerOptions {
+	t.Helper()
+	agentStream := agentstream.NewMemory()
+	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	return testServerOptions{
+		store:                    database,
+		testHooks:                server.hooks,
+		issueCreateScope:         server.issueCreateScope,
+		envoyURL:                 fakes.Envoy,
+		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: appKey},
+		githubAPIBase:            fakes.GitHub,
+		agentSecretsURL:          fakes.AgentSecrets,
+		brokerTokens:             stubBrokerTokensAt(t, fakes.Broker),
+		oidc:                     serviceVerifierAt(t, fakes.ServiceIssuer),
+		projectRepositoryReaders: callerProjectRepositoryReaders,
+		privacyStores:            callerPrivacyStores,
+		pushPublicKey:            pushTestPublicKey,
+		accessAccounts:           callerProjectRepositoryReaders,
+		sessionMoveConsumers:     callerProjectRepositoryReaders,
+		admins:                   callerAdmins,
+		exclusionRosterReaders:   callerExclusionRosterReaders,
+		listenerRosterUncached:   true,
+		logger:                   callerQuiet,
+		documentLogger:           callerQuiet,
+		agentStream:              agentStream,
+		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(fakes.Model), Rules: reviewer.DefaultRules}),
+		dashboardAssets:          holdingSourceMap(tourSourceMap),
+		identity:                 callerSignIn(database, fakes.IAPKeys, tourPrincipalLogin, tourPrincipal),
+		ciStamps:                 stampedCIStamps{},
+	}
 }
 
 var callerQuiet = slog.New(slog.DiscardHandler)
@@ -209,41 +308,20 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	raw := storetest.Open(t)
 	drive := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
 	githubBase := drive.github.serve(t)
-	signIn := &callerIdentity{
-		cookie: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(raw.Pool)},
-		iap:    iap.identity(raw),
-		header: &onePrincipalIdentity{header: headerIdentity(raw), login: drivePerson, principal: drivePrincipal},
+	broker := ciphertokentest.NewStubBroker(t)
+	fakes := callerFakes{
+		GitHub:      callerReadsGitHub(t, githubBase),
+		GitHubOAuth: githubBase,
+		Envoy: driveListener(t, driveSessionsJSON, map[string][]string{driveSession: {
+			"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"}}),
+		AgentSecrets:  newTourSecretsBroker(t).server.URL,
+		Broker:        broker.Server.URL,
+		ServiceIssuer: service.URL(),
+		IAPKeys:       iap.keysURL,
 	}
-	stream := agentstream.NewMemory()
-	stream.SetHistory(plannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
-		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, plannerSessionID)))
-	drive.rig = newBrokerTokenRigOn(t, testServerOptions{
-		store:                    raw,
-		testHooks:                server.hooks,
-		issueCreateScope:         server.issueCreateScope,
-		searchItemsWorkerRuns:    true,
-		app:                      &auth.AppConfig{ClientID: driveAppClientID, PEM: callerAppKey(t)},
-		githubAPIBase:            callerReadsGitHub(t, githubBase),
-		identity:                 signIn,
-		githubOAuth:              githuboauth.New(driveAppClientID, driveAppClientSecret, githubBase, githubBase),
-		envoyURL:                 driveListener(t, driveSessionsJSON, map[string][]string{driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"}}),
-		mergeWindowRepos:         []string{driveWindowRepo},
-		mergeWindowQueueCaps:     mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
-		dashboardAssets:          holdingSourceMap(driveSourceMap),
-		ciStamps:                 stampedCIStamps{},
-		oidc:                     service.verifier(t),
-		projectRepositoryReaders: callerProjectRepositoryReaders,
-		privacyStores:            callerPrivacyStores,
-		accessAccounts:           callerProjectRepositoryReaders,
-		sessionMoveConsumers:     callerProjectRepositoryReaders,
-		admins:                   callerAdmins,
-		exclusionRosterReaders:   callerExclusionRosterReaders,
-		agentStream:              stream,
-		agentSecretsURL:          newTourSecretsBroker(t).server.URL,
-		listenerRosterUncached:   true,
-		logger:                   callerQuiet,
-		documentLogger:           callerQuiet,
-	})
+	appKey := callerAppKey(t)
+	handler, database, deps, served := newRegisteredTestServer(t, callerReadsOptions(t, server, fakes, raw, appKey))
+	drive.rig = &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}
 	if server.hooks {
 		callerHookedDocuments(t, drive.rig.served, &drive.rig.deps, raw)
 	}
@@ -275,7 +353,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	}
 	world := &callerWorld{
 		server: server, handler: drive.rig.handler, database: raw, deps: drive.rig.deps, served: drive.rig.served,
-		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive,
+		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive, fakes: fakes, appKey: appKey,
 	}
 	world.equip(t, service, iap)
 	return world
@@ -301,50 +379,27 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
-	githubURL := callerWritesGitHub(t, github)
 	secrets := newTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
-	agentStream := agentstream.NewMemory()
-	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
-	statements := &statementCounter{}
-	signIn := &callerIdentity{
-		cookie: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
-		iap:    iap.identity(database),
-		header: &onePrincipalIdentity{header: headerIdentity(database), login: tourPrincipalLogin, principal: tourPrincipal},
+	fakes := callerFakes{
+		GitHub:        callerWritesGitHub(t, github),
+		Envoy:         tourDeliveryListener(t, fakeURL),
+		AgentSecrets:  secrets.server.URL,
+		Broker:        brokerTokens.Server.URL,
+		ServiceIssuer: service.URL(),
+		IAPKeys:       iap.keysURL,
+		Model:         stand.URL,
 	}
-	handler, traced, deps, served := newRegisteredTestServer(t, testServerOptions{
-		store:                    database,
-		testHooks:                server.hooks,
-		issueCreateScope:         server.issueCreateScope,
-		envoyURL:                 listenerURL,
-		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: callerAppKey(t)},
-		githubAPIBase:            githubURL,
-		agentSecretsURL:          secrets.server.URL,
-		brokerTokens:             stubBrokerTokens(t, brokerTokens),
-		oidc:                     service.verifier(t),
-		projectRepositoryReaders: callerProjectRepositoryReaders,
-		privacyStores:            callerPrivacyStores,
-		pushPublicKey:            pushTestPublicKey,
-		accessAccounts:           callerProjectRepositoryReaders,
-		sessionMoveConsumers:     callerProjectRepositoryReaders,
-		admins:                   callerAdmins,
-		exclusionRosterReaders:   callerExclusionRosterReaders,
-		listenerRosterUncached:   true,
-		logger:                   callerQuiet,
-		documentLogger:           callerQuiet,
-		agentStream:              agentStream,
-		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		dashboardAssets:          holdingSourceMap(tourSourceMap),
-		identity:                 signIn,
-		tracer:                   statements,
-		ciStamps:                 stampedCIStamps{},
-	})
+	appKey := callerAppKey(t)
+	options := callerWritesOptions(t, server, fakes, database, appKey)
+	statements := &statementCounter{}
+	options.tracer = statements
+	handler, traced, deps, served := newRegisteredTestServer(t, options)
 	if server.hooks {
 		callerHookedDocuments(t, served, &deps, database)
 	}
@@ -358,7 +413,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		handler: handler, database: traced, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  service,
-		agentStream:    agentStream,
+		agentStream:    options.agentStream.(*agentstream.Memory),
 		personToken:    personalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, traced, "alice"),
 		rewriteModel:   stand,
@@ -366,7 +421,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	}
 	world := &callerWorld{
 		server: server, handler: handler, database: traced, deps: deps, served: served,
-		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour,
+		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour, fakes: fakes, appKey: appKey,
 	}
 	world.equip(t, service, iap)
 	return world
