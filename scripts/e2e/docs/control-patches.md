@@ -39,6 +39,9 @@ Analysis refuses one whose tags, services or env differ from the test it runs; t
 | [`issue-create-scope.sh`](issue-create-scope.md#controls) | `no-refusal`, `skip-v1` | `//packages/envoy/internal/dispatch/api:control_issue_create_scope_*` |
 | | `fixed-session` | `//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_scope_fixed_session` |
 | | `v1-only`, `other-project`, `pod-name` | The receiver targets above |
+| [`released-plugin-once.sh`](released-plugin-once.md#controls) | `as-stored`, `as-stored-at-the-edge`, `edit-as-the-creation`, `retry-as-the-event`, `topic-under-its-own-id` | `//packages/envoy/cmd/listener:control_released_plugins_*` |
+| [`released-plugin-late-btw.sh`](released-plugin-late-btw.md#controls) | `btw-as-asked`, `no-report`, `report-only-a-shown-card` | `//packages/envoy/cmd/listener:control_released_plugins_*` |
+| | `retry-as-the-event` | The target of `released-plugin-once.sh` above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
