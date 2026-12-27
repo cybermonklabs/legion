@@ -1200,21 +1200,36 @@ func TestRegisterPlanTakesANewPlanWhoseTaskHasNoImplementer(t *testing.T) {
 	}
 }
 
-func TestRegisterPlanRefusesAJoinWhenItsPreparerIsItsOnlyChecker(t *testing.T) {
+// R14: "Independent evidence holds merge, not plan selection." Each of these three joins gives
+// every check to the agent its first step makes, which is the agent that prepares the branch.
+// Selection takes all three with the steps their plan authored, and nothing is added. Whether the
+// preparer's own result can release the merge is decided at merge, by workflowcore's
+// TestTheReviewAfterBranchPreparationGivesTheIndependentPass: the preparer's own approval leaves no
+// evidence, and only a later independent pass on the same revision records one.
+func TestRegisterPlanTakesAJoinWhosePreparerIsItsOnlyChecker(t *testing.T) {
 	t.Parallel()
-	for _, steps := range []string{"reviewer:prep", "reviewer:prep tester:prep", "tester:prep"} {
-		t.Run(steps, func(t *testing.T) {
+	for _, tc := range []struct{ steps, stored string }{
+		{steps: "reviewer:prep", stored: "1 reviewer"},
+		{steps: "reviewer:prep tester:prep", stored: "1 reviewer, 2 tester"},
+		{steps: "tester:prep", stored: "1 tester"},
+	} {
+		t.Run(tc.steps, func(t *testing.T) {
 			t.Parallel()
 			w := newPlanWorld(t, true)
 			w.givesWithSlug()
 			a, c := taskBlock("a", "implementer reviewer"), taskBlock("c", "implementer reviewer")
 			needs := childRef("a") + " " + childRef("c")
-			w.h.handoffs.givePlan(childDoc, 1, a, c, needing(taskBlock("b", steps), needs))
-			assertPlanRefused(t, registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1),
-				PlanReason{Task: "b", Reason: "task b assigns every test and review to the agent that prepares its branch. Assign a test or review of the prepared work to a different agent."})
-			w.h.handoffs.givePlan(childDoc, 2, roleBlock("auditor", plan.TypeReview), a, c, needing(taskBlock("b", steps+" auditor"), needs))
-			if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"a", "c", "b"}) {
-				t.Fatalf("the plan with a different agent to review added %v, want a, c and b in the order the plan declares them", got)
+			w.h.handoffs.givePlan(childDoc, 1, a, c, needing(taskBlock("b", tc.steps), needs))
+			if got := w.registeredAdded(t, w.root, 1); !slices.Equal(got, []string{"a", "c", "b"}) {
+				t.Fatalf("the plan added %v, want a, c and b in the order it declares them: selection refuses none of them", got)
+			}
+			var steps string
+			if err := w.h.store.Pool().QueryRow(t.Context(), `select string_agg(position || ' ' || role, ', ' order by position)
+				from plan_steps where issue = 'LEGION-209' and generation = 1 and task = 'b'`).Scan(&steps); err != nil {
+				t.Fatalf("read the stored steps of b: %v", err)
+			}
+			if steps != tc.stored {
+				t.Fatalf("the stored steps of b are %q, want %q: the steps the plan authored, unchanged", steps, tc.stored)
 			}
 		})
 	}

@@ -99,31 +99,6 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	}
 }
 
-func preparedTaskCheckReasons(t Task, defs map[string]RoleDef, found *reasons) {
-	if len(t.Needs) == 0 || len(t.Steps) == 0 || (len(t.Needs) == 1 && !t.Merges) ||
-		slices.ContainsFunc(t.Steps, func(step Step) bool {
-			typ := defs[step.Role].Type
-			return step.Role == "implementer" || typ == TypeImplementation || typ == ""
-		}) {
-		return
-	}
-	preparer := AgentOf(t.ID, 1, t.Steps[0]).ID()
-	hasChecker := false
-	for i, step := range t.Steps {
-		if step.Attests(defs[step.Role].Type) {
-			if AgentOf(t.ID, i+1, step).ID() != preparer {
-				return
-			}
-			hasChecker = true
-		}
-	}
-	if hasChecker {
-		found.add(selfCheckAtPreparation, t.ID, func() string {
-			return fmt.Sprintf("task %s assigns every test and review to the agent that prepares its branch. Assign a test or review of the prepared work to a different agent.", t.ID)
-		})
-	}
-}
-
 var runsTogether = map[string]bool{"tester": true, "reviewer": true}
 
 func RolesThatRunTogether() []string {

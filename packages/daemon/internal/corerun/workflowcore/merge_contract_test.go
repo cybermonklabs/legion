@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -412,6 +413,21 @@ func TestTheReviewAfterBranchPreparationGivesTheIndependentPass(t *testing.T) {
 				settled.Evidence[0].Attester != "b" || settled.Evidence[0].Position != 2 || settled.Evidence[0].Verdict != workflow.VerdictPass {
 				t.Fatalf("after independent review: task %+v, evidence %+v, effects %+v; want the later step's pass at %s",
 					settled.Tasks[1], settled.Evidence, effects, head)
+			}
+			if settled.Evidence[0].ReadHead != head {
+				t.Fatalf("the independent pass is recorded at %s, want the revision it read, %s: a pass names the revision it releases",
+					settled.Evidence[0].ReadHead, head)
+			}
+			stale, effects := workflow.Step(next, workflow.NewReport(300, workflow.Report{
+				Key: "reviewed-stale", Task: "b", Role: reviewer.Role, Claim: reviewer.Claim, Generation: 7, Serving: 7, Entry: 1,
+				Commit: "another-head", Summary: "Reviewed another revision.", Verdict: workflow.VerdictPass,
+			}))
+			refused := slices.ContainsFunc(effects, func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectRefuse && e.Refuse.Code == "ATTESTATION_OLD_HEAD"
+			})
+			if len(stale.Evidence) != 0 || stale.Tasks[1].PassedHead == head || !refused {
+				t.Fatalf("a pass reported on another-head recorded %+v and passed %q, effects %+v; want it refused as ATTESTATION_OLD_HEAD with no evidence, so it releases no merge of %s",
+					stale.Evidence, stale.Tasks[1].PassedHead, effects, head)
 			}
 		})
 	}

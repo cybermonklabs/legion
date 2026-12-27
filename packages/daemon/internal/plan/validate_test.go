@@ -657,11 +657,9 @@ func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 			stepsNeeding("e", "tester", "d"))},
 		{name: "a tester checks the task it needs", plan: planOf(t, 1, stepsNeeding("d", "implementer reviewer"),
 			stepsNeeding("e", "tester", "d"))},
-		{name: "the agent that joins its inputs is its only checker", plan: definingRole(
+		{name: "the agent that joins its inputs is its only checker: R14 holds independent evidence at merge, not at selection", plan: definingRole(
 			planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("c", "implementer reviewer"),
-				stepsNeeding("join", "reviewer:prep auditor:prep", "a", "c")), "auditor", TypeReview), want: []Refusal{
-			{Task: "join", Reason: "task join assigns every test and review to the agent that prepares its branch. Assign a test or review of the prepared work to a different agent."},
-		}},
+				stepsNeeding("join", "reviewer:prep auditor:prep", "a", "c")), "auditor", TypeReview)},
 		{name: "a different agent checks the joined inputs", plan: definingRole(
 			planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("c", "implementer reviewer"),
 				stepsNeeding("join", "reviewer:prep auditor", "a", "c")), "auditor", TypeReview)},
