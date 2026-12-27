@@ -58,13 +58,6 @@ body: |-
   and timing fields through the shared parser instead of depending on text-field order.
   The boot-repair takeover check reads a complete parent-status repair record with both counts
   zero in all three forms before starting the processes.
-  The merge-state helper resolves its installed NATS client from the scripts workspace under
-  isolated dependency linking.
-  Merge-bot runtime fixtures seed each candidate's own successful pull-request CI before
-  publication, including initially hidden candidates, independently of staged push-CI failures.
-  The two-build browser proof uses each page build's Delivery capability: historical builds show
-  the chart and both pull-request rows through List, including static PRList imports, while
-  builds without Delivery must redirect to Inbox. Both directions retain every emitted asset.
   The access-log documentation check compares its ordered key list with the emitted request
   attributes, treating the credential field as optional instead of requiring a text-form sample.
 

@@ -11,7 +11,7 @@ import (
 )
 
 func (p *deliveryRankProof) oneOrderAdmission() {
-	board := prepareDaemonTemplateAlongside(p.t, p.board)
+	board := p.board()
 	r := board.project("A", 1)
 	r.boot()
 	holder := r.putHolder("Occupant of the only slot")

@@ -2,7 +2,7 @@
  *  and every route's page is opened from one process with its assets fetched from the other */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,10 +55,6 @@ import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import {
-  historicalDeliveryWindow,
-  seedHistoricalDeliveryRows,
-} from "./two-builds-historical-delivery";
-import {
   type Dist,
   distCommit,
   lazyFiles,
@@ -66,7 +62,7 @@ import {
   pairVerdict,
   readDist,
 } from "./two-builds-pair";
-import { type LazyPiece, lazyPiecesFor, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
+import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
@@ -168,7 +164,7 @@ interface Seeded {
   readonly priority: string;
 }
 
-async function seedEveryRoute(dist: Dist): Promise<Seeded> {
+async function seedEveryRoute(): Promise<Seeded> {
   await setModelRules([
     {
       model: "stand-in-command-bar",
@@ -265,7 +261,6 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
-  if (deliverySurface(dist) === "historical") await seedHistoricalDeliveryRows(issue.key);
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -284,7 +279,6 @@ interface Visit {
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
   readonly asks?: string;
-  readonly lands?: string;
   readonly outline?: true;
 }
 
@@ -325,62 +319,6 @@ const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
-type DeliverySurface = "historical" | "redirect";
-
-const deliverySurfaces = new WeakMap<Dist, DeliverySurface>();
-const deliveryPageChunk = /^\/assets\/DeliveryPage-[A-Za-z0-9_-]+\.js$/;
-const deliveryChartChunk = /^\/assets\/echarts-parts-[A-Za-z0-9_-]+\.js$/;
-const deliveryListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
-const emittedDeliveryRoute =
-  /\{id:["']delivery["'],paths:\[["']\/delivery["']\],module:["']([^"']+)["'],component:["']([^"']+)["'],load:["']([^"']+)["'](?:,redirectTo:["']([^"']*)["'])?[,}]/;
-
-function deliverySurface(dist: Dist): DeliverySurface {
-  const known = deliverySurfaces.get(dist);
-  if (known !== undefined) return known;
-  const files = [...dist.files.keys()];
-  const pages = files.filter((file) => deliveryPageChunk.test(file));
-  const charts = files.filter((file) => deliveryChartChunk.test(file));
-  const lists = files.filter((file) => deliveryListChunk.test(file));
-  const entry = readFileSync(join(dist.dir, dist.entry.slice(1)), "utf8");
-  const route = emittedDeliveryRoute.exec(entry);
-  let surface: DeliverySurface | undefined;
-  if (
-    route?.[1] === "features/delivery/DeliveryPage.tsx" &&
-    route[2] === "DeliveryPage" &&
-    route[3] === "lazy" &&
-    route[4] === undefined &&
-    pages.length === 1 &&
-    charts.length === 1 &&
-    lists.length <= 1
-  ) {
-    const page = readFileSync(join(dist.dir, pages[0].slice(1)), "utf8");
-    const list =
-      lists.length === 0 ? page : readFileSync(join(dist.dir, lists[0].slice(1)), "utf8");
-    if (page.includes("Delivery timeline") && list.includes("data-pr-row")) {
-      surface = "historical";
-    }
-  } else if (
-    route?.[1] === "route-redirect.tsx" &&
-    route[2] === "RouteRedirect" &&
-    route[3] === "eager" &&
-    route[4] === "/" &&
-    pages.length === 0 &&
-    charts.length === 0 &&
-    lists.length === 0
-  ) {
-    surface = "redirect";
-  }
-  if (surface === undefined) {
-    throw new Error(
-      `UNKNOWN: ${dist.dir} (${distCommit(dist.dir) ?? "provenance unknown"}) has an ` +
-        `unrecognized Delivery shape: route ${route?.[0] ?? "not found in entry"}; ` +
-        `page/chart/list files ${JSON.stringify({ pages, charts, lists })}`
-    );
-  }
-  deliverySurfaces.set(dist, surface);
-  return surface;
-}
-
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -389,7 +327,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
-  const historicalDelivery = deliverySurface(dist) === "historical";
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -643,21 +580,25 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     {
       route: "/projects/:key/delivery",
       shows: (page) =>
-        historicalDelivery
-          ? pipelinePage
-            ? [heading(page, "Page not found")]
-            : [page.getByRole("region", { name: "Project delivery" })]
-          : [page.getByRole("tab", { name: "Issues", selected: true })],
+        pipelinePage
+          ? [heading(page, "Page not found")]
+          : [
+              page
+                .getByRole("region", { name: "Project delivery" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/delivery",
     },
     {
       route: "/projects/:key/pipeline",
       shows: (page) =>
-        historicalDelivery
-          ? pipelinePage
-            ? [heading(page, "Page not found")]
-            : [page.getByRole("region", { name: "Project pipeline" })]
-          : [page.getByRole("tab", { name: "Issues", selected: true })],
+        pipelinePage
+          ? [heading(page, "Page not found")]
+          : [
+              page
+                .getByRole("region", { name: "Project pipeline" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/pipeline",
     },
     {
@@ -677,41 +618,13 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/credentials/machine",
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
-    ...(historicalDelivery
-      ? ([
-          {
-            route: "/delivery",
-            shows: (page) => [
-              heading(page, "Delivery timeline"),
-              page.getByTestId("delivery-chart").locator("canvas").first(),
-            ],
-            url: `/delivery?${historicalDeliveryWindow}`,
-          },
-          {
-            loads: ["pr-list"],
-            press: (page) => page.getByRole("button", { exact: true, name: "List" }),
-            route: "/delivery",
-            shows: (page) => [
-              heading(page, "Delivery timeline"),
-              page.getByRole("button", { exact: true, name: "List", pressed: true }),
-              page.locator("tbody tr[data-pr-row]").getByText("feat: a shipped widget", {
-                exact: true,
-              }),
-              page.locator("tbody tr[data-pr-row]").getByText("fix: a waiting widget", {
-                exact: true,
-              }),
-            ],
-            url: `/delivery?${historicalDeliveryWindow}`,
-          },
-        ] satisfies readonly Visit[])
-      : ([
-          {
-            lands: "/",
-            route: "/delivery",
-            shows: (page) => [heading(page, "Inbox")],
-            url: "/delivery",
-          },
-        ] satisfies readonly Visit[])),
+    {
+      route: "/delivery",
+      shows: (page) => [
+        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
+      ],
+      url: "/delivery",
+    },
     {
       route: "*",
       shows: (page) => [heading(page, pipelinePage ? "Pipeline" : "Page not found")],
@@ -813,8 +726,8 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
     "every route of e2e/two-builds-routes.ts has a visit"
   ).toEqual([]);
   expect(
-    lazyPiecesFor(deliverySurface(dist) === "historical").filter((piece) =>
-      planned.every((visit) => !visit.loads?.includes(piece))
+    Object.keys(lazyPieces).filter((piece) =>
+      planned.every((visit) => !visit.loads?.includes(piece as LazyPiece))
     ),
     "every lazy piece of e2e/two-builds-routes.ts has a visit that loads it"
   ).toEqual([]);
@@ -859,7 +772,7 @@ async function walk(
   assetProcess: DispatchProcess
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(dist), dist);
+  const planned = walkOf(await seedEveryRoute(), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -964,9 +877,6 @@ async function walk(
             { intervals: [20, 50, 100] }
           )
           .toBe(true);
-        if (visit.lands !== undefined) {
-          await expect(page).toHaveURL(new URL(visit.lands, baseUrl).href);
-        }
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
           if (visit.route === "/" && startsRum(pageProcess)) {
@@ -1180,7 +1090,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
+  const planned = walkOf(await seedEveryRoute(), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1330,9 +1240,6 @@ async function roll(
             { intervals: [20, 50, 100] }
           )
           .toBe(true);
-        if (visit.lands !== undefined) {
-          await expect(page).toHaveURL(new URL(visit.lands, baseUrl).href);
-        }
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);

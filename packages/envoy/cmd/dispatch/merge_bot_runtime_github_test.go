@@ -35,14 +35,7 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	path := ".github/workflows/ci.yaml"
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
-	answer := map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
-	if run.Event == "pull_request" {
-		human := map[string]any{"login": "octocat", "type": "User"}
-		answer["actor"], answer["triggering_actor"] = human, human
-		answer["pull_requests"] = []any{map[string]any{"number": run.Pull}}
-		answer["run_started_at"], answer["created_at"], answer["updated_at"] = run.Started, run.Started, run.Started.Add(30*time.Second)
-	}
-	return answer
+	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
 }
 
 const runtimeFailedLeg = "test-x86_64 (2)"
@@ -404,9 +397,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		run, ok := h.runs[id]
 		if !ok {
 			return 404, []byte(`{}`)
-		}
-		if run.Event == "pull_request" && len(parts) > 2 && parts[1] == "attempts" && parts[2] != strconv.Itoa(run.Attempt) {
-			return http.StatusNotFound, []byte(`{}`)
 		}
 		if parts[len(parts)-1] == "jobs" {
 			attempt := run.Attempt
