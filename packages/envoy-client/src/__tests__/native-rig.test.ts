@@ -413,6 +413,7 @@ otherDescribe("the host stand-in", () => {
       mailboxStreamId: "a".repeat(32),
       kind: "expired",
       identity: { form: "scalar", digest: "d".repeat(64), coveredSeq: 1n },
+      recordKey: "d".repeat(64),
       reload: [],
     };
     expect(await first.handle(copy)).toBe("applied");

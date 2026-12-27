@@ -16,7 +16,7 @@ import type {
  * directory the test gives it, outside NATS and its restores, so a host made again on the same
  * directory, as a client restarted, reads what the one before it recorded. The record keeps
  * handled messages, keyed by receiving session and publication digest, apart from reported gaps,
- * keyed by receiving session and gap identity, and each entry's time on the host's clock. A
+ * keyed by receiving session and `recordKey`, and each entry's time on the host's clock. A
  * session's record is made at its first copy or gap, and a marker kept apart from the record says
  * it was made, so a record lost while its marker stays answers `wait` rather than starting again.
  *
@@ -90,7 +90,7 @@ export interface HostEvent {
    *  `contextIsNew` question (`context`), or the source place a start told (`source`). */
   readonly item: "copy" | "gap" | "withheld" | "context" | "source";
   readonly session: string;
-  /** A copy's publication digest, a gap's key ({@link gapKey}), or the context a count of
+  /** A copy's publication digest, a gap's `recordKey`, or the context a count of
    *  withheld copies is told for or a question asks about. */
   readonly key: string;
   /** The host's clock at the step. */
@@ -217,24 +217,19 @@ function readOr(file: string, fallback: string): string {
   }
 }
 
-/**
- * The key a gap is recorded under: a role gap's gap identity (its scalar or range digest, which
- * names no kind, so one message reported under two kinds is one entry); a session mailbox's gap by
- * its mailbox, stream identity, kind and first sequence; a replaced stream by the mailbox and the
- * new identity; a context's gap by its context and record key. Only a role gap and a context's
- * gap have a contracts digest.
- */
-export function gapKey(gap: NativeGapReport): string {
-  switch (gap.mailbox) {
-    case "role":
-      return gap.identity.digest;
-    case "session":
-      return `session ${gap.subject} ${gap.mailboxStreamId} ${gap.kind} ${gap.firstSeq}`;
-    case "stream":
-      return `stream ${gap.subject} ${gap.mailboxStreamId} ${gap.kind}`;
-    case "context":
-      return `context ${gap.ctx} ${gap.recordKey}`;
-  }
+/** The `recordKey` a gap of session mailbox `subject` from `firstSeq` on must carry. */
+export function sessionRecordKey(
+  subject: string,
+  mailboxStreamId: string,
+  kind: string,
+  firstSeq: number | bigint
+): string {
+  return `session ${subject} ${mailboxStreamId} ${kind} ${firstSeq}`;
+}
+
+/** The `recordKey` a gap of context `ctx` that the contracts key `record` must carry. */
+export function contextRecordKey(ctx: string, record: string): string {
+  return `context ${ctx} ${record}`;
 }
 
 /** The key the record holds source place `place` under. */
@@ -426,9 +421,9 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
       reports.push(gap);
       const answer = reportAnswers.shift();
       if (answer === undefined) {
-        return apply("gap", gap.session, gapKey(gap), undefined) as Promise<GapOutcome>;
+        return apply("gap", gap.session, gap.recordKey, undefined) as Promise<GapOutcome>;
       }
-      const base = { item: "gap", session: gap.session, key: gapKey(gap) } as const;
+      const base = { item: "gap", session: gap.session, key: gap.recordKey } as const;
       event({ ...base, step: "called" });
       if (answer === "wait") {
         event({ ...base, step: "answered", outcome: "wait" });

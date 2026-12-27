@@ -759,7 +759,7 @@ export class RoleMailboxes {
       const digest = gapRangeDigest(subject, mailboxStreamId, from, through);
       return {
         type: "gap",
-        report: { ...place, identity: { form: "range", digest, from, through } },
+        report: { ...place, identity: { form: "range", digest, from, through }, recordKey: digest },
         passes: through,
       };
     }
@@ -767,7 +767,7 @@ export class RoleMailboxes {
     const digest = gapDigest(subject, mailboxStreamId, coveredSeq);
     return {
       type: "gap",
-      report: { ...place, identity: { form: "scalar", digest, coveredSeq } },
+      report: { ...place, identity: { form: "scalar", digest, coveredSeq }, recordKey: digest },
       passes: coveredSeq,
     };
   }

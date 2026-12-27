@@ -160,7 +160,7 @@ function gapsShown(host: HostStandIn, sid: string): string[] {
     .map((event) => event.key);
 }
 
-/** The context gaps the host showed for `sid`, by their record keys (`gapKey`). */
+/** The context gaps the host showed for `sid`, by their record keys. */
 function contextGapsShown(host: HostStandIn, sid: string): string[] {
   return gapsShown(host, sid).filter((key) => key.startsWith("context "));
 }

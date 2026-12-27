@@ -78,6 +78,7 @@ import {
   writeGenerationKey,
 } from "../../test/native/generation-key";
 import {
+  contextRecordKey,
   type HostCrashPoint,
   type HostStandIn,
   hostStandIn,
@@ -493,7 +494,7 @@ interface BeginOptions {
         mailbox: "context",
         kind: "context_unknown",
         ctx,
-        recordKey: gapChallengeRecordKey(binding),
+        recordKey: contextRecordKey(ctx, gapChallengeRecordKey(binding)),
         reload: issueReloadHints([SEED]),
       } as const;
       expect(host.reports()).toEqual([report, report, report, report]);
@@ -518,14 +519,11 @@ interface BeginOptions {
       const [, earlier, later] = sent.map(acknowledgesOf);
       expect(earlier?.state).toBe(sha256(kept.bytes));
       expect(later?.state).toBe(sha256(stale.bytes));
-      const keys = host
-        .reports()
-        .map((report) => (report.mailbox === "context" ? report.recordKey : ""));
-      expect(keys).toEqual([
-        gapChallengeRecordKey(earlier as EnvoyContextBinding),
-        gapChallengeRecordKey(earlier as EnvoyContextBinding),
-        gapChallengeRecordKey(later as EnvoyContextBinding),
-      ]);
+      expect(host.reports().map((report) => report.recordKey)).toEqual(
+        [earlier, earlier, later].map((binding) =>
+          contextRecordKey(REBOUND.ctx, gapChallengeRecordKey(binding as EnvoyContextBinding))
+        )
+      );
       expect(steps(host, "gap", "recorded")).toHaveLength(2);
     });
 
@@ -567,7 +565,7 @@ interface BeginOptions {
       const e2 = answerAs(stale, decodeEnvoyContextChallenge)?.challenge;
       expect(e2?.revision).not.toBe(acknowledgesOf(stale)?.revision);
       expect(first.host.reports().at(-1)).toMatchObject({
-        recordKey: gapChallengeRecordKey(e2 as EnvoyContextBinding),
+        recordKey: contextRecordKey(E1_E2.ctx, gapChallengeRecordKey(e2 as EnvoyContextBinding)),
         kind: "context_unknown",
       });
       expect(acknowledgesOf(acknowledged(E1_E2).at(-1))).toEqual(e2);
@@ -617,9 +615,9 @@ interface BeginOptions {
       expect(bindings[0]?.at).not.toBe(bindings[1]?.at);
       const reports = [...first.host.reports(), ...second.host.reports()];
       expect(reports.map((report) => report.kind)).toEqual(["context_unknown", "context_unknown"]);
-      expect(
-        reports.map((report) => (report.mailbox === "context" ? report.recordKey : ""))
-      ).toEqual(bindings.map(gapChallengeRecordKey));
+      expect(reports.map((report) => report.recordKey)).toEqual(
+        bindings.map((binding) => contextRecordKey(HISTORY.ctx, gapChallengeRecordKey(binding)))
+      );
       expect(steps(second.host, "gap", "recorded")).toHaveLength(2);
     });
 
@@ -671,7 +669,7 @@ interface BeginOptions {
             mailbox: "context",
             kind: "context_unknown",
             ctx: user.ctx,
-            recordKey: gapChallengeRecordKey(binding),
+            recordKey: contextRecordKey(user.ctx, gapChallengeRecordKey(binding)),
             reload: issueReloadHints([SEED]),
           },
         ]);
@@ -713,7 +711,7 @@ interface BeginOptions {
           mailbox: "context",
           kind: "context_unknown",
           ctx,
-          recordKey: gapChallengeRecordKey(binding),
+          recordKey: contextRecordKey(ctx, gapChallengeRecordKey(binding)),
           reload: issueReloadHints([SEED]),
         },
       ]);
@@ -830,6 +828,7 @@ interface BeginOptions {
         await until("the crash", () => host.events().some((event) => event.step === "crashed"));
         expect(acknowledged(user, before)).toEqual([]);
         expect(host.reports()).toHaveLength(2);
+        expect(new Set(host.reports().map((report) => report.recordKey)).size).toBe(1);
         forget(session);
         await session.close();
         const restarted = await begin(user, { directory });
@@ -1037,12 +1036,17 @@ interface BeginOptions {
         mailbox: "context",
         kind: "context_unknown",
         ctx: LOSS_C.ctx,
-        recordKey: gapLossRecordKey(lossOf("1")),
+        recordKey: contextRecordKey(LOSS_C.ctx, gapLossRecordKey(lossOf("1"))),
         reload,
       } as const;
       expect(a.host.reports()).toEqual([
         loss,
-        { ...loss, ctx: unserved, recordKey: gapLossRecordKey(lossOf("2")), reload: [] },
+        {
+          ...loss,
+          ctx: unserved,
+          recordKey: contextRecordKey(unserved, gapLossRecordKey(lossOf("2"))),
+          reload: [],
+        },
       ]);
       const cReports = c.host.reports();
       expect(cReports[0]).toEqual(loss);
@@ -1157,7 +1161,7 @@ interface BeginOptions {
           session: sid,
           kind: "context_unknown",
           ctx,
-          recordKey: gapChallengeRecordKey(binding),
+          recordKey: contextRecordKey(ctx, gapChallengeRecordKey(binding)),
         }),
       ]);
     });
@@ -1530,14 +1534,11 @@ interface BeginOptions {
       ];
       expect({ ...aged, at: "" }).toEqual({ ...fresh, at: "" });
       expect(Date.parse(fresh.at) - Date.parse(aged.at)).toBeGreaterThan(72 * 60 * 60 * 1000);
-      const keys = host
-        .reports()
-        .map((report) => (report.mailbox === "context" ? report.recordKey : ""));
-      expect(keys).toEqual([
-        gapChallengeRecordKey(aged),
-        gapChallengeRecordKey(aged),
-        gapChallengeRecordKey(fresh),
-      ]);
+      expect(host.reports().map((report) => report.recordKey)).toEqual(
+        [aged, aged, fresh].map((binding) =>
+          contextRecordKey(STALE_AGED.ctx, gapChallengeRecordKey(binding))
+        )
+      );
       expect(steps(host, "gap", "recorded")).toHaveLength(2);
     });
 
@@ -1576,7 +1577,7 @@ interface BeginOptions {
             expect.objectContaining({
               kind: "context_unknown",
               ctx: user.ctx,
-              recordKey: gapChallengeRecordKey(binding),
+              recordKey: contextRecordKey(user.ctx, gapChallengeRecordKey(binding)),
             })
           )
         );
@@ -2263,7 +2264,7 @@ describe.skipIf(!takesStandInRows)(
         expect.objectContaining({
           kind: "context_unknown",
           ctx,
-          recordKey: gapChallengeRecordKey(binding),
+          recordKey: contextRecordKey(ctx, gapChallengeRecordKey(binding)),
         }),
       ]);
     });

@@ -35,9 +35,9 @@ import { catchupFrame, republished } from "../../test/native/frame-builders";
 import { writeGenerationKey } from "../../test/native/generation-key";
 import {
   answered,
-  gapKey,
   type HostStandIn,
   hostStandIn,
+  sessionRecordKey,
   shown,
 } from "../../test/native/host-stand-in";
 import { progressReports, type RequestLog, requestLog } from "../../test/native/request-log";
@@ -525,13 +525,16 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       });
       const jsm = await jetstreamManager(harness, { checkAPI: false });
       await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, lost.seq);
+      const subject = sessionMailboxSubject(PRED_GAP_CARRIED.sid, PRED_GAP_CARRIED.ctx);
+      const mailboxStreamId = await cluster.mailboxStreamId();
       const report = {
         session: sid,
         mailbox: "session",
         kind: "retention",
-        subject: sessionMailboxSubject(PRED_GAP_CARRIED.sid, PRED_GAP_CARRIED.ctx),
-        mailboxStreamId: await cluster.mailboxStreamId(),
+        subject,
+        mailboxStreamId,
         firstSeq: BigInt(copy.seq),
+        recordKey: sessionRecordKey(subject, mailboxStreamId, "retention", copy.seq),
         reload: [],
       } as const;
       first.host.answerReports(["wait", "wait"]);
@@ -539,7 +542,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       heartbeat(first.clock);
       await until("the gap told", () => {
         first.running();
-        return answered(first.host, sid, gapKey(report)).length === 1;
+        return answered(first.host, sid, report.recordKey).length === 1;
       });
       await requestsAnswered(first.clock, WAIT_PERIODS);
       heartbeat(first.clock);
@@ -560,7 +563,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       expect(second.host.reports()[0]).toEqual(report);
       const events = second.host.events();
       expect(
-        events.findIndex((event) => event.key === gapKey(report) && event.outcome === "applied")
+        events.findIndex((event) => event.key === report.recordKey && event.outcome === "applied")
       ).toBeLessThan(events.findIndex((event) => event.key === copy.digest));
     });
 
@@ -724,13 +727,16 @@ describe.skipIf(!takesStandInRows)(
       predecessor: NativeSessionUser,
       seq: number
     ): Promise<NativeGapReport> {
+      const subject = sessionMailboxSubject(predecessor.sid, predecessor.ctx);
+      const mailboxStreamId = await cluster.mailboxStreamId();
       return {
         session: user.sid,
         mailbox: "session",
-        subject: sessionMailboxSubject(predecessor.sid, predecessor.ctx),
-        mailboxStreamId: await cluster.mailboxStreamId(),
+        subject,
+        mailboxStreamId,
         kind: "retention",
         firstSeq: BigInt(seq),
+        recordKey: sessionRecordKey(subject, mailboxStreamId, "retention", seq),
         reload: [],
       };
     }
@@ -770,7 +776,7 @@ describe.skipIf(!takesStandInRows)(
       });
       expect(shownOf(host, GAP_TOLD, [copy.digest, placed.digest])).toEqual([copy.digest]);
       expect(told(host, PRED_GAP_TOLD)).toEqual([item]);
-      expect(answered(host, sid, gapKey(item))).toEqual(["wait"]);
+      expect(answered(host, sid, item.recordKey)).toEqual(["wait"]);
       await until("the host's retry armed", () =>
         clock.pending().some((timer) => timer.ms === WAIT_PERIODS.hostRetryMs)
       );
@@ -789,7 +795,7 @@ describe.skipIf(!takesStandInRows)(
       clock.advance(retry.dueAt - clock.now());
       await until("the retry answered", () => {
         running();
-        return answered(host, sid, gapKey(item)).length === 2;
+        return answered(host, sid, item.recordKey).length === 2;
       });
       await requestsAnswered(clock, WAIT_PERIODS);
       heartbeat(clock);
@@ -797,7 +803,7 @@ describe.skipIf(!takesStandInRows)(
         running();
         return catchup.predecessorProgress(sid, ctx, PRED_GAP_TOLD.sid)?.progress === placed.seq;
       });
-      expect(answered(host, sid, gapKey(item))).toEqual(["wait", "applied"]);
+      expect(answered(host, sid, item.recordKey)).toEqual(["wait", "applied"]);
       expect(told(host, PRED_GAP_TOLD)).toEqual([item, item]);
       expect(reportedOf(log, PRED_GAP_TOLD)).toEqual([BigInt(copy.seq), BigInt(placed.seq)]);
       log.stop();
@@ -846,7 +852,7 @@ describe.skipIf(!takesStandInRows)(
       expect(end.reason).toBe("closed");
       sessions.splice(sessions.indexOf(first.session), 1);
       expect(told(first.host, PRED_GAP_RESTARTED)).toEqual([item]);
-      expect(answered(first.host, sid, gapKey(item))).toEqual(["applied"]);
+      expect(answered(first.host, sid, item.recordKey)).toEqual(["applied"]);
       expect(catchup.predecessorProgress(sid, ctx, PRED_GAP_RESTARTED.sid)?.progress).toBe(
         copy.seq
       );
@@ -857,14 +863,14 @@ describe.skipIf(!takesStandInRows)(
       });
       await until("the new run's report answered", () => {
         second.running();
-        return answered(second.host, sid, gapKey(item)).length === 2;
+        return answered(second.host, sid, item.recordKey).length === 2;
       });
       expect(told(second.host, PRED_GAP_RESTARTED)).toEqual([item]);
-      expect(answered(second.host, sid, gapKey(item))).toEqual(["applied", "already-applied"]);
+      expect(answered(second.host, sid, item.recordKey)).toEqual(["applied", "already-applied"]);
       expect(
         second.host
           .events()
-          .filter((event) => event.key === gapKey(item) && event.step === "effect")
+          .filter((event) => event.key === item.recordKey && event.step === "effect")
       ).toHaveLength(1);
       expect(shown(second.host, sid)).toEqual([copy.digest]);
       await requestsAnswered(second.clock, WAIT_PERIODS);

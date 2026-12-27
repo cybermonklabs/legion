@@ -28,9 +28,9 @@ import { mintingStart, writeGenerationKey } from "../../test/native/generation-k
 import {
   answered,
   called,
-  gapKey,
   type HostStandIn,
   hostStandIn,
+  sessionRecordKey,
   shown,
   sourceKey,
   sourcesTold,
@@ -92,6 +92,7 @@ const ANSWER = contextOf(NAMED, "sess-finished-answer");
 const FRAME_GAP = contextOf(NAMED, "sess-finished-frame-gap");
 const AGAIN = contextOf(NAMED, "sess-finished-view-again");
 const AGAIN_SIBLING = contextOf(SIBLING, AGAIN.sid);
+const REPLACED = contextOf(NAMED, "sess-finished-stream-replaced");
 const RESTORED = (["resumed", "view again"] as const).map((view) => ({
   view,
   user: contextOf(NAMED, `sess-finished-restored-${view.replace(" ", "-")}`),
@@ -113,6 +114,7 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
         ANSWER,
         FRAME_GAP,
         AGAIN,
+        REPLACED,
         ...RESTORED.map(({ user }) => user),
         ...ORDINARY.map(({ user }) => user),
       ],
@@ -323,16 +325,6 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
         originSubject: agentSubject(PROJECT, sid),
       });
       const marker = finished.length + 100;
-      const key = (seq: number) =>
-        gapKey({
-          session: sid,
-          mailbox: "session",
-          subject: sessionMailboxSubject(sid, AGAIN.ctx),
-          mailboxStreamId: "",
-          kind: "retention",
-          firstSeq: BigInt(seq),
-          reload: [],
-        });
       const identity = await cluster.mailboxStreamId();
       host.holdCalls([]);
       const held = Promise.withResolvers<void>();
@@ -362,10 +354,30 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
       const later = await store(AGAIN, "after the view's start again", 200);
       await until("the later copy", () => shown(host, sid).includes(later.digest));
       expect(called(host, sid)).toEqual([...finished, older, later].map((copy) => copy.digest));
-      expect(answered(host, sid, key(seq).replace("  ", ` ${identity} `))).toEqual([
-        "applied",
-        "already-applied",
-      ]);
+      const own = sessionMailboxSubject(sid, AGAIN.ctx);
+      const recordKey = sessionRecordKey(own, identity, "retention", seq);
+      expect(answered(host, sid, recordKey)).toEqual(["applied", "already-applied"]);
+    });
+
+    test("a replaced stream's report that the host answers wait is told again under the same record key, which names the new identity", async () => {
+      const { host, clock } = await begin(REPLACED, hostDirectory());
+      await activated(REPLACED, clock);
+      host.answerReports(["wait"]);
+      const identity = await cluster.replaceMailboxes();
+      const beat = clock.pending().find((timer) => timer.ms === periods.heartbeatMs);
+      if (beat === undefined) throw new Error("no heartbeat is armed");
+      clock.advance(beat.dueAt - clock.now());
+      const replaced = () => host.reports().filter((gap) => gap.mailbox === "stream");
+      await until("the report", () => replaced().length === 1);
+      await until("the wait before the next", () =>
+        clock.pending().some((timer) => timer.ms === periods.hostRetryMs)
+      );
+      clock.advance(periods.hostRetryMs);
+      await until("the report again", () => replaced().length === 2);
+      const own = sessionMailboxSubject(REPLACED.sid, REPLACED.ctx);
+      const recordKey = `stream ${own} ${identity} stream_replaced`;
+      expect(replaced().map((gap) => gap.recordKey)).toEqual([recordKey, recordKey]);
+      expect(Object.keys(host.record().sessions[REPLACED.sid]?.gaps ?? {})).toContain(recordKey);
     });
 
     for (const { view, user } of RESTORED) {

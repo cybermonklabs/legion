@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Every gap report the native library gives a host carries `recordKey`, the name of the gap's
+  record within its session. The library makes it, and the host only saves and compares it.
+time: 2026-12-27T07:20:00Z
+custom:
+  Issue: INFRA-9025

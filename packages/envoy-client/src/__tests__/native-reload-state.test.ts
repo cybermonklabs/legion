@@ -37,7 +37,13 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
-import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
+import {
+  contextRecordKey,
+  type HostStandIn,
+  hostStandIn,
+  sessionRecordKey,
+  shown,
+} from "../../test/native/host-stand-in";
 import {
   grantedRoleClaim,
   type RoleReadStandIn,
@@ -319,13 +325,16 @@ function followHold(user: NativeSessionUser) {
       firstSeq: bigint,
       reload: readonly IssueReloadHint[]
     ): Promise<Extract<NativeGapReport, { readonly mailbox: "session" }>> {
+      const subject = sessionMailboxSubject(user.sid, user.ctx);
+      const mailboxStreamId = await cluster.mailboxStreamId();
       return {
         session: user.sid,
         mailbox: "session",
-        subject: sessionMailboxSubject(user.sid, user.ctx),
-        mailboxStreamId: await cluster.mailboxStreamId(),
+        subject,
+        mailboxStreamId,
         kind: "retention",
         firstSeq,
+        recordKey: sessionRecordKey(subject, mailboxStreamId, "retention", firstSeq),
         reload,
       };
     }
@@ -337,17 +346,15 @@ function followHold(user: NativeSessionUser) {
       covered: bigint
     ): Promise<Extract<NativeGapReport, { readonly mailbox: "role" }>> {
       const identity = await cluster.mailboxStreamId();
+      const digest = gapDigest(roles.mailbox, identity, covered);
       return {
         session: sid,
         mailbox: "role",
         subject: roles.mailbox,
         mailboxStreamId: identity,
         kind: "expired",
-        identity: {
-          form: "scalar",
-          digest: gapDigest(roles.mailbox, identity, covered),
-          coveredSeq: covered,
-        },
+        identity: { form: "scalar", digest, coveredSeq: covered },
+        recordKey: digest,
         reload: [],
       };
     }
@@ -508,7 +515,7 @@ function followHold(user: NativeSessionUser) {
           mailbox: "context",
           kind: "context_retired",
           ctx,
-          recordKey: gapChallengeRecordKey(binding),
+          recordKey: contextRecordKey(ctx, gapChallengeRecordKey(binding)),
           retirementSeq: BigInt(retirement.seq),
           retirementStream: retired.stream,
           reload: [{ kind: "project", project: "QA" }],

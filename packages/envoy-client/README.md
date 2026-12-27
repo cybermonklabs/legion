@@ -725,9 +725,12 @@ session's, are each reported once within a run as a gap of the predecessor's mai
 sequence, and the predecessor's progress passes one only after the same answers; a run that stopped
 before catch-up stored that progress reports it again, with the same fields, and the host's record
 answers `already-applied`.
-A context's gap, a challenge's report or a `context_unknown` marker's, names the context (`ctx`)
-and the record key the host keeps it under (`recordKey`), and `context_retired` the retirement's
-sequence and stream; a challenge's report that answers `wait`, throws or is not answered within
+Every report carries the name of its record, `recordKey`, one text that the library makes and that
+the host only saves and compares within the session: two gaps never share it, and a gap told again,
+after a `wait` or a restart, has the one it had. A challenge is a gap of its own each time catch-up
+makes one, so a library that restarts before its context registered reports it under another.
+A context's gap, a challenge's report or a `context_unknown` marker's, names the context (`ctx`),
+and `context_retired` the retirement's sequence and stream; a challenge's report that answers `wait`, throws or is not answered within
 `hostAnswerWaitMs` is asked again after `hostRetryMs`. `contextIsNew(session, ctx, generationSeen)`
 is asked over a challenge over a missing head (a head key with no value, or the creation record),
 with the challenge's `generation_seen` or none: `new` lets the context register with no report,

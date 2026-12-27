@@ -35,9 +35,9 @@ import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { republished } from "../../test/native/frame-builders";
 import {
   answered,
-  gapKey,
   type HostStandIn,
   hostStandIn,
+  sessionRecordKey,
   shown,
 } from "../../test/native/host-stand-in";
 import { progressReports, type RequestLog, requestLog } from "../../test/native/request-log";
@@ -470,13 +470,16 @@ interface GapItemRun {
       predecessor: NativeSessionUser,
       seq: number
     ): Promise<NativeGapReport> {
+      const subject = sessionMailboxSubject(predecessor.sid, predecessor.ctx);
+      const mailboxStreamId = await cluster.mailboxStreamId();
       return {
         session: user.sid,
         mailbox: "session",
-        subject: sessionMailboxSubject(predecessor.sid, predecessor.ctx),
-        mailboxStreamId: await cluster.mailboxStreamId(),
+        subject,
+        mailboxStreamId,
         kind: "retention",
         firstSeq: BigInt(seq),
+        recordKey: sessionRecordKey(subject, mailboxStreamId, "retention", seq),
         reload: [],
       };
     }
@@ -510,7 +513,7 @@ interface GapItemRun {
         heartbeat(run.clock);
         await until("the gap item told", () => told(run.stand, PRED_SUCCESSOR).length === 1);
         expect(told(run.stand, PRED_SUCCESSOR)).toEqual([item]);
-        expect(answered(run.stand, sid, gapKey(item))).toEqual(["wait"]);
+        expect(answered(run.stand, sid, item.recordKey)).toEqual(["wait"]);
         await until("the host's retry armed", () =>
           run.clock.pending().some((timer) => timer.ms === GAP_ITEM_PERIODS.hostRetryMs)
         );
@@ -544,7 +547,7 @@ interface GapItemRun {
         run.clock.advance(retry.dueAt - run.clock.now());
         await until(
           "the retry answered",
-          () => answered(run.stand, sid, gapKey(item)).length === 2
+          () => answered(run.stand, sid, item.recordKey).length === 2
         );
         await requestsAnswered(run.clock, GAP_ITEM_PERIODS);
         heartbeat(run.clock);
@@ -554,7 +557,7 @@ interface GapItemRun {
             (await predecessorProgressOf(harness, SUCCESSOR, PRED_SUCCESSOR.sid))?.progress
               .progress === c32.seq
         );
-        expect(answered(run.stand, sid, gapKey(item))).toEqual(["wait", "applied"]);
+        expect(answered(run.stand, sid, item.recordKey)).toEqual(["wait", "applied"]);
         expect(told(run.stand, PRED_SUCCESSOR)).toEqual([item, item]);
         expect(shown(run.stand, sid)).toEqual([c30.digest]);
         expect(reportedOf(log, PRED_SUCCESSOR)).toEqual([BigInt(c30.seq), BigInt(c32.seq)]);
@@ -584,7 +587,7 @@ interface GapItemRun {
         expect(end.reason).toBe("closed");
         sessions.splice(sessions.indexOf(first.session), 1);
         expect(told(first.stand, PRED_RESTARTED)).toEqual([item]);
-        expect(answered(first.stand, sid, gapKey(item))).toEqual(["applied"]);
+        expect(answered(first.stand, sid, item.recordKey)).toEqual(["applied"]);
         expect(
           (await predecessorProgressOf(harness, RESTARTED, PRED_RESTARTED.sid))?.progress.progress
         ).toBe(c30.seq);
@@ -593,14 +596,14 @@ interface GapItemRun {
         const second = await gapItemRun(RESTARTED, directory, mailbox);
         await until(
           "the new run's report answered",
-          () => answered(second.stand, sid, gapKey(item)).length === 2
+          () => answered(second.stand, sid, item.recordKey).length === 2
         );
         expect(told(second.stand, PRED_RESTARTED)).toEqual([item]);
-        expect(answered(second.stand, sid, gapKey(item))).toEqual(["applied", "already-applied"]);
+        expect(answered(second.stand, sid, item.recordKey)).toEqual(["applied", "already-applied"]);
         expect(
           second.stand
             .events()
-            .filter((event) => event.key === gapKey(item) && event.step === "effect")
+            .filter((event) => event.key === item.recordKey && event.step === "effect")
         ).toHaveLength(1);
         expect(shown(second.stand, sid)).toEqual([c30.digest]);
         await requestsAnswered(second.clock, GAP_ITEM_PERIODS);

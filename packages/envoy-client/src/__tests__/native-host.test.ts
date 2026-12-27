@@ -39,6 +39,7 @@ test("a role gap reaches the host under its scalar gap digest, the same for one 
     mailboxStreamId: IDENTITY_I,
     kind: "expired",
     identity: { form: "scalar", digest: gapDigest(ROLE_MAILBOX, IDENTITY_I, 20n), coveredSeq: 20n },
+    recordKey: gapDigest(ROLE_MAILBOX, IDENTITY_I, 20n),
     reload: [],
   });
   const retention = roleFrameGapReport(
@@ -46,6 +47,7 @@ test("a role gap reaches the host under its scalar gap digest, the same for one 
   );
   expect(retention.kind).toBe("retention");
   expect(retention.identity).toEqual(expired.identity);
+  expect(retention.recordKey).toBe(expired.recordKey);
   // A lost gap covers its own marker's sequence, the only current coordinate.
   const lost = roleFrameGapReport(
     acceptedGap(m, roleFrame(roleGapHeaders(26n, { kind: "lost" }), 27n))
@@ -78,6 +80,10 @@ test("a retention descriptor reaches the host under its range digest, and a wide
     )
   );
   expect(wider.identity.digest).not.toBe(first.identity.digest);
+  expect([first, wider].map((gap) => gap.recordKey)).toEqual([
+    first.identity.digest,
+    wider.identity.digest,
+  ]);
 });
 
 test("a session mailbox's gap marker reaches the host from its own sequence, and names the reload list it is given", () => {
@@ -91,6 +97,7 @@ test("a session mailbox's gap marker reaches the host from its own sequence, and
     mailboxStreamId: IDENTITY_I,
     kind: "repository_withheld",
     firstSeq: 11n,
+    recordKey: `session ${OWN_MAILBOX} ${IDENTITY_I} repository_withheld 11`,
     reload,
   });
   expect(() => roleFrameGapReport(marker)).toThrow(TypeError);

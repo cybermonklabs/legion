@@ -30,7 +30,7 @@ import {
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { mintingStart, writeGenerationKey } from "../../test/native/generation-key";
-import { gapKey, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import { refuseTails } from "../../test/native/refused-tails";
 import {
   catchupFrame,
@@ -155,6 +155,8 @@ const TWELVE = {
   first: sessionUser("sess-roles-twelve-first"),
   newer: sessionUser("sess-roles-twelve-newer"),
 } as const;
+/** The session a role gap is told to again after a restart. */
+const RETOLD = sessionUser("sess-roles-gap-retold");
 /** The project cases 12 and 13 name beside PROJECT. */
 const OTHER_PROJECT = "OPS";
 /** The token of a change of scope's new context, which sees both projects. */
@@ -240,10 +242,10 @@ function recording(
       },
       reportGap: async (gap) => {
         if (gap.mailbox === "session") return host.reportGap(gap);
-        started.push(gapKey(gap));
+        started.push(gap.recordKey);
         await beforeReport?.(gap);
         const answer = await host.reportGap(gap);
-        log.push({ item: "gap", key: gapKey(gap), kind: gap.kind, answer });
+        log.push({ item: "gap", key: gap.recordKey, kind: gap.kind, answer });
         return answer;
       },
       follows: () => host.follows(),
@@ -299,6 +301,7 @@ function receiptLog(standIn: RoleStandIn) {
         ...Object.values(TEN),
         ELEVEN,
         ...Object.values(TWELVE),
+        RETOLD,
         THIRTEEN_OLD,
         THIRTEEN_NEW,
         THIRTEEN_FAILED_OLD,
@@ -790,6 +793,25 @@ function receiptLog(standIn: RoleStandIn) {
         expectRetriedThenCommitted(standIn, c30, c40);
       });
     }
+
+    test("a role gap told again after a restart has the record key it had: its gap digest", async () => {
+      const standIn = await standInFor(RETOLD, "case-gap-retold");
+      const c10 = await roleCopy(standIn, "10");
+      standIn.setPosition(c10.sequence);
+      const c20 = await roleCopy(standIn, "20");
+      await standIn.expire(c20.sequence, "expired");
+      const told: string[] = [];
+      for (const _run of ["first", "restarted"]) {
+        const run = await begin(RETOLD, standIn);
+        hold(run.session, standIn);
+        await until("the gap told", () => run.record.reports().length > 0);
+        told.push(...run.record.reports().map((gap) => gap.recordKey));
+        await run.session.close();
+        for (const reads of readStandIns.splice(0)) await reads.close();
+      }
+      const digest = gapDigest(standIn.mailbox, await cluster.mailboxStreamId(), c20.sequence);
+      expect(told).toEqual([digest, digest]);
+    });
 
     for (const atForty of [false, true]) {
       test(`(3${atForty ? ", position 40" : ""}) receipt 30 committed with its answer dropped on a live connection: the timeout reads the lease, the same receipt is sent again, and the same-pair duplicate success${atForty ? " at position 40" : ""} completes it with no lease write; receipt 40 then completes${atForty ? " through duplicate success too" : ""}`, async () => {

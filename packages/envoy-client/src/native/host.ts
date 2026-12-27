@@ -106,20 +106,25 @@ export type RoleGapIdentity =
 export type NativeReloadState = readonly IssueReloadHint[];
 
 /** One gap for the host to show and record, never as a handled message. */
-export type NativeGapReport =
+export type NativeGapReport = {
+  readonly session: string;
+  /** The name of the gap's record within the session, which the library makes and the host only
+   *  saves and compares: two gaps never share one, and a gap told again, after a `wait` or a
+   *  restart, has the one it had. A challenge is a gap of its own each time catch-up makes one,
+   *  as for a library that restarts before its context registered. */
+  readonly recordKey: string;
+  readonly reload: NativeReloadState;
+} & (
   | {
-      readonly session: string;
       readonly mailbox: "role";
       readonly subject: string;
       readonly mailboxStreamId: string;
       readonly kind: RoleGapKind;
       readonly identity: RoleGapIdentity;
-      readonly reload: NativeReloadState;
     }
   /** A gap of a session mailbox the context reads, or of a same-principal predecessor's mailbox
    *  whose retention gap item an inherited read brought, which the library tells once a run. */
   | {
-      readonly session: string;
       readonly mailbox: "session";
       readonly subject: string;
       readonly mailboxStreamId: string;
@@ -127,45 +132,35 @@ export type NativeGapReport =
       /** The first mailbox sequence the gap covers: a catch-up answer's `first_seq`, or a stored
        *  gap marker's or a predecessor's gap item's own sequence. */
       readonly firstSeq: bigint;
-      readonly reload: NativeReloadState;
     }
   /** The mailbox stream was replaced under the context: a tail answer named a new identity. It
    *  names the new identity alone, since nothing gives the replacement a first sequence. */
   | {
-      readonly session: string;
       readonly mailbox: "stream";
       readonly subject: string;
       readonly kind: "stream_replaced";
       /** The new mailbox stream identity. */
       readonly mailboxStreamId: string;
-      readonly reload: NativeReloadState;
     }
   /** A context whose head in force is a retirement: a challenge of reason `retired`. `ctx` is the
-   *  context the gap is of, and `recordKey` the key the host keeps it under, the contracts'
-   *  `gapChallengeRecordKey` of the challenge's binding as decoded. */
+   *  context the gap is of. */
   | {
-      readonly session: string;
       readonly mailbox: "context";
       readonly kind: "context_retired";
       readonly ctx: string;
-      readonly recordKey: string;
       /** The retirement record in force: its sequence and the stream it is in. */
       readonly retirementSeq: bigint;
       readonly retirementStream: string;
-      readonly reload: NativeReloadState;
     }
   /** A context whose state can never be resolved, with no position: a challenge of reason
-   *  `unknown`, keyed by `gapChallengeRecordKey` of its binding, or a `context_unknown` gap marker,
-   *  keyed by `gapLossRecordKey` of its loss identity, so every mailbox's marker of one loss is one
-   *  record. `ctx` is the context the gap is of: a marker's `Envoy-Gap-Context`. */
+   *  `unknown`, or a `context_unknown` gap marker. `ctx` is the context the gap is of: a marker's
+   *  `Envoy-Gap-Context`. */
   | {
-      readonly session: string;
       readonly mailbox: "context";
       readonly kind: "context_unknown";
       readonly ctx: string;
-      readonly recordKey: string;
-      readonly reload: NativeReloadState;
-    };
+    }
+);
 
 /** A copy whose envelope names a format newer than this library reads. It waits for a newer
  *  reader: no receipt, no dead letter, and no position moves past it. */
@@ -191,10 +186,10 @@ export interface NativeHost {
    *  come again, answered `already-applied` once the record holds it or `unopened` once it ended so,
    *  and while an earlier call of it is still out. */
   handle(copy: NativeCopy): Promise<HandleOutcome>;
-  /** Shows and records one gap, a role gap keyed by the session and its gap identity, a context's
-   *  gap by the session, its `ctx` and its `recordKey`. A challenge's report is asked again after
-   *  `hostRetryMs` while it answers `wait`, throws or is not answered within `hostAnswerWaitMs`,
-   *  and the context registers again only once it answered `applied` or `already-applied`. */
+  /** Shows and records one gap, keyed by its session and its `recordKey`. A challenge's report is
+   *  asked again after `hostRetryMs` while it answers `wait`, throws or is not answered within
+   *  `hostAnswerWaitMs`, and the context registers again only once it answered `applied` or
+   *  `already-applied`. */
   reportGap(gap: NativeGapReport): Promise<GapOutcome>;
   /** Whether context `ctx` of `session` is one the session never began, asked over a challenge
    *  over a missing head, before any report: `generationSeen` is the challenge's
@@ -223,27 +218,56 @@ export interface NativeHost {
   follows(): Promise<readonly string[]>;
 }
 
+type SessionGapReport = Extract<NativeGapReport, { readonly mailbox: "session" }>;
+
+/** The report of session mailbox `gap.subject`'s gap: its mailbox, stream identity, kind and first
+ *  sequence name it. */
+export function sessionGapReport(
+  gap: Omit<SessionGapReport, "mailbox" | "recordKey">
+): SessionGapReport {
+  const { subject, mailboxStreamId, kind, firstSeq } = gap;
+  const recordKey = `session ${subject} ${mailboxStreamId} ${kind} ${firstSeq}`;
+  return { ...gap, mailbox: "session", recordKey };
+}
+
+/** The report that mailbox `subject`'s stream was replaced by `mailboxStreamId`, which names it. */
+export function streamReplacedReport(gap: {
+  readonly session: string;
+  readonly subject: string;
+  readonly mailboxStreamId: string;
+  readonly reload: NativeReloadState;
+}): NativeGapReport {
+  const recordKey = `stream ${gap.subject} ${gap.mailboxStreamId} stream_replaced`;
+  return { ...gap, mailbox: "stream", kind: "stream_replaced", recordKey };
+}
+
+/** The `recordKey` of a gap of context `ctx` that the contracts key `record`: a challenge's by
+ *  `gapChallengeRecordKey` of its binding as decoded, a `context_unknown` marker's by
+ *  `gapLossRecordKey` of its loss identity, so every mailbox's marker of one loss is one record. */
+export function contextGapRecordKey(ctx: string, record: string): string {
+  return `context ${ctx} ${record}`;
+}
+
 /** The report of an accepted gap marker of a session mailbox, from its own sequence, naming
  *  `reload`. */
 export function sessionFrameGapReport(
   accepted: AcceptedGap,
   reload: NativeReloadState
-): Extract<NativeGapReport, { readonly mailbox: "session" }> {
+): SessionGapReport {
   const { session, frame } = accepted;
   if (frame.mailbox !== "session") throw new TypeError("a session gap marker is a session frame");
-  return {
+  return sessionGapReport({
     session,
-    mailbox: "session",
     subject: frame.subject,
     mailboxStreamId: frame.mailbox_stream_id,
     kind: frame.item.gap.kind as SessionMailboxGapKind,
     firstSeq: frame.sequence,
     reload,
-  };
+  });
 }
 
-/** The report of an accepted role gap frame under its gap identity, which names nothing to
- *  reload. */
+/** The report of an accepted role gap frame, which its gap digest names and which names nothing
+ *  to reload. */
 export function roleFrameGapReport(
   accepted: AcceptedGap
 ): Extract<NativeGapReport, { readonly mailbox: "role" }> {
@@ -266,6 +290,7 @@ export function roleFrameGapReport(
     mailboxStreamId: frame.mailbox_stream_id,
     kind: gap.kind as RoleGapKind,
     identity,
+    recordKey: identity.digest,
     reload: [],
   };
 }

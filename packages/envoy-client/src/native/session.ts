@@ -86,6 +86,7 @@ import {
   type RolePageBound,
 } from "./frame-acceptance";
 import {
+  contextGapRecordKey,
   HANDLE_OUTCOMES,
   type HandleOutcome,
   type NativeGapReport,
@@ -93,6 +94,8 @@ import {
   type NativeReloadState,
   type NativeSourcePlace,
   sessionFrameGapReport,
+  sessionGapReport,
+  streamReplacedReport,
 } from "./host";
 import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
 import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason, type InboxOutcome } from "./inbox";
@@ -1450,7 +1453,7 @@ class Session implements NativeSession {
       session: this.session,
       mailbox: "context",
       ctx: this.context,
-      recordKey: gapChallengeRecordKey(binding),
+      recordKey: contextGapRecordKey(this.context, gapChallengeRecordKey(binding)),
       reload: issueReloadHints(topics),
     } as const;
     const { retirement } = binding;
@@ -1831,15 +1834,14 @@ class Session implements NativeSession {
     if (gap?.first_seq === undefined) return;
     this.queue.push({
       kind: "gap",
-      report: {
+      report: sessionGapReport({
         session: this.session,
-        mailbox: "session",
         subject: frame.subject,
         mailboxStreamId: frame.mailbox_stream_id,
         kind: "retention",
         firstSeq: gap.first_seq,
         reload: this.reloadHints(),
-      },
+      }),
     });
   }
 
@@ -1884,14 +1886,12 @@ class Session implements NativeSession {
     this.predecessorProgress.clear();
     this.queue.push({
       kind: "gap",
-      report: {
+      report: streamReplacedReport({
         session: this.session,
-        mailbox: "stream",
         subject: this.ownMailbox,
         mailboxStreamId: current,
-        kind: "stream_replaced",
         reload: this.reloadHints(),
-      },
+      }),
     });
     this.requestCatchup();
     this.actRoles(this.roles.streamReplaced());
@@ -2246,15 +2246,14 @@ class Session implements NativeSession {
     if (answer.gap !== null) {
       this.queue.push({
         kind: "gap",
-        report: {
+        report: sessionGapReport({
           session: this.session,
-          mailbox: "session",
           subject: this.ownMailbox,
           mailboxStreamId: answer.mailbox_stream_id,
           kind: answer.gap.kind,
           firstSeq: answer.gap.first_seq,
           reload: this.reloadHints(),
-        },
+        }),
       });
     }
     if (answer.bound_ended) {
@@ -2495,7 +2494,7 @@ class Session implements NativeSession {
       mailbox: "context",
       kind: "context_unknown",
       ctx,
-      recordKey: gapLossRecordKey(gap.loss as string),
+      recordKey: contextGapRecordKey(ctx, gapLossRecordKey(gap.loss as string)),
       reload: served.get(servedKey(this.session, ctx))?.reloadHints() ?? [],
     };
   }
