@@ -1,7 +1,6 @@
 package keys
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -136,18 +135,32 @@ func TestAPackageNewToTheBinaryIsAnalysedOnceAndThenNoMore(t *testing.T) {
 	}
 }
 
+type plant struct {
+	kind   string
+	record []byte
+}
+
+// shelf is a store that gives a run what is planted in place of the first two records of each kind
+// that the run asks for, and notes which of those the run makes again.
 type shelf struct {
 	mu      sync.Mutex
 	records map[string][]byte
-	asked   map[string]bool
+	plants  map[string]plant
+	given   map[string]map[string]bool
 }
-
-func newShelf() *shelf { return &shelf{records: map[string][]byte{}, asked: map[string]bool{}} }
 
 func (s *shelf) Get(_ context.Context, key string) ([]byte, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.asked[key] = true
+	if p, ok := s.plants[key]; ok && len(s.given[p.kind]) < 2 {
+		if s.given[p.kind] == nil {
+			s.given[p.kind] = map[string]bool{}
+		}
+		if _, before := s.given[p.kind][key]; !before {
+			s.given[p.kind][key] = false
+			s.records[key] = p.record
+		}
+	}
 	b, ok := s.records[key]
 	return b, ok, nil
 }
@@ -156,6 +169,11 @@ func (s *shelf) Put(_ context.Context, key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.records[key] = value
+	if given := s.given[s.plants[key].kind]; given != nil {
+		if _, planted := given[key]; planted {
+			given[key] = true
+		}
+	}
 	return nil
 }
 
@@ -203,9 +221,8 @@ func storeUses(t *testing.T) (kept, reached int) {
 }
 
 // Two builds of the tool ask the same questions of one tree under keys of their own, so every kind
-// of record a run keeps is there twice, whatever kinds those are. A record that the run believes
-// stays as it was planted, and one that it does not is made again. This test gives auditedC a list
-// of its own, so it runs alone.
+// of record a run keeps is there twice, whatever kinds those are. A record that the run does not
+// believe is made again. This test gives auditedC a list of its own, so it runs alone.
 func TestNoKindOfRecordIsBelievedUnderAnotherKeyOrInAnotherForm(t *testing.T) {
 	proxy := t.TempDir()
 	module(t, proxy, "v1.0.0", map[string]string{
@@ -225,13 +242,9 @@ func TestNoKindOfRecordIsBelievedUnderAnotherKeyOrInAnotherForm(t *testing.T) {
 
 	run := func(t *testing.T, analyser string, s *shelf) map[string]string {
 		t.Helper()
-		res, err := (&Engine{Store: s, Analyser: analyser}).Run(context.Background(), bin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return byName(res)
+		return byName(runOn(t, &Engine{Store: s, Analyser: analyser}, bin))
 	}
-	one, other := newShelf(), newShelf()
+	one, other := &shelf{records: map[string][]byte{}}, &shelf{records: map[string][]byte{}}
 	want := run(t, "one build", one)
 	for name, key := range want {
 		if len(key) != 64 {
@@ -297,29 +310,22 @@ func TestNoKindOfRecordIsBelievedUnderAnotherKeyOrInAnotherForm(t *testing.T) {
 	for name, p := range plantings {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			planted, plants := newShelf(), map[string][]byte{}
+			planted := &shelf{records: maps.Clone(p.sound.records), plants: map[string]plant{}, given: map[string]map[string]bool{}}
 			for key, b := range p.sound.records {
 				kind, subject, content := opened(t, b)
-				plants[key] = p.form(kind, subject, key, content)
+				planted.plants[key] = plant{kind, p.form(kind, subject, key, content)}
 			}
-			maps.Copy(planted.records, plants)
 			if got := run(t, p.analyser, planted); !maps.Equal(got, want) {
 				t.Errorf("the run gives %v, want %v", got, want)
 			}
-			asked := map[string]bool{}
-			for key, b := range p.sound.records {
-				kind, _, _ := opened(t, b)
-				if !planted.asked[key] {
-					continue
-				}
-				asked[kind] = true
-				if bytes.Equal(planted.records[key], plants[key]) {
-					t.Errorf("the run believed what stood under a key of the kind %s", kind)
-				}
-			}
 			for _, kind := range kinds {
-				if !asked[kind] {
+				if len(planted.given[kind]) == 0 {
 					t.Errorf("the run asked for no %s record, so this says nothing of that kind", kind)
+				}
+				for _, madeAgain := range planted.given[kind] {
+					if !madeAgain {
+						t.Errorf("the run believed what stood under a key of the kind %s", kind)
+					}
 				}
 			}
 		})
