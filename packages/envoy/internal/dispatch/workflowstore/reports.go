@@ -195,12 +195,12 @@ type ReportPullIdentity struct {
 func (id ReportPullIdentity) Known() bool { return id.RepositoryID > 0 && id.PullID > 0 }
 
 // ErrReportPullObservationsDisagree means Dispatch holds observations of one pull request, under its
-// spellings or under a name a rename read it through, that carry different IDs.
+// spellings, that carry different IDs.
 var ErrReportPullObservationsDisagree = errors.New("Dispatch's observations of the pull request carry different IDs")
 
 // ReadReportPullIdentity reads the IDs Dispatch holds for repo#number. GitHub treats a repository name
-// without regard to case, and a row a rename moved keeps the old name in read_via, so every such row
-// counts; the rows that hold both IDs must agree.
+// without regard to case, so every spelling's row counts, and the rows that hold both IDs must agree.
+// A row read through a fork (read_via) is the fork parent's pull request and does not count.
 func ReadReportPullIdentity(ctx context.Context, q store.Queryer, issue, repo string, number int) (ReportPullIdentity, error) {
 	var id ReportPullIdentity
 	var pairs int
@@ -210,7 +210,7 @@ func ReadReportPullIdentity(ctx context.Context, q store.Queryer, issue, repo st
 		       coalesce(min(pull_request_id) filter (where pull_repository_id > 0 and pull_request_id > 0), 0),
 		       coalesce(bool_and(issue_key = $1 and attribution_complete), false)
 		from pull_request_heads
-		where (lower(repo) = lower($2) or lower(read_via) = lower($2)) and number = $3
+		where lower(repo) = lower($2) and number = $3
 	`, issue, repo, number).Scan(&pairs, &id.RepositoryID, &id.PullID, &id.Attributed)
 	switch {
 	case err != nil:
@@ -225,7 +225,7 @@ func ReadReportPullIdentity(ctx context.Context, q store.Queryer, issue, repo st
 
 // HeldRepositoryIDs lists the GitHub repository IDs Dispatch already holds for repo in the scope of
 // one task attempt: the IDs its earlier receipts recorded, then those of the issue's own attributed
-// pull requests of repo, under any spelling or a name a rename read them through.
+// pull requests of repo, under any spelling.
 func HeldRepositoryIDs(ctx context.Context, q store.Queryer, issue, run, repo string) ([]int64, error) {
 	rows, err := q.Query(ctx, `
 		select pull_repository_id from workflow_run_reports
@@ -233,7 +233,7 @@ func HeldRepositoryIDs(ctx context.Context, q store.Queryer, issue, run, repo st
 		union
 		select pull_repository_id from pull_request_heads
 		where issue_key = $1 and attribution_complete and pull_repository_id > 0
-		  and (lower(repo) = lower($3) or lower(read_via) = lower($3))
+		  and lower(repo) = lower($3)
 		order by 1
 	`, issue, run, repo)
 	if err != nil {
