@@ -109,8 +109,8 @@ func TestADaemonAgainstADispatchThatServesNoHandoverFactsWritesNoTodoForAPersons
 	withheld := withholdHandoverFacts(t, r)
 	r.boot()
 
-	createdLabelled := r.create(asPerson, "Rollout filed and handed over at once", map[string]any{"labels": []string{"legion"}})
-	labelledLater := r.create(asPerson, "Rollout handed over by hand", nil)
+	createdLabelled := r.create(asPerson, "Tidal gauge calibration", map[string]any{"labels": []string{"legion"}})
+	labelledLater := r.create(asPerson, "Buoy maintenance roster", nil)
 	r.addLabel(labelledLater.Key, asPerson, "legion")
 	for _, key := range []string{createdLabelled.Key, labelledLater.Key} {
 		testwait.Eventually(t, "the daemon to tell the controller of "+key, func() bool {
