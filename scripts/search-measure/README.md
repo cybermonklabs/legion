@@ -194,13 +194,13 @@ A gate on a non-reference set can also skip the prompt if the set has no publish
 A scratch gate with neither a published prompt nor a stored sample reports `n/a over 0 pairs`.
 Both exceptions require `--no-judge`, the set header's model and prompt name, and no `--judgments` file.
 `--judgments` always needs the prompt to check the file's prompt hash.
-When judging is on, they also check the gateway URL and key.
+When judging is on, they also check the gateway URL and token file.
 `--judge-workers` must be at least 1, including with `--no-judge`.
 
 To grade missing pairs, set the gateway URL with `--gateway-url` or `ANTHROPIC_BASE_URL`.
-Use `agent-secrets` to lend the key to that command alone.
-The command reads the key from `LEGION_GATEWAY_KEY_INFRA` by default.
-To use a different environment variable, pass its name to `--gateway-key-env`.
+The command sends the pod's projected token from `/var/run/operator/token` to the gateway as its bearer and reads the file again for each call.
+To read the token from a different file, pass its path to `--gateway-token-file`.
+The command needs no key, so it needs no `agent-secrets`.
 With `--no-judge`, the command scores known grades without calls to the gateway or writes of judgments.
 Without access to the prompt, `--no-judge` requires the set header's model and prompt name.
 This flag does not stop writes of answers or gate records.
@@ -421,7 +421,7 @@ python3 scripts/search-measure/copy_run.py check-log --log "$RAW_LOG"
 
 Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID`.
 The command uses `--manager-kubeconfig` for the server dry run and to create, read, and delete the Job on the build manager.
-The `theorem.dev/cluster` annotation on the pod template pins the Job to the worker in the profile's `cluster` field.
+The command sets the pod template annotation named by the profile's `placement_annotation_key` to its `cluster` value.
 The command waits while the Job is suspended in the build manager's queue.
 If a manager read keeps failing, the command waits about a minute across retries, then refuses with the read and kubectl's last error line.
 Before reading pods or logs, it checks that the manager's assigned worker matches both the profile and this pod's worker name from the metadata server.
@@ -439,12 +439,15 @@ The Job logs each build's `/healthz` status, commits, and schema version in a `h
 
 Keep the deployment's JSON profile outside this repository.
 `copy_run_profile.schema.json` defines all required keys.
-`testdata/copy_run_profile.example.json` shows their shape with neutral values.
+[`copy_run_profile.example.json`](copy_run_profile.example.json) is a complete example with neutral values.
 Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER` for a specific Dispatch version.
 The run record includes the local file's path and SHA-256, or the artifact reference and version.
 
 - `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
 - `cluster` names the worker that holds the evaluation account. Use a Kubernetes name of at most 63 characters.
+- `placement_annotation_key` must match the build manager's configured pod-template annotation key exactly.
+  Use lowercase ASCII and a name of at most 63 characters, with an optional DNS subdomain prefix of at most 253 characters followed by `/`.
+  The key must differ from `session_title_annotation`.
 - `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
 - `labels` and `pod_labels` are string maps for the Job and pod template.
   A value of `{session}` becomes the caller's session ID.
@@ -492,7 +495,8 @@ For runs with a set, the command runs the scorer's judge check before it contact
 It uses the sample's second judge if present, or the scorer's default second judge otherwise.
 The two judges must be from different model families, and neither family may match a model under test.
 The set's issue must contain the judge prompt document.
-Set `ANTHROPIC_BASE_URL` and the gateway key variable that `quality_judge.DEFAULT_KEY_ENV` names in the environment where you run the command.
+Set `ANTHROPIC_BASE_URL` in the environment where you run the command.
+The judge check reads the pod's projected token from `/var/run/operator/token`.
 
 The command uploads each build's answers to the set's issue under the run-unique names in the run record.
 A gate or dry run also saves the answers it compares as `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`.

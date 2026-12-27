@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The daemon API's contract entry 20261224203006 (sha256-review-heads), whose fixture
+  `fixtures/daemon-api/contracts/20261224203006_sha256-review-heads.json` adds no row: from it on,
+  `LegionReviewAssignRequest.head` and `LegionReviewSubmitRequest.head` take a 64-digit head of a
+  SHA-256 repository beside a 40-digit one (COMMIT_ID_PATTERN), and no other request, key or value
+  moves.
+time: 2026-12-24T20:30:49Z
+custom:
+  Issue: INFRA-9191

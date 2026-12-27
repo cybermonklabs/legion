@@ -238,6 +238,7 @@ import {
   type TypedInputOutcome,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import {
   dropInjectedUserTurn,
   endInjectedUserTurns,
@@ -278,7 +279,6 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
-import * as omp from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
@@ -294,6 +294,7 @@ import {
   STARTUP_TURN_CAP_MS,
   startupTurnCap,
 } from "../src/card-wake";
+import { declareNoCarry } from "../src/carry-rules";
 import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
@@ -320,6 +321,7 @@ import { listenerRoleKey } from "../src/listener-role-name";
 import {
   CONSUMER_STATE_ENTRY,
   consumerSnapshot,
+  ENVOY_MESSAGE,
   heldReplayNotices,
   newestReplayState,
   REPLAY_DELIVERED_ENTRY,
@@ -346,7 +348,7 @@ import {
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
 import { sideTurn } from "../src/side-turn";
-import { registerStaleAsksStop } from "../src/stale-asks-stop";
+import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
@@ -585,6 +587,31 @@ const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
 const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
+
+const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
+
+const ENVOY_ENTRY_KINDS = [
+  ENVOY_MESSAGE,
+  ASK_REMINDER_MESSAGE,
+  ANSWERS_SENT_ENTRY,
+  AGENT_STREAM_BRANCH_ENTRY,
+  CARD_DELIVERED_ENTRY,
+  COMMAND_RECEIPT_ENTRY,
+  CONSUMER_STATE_ENTRY,
+  DISPATCH_FIRST_ENTRY,
+  HANDLED_ATTEMPT_ENTRY,
+  LEGION_MANAGED_ENTRY,
+  MESSAGE_TAKEN_ENTRY,
+  REPLAY_DELIVERED_ENTRY,
+  REPLAY_NOTICE_ENTRY,
+  REPLAY_STATE_ENTRY,
+  ROLE_CLAIM_ENTRY,
+  RUNTIME_CONTEXT_ENTRY,
+  STALE_ASKS_PROMPTED_ENTRY,
+  STOP_WITHDRAWN_ENTRY,
+  USER_TURN_ORIGIN_ENTRY,
+];
+
 const ASK_SELF_CHECK_PROMPT = (
   asks: readonly Pick<OpenAsk, "question" | "age_seconds">[]
 ): string => {
@@ -779,6 +806,13 @@ const busUnansweredRemoval = (what: string): string =>
   `envoy: the listener's message bus did not answer a request to take ${what} out of the registry. ` +
   "The registry may already be without them. " +
   "The session's next registration sets its consumer's filter to the topics the registry holds.";
+
+const controllerSlackMention = (topic: string): boolean => {
+  const segments = topic.split(".");
+  return (
+    segments.length === 5 && segments[4] === "mention" && slackTopicChannel(topic) !== undefined
+  );
+};
 
 function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise<unknown>): void {
   const settled = pending.then(
@@ -1132,6 +1166,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   pi.on("resources_discover", async () => ({ skillPaths: [envoySkillsDirectory()] }));
   registerEnvoyMessageRenderer(pi);
+  declareNoCarry(pi, ENVOY_ENTRY_KINDS, (message, detail) => logger.warn(message, detail));
 
   const requireInbound = () => {
     const { inbound } = requireEnvoy().settings;
@@ -2358,6 +2393,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
+      let acceptance: Promise<void> | undefined;
       if (held !== undefined && claim !== undefined && !repeat && isUserTurnCandidate(rendered)) {
         const address = {
           session_id: session,
@@ -2439,20 +2475,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
-            try {
-              accepted = await accepting;
-            } finally {
-              acceptingDispatchAttempts.delete(scoped);
-            }
-            if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
-              claim.releaseReservation();
-              input = undefined;
-            } else if (input !== undefined && relayOpen(owner)) {
-              input.state = "accepted";
-            }
-            if (relayOpen(owner) && owner.pendingCommands.has(key)) {
-              await activeSessionContext?.sessionManager.ensureOnDisk();
-            }
+            acceptance = accepting
+              .finally(() => acceptingDispatchAttempts.delete(scoped))
+              .then(async (result) => {
+                accepted = result;
+                if (result === undefined || commandKind(result.turn.body) === "shell") {
+                  claim.releaseReservation();
+                  input = undefined;
+                } else if (input !== undefined && relayOpen(owner)) {
+                  input.state = "accepted";
+                }
+                if (relayOpen(owner) && owner.pendingCommands.has(key)) {
+                  await activeSessionContext?.sessionManager.ensureOnDisk();
+                }
+              });
+            void acceptance.catch(() => undefined);
           } else if (
             resumedCommand.state === "pending" &&
             commandKind(resumedCommand.body) === "shell" &&
@@ -2470,6 +2507,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       }
       const handoff = owner.handoff.then(async () => {
+        await acceptance;
         if (returnBtw?.() === true) return;
         if (
           rendered.delivery === undefined &&
@@ -5172,8 +5210,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(sessionID);
-    const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
-    const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
+    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
@@ -5192,8 +5229,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? "follow"
           : roleTopics.names(topic)
             ? "role"
-            : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-                (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
+            : controllerRetires &&
+                (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
               ? "retired"
               : "follow";
     const fates = new Map(
@@ -5909,7 +5946,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     hostAgentRoster().find((agent) => agent.session?.sessionManager.getSessionId() === childID);
 
   const watchDirectSubagents = (parentID: string) => {
-    stopDirectRosterWatch ??= omp.AgentRegistry?.global().onChange?.((event) => {
+    stopDirectRosterWatch ??= hostAgentRegistry?.global().onChange?.((event) => {
       const detached = event.type === "status_changed" && !event.ref.session;
       const parked = detached && event.ref.status === "parked";
       if (event.type !== "removed" && !(detached && event.ref.status === "aborted") && !parked) {

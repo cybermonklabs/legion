@@ -6,13 +6,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { TCPSocketListener } from "bun"
-import {
-  type CodexServer,
-  codexHomes,
-  recordFor,
-  startCodexServer,
-  until,
-} from "./codex-server-process"
+import { waitFor } from "./channel-session-harness"
+import { type CodexServer, codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 import { fakeHost } from "./fake-nats-server"
 
 const stops: (() => Promise<void> | void)[] = []
@@ -120,7 +115,7 @@ describe("the Codex server's NATS CONNECT", () => {
         root,
       )
       stops.push(server.stop)
-      await until(() => nats.connects.length > 0, "the server's CONNECT", 30_000, server.stderr)
+      await waitFor(async () => nats.connects.length > 0, "the server's CONNECT", server.stderr)
 
       const { nonce, connect } = nats.connects[0] ?? { nonce: "", connect: {} }
       const token = connect["auth_token"]
@@ -151,6 +146,5 @@ describe("the Codex server's NATS CONNECT", () => {
       expect(signed).toBe(true)
       expect(thumbprint(jwk)).toBe(minted?.jkt ?? "")
     },
-    60_000,
   )
 })

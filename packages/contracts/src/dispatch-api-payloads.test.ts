@@ -8,11 +8,13 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  AskSchema,
   CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
@@ -33,6 +35,20 @@ describe("check.state_changed as Go writes it", () => {
       expect(parsed).toEqual(fixture[form]);
     });
   }
+
+  test("a notice names failed runs apart from the results that count", () => {
+    const payload = {
+      ...(fixture.check_form as Record<string, unknown>),
+      ci_case: "failure",
+      results: ["ci-run:12"],
+      failed_ci_run_ids: [10],
+    };
+    const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(payload);
+    expect(parsed).toEqual(payload);
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({ ...payload, failed_ci_run_ids: [0] }).success
+    ).toBe(false);
+  });
 
   test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
     const checkForm = fixture.check_form as Record<string, unknown>;
@@ -98,6 +114,30 @@ describe("an ask event reads the same with and without the document of its quest
     session_id: "session-follower",
     by: { kind: "user", id: "alice" },
   };
+
+  test("an ask read preserves a question document, null, or its absence", () => {
+    const { thread_logins: _, ...ask } = opened;
+    for (const named of [{}, { question_document: null }, { question_document: scope }]) {
+      const row = { ...ask, ...named };
+      const parsed: unknown = AskSchema.parse(row);
+      expect(parsed).toEqual(row);
+    }
+    for (const question_document of [false, 1, []]) {
+      expect(AskSchema.safeParse({ ...ask, question_document }).success).toBe(false);
+    }
+  });
+
+  test("written ask events refuse reader-specific question documents", () => {
+    for (const { schema, payload } of [
+      { schema: WrittenAskEventPayloadSchema, payload: opened },
+      { schema: AskAnsweredEventPayloadSchema, payload: answered },
+      { schema: WrittenAskEditEventPayloadSchema, payload: edited },
+    ]) {
+      expect(schema.safeParse(payload).success).toBe(true);
+      expect(schema.safeParse({ ...payload, question_document: scope }).success).toBe(false);
+    }
+  });
+
   const readers = [
     { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
     {

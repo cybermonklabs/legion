@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "verify",
+    srcs = [
+        "coverage.go",
+        "rules.go",
+        "verify.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/natslayout/verify",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+go_test(
+    name = "verify_test",
+    size = "small",
+    srcs = [
+        "scan_test.go",
+        "verify_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:go_tree",  # keep
+    ],
+    embed = [":verify"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/topology",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -15,7 +15,7 @@ import (
 )
 
 var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
-	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
+	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns()))) + `)\b`)
 
 func literalAlternation(words []string) string {
 	quoted := make([]string, len(words))
