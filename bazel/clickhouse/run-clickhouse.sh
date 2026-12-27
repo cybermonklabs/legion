@@ -10,6 +10,11 @@ export CLICKHOUSE_ACCESS="$runtime/access/"
 export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
+export CLICKHOUSE_KEEPER_PAUSE=0
+if ((CLICKHOUSE_HTTP_PORT % 2)); then
+  CLICKHOUSE_KEEPER_PAUSE=5
+fi
+printf 'KEEPER-PAUSE %s ms %s\n' "$CLICKHOUSE_KEEPER_PAUSE" "$(date -u +%T.%3N)" >&2
 restore=
 if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   export CLICKHOUSE_BACKUP_ROOT="$runfiles/$CLICKHOUSE_STATE"
@@ -67,7 +72,7 @@ else
         <log_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_LOG"/>
         <snapshot_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_SNAPSHOTS"/>
         <coordination_settings>
-            <min_time_between_fsyncs_ms>0</min_time_between_fsyncs_ms>
+            <min_time_between_fsyncs_ms from_env="CLICKHOUSE_KEEPER_PAUSE"/>
             <force_sync>false</force_sync>
         </coordination_settings>
         <raft_configuration>
