@@ -109,6 +109,21 @@ export const migrations: readonly Migration[] = [
     ) WITHOUT ROWID, STRICT;
   `,
   },
+  {
+    // The newest receipt of each credited pull request at the cutoff `pulls_newest_cut` names, as
+    // the last kept write read it: the next refresh reads again only the pull requests changed
+    // since that cutoff.
+    id: "pulls.003",
+    sql: `
+    CREATE TABLE pulls_newest (
+      repo TEXT NOT NULL, number INTEGER NOT NULL, newest INTEGER,
+      PRIMARY KEY (repo, number)
+    ) WITHOUT ROWID, STRICT;
+    CREATE TABLE pulls_newest_cut (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), observed_at INTEGER NOT NULL
+    ) STRICT;
+  `,
+  },
 ];
 
 const firstMerged = (pull: string) => `(SELECT min(m.merged_at) FROM pulls_snapshot m

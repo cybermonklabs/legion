@@ -133,6 +133,46 @@ function newest(table: string, key: string, columns: string, where = "1") {
       GROUP BY ${key}`;
 }
 
+/**
+ * The newest receipt at the cutoff of each pull request of CTE `pulls`, from its GitHub
+ * deliveries, the workflow attempts linked to it as `runs` links them, and their jobs: no unit of
+ * a pull request has a native time after it. Null for a pull request with no receipt.
+ */
+function newestReceipts(label: string, selection: string) {
+  return `/* ${label} */
+    WITH ${selection}, deliveries AS (
+      SELECT lower(repository) AS repo, number, max(received_at) AS newest
+      FROM events.github_deliveries_public
+      WHERE ${names("events.github_deliveries_public", `received_at <= ${observed}`)}
+        AND kind IN ('pr', 'review', 'checks') AND received_at <= ${observed}
+        AND (lower(repository), number) IN ${selected}
+      GROUP BY repo, number
+    ), ${recordedHeads}, attempts AS (
+      ${linkedAttempts(
+        newestAttempts({}, `received_at <= ${observed}`),
+        "r.repo AS repo, r.run AS run_id, r.attempt AS run_attempt, r.received AS received"
+      )}
+    ), jobs AS (
+      SELECT repository AS repo, run_id, run_attempt, max(received_at) AS newest
+      FROM events.ci_jobs_public
+      WHERE repository IN (SELECT repo FROM pulls) AND received_at <= ${observed}
+        AND run_id > 0 AND job_id > 0
+      GROUP BY repository, run_id, run_attempt
+    ), workflow AS (
+      SELECT a.repo AS repo, number, max(greatest(a.received, ifNull(j.newest, a.received))) AS newest
+      FROM attempts a LEFT JOIN jobs j ON j.repo = a.repo AND j.run_id = a.run_id
+        AND j.run_attempt = a.run_attempt
+      ARRAY JOIN a.pull_requests AS number
+      GROUP BY repo, number
+    )
+    SELECT p.repo AS repo, p.number AS number,
+      ${milli("greatest(ifNull(d.newest, w.newest), ifNull(w.newest, d.newest))")} AS newest
+    FROM pulls p
+    LEFT JOIN deliveries d ON d.repo = p.repo AND d.number = p.number
+    LEFT JOIN workflow w ON w.repo = p.repo AND w.number = p.number
+    SETTINGS join_use_nulls = 1`;
+}
+
 const headActions = "'opened', 'synchronize', 'reopened'";
 
 const recordedHeads = `recorded_heads AS (
@@ -277,43 +317,13 @@ export const queries = {
       toUnixTimestamp64Milli(coalesce(merged_at, closed_at)) AS terminalAt
     FROM events.issue_pull_requests_public WHERE number > 0 AND repo != '' AND issue_key != ''`,
 
+  /** `newestReceipts` of every credited pull request. */
+  newest: newestReceipts("pulls:newest", `pulls AS (${credited})`),
   /**
-   * The newest receipt at the cutoff of each credited pull request, from its GitHub deliveries,
-   * the workflow attempts linked to it as `runs` links them, and their jobs: no unit of a pull
-   * request has a native time after it. Null for a pull request with no receipt.
+   * `newestReceipts` of the pull requests listed in `{repos}` and `{numbers}`: the refresh reads
+   * again only those whose receipts changed since the kept newest receipts' cutoff.
    */
-  newest: `/* pulls:newest */
-    WITH pulls AS (${credited}), deliveries AS (
-      SELECT lower(repository) AS repo, number, max(received_at) AS newest
-      FROM events.github_deliveries_public
-      WHERE ${names("events.github_deliveries_public", `received_at <= ${observed}`)}
-        AND kind IN ('pr', 'review', 'checks') AND received_at <= ${observed}
-        AND (lower(repository), number) IN ${selected}
-      GROUP BY repo, number
-    ), ${recordedHeads}, attempts AS (
-      ${linkedAttempts(
-        newestAttempts({}, `received_at <= ${observed}`),
-        "r.repo AS repo, r.run AS run_id, r.attempt AS run_attempt, r.received AS received"
-      )}
-    ), jobs AS (
-      SELECT repository AS repo, run_id, run_attempt, max(received_at) AS newest
-      FROM events.ci_jobs_public
-      WHERE repository IN (SELECT repo FROM pulls) AND received_at <= ${observed}
-        AND run_id > 0 AND job_id > 0
-      GROUP BY repository, run_id, run_attempt
-    ), workflow AS (
-      SELECT a.repo AS repo, number, max(greatest(a.received, ifNull(j.newest, a.received))) AS newest
-      FROM attempts a LEFT JOIN jobs j ON j.repo = a.repo AND j.run_id = a.run_id
-        AND j.run_attempt = a.run_attempt
-      ARRAY JOIN a.pull_requests AS number
-      GROUP BY repo, number
-    )
-    SELECT p.repo AS repo, p.number AS number,
-      ${milli("greatest(ifNull(d.newest, w.newest), ifNull(w.newest, d.newest))")} AS newest
-    FROM pulls p
-    LEFT JOIN deliveries d ON d.repo = p.repo AND d.number = p.number
-    LEFT JOIN workflow w ON w.repo = p.repo AND w.number = p.number
-    SETTINGS join_use_nulls = 1`,
+  newestListed: newestReceipts("pulls:newest-listed", selections.listed),
 
   /**
    * Credited pull requests with a receipt written or received after `since`, those that a changed

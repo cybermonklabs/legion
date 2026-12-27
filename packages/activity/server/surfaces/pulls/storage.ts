@@ -258,6 +258,37 @@ function behindPulls(db: Database) {
   return behind;
 }
 
+/** The cutoff at which the model keeps each credited pull request's newest receipt, or null. */
+function newestCut(db: Database) {
+  return (
+    db
+      .query<{ observedAt: number }, []>("SELECT observed_at AS observedAt FROM pulls_newest_cut")
+      .get()?.observedAt ?? null
+  );
+}
+
+function keptNewest(db: Database) {
+  const newest = new Map<string, number | null>();
+  for (const row of db
+    .query<{ repo: string; number: number; newest: number | null }, []>(
+      "SELECT repo, number, newest FROM pulls_newest"
+    )
+    .all())
+    newest.set(pullKey(row.repo, row.number), row.newest);
+  return newest;
+}
+
+function writeNewest(db: Database, observedAt: number, newest: ReadonlyMap<string, number | null>) {
+  db.run("DELETE FROM pulls_newest");
+  db.run("DELETE FROM pulls_newest_cut");
+  const insert = db.query("INSERT INTO pulls_newest (repo, number, newest) VALUES (?, ?, ?)");
+  for (const [key, value] of newest) {
+    const { repo, number } = keyParts(key);
+    insert.run(repo, number, value);
+  }
+  db.run("INSERT INTO pulls_newest_cut (singleton, observed_at) VALUES (1, ?)", [observedAt]);
+}
+
 function writeBehind(
   db: Database,
   cleared: readonly string[],
@@ -390,11 +421,46 @@ export function pullsStep(
   let historySlowdown = 1;
   let historyMsPerUnit = writeMsPerUnit;
 
-  async function readNewest(observedAt: number, signal: AbortSignal) {
+  /**
+   * Each credited pull request's newest receipt at `observedAt`: from this process's last read or
+   * the model's kept map when either is at that cutoff; else, given the pull requests changed since
+   * the kept map's cutoff (`update`), the kept value of each one unchanged and a read of the rest;
+   * else a read of every credited pull request.
+   */
+  async function readNewest(
+    observedAt: number,
+    signal: AbortSignal,
+    db: Database,
+    update?: { since: number; changed: ReadonlySet<string>; credited: ReadonlyMap<string, Census> }
+  ) {
     if (newestRead?.observedAt === observedAt) return newestRead.newest;
-    const newest = new Map<string, number | null>();
-    for await (const row of read("newest", queries.newest, { observedAt }, decode.newest, signal))
-      newest.set(pullKey(row.repo, row.number), row.newest);
+    const cut = newestCut(db);
+    let newest: Map<string, number | null>;
+    if (cut === observedAt) newest = keptNewest(db);
+    else if (update && cut === update.since) {
+      const kept = keptNewest(db);
+      newest = new Map();
+      const stale: string[] = [];
+      for (const key of update.credited.keys()) {
+        const value = kept.get(key);
+        if (value === undefined || update.changed.has(key)) stale.push(key);
+        else newest.set(key, value);
+      }
+      for (let start = 0; start < stale.length; start += pullsPerRead) {
+        const part = stale.slice(start, start + pullsPerRead).map(keyParts);
+        const params = {
+          observedAt,
+          repos: part.map(({ repo }) => repo),
+          numbers: part.map(({ number }) => number),
+        };
+        for await (const row of read("newest", queries.newestListed, params, decode.newest, signal))
+          newest.set(pullKey(row.repo, row.number), row.newest);
+      }
+    } else {
+      newest = new Map();
+      for await (const row of read("newest", queries.newest, { observedAt }, decode.newest, signal))
+        newest.set(pullKey(row.repo, row.number), row.newest);
+    }
     newestRead = { observedAt, newest };
     return newest;
   }
@@ -558,15 +624,19 @@ export function pullsStep(
       let newest = new Map<string, number | null>();
       const changedPulls = new Set<string>();
       const changedAttempts = new Set<string>();
+      // With the model's newest receipts at the previous cutoff, the newest receipts wait for the
+      // changed pull requests and read only those again; without them, all three reads run at once.
+      const keepsNewest = kept !== null && since !== null && newestCut(context.db) === since;
       const reads = [
         async (reading: AbortSignal) => {
           for await (const row of read("credits", queries.credits, {}, decode.credits, reading))
             credits.push(row);
         },
-        async (reading: AbortSignal) => {
-          newest = await readNewest(observedAt, reading);
-        },
       ];
+      if (!keepsNewest)
+        reads.push(async (reading) => {
+          newest = await readNewest(observedAt, reading, context.db);
+        });
       if (kept && since !== null)
         reads.push(async (reading) => {
           const params = { since: since - overlapMs, from: cut.from, observedAt };
@@ -575,8 +645,14 @@ export function pullsStep(
             else changedAttempts.add(attemptKey(row.repo, row.id, row.attempt));
         });
       await together(signal, reads);
-      const captured = Date.now();
       const credited = census(credits, observedAt);
+      if (keepsNewest && kept && since !== null) {
+        const changed = new Set(changedPulls);
+        for (const [key, attempts] of kept.attempts)
+          if (attempts.some((attempt) => changedAttempts.has(attempt))) changed.add(key);
+        newest = await readNewest(observedAt, signal, context.db, { since, changed, credited });
+      }
+      const captured = Date.now();
       const { budgetEndsAt } = context;
       const stale = new Set<string>(changedPulls);
       if (kept) {
@@ -655,6 +731,7 @@ export function pullsStep(
           (issue_key, repo, number, project, terminal, terminal_at) VALUES (?, ?, ?, ?, ?, ?)`);
         for (const row of credits)
           credit.run(row.issueKey, row.repo, row.number, row.project, row.terminal, row.terminalAt);
+        writeNewest(db, observedAt, newest);
         if (first)
           for (const table of ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"])
             db.run(`DELETE FROM ${table}`);
@@ -690,7 +767,7 @@ export function pullsStep(
       if (now() + predicted > context.budgetEndsAt) return null;
       const credited = creditCensus(context.db, observedAt);
       const loaded = loadedPulls(context.db);
-      const newest = await readNewest(observedAt, signal);
+      const newest = await readNewest(observedAt, signal, context.db);
       const { newestOf, newestFirst, checkpoint } = byNewest(newest);
       const behindKeys = newestFirst(
         [...behindPulls(context.db).keys()].filter((key) => credited.has(key) && loaded.has(key))
