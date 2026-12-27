@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// GivenUpClient is givenUpClient for the package's external tests.
-var GivenUpClient = givenUpClient
+// SetupNATS is setupNATS for the package's external tests.
+var SetupNATS = setupNATS
 
 // GivenUpRegistry is givenUpRegistry for the package's external tests.
 var GivenUpRegistry = givenUpRegistry

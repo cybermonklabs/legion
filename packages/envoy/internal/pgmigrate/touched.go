@@ -67,7 +67,7 @@ func readLockName(r *headReader) string {
 		text := r.sql[token.Start:token.End]
 		switch token.Kind {
 		case pglex.Word:
-			text = downcaseIdentifier(text)
+			text = pglex.DowncaseIdentifier(text)
 		case pglex.QuotedIdentifier:
 			if token.Identifier == "" || len(text) != len(token.Identifier)+strings.Count(token.Identifier, `"`)+2 {
 				return ""
@@ -155,7 +155,7 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []str
 
 func normalizeMatchedName(raw string) string {
 	if !strings.ContainsRune(raw, '"') {
-		return strings.TrimPrefix(downcaseIdentifier(raw), "public.")
+		return strings.TrimPrefix(pglex.DowncaseIdentifier(raw), "public.")
 	}
 	var tokens []pglex.Lexeme
 	pglex.Scan(raw, func(token pglex.Lexeme) error {
