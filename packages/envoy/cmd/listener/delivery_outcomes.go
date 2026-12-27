@@ -7,15 +7,17 @@ import (
 )
 
 const (
-	deliveryOutcomesMetric  = "envoy_session_delivery_outcomes_total"
-	deliveryRefusalsMetric  = "envoy_session_delivery_refusals_total"
-	deliveryExpiriesMetric  = "envoy_session_delivery_expiries_total"
-	handoverReceiptsMetric  = "envoy_session_delivery_handover_receipts_total"
-	openReceiptsTotalMetric = "envoy_session_delivery_open_receipts_total"
-	openReceiptsMetric      = "envoy_session_delivery_open_receipts"
-	awaitingReceiptMetric   = "envoy_session_delivery_awaiting_receipt"
-	owedOldestMetric        = "envoy_session_delivery_owed_oldest_seconds"
-	presenceBacklogMetric   = "envoy_session_delivery_presence_backlog"
+	deliveryOutcomesMetric   = "envoy_session_delivery_outcomes_total"
+	deliveryRefusalsMetric   = "envoy_session_delivery_refusals_total"
+	deliveryExpiriesMetric   = "envoy_session_delivery_expiries_total"
+	handoverReceiptsMetric   = "envoy_session_delivery_handover_receipts_total"
+	openReceiptsTotalMetric  = "envoy_session_delivery_open_receipts_total"
+	openReceiptsMetric       = "envoy_session_delivery_open_receipts"
+	awaitingReceiptMetric    = "envoy_session_delivery_awaiting_receipt"
+	owedOldestMetric         = "envoy_session_delivery_owed_oldest_seconds"
+	presenceBacklogMetric    = "envoy_session_delivery_presence_backlog"
+	expiryPlaceAgeMetric     = "envoy_expiry_walk_place_age_seconds"
+	expiryKnownFromAgeMetric = "envoy_expiry_walk_known_from_age_seconds"
 )
 
 const (
@@ -91,6 +93,12 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 		"Age in seconds of the oldest stored message a session relay of this listener framed and saw no completion for, by the state of the session it is owed to: live, unresponsive, other; 0 when none is owed",
 		func(values ...string) float64 { return o.relays.Load().owedOldestSeconds(values[0]) },
 		metrics.Label{Name: "recipient_state", Values: []string{recipientLive, recipientUnresponsive}})
+	met.NewFixedGaugeFunc(expiryPlaceAgeMetric,
+		"Age in seconds of the oldest stored message the expiry walk has not passed, as this listener last read it; 0 when the walk has passed every stored message or the stream has no age limit",
+		func(...string) float64 { return o.relays.Load().expiryPlaceAgeSeconds() })
+	met.NewFixedGaugeFunc(expiryKnownFromAgeMetric,
+		"Seconds since the expiry walk last took its known_from sequence: at its first walk of the stream, or when messages can have left the stream before it read them; 0 until the walk has a place",
+		func(...string) float64 { return o.relays.Load().expiryKnownFromAgeSeconds() })
 	return o
 }
 
