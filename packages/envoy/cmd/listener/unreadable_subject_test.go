@@ -798,17 +798,16 @@ func TestADuplicateLegionHandoffReadNamesItsTargetSession(t *testing.T) {
 		return recorder
 	}
 	for i, row := range []struct {
-		name, session string
-		keyed         bool
-		request       func(string) *httptest.ResponseRecorder
+		name, session, filter, kind string
+		request                     func(string) *httptest.ResponseRecorder
 	}{
-		{"session send", handoffAgent, true, func(key string) *httptest.ResponseRecorder {
+		{"session send", handoffAgent, ">", "agent", func(key string) *httptest.ResponseRecorder {
 			return send(handoffAgent, "", key)
 		}},
-		{"role-marked send", handoffArchitect, true, func(key string) *httptest.ResponseRecorder {
+		{"role-marked send", handoffArchitect, ">", "agent", func(key string) *httptest.ResponseRecorder {
 			return send(handoffArchitect, handoffRoleToken, key)
 		}},
-		{"role publish", handoffArchitect, false, func(key string) *httptest.ResponseRecorder {
+		{"role publish", handoffArchitect, listenerwire.LegionHandoffSubject("infra", handoffArchitect), "legion handoff", func(key string) *httptest.ResponseRecorder {
 			recorder, _ := publishThrough(rig.deps, fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":"ses_handoff_owner_sender","message":"read the stored handoff","idempotency_key":%q}`, contracts.RoleTopicPrefix+handoffRoleToken, key))
 			return recorder
 		}},
@@ -833,28 +832,28 @@ func TestADuplicateLegionHandoffReadNamesItsTargetSession(t *testing.T) {
 			answered(row.request(key), false)
 			requireNoUnreadableOwnerLine(t, logs.String()[before:])
 			subject := listenerwire.LegionHandoffSubject("infra", row.session)
-			filter, kind := subject, "legion handoff"
-			if row.keyed {
-				filter, kind = ">", "agent"
-			}
 			stored, err := harness.client.JS().GetLastMsg(bus.Stream, subject, natsgo.Context(testwait.Context(t)))
 			if err != nil {
 				t.Fatalf("read the first handoff's stored sequence: %v", err)
 			}
+			newest, err := harness.client.JS().GetLastMsg(bus.Stream, row.filter, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the last sequence on %s: %v", row.filter, err)
+			}
 			before = logs.Len()
-			reads.Fail(bustest.NextRead, filter, -1)
+			reads.Fail(bustest.NextRead, row.filter, -1)
 			refused := row.request(key)
 			var refusal listenerwire.APIError
 			if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") != "1" ||
 				json.Unmarshal(refused.Body.Bytes(), &refusal) != nil || !strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix) {
 				t.Fatalf("the unreadable duplicate handoff answered %d, Retry-After %q, %s; want the unchanged retryable stored-copy refusal", refused.Code, refused.Header().Get("Retry-After"), refused.Body.String())
 			}
-			requireUnreadableOwnerLine(t, logs.String()[before:], filter, kind, "session_id", row.session, "listener_session", stored.Sequence, stored.Sequence)
+			requireUnreadableOwnerLine(t, logs.String()[before:], row.filter, row.kind, "session_id", row.session, "listener_session", stored.Sequence, newest.Sequence)
 			requireUnreadableOwnerMetrics(t, met, i+1, 0)
 
 			reads.Heal()
 			before = logs.Len()
-			reads.Fail(bustest.NextRead, filter, 1)
+			reads.Fail(bustest.NextRead, row.filter, 1)
 			answered(row.request(key), true)
 			reads.Heal()
 			answered(row.request(key), true)
