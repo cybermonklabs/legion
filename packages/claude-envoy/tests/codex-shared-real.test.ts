@@ -25,8 +25,9 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { timeLeft, until as untilAtGuard } from "@legion/test-fixtures/wait"
+import type { NatsConnection } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import type { Server, Subprocess } from "bun"
-import { connect, type NatsConnection, StringCodec } from "nats"
 import {
   type DispatchStack,
   startDispatchStack,
@@ -1235,7 +1236,6 @@ async function setup() {
       write: () => undefined,
     },
   })
-  const codec = StringCodec()
   const delivery = createConsumerDelivery({
     sessionID: peer,
     ledger,
@@ -1250,7 +1250,7 @@ async function setup() {
       },
       log: (message, error) => console.error(message, error),
     },
-    publish: (reply, body) => nats.publish(reply, codec.encode(body)),
+    publish: (reply, body) => nats.publish(reply, body),
     persist: () => true,
   })
   nats.subscribe(delivery.subject, {

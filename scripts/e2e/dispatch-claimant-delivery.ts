@@ -1,4 +1,4 @@
-import { connect, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 
 const [dispatchUrl, natsUrl, envoyUrl] = process.argv.slice(2);
 const agentToken = process.env.CLAIMANT_E2E_AGENT_TOKEN ?? "";
@@ -30,14 +30,13 @@ interface DispatchEvent {
 }
 
 const seen = new Map<string, Set<string>>();
-const codec = StringCodec();
 const nats = await connect({ name: "dispatch-claimant-delivery", servers: natsUrl });
 const subscription = nats.subscribe("notifications.>");
 void (async () => {
   for await (const message of subscription) {
     let eventId: unknown;
     try {
-      eventId = (JSON.parse(codec.decode(message.data)) as Json).event_id;
+      eventId = message.json<Json>().event_id;
     } catch {
       continue;
     }

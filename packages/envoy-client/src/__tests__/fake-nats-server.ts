@@ -5,10 +5,14 @@ export type FakeNatsBehaviour =
   | "refuse"
   | "refuse-authorization"
   | "close"
+  | "close-after-connect"
+  | "exceeded-after-connect"
   | "silent"
   | "hold"
   | "serve"
-  | "gated-serve";
+  | "gated-serve"
+  /** Answers the CONNECT with `-ERR` and these words, then closes. */
+  | { readonly refusal: string };
 
 export interface FakeNatsServer {
   readonly url: string;
@@ -43,6 +47,7 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
         socket.data = { behaviour: chosen, buffered: "" };
         open.add(socket);
         const hello = infoLine(server.port);
+        if (typeof chosen === "object") socket.write(hello);
         switch (chosen) {
           case "refuse":
             socket.write(`${hello}-ERR 'Authentication Timeout'\r\n`);
@@ -60,6 +65,8 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
             break;
           case "hold":
           case "serve":
+          case "close-after-connect":
+          case "exceeded-after-connect":
             socket.write(hello);
             break;
           case "gated-serve":
@@ -72,7 +79,14 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
         }
       },
       data(socket, data) {
-        if (socket.data.behaviour !== "serve" && socket.data.behaviour !== "gated-serve") return;
+        const { behaviour } = socket.data;
+        const reads =
+          behaviour === "serve" ||
+          behaviour === "gated-serve" ||
+          behaviour === "close-after-connect" ||
+          behaviour === "exceeded-after-connect" ||
+          typeof behaviour === "object";
+        if (!reads) return;
         socket.data.buffered += data.toString();
         for (
           let end = socket.data.buffered.indexOf("\r\n");
@@ -81,7 +95,19 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
         ) {
           const line = socket.data.buffered.slice(0, end);
           socket.data.buffered = socket.data.buffered.slice(end + 2);
-          if (line === "PING") socket.write("PONG\r\n");
+          if (line !== "PING") continue;
+          if (behaviour === "close-after-connect") {
+            socket.end();
+            return;
+          }
+          if (behaviour === "exceeded-after-connect" || typeof behaviour === "object") {
+            const refusal =
+              typeof behaviour === "object" ? behaviour.refusal : "Maximum Connections Exceeded";
+            socket.write(`-ERR '${refusal}'\r\n`);
+            socket.end();
+            return;
+          }
+          socket.write("PONG\r\n");
         }
       },
       close(socket) {

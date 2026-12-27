@@ -1,0 +1,316 @@
+diff --git a/lib/esm/protocol.js b/lib/esm/protocol.js
+index beca4d7fc698945647dc131ce9e0b4a5274bd309..f6bb29278ccffad54b7d0bd7e9daf12f09c4d10d 100644
+--- a/lib/esm/protocol.js
++++ b/lib/esm/protocol.js
+@@ -518,6 +518,9 @@ export class ProtocolHandler {
+         }
+         const t = this.transportFactory.factory();
+         this.transport = t;
++        // The server's -ERR recorded before this dial, so a close during the handshake names only
++        // what this dial was told.
++        const errorBefore = this.lastError;
+         t.closed()
+             .then(async (_err) => {
+             // transports that were replaced (discarded) may close late - ignore
+@@ -525,9 +528,13 @@ export class ProtocolHandler {
+                 return;
+             }
+             // closed during the handshake - fail the pending dial, the dial
+-            // loop handles retries. only a connected transport is a disconnect
++            // loop handles retries. only a connected transport is a disconnect.
++            // The -ERR this dial was told comes first, then the transport's own
++            // error; an -ERR an earlier dial was told (an earlier server's
++            // refusal) is not this dial's failure.
+             if (!this.connected) {
+-                this.connectError?.(t.closeError || this.lastError ||
++                const told = this.lastError !== errorBefore ? this.lastError : undefined;
++                this.connectError?.(told || t.closeError ||
+                     new errors.ConnectionError("connection closed"));
+                 return;
+             }
+@@ -603,7 +610,11 @@ export class ProtocolHandler {
+                     }
+                 }
+                 catch (err) {
+-                    console.log("reader closed", err);
++                    // The error's name alone, and on stderr: a parse error's message holds the
++                    // bytes a peer sent, which a peer that is no nats-server can make the
++                    // CONNECT this client sent it, its credential included; and stdout is the
++                    // MCP stream in Claude Code's channel server.
++                    console.error("reader closed", err && err.name);
+                 }
+             })().then();
+         }
+@@ -646,6 +657,11 @@ export class ProtocolHandler {
+     }
+     async _doDial(srv) {
+         const { resolve } = this.options;
++        // A dial its caller gave up on looks no further server's name up either: the dial loop
++        // takes the next server after this one fails, and its result would be closed unread.
++        if (this.options.abandonSignal?.aborted) {
++            throw new errors.TimeoutError();
++        }
+         // a lookup that never settles would stall the dial loop, so it gets
+         // the same timeout as a dial
+         const dnsTimer = timeout(this.options.timeout);
+@@ -672,6 +688,15 @@ export class ProtocolHandler {
+         // the error of each address tried, for the error reported
+         const failed = [];
+         for (const a of alts) {
++            // A dial its caller gave up on at its own deadline (the `abandonSignal` option that
++            // packages/envoy-client/src/nats-connection.ts passes) tries no further address or
++            // server: its result would be closed unread, and the caller may already dial again.
++            if (this.options.abandonSignal?.aborted) {
++                if (failed.length === 0) {
++                    throw new errors.TimeoutError();
++                }
++                break;
++            }
+             try {
+                 lastErr = null;
+                 this.dispatchStatus({ type: "reconnecting" });
+@@ -921,8 +946,14 @@ export class ProtocolHandler {
+         }
+     }
+     handleAuthError(err) {
++        // The server's authentication timeout says a CONNECT came late (a busy event loop), not
++        // that the server refused the credential: it neither ends the reconnects nor counts as
++        // the authorization error before one that does.
++        const timedOut = (e) => e instanceof errors.AuthorizationError &&
++            e.message.toLowerCase().includes("authentication timeout");
+         if ((this.lastError instanceof errors.UserAuthenticationExpiredError ||
+             this.lastError instanceof errors.AuthorizationError) &&
++            !timedOut(err) && !timedOut(this.lastError) &&
+             this.options.ignoreAuthErrorAbort === false) {
+             this.abortReconnect = true;
+         }
+@@ -995,6 +1026,16 @@ export class ProtocolHandler {
+                 }
+             }
+             catch (err) {
++                // A session's token file that is not ready (packages/envoy-client's file
++                // credential throws this code) fails this dial alone, with no CONNECT sent: the
++                // dial loop dials again, and the connection and its subscriptions stay open for
++                // the file's next token.
++                if (err?.code === "NATS_TOKEN_FILE_UNAVAILABLE" && this.connectError) {
++                    ac.abort();
++                    this.dispatchStatus({ type: "error", error: err });
++                    this.connectError(err);
++                    return;
++                }
+                 // if we are dying here, this is likely some an authenticator blowing up
+                 // - cancel any async authenticator that already started (multi)
+                 ac.abort();
+diff --git a/lib/esm/ws_transport.js b/lib/esm/ws_transport.js
+index 796c4edb4047e0d4b466253dab367832c15ebf31..3b3a5ed0c8e9f4b04c672b93b9464e23fabd406a 100644
+--- a/lib/esm/ws_transport.js
++++ b/lib/esm/ws_transport.js
+@@ -61,7 +61,10 @@ export class WsTransport {
+             this.socket = socket;
+         }
+         else {
+-            this.socket = new WebSocket(u);
++            // Bun's WebSocket accepts any certificate under
++            // NODE_TLS_REJECT_UNAUTHORIZED=0; a NATS dial verifies its server
++            // whatever the environment says (NODE_EXTRA_CA_CERTS still adds roots).
++            this.socket = new WebSocket(u, { tls: { rejectUnauthorized: true } });
+         }
+         const { wssOnly } = options;
+         if ((wssOnly === true && !this.encrypted) ||
+@@ -124,6 +127,11 @@ export class WsTransport {
+             if (!evt.wasClean && evt.reason !== "") {
+                 reason = new Error(evt.reason);
+             }
++            // A socket that closes before the server's INFO fails the dial now:
++            // the dial waits on this connect, not on the transport's close.
++            if (!this.connected) {
++                ok.reject(reason || new errors.ConnectionError("connection closed"));
++            }
+             this._closed(reason);
+             this._cleanup();
+         };
+@@ -134,6 +142,9 @@ export class WsTransport {
+             }
+             const evt = e;
+             const err = new errors.ConnectionError(evt.message);
++            // The socket's own failure, a TLS refusal's naming the certificate, is
++            // what the dial or the disconnect reports (protocol.js `prepare`).
++            this.closeError = err;
+             if (!connected) {
+                 ok.reject(err);
+             }
+@@ -190,7 +201,15 @@ export class WsTransport {
+         }
+         this.done = true;
+         try {
+-            this.socket.close();
++            // A peer that is gone never answers the close handshake, and Bun
++            // keeps the socket open, its close event unsent, until one comes:
++            // terminate() drops it at once.
++            if (typeof this.socket.terminate === "function") {
++                this.socket.terminate();
++            }
++            else {
++                this.socket.close();
++            }
+         }
+         catch (_) {
+             // ignore this
+diff --git a/lib/protocol.js b/lib/protocol.js
+index 347278ea93bfc9191a894b9c320b743136541942..1628bf5ab2bd8c7c43293b10c14b80f13d7c6783 100644
+--- a/lib/protocol.js
++++ b/lib/protocol.js
+@@ -526,6 +526,9 @@ class ProtocolHandler {
+         }
+         const t = this.transportFactory.factory();
+         this.transport = t;
++        // The server's -ERR recorded before this dial, so a close during the handshake names only
++        // what this dial was told.
++        const errorBefore = this.lastError;
+         t.closed()
+             .then(async (_err) => {
+             // transports that were replaced (discarded) may close late - ignore
+@@ -533,9 +536,13 @@ class ProtocolHandler {
+                 return;
+             }
+             // closed during the handshake - fail the pending dial, the dial
+-            // loop handles retries. only a connected transport is a disconnect
++            // loop handles retries. only a connected transport is a disconnect.
++            // The -ERR this dial was told comes first, then the transport's own
++            // error; an -ERR an earlier dial was told (an earlier server's
++            // refusal) is not this dial's failure.
+             if (!this.connected) {
+-                this.connectError?.(t.closeError || this.lastError ||
++                const told = this.lastError !== errorBefore ? this.lastError : undefined;
++                this.connectError?.(told || t.closeError ||
+                     new errors_ts_1.errors.ConnectionError("connection closed"));
+                 return;
+             }
+@@ -611,7 +618,11 @@ class ProtocolHandler {
+                     }
+                 }
+                 catch (err) {
+-                    console.log("reader closed", err);
++                    // The error's name alone, and on stderr: a parse error's message holds the
++                    // bytes a peer sent, which a peer that is no nats-server can make the
++                    // CONNECT this client sent it, its credential included; and stdout is the
++                    // MCP stream in Claude Code's channel server.
++                    console.error("reader closed", err && err.name);
+                 }
+             })().then();
+         }
+@@ -654,6 +665,11 @@ class ProtocolHandler {
+     }
+     async _doDial(srv) {
+         const { resolve } = this.options;
++        // A dial its caller gave up on looks no further server's name up either: the dial loop
++        // takes the next server after this one fails, and its result would be closed unread.
++        if (this.options.abandonSignal?.aborted) {
++            throw new errors_ts_1.errors.TimeoutError();
++        }
+         // a lookup that never settles would stall the dial loop, so it gets
+         // the same timeout as a dial
+         const dnsTimer = (0, util_ts_1.timeout)(this.options.timeout);
+@@ -680,6 +696,15 @@ class ProtocolHandler {
+         // the error of each address tried, for the error reported
+         const failed = [];
+         for (const a of alts) {
++            // A dial its caller gave up on at its own deadline (the `abandonSignal` option that
++            // packages/envoy-client/src/nats-connection.ts passes) tries no further address or
++            // server: its result would be closed unread, and the caller may already dial again.
++            if (this.options.abandonSignal?.aborted) {
++                if (failed.length === 0) {
++                    throw new errors_ts_1.errors.TimeoutError();
++                }
++                break;
++            }
+             try {
+                 lastErr = null;
+                 this.dispatchStatus({ type: "reconnecting" });
+@@ -929,8 +954,14 @@ class ProtocolHandler {
+         }
+     }
+     handleAuthError(err) {
++        // The server's authentication timeout says a CONNECT came late (a busy event loop), not
++        // that the server refused the credential: it neither ends the reconnects nor counts as
++        // the authorization error before one that does.
++        const timedOut = (e) => e instanceof errors_ts_1.errors.AuthorizationError &&
++            e.message.toLowerCase().includes("authentication timeout");
+         if ((this.lastError instanceof errors_ts_1.errors.UserAuthenticationExpiredError ||
+             this.lastError instanceof errors_ts_1.errors.AuthorizationError) &&
++            !timedOut(err) && !timedOut(this.lastError) &&
+             this.options.ignoreAuthErrorAbort === false) {
+             this.abortReconnect = true;
+         }
+@@ -1003,6 +1034,16 @@ class ProtocolHandler {
+                 }
+             }
+             catch (err) {
++                // A session's token file that is not ready (packages/envoy-client's file
++                // credential throws this code) fails this dial alone, with no CONNECT sent: the
++                // dial loop dials again, and the connection and its subscriptions stay open for
++                // the file's next token.
++                if (err?.code === "NATS_TOKEN_FILE_UNAVAILABLE" && this.connectError) {
++                    ac.abort();
++                    this.dispatchStatus({ type: "error", error: err });
++                    this.connectError(err);
++                    return;
++                }
+                 // if we are dying here, this is likely some an authenticator blowing up
+                 // - cancel any async authenticator that already started (multi)
+                 ac.abort();
+diff --git a/lib/ws_transport.js b/lib/ws_transport.js
+index 8f23545a8ab38e945e31a9041a74f82deffdaade..992c39aff19dd43cb4f052dcbdf64a5a38b138b0 100644
+--- a/lib/ws_transport.js
++++ b/lib/ws_transport.js
+@@ -66,7 +66,10 @@ class WsTransport {
+             this.socket = socket;
+         }
+         else {
+-            this.socket = new WebSocket(u);
++            // Bun's WebSocket accepts any certificate under
++            // NODE_TLS_REJECT_UNAUTHORIZED=0; a NATS dial verifies its server
++            // whatever the environment says (NODE_EXTRA_CA_CERTS still adds roots).
++            this.socket = new WebSocket(u, { tls: { rejectUnauthorized: true } });
+         }
+         const { wssOnly } = options;
+         if ((wssOnly === true && !this.encrypted) ||
+@@ -129,6 +132,11 @@ class WsTransport {
+             if (!evt.wasClean && evt.reason !== "") {
+                 reason = new Error(evt.reason);
+             }
++            // A socket that closes before the server's INFO fails the dial now:
++            // the dial waits on this connect, not on the transport's close.
++            if (!this.connected) {
++                ok.reject(reason || new errors_ts_1.errors.ConnectionError("connection closed"));
++            }
+             this._closed(reason);
+             this._cleanup();
+         };
+@@ -139,6 +147,9 @@ class WsTransport {
+             }
+             const evt = e;
+             const err = new errors_ts_1.errors.ConnectionError(evt.message);
++            // The socket's own failure, a TLS refusal's naming the certificate, is
++            // what the dial or the disconnect reports (protocol.js `prepare`).
++            this.closeError = err;
+             if (!connected) {
+                 ok.reject(err);
+             }
+@@ -195,7 +206,15 @@ class WsTransport {
+         }
+         this.done = true;
+         try {
+-            this.socket.close();
++            // A peer that is gone never answers the close handshake, and Bun
++            // keeps the socket open, its close event unsent, until one comes:
++            // terminate() drops it at once.
++            if (typeof this.socket.terminate === "function") {
++                this.socket.terminate();
++            }
++            else {
++                this.socket.close();
++            }
+         }
+         catch (_) {
+             // ignore this
