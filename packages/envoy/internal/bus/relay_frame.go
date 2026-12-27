@@ -117,10 +117,10 @@ func isRelayScopeSubject(subject string) bool {
 	}
 	token, session, scoped := strings.Cut(rest, ".")
 	if !scoped {
-		return token != ""
+		return true
 	}
 	project, _, _ := contracts.SubjectProject(subject)
-	return session != "" && !strings.Contains(session, ".") && project == token
+	return !strings.Contains(session, ".") && project == token
 }
 
 // RelayFrameCopy is the inverse of RelayFrameSubjects: the stored subject and the origin of the copy

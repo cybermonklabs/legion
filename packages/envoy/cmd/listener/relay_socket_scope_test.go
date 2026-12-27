@@ -150,6 +150,9 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 				{"a role subject of a project the socket holds, with an empty last token", agent, func(h natsgo.Header) {
 					h[scopeSubjectHeader] = []string{contracts.RoleTopicPrefix + relaySocketProject + "."}
 				}, scopeSubjectRefusal},
+				{"a wildcard over the roles of a project the socket holds", agent, func(h natsgo.Header) {
+					h[scopeSubjectHeader] = []string{contracts.RoleTopicPrefix + relaySocketProject + ".*"}
+				}, scopeSubjectRefusal},
 				{"an agent subject with a space in its session", agent, func(h natsgo.Header) {
 					h[scopeSubjectHeader] = []string{contracts.AgentTopicPrefix + "bad id"}
 				}, scopeSubjectRefusal},

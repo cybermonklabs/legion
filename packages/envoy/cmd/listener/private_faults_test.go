@@ -142,7 +142,7 @@ func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testi
 	entry := legionAgentEntry(agent, "INFRA-204", "implementer")
 	withLegionAgent(t, rig.deps, entry)
 	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, agent)
-	rig.deps.handoff.client = setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(2048))
+	rig.deps.handoff.client, rig.deps.delivery.logger = setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(2048)), rig.harness.config.logger
 	rig.rebuildRoutes()
 	rig.makePrivate(t, "PRIV")
 	for _, caller := range []struct {
@@ -156,6 +156,9 @@ func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testi
 		if answer.Code != http.StatusRequestEntityTooLarge || strings.Contains(answer.Body.String(), agent) != caller.names {
 			t.Errorf("%s's role message answered %d %s; want 413, and the session named: %t", caller.session, answer.Code, answer.Body.String(), caller.names)
 		}
+	}
+	if lines := linesIn(rig.harness.logs.String(), "listener's legion hand-off of a role message failed; its answer names no session", map[string]any{"level": "WARN", "holder_session_id": agent}); len(lines) != 1 {
+		t.Errorf("the listener logged %v, want one WARN line naming %s, for the answer that hides it", lines, agent)
 	}
 }
 
