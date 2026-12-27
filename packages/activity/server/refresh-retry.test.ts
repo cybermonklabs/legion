@@ -15,6 +15,15 @@ import * as timeline from "./surfaces/timeline";
 const temp = temporaryDirectories("activity-store-retry");
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
 
+// The environment of a child process. A deployment's `TRANSCRIPT_STORE_URL` takes precedence over
+// `ACTIVITY_TRANSCRIPT_STORE_URL`, so a run inside a deployment must not hand it to the child,
+// which would then read the deployment's store instead of this test's.
+const {
+  TRANSCRIPT_STORE_URL: _deploymentStore,
+  TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
+  ...inherited
+} = process.env;
+
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers
 // every query with no rows.
 function restartingStore() {
@@ -92,7 +101,7 @@ processRow(
     const writer = Bun.spawn({
       cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
       env: {
-        ...process.env,
+        ...inherited,
         ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
         ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
         ACTIVITY_REFRESH_SECONDS: "3600",
@@ -151,7 +160,7 @@ await runService({ path: import.meta.path, surfaces: [storeProbe] });
 `
     );
     const env = {
-      ...process.env,
+      ...inherited,
       ACTIVITY_DB_PATH: database,
       ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
     };

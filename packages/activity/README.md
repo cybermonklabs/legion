@@ -17,6 +17,8 @@ bun run build
 bun run build:server -- ./dist/server
 ```
 
+To run the package's tests (`bun test` in `packages/activity`), install the whole workspace with `bun install --frozen-lockfile --ignore-scripts` instead: the design tests read Dispatch's styles, which need Dispatch's own packages.
+
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
