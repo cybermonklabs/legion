@@ -250,26 +250,20 @@
       "valid": [
         {
           "name": "nothing waits, up to a copy",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":812,\"mailbox\":\"4vJ9KF4x\"}}",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":812}",
           "decoded": {
             "id": "0123456789abcdef0123456789abcdef",
             "state": "none",
-            "up_to": {
-              "copy": 812,
-              "mailbox": "4vJ9KF4x"
-            }
+            "up_to": 812
           }
         },
         {
-          "name": "nothing waits in a mailbox with no copy for the session",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":0,\"mailbox\":\"4vJ9KF4x\"}}",
+          "name": "nothing waits, and the session never had a copy",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":0}",
           "decoded": {
             "id": "0123456789abcdef0123456789abcdef",
             "state": "none",
-            "up_to": {
-              "copy": 0,
-              "mailbox": "4vJ9KF4x"
-            }
+            "up_to": 0
           }
         },
         {
@@ -278,6 +272,15 @@
           "decoded": {
             "id": "0123456789abcdef0123456789abcdef",
             "state": "none"
+          }
+        },
+        {
+          "name": "nothing waits, up to the largest number",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":9007199254740991}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "state": "none",
+            "up_to": 9007199254740991
           }
         },
         {
@@ -300,16 +303,13 @@
         },
         {
           "name": "the largest answer",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":9007199254740991,\"mailbox\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}}",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\",\"since\":\"9999-12-31T23:59:59.999999999Z\"}",
           "decoded": {
             "id": "0123456789abcdef0123456789abcdef",
-            "state": "none",
-            "up_to": {
-              "copy": 9007199254740991,
-              "mailbox": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
-            }
+            "state": "waits",
+            "since": "9999-12-31T23:59:59.999999999Z"
           },
-          "bytes": 167
+          "bytes": 98
         }
       ],
       "refused": [
@@ -330,7 +330,7 @@
         },
         {
           "name": "waits with a copy",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\",\"since\":\"2026-12-27T22:00:00Z\",\"up_to\":{\"copy\":1,\"mailbox\":\"a\"}}",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\",\"since\":\"2026-12-27T22:00:00Z\",\"up_to\":1}",
           "names": "up_to"
         },
         {
@@ -339,9 +339,9 @@
           "names": "since"
         },
         {
-          "name": "a copy without its mailbox",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1}}",
-          "names": "mailbox"
+          "name": "a copy that names its mailbox",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1,\"mailbox\":\"a\"}}",
+          "names": "up_to"
         },
         {
           "name": "a copy that is null",
@@ -350,8 +350,8 @@
         },
         {
           "name": "a copy below 0",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":-1,\"mailbox\":\"a\"}}",
-          "names": "copy"
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":-1}",
+          "names": "up_to"
         },
         {
           "name": "a refusal without a reason",
@@ -362,6 +362,16 @@
           "name": "a refusal with an unknown reason",
           "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"refused\",\"reason\":\"full\"}",
           "names": "reason"
+        },
+        {
+          "name": "a copy whose number is a text",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":\"812\"}",
+          "names": "up_to"
+        },
+        {
+          "name": "a copy above the largest number",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":9007199254740992}",
+          "names": "up_to"
         }
       ]
     },

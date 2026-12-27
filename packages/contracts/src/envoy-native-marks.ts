@@ -74,11 +74,7 @@ export const MARK_MAX_BYTES = object(
 );
 export const COMPLETE_MAX_BYTES = object(member("store", STORE));
 export const ANSWER_MAX_BYTES = Math.max(
-  object(
-    member("id", ID),
-    member("state", quoted("none".length)),
-    member("up_to", object(member("copy", NUMBER), member("mailbox", STORE)))
-  ),
+  object(member("id", ID), member("state", quoted("none".length)), member("up_to", NUMBER)),
   object(member("id", ID), member("state", quoted("waits".length)), member("since", TIME)),
   object(
     member("id", ID),
@@ -107,16 +103,10 @@ export interface Complete {
   readonly store: string;
 }
 
-/** One copy: its number, and the identity of the mailbox that holds it. */
-export interface MailCopy {
-  readonly copy: number;
-  readonly mailbox: string;
-}
-
-/** An answer to the mark with this id. Fan-out's "none" names the copy up to which it holds; the
- *  role service's names none. */
+/** An answer to the mark with this id. Fan-out's "none" names the number of the copy up to which it
+ *  holds; the role service's names none. */
 export type Answer = { readonly id: string } & (
-  | { readonly state: "none"; readonly up_to?: MailCopy }
+  | { readonly state: "none"; readonly up_to?: number }
   | { readonly state: "waits"; readonly since: string }
   | { readonly state: "refused"; readonly reason: AnswerRefusalReason }
 );
@@ -195,13 +185,7 @@ export function decodeAnswer(body: string | Uint8Array): Answer {
   switch (state) {
     case "none": {
       const id = readId(reader.keys(["id", "state"], ["up_to"]));
-      if (!reader.has("up_to")) return { id, state };
-      const upTo = reader.object("up_to").keys(["copy", "mailbox"]);
-      return {
-        id,
-        state,
-        up_to: { copy: upTo.integer("copy"), mailbox: upTo.streamIdentity("mailbox") },
-      };
+      return reader.has("up_to") ? { id, state, up_to: reader.integer("up_to") } : { id, state };
     }
     case "waits":
       reader.keys(["id", "state", "since"]);
@@ -221,9 +205,7 @@ export function encodeAnswer(answer: Answer): string {
   switch (answer.state) {
     case "none":
       return checked(
-        answer.up_to === undefined
-          ? { id, state }
-          : { id, state, up_to: { copy: answer.up_to.copy, mailbox: answer.up_to.mailbox } },
+        answer.up_to === undefined ? { id, state } : { id, state, up_to: answer.up_to },
         decodeAnswer
       );
     case "waits":

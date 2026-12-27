@@ -89,16 +89,9 @@ var markCodecs = map[string]markCodec{
 	"Answer": codecOf(native.AnswerMaxBytes, native.DecodeAnswer, native.EncodeAnswer, func(t *testing.T, decoded json.RawMessage) native.Answer {
 		w := markValue[struct {
 			ID, State, Since, Reason string
-			UpTo                     *struct {
-				Copy    uint64
-				Mailbox string
-			} `json:"up_to"`
+			UpTo                     *uint64 `json:"up_to"`
 		}](t, decoded)
-		a := native.Answer{ID: w.ID, State: w.State, Since: markTime(t, w.Since), Reason: w.Reason}
-		if w.UpTo != nil {
-			a.UpTo = &native.MailCopy{Copy: w.UpTo.Copy, Mailbox: w.UpTo.Mailbox}
-		}
-		return a
+		return native.Answer{ID: w.ID, State: w.State, UpTo: w.UpTo, Since: markTime(t, w.Since), Reason: w.Reason}
 	}),
 	"Projects": codecOf(native.ProjectsMaxBytes, native.DecodeProjects, native.EncodeProjects, func(t *testing.T, decoded json.RawMessage) native.Projects {
 		w := markValue[struct {
@@ -201,11 +194,12 @@ func TestTheMarkKeysParseAndBuildAsTheContractsDo(t *testing.T) {
 
 func TestAnEncoderRefusesAFieldItsStateDoesNotHave(t *testing.T) {
 	id, at := strings.Repeat("0123456789abcdef", 2), time.Date(2026, 12, 27, 22, 0, 0, 0, time.UTC)
+	copied := uint64(1)
 	if out, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: id, At: at, Reason: native.MarkEndResumed}); err == nil {
 		t.Errorf("a standing mark with a reason encodes to %s, want a refusal", out)
 	}
 	for name, answer := range map[string]native.Answer{
-		"waits with a copy":    {ID: id, State: native.AnswerStateWaits, Since: at, UpTo: &native.MailCopy{Copy: 1, Mailbox: "a"}},
+		"waits with a copy":    {ID: id, State: native.AnswerStateWaits, Since: at, UpTo: &copied},
 		"none with a time":     {ID: id, State: native.AnswerStateNone, Since: at},
 		"none with a reason":   {ID: id, State: native.AnswerStateNone, Reason: native.AnswerRefusalNotOwner},
 		"refused with a time":  {ID: id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner, Since: at},

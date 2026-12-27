@@ -32,19 +32,13 @@ type Complete struct {
 	Store string
 }
 
-// MailCopy names one copy: its number, and the identity of the mailbox that holds it.
-type MailCopy struct {
-	Copy    uint64
-	Mailbox string
-}
-
 // Answer is the value of mail.<owner>.<session> and roles.<owner>.<session>: what a service says of
-// the mark with ID. UpTo is the copy up to which fan-out's AnswerStateNone holds, nil in the role
-// service's; Since is set for AnswerStateWaits and Reason for AnswerStateRefused alone.
+// the mark with ID. UpTo is the number of the copy up to which fan-out's AnswerStateNone holds, nil
+// in the role service's; Since is set for AnswerStateWaits and Reason for AnswerStateRefused alone.
 type Answer struct {
 	ID     string
 	State  string
-	UpTo   *MailCopy
+	UpTo   *uint64
 	Since  time.Time
 	Reason string
 }
@@ -174,9 +168,8 @@ func DecodeAnswer(raw []byte) (Answer, error) {
 	case AnswerStateNone:
 		r.keys([]string{"id", "state"}, "up_to")
 		if r.has("up_to") {
-			upTo := r.object("up_to", r.fields["up_to"])
-			upTo.keys([]string{"copy", "mailbox"})
-			a.UpTo = &MailCopy{Copy: upTo.integer("copy", JSONSequenceMax), Mailbox: upTo.streamIdentity("mailbox")}
+			upTo := r.integer("up_to", JSONSequenceMax)
+			a.UpTo = &upTo
 		}
 	case AnswerStateWaits:
 		r.keys([]string{"id", "state", "since"})
@@ -205,8 +198,7 @@ func EncodeAnswer(a Answer) ([]byte, error) {
 	switch a.State {
 	case AnswerStateNone:
 		if a.UpTo != nil {
-			out = strconv.AppendUint(append(out, `,"up_to":{"copy":`...), a.UpTo.Copy, 10)
-			out = append(appendJSONString(append(out, `,"mailbox":`...), a.UpTo.Mailbox), '}')
+			out = strconv.AppendUint(append(out, `,"up_to":`...), *a.UpTo, 10)
 		}
 	case AnswerStateWaits:
 		out = appendJSONString(append(out, `,"since":`...), canonicalTime(a.Since))
