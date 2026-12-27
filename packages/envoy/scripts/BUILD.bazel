@@ -278,7 +278,10 @@ harness_test(
     name = "forced_order_prepare_test",
     size = "small",
     src = "forced-order-prepare.test.sh",
-    data = ["forced-order.sh"],
+    data = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ],
 )
 
 # keep

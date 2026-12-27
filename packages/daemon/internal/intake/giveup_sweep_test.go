@@ -187,11 +187,11 @@ func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
 	stop := startConsume(t, js, spec, pool, alwaysFails)
 	notice := keptNoticeNamed(t, "expired")
-	ready := envelopeJSON(t, "listener-ready-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"at":%d}`, ListenerWakeReady, time.Now().UnixMilli()))
+	wake := envelopeJSON(t, "agent-wake-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"session":"session-sweep","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli()))
 	failing := map[string]uint64{
 		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
 		githubConsumerName(spec.Project):   publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1)).Sequence,
-		WakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
+		WakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, wake).Sequence,
 		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body)).Sequence,
 	}
 	for logical, seq := range failing {

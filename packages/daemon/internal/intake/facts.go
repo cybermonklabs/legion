@@ -1611,6 +1611,7 @@ type KeptNotice struct {
 func (KeptNotice) namedIssue() (string, bool) { return "", false }
 
 func (n KeptNotice) ReadState() *string { return n.readState }
+
 type OlderPluginTask struct {
 	Issue string
 	Role  claim.Role

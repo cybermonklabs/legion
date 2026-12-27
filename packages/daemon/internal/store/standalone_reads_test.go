@@ -184,7 +184,7 @@ func TestAStandaloneReadJoinsTheTransactionItsCallerHasOpen(t *testing.T) {
 	s := migratedStore(t)
 	ctx := pg.Track(context.Background(), pg.ClassUnmarked)
 	committed := tmuxClaim("legion-LEGION-209-implementer")
-	if err := s.PutClaim(ctx, committed); err != nil {
+	if _, err := s.PutClaim(ctx, committed); err != nil {
 		t.Fatalf("put the committed claim: %v", err)
 	}
 	const committedKey = "legion-outbox:7:1797000000000000"
@@ -196,7 +196,7 @@ func TestAStandaloneReadJoinsTheTransactionItsCallerHasOpen(t *testing.T) {
 		written := tmuxClaim("legion-LEGION-209-tester")
 		const writtenKey = "legion-outbox:8:1797000000000000"
 		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := s.PutClaimTx(ctx, tx, written); err != nil {
+			if _, err := s.putClaim(ctx, tx, written); err != nil {
 				return err
 			}
 			if err := KeepPublishedNoticeKey(ctx, s.pool, writtenKey); err != nil {
