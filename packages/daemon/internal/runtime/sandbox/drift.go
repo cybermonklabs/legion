@@ -532,7 +532,13 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 				return fmt.Errorf("replace %s's pod: pod %s is no longer the pod of its sandbox, so this round records nothing: %w", of, podUID, runtime.ErrPodGone)
 			}
 			if written, err = r.recordEnding(ctx, s, stands, true, roundReplacement, op); err != nil {
-				return fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
+				failed := fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
+				landed, readErr := r.markLanded(ctx, s, displacing(stands.UID, roundReplacement, op))
+				if landed == nil {
+					return errors.Join(failed, readErr)
+				}
+				written, marked = landed, true
+				return fmt.Errorf("%w; the Sandbox holds the mark all the same, so the mark stands", failed)
 			}
 			marked = true
 			return nil
@@ -562,22 +568,48 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 	return mark, nil
 }
 
+// markLanded reads the Sandbox from the API server after a mark whose write answered an error, and
+// answers it when the write landed all the same, as a write whose answer was lost does: the same
+// UID, carrying the marks as displacing wrote them. The mark then stands, and the round holds it as
+// its own, so a retry finds it rather than writing it again.
+func (r *Runtime) markLanded(ctx context.Context, s *sandbox, marks map[string]*string) (*sandbox, error) {
+	live, err := r.readSandbox(ctx, s.Name)
+	if err != nil || live == nil || live.UID != s.UID {
+		return nil, err
+	}
+	for key, value := range marks {
+		want := ""
+		if value != nil {
+			want = *value
+		}
+		if live.Annotations[key] != want {
+			return nil, nil
+		}
+	}
+	return live, nil
+}
+
 // awaitMarkStored keeps the pod's turn until the runtime's Sandbox store holds the round's mark as
 // written; a call that wrote none (a replay, or a pod already marked) waits for nothing. The next
-// round or launch over the pod decides from that store, so one that took the turn first would read
-// no mark: it would not refuse another operation as foreign, and it would write its own operation's
-// mark again instead of replaying it. A resourceVersion cannot be ordered, so the store is read for
-// the written UID and marks; under the pod's turn nothing else in this runtime writes them. A store
-// that does not hold them within the bound is a wait, so the call fails closed and its retry reads
-// them.
+// round over the pod decides from that store, so one that took the turn first would read no mark: it
+// would not refuse another operation as foreign, and it would write its own operation's mark again
+// instead of replaying it. A resourceVersion cannot be ordered, so the store is read for the written
+// UID and marks; under the pod's turn nothing else in this runtime writes them. A Sandbox the store
+// holds no more, or holds under another UID, is gone or replaced, and the next round reads that.
+// A store that does not hold the mark within the bound or the caller's deadline is a wait, so the
+// call fails closed and its retry reads the mark; past that bound the next round can still read the
+// store without it, which only a read from the API server would close.
 func (r *Runtime) awaitMarkStored(ctx context.Context, written *sandbox, podUID, of string) error {
 	if written == nil {
 		return nil
 	}
 	err := r.await(ctx, r.bootTimeout, "the Sandbox store to hold the round's mark on "+written.Name, func(context.Context) (bool, error) {
 		stored, err := r.storedSandbox(written.Name)
-		if err != nil || stored == nil || stored.UID != written.UID {
+		if err != nil {
 			return false, err
+		}
+		if stored == nil || stored.UID != written.UID {
+			return true, nil
 		}
 		for _, key := range []string{roundDisplacedAnnotation, roundOperationAnnotation, displacedAnnotation} {
 			if stored.Annotations[key] != written.Annotations[key] {
@@ -586,15 +618,15 @@ func (r *Runtime) awaitMarkStored(ctx context.Context, written *sandbox, podUID,
 		}
 		return true, nil
 	})
-	if err == nil || ctx.Err() != nil {
-		return err
+	if err == nil {
+		return nil
 	}
-	return fmt.Errorf("replace %s's pod: %w", of, &runtime.AwaitingPodRound{
+	return fmt.Errorf("replace %s's pod: %w", of, errors.Join(&runtime.AwaitingPodRound{
 		Pod: runtime.Locator{Runtime: runtime.RuntimeSandbox, Sandbox: &runtime.SandboxLocator{
 			Namespace: r.namespace, Name: written.Name, PodUID: podUID,
 		}},
 		Reason: fmt.Sprintf("the round marked pod %s, and the Sandbox store does not hold that mark yet (%v); the next try reads it", podUID, err),
-	})
+	}, ctx.Err()))
 }
 
 func (r *Runtime) stopPodRoles(ctx context.Context, s *sandbox, pod *corev1.Pod) error {
