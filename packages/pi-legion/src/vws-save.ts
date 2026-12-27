@@ -1,6 +1,7 @@
 /**
- * After a tool call that can write in a virtual workspace, ask vwsd on record.sock to
- * save off the pod. Only shutdown waits for its save in the foreground.
+ * After a tool call that can write in a virtual workspace, ask vwsd on record.sock to save off
+ * the pod and wait up to 2 s (spec R4.1); the tool result states the answer. Without a working
+ * save service the tool result says that nothing is saved off the pod.
  * The messages are those of vws.proto beside this file, a byte copy of lattice's
  * proto/lattice/vws/v1/vws.proto; vws-save.test.ts holds this encoding to protobuf-go's.
  */
@@ -10,7 +11,7 @@ import { connect } from "node:net";
 export const RECORD_SOCKET = "/vws/run/record.sock";
 /** Where vwsd mounts virtual workspaces; a workspace elsewhere is a checkout, which saves nothing. */
 const WORKSPACES_ROOT = "/vws/workspaces/";
-/** The detached request's bound before vwsd reports pending work. */
+/** How long a tool call waits for its save (R4.1) before vwsd reports what is still pending. */
 export const SAVE_WAIT_MS = 2000;
 export const FINAL_SAVE_WAIT_MS = 120_000;
 // The shim gives the process 5s to exit. Leave time for the readiness read (500ms),
@@ -26,12 +27,30 @@ const READ_ONLY_TOOLS: Record<string, true> = {
   find: true,
   ls: true,
   web_search: true,
-  lsp: true,
   wait: true,
 };
 
-export function canWrite(toolName: string): boolean {
-  return READ_ONLY_TOOLS[toolName] !== true;
+/**
+ * The lsp actions that only read: omp's LSP_READONLY_ACTIONS, in
+ * packages/coding-agent/src/lsp/servers.ts of the pinned oh-my-pi. Its other actions, such as
+ * rename, code_actions and format, can edit files.
+ */
+const LSP_READ_ONLY_ACTIONS: Record<string, true> = {
+  diagnostics: true,
+  definition: true,
+  type_definition: true,
+  implementation: true,
+  references: true,
+  hover: true,
+  symbols: true,
+  status: true,
+  capabilities: true,
+};
+
+export function canWrite(toolName: string, input: Readonly<Record<string, unknown>>): boolean {
+  if (toolName !== "lsp") return READ_ONLY_TOOLS[toolName] !== true;
+  const action = typeof input.action === "string" ? input.action.toLowerCase() : "";
+  return LSP_READ_ONLY_ACTIONS[action] !== true;
 }
 
 /** The virtual workspace the session works in, or undefined in a checkout. */
@@ -61,7 +80,6 @@ export interface SaveAnswer {
   unsavedSinceMs?: number;
   pendingReason?: string;
   scratchPending?: boolean;
-  permanentRefusal?: boolean;
 }
 
 export function hasWorkspaceOmissions(answer: SaveAnswer): boolean {
@@ -195,7 +213,6 @@ export function decodeSaveAnswer(envelope: Uint8Array): SaveAnswer {
         if (f === 7 && typeof v === "number" && v > 0 && v <= 8.64e15) answer.unsavedSinceMs = v;
         if (f === 8 && v instanceof Uint8Array) answer.pendingReason = textDecoder.decode(v);
         if (f === 9 && typeof v === "number") answer.scratchPending = v !== 0;
-        if (f === 10 && typeof v === "number") answer.permanentRefusal = v !== 0;
       }
       return answer;
     }
@@ -270,23 +287,17 @@ export async function saveAvailability(
   }
 }
 
-interface PendingWrite {
-  sessionId: string;
-  toolCallId: string;
-  since: number;
+/** Why nothing is saved: saves are off (false), or no save service answered (undefined). */
+function noSaveLine(enabled: false | undefined): string {
+  const why =
+    enabled === false ? "saves are off in this pod" : "no save service answered in this pod";
+  return `save: local (${why}); nothing is saved off the pod`;
 }
 
-/** The agent can report pending edits while vwsd works on one coalesced request. */
+/** The saves of one virtual workspace. Each call that can write waits for its own save. */
 export class WorkspaceSaves {
   private checking?: Promise<boolean | undefined>;
   private availability?: boolean;
-  private pending?: PendingWrite;
-  private unsavedSince?: number;
-  private warned = false;
-  private received?: SaveAnswer;
-  private completed?: SaveAnswer[];
-  private running = false;
-  private closing = false;
 
   constructor(
     private readonly socket: string,
@@ -305,41 +316,27 @@ export class WorkspaceSaves {
     return this.checking;
   }
 
-  wrote(sessionId: string, toolCallId: string): string | undefined {
-    const now = Date.now();
-    this.unsavedSince ??= now;
-    const received = this.received;
-    if (received?.state === "superseded") return this.withCompletedSaves(saveLine(received), received);
-
-    this.pending = { sessionId, toolCallId, since: this.pending?.since ?? now };
-    void this.drain(sessionId);
-    if (this.availability === false) return undefined;
-
-    if (received?.permanentRefusal) return this.withCompletedSaves(saveLine(received), received);
-    const since = this.unsavedSince;
-    const at = new Date(since).toISOString();
-    const warn = !this.warned && now - since >= 60_000;
-    if (warn) this.warned = true;
-    const notice = warn
-      ? `save warning: edits since ${at} may still be only on this pod`
-      : `saving. Edits since ${at} may still be only on this pod`;
-    return this.withCompletedSaves(notice);
+  /** The tool result's line for a call that can write. */
+  async wrote(sessionId: string, toolCallId: string): Promise<string> {
+    const enabled = await this.check(sessionId);
+    if (enabled !== true) return noSaveLine(enabled);
+    const answer = await requestSave(
+      this.socket,
+      {
+        sessionId,
+        toolCallId,
+        waitMs: SAVE_WAIT_MS,
+        workspacePath: this.workspacePath,
+        reportProgress: true,
+      },
+      SAVE_WAIT_MS + 500
+    );
+    return saveLine(answer);
   }
 
-  private withCompletedSaves(notice: string, current?: SaveAnswer): string {
-    const completed = this.completed;
-    this.completed = undefined;
-    if (completed === undefined) return notice;
-    for (let i = completed.length - 1; i >= 0; i--) {
-      const prior = completed[i];
-      if (prior !== current) notice = `Previous ${saveLine(prior)}\n${notice}`;
-    }
-    return notice;
-  }
-
+  /** Shutdown's save, or undefined where no working save service could take it. */
   async finalSave(sessionId: string): Promise<SaveAnswer | undefined> {
-    this.closing = true;
-    if ((await this.check(sessionId)) === false) return undefined;
+    if ((await this.check(sessionId)) !== true) return undefined;
     return requestSave(
       this.socket,
       {
@@ -352,48 +349,6 @@ export class WorkspaceSaves {
       },
       FINAL_SAVE_REPLY_MS
     );
-  }
-
-  private takePending(): PendingWrite | undefined {
-    const pending = this.pending;
-    this.pending = undefined;
-    return pending;
-  }
-
-  private async drain(sessionId: string): Promise<void> {
-    if (this.running || this.closing) return;
-    this.running = true;
-    try {
-      if (!(await this.check(sessionId))) return;
-      while (!this.closing) {
-        const write = this.takePending();
-        if (write === undefined) break;
-        const answer = await requestSave(
-          this.socket,
-          {
-            sessionId: write.sessionId,
-            toolCallId: write.toolCallId,
-            waitMs: SAVE_WAIT_MS,
-            workspacePath: this.workspacePath,
-            reportProgress: true,
-          },
-          SAVE_WAIT_MS + 500
-        );
-        this.received = answer;
-        // There is at most one in-flight save and one queued write between tool results.
-        (this.completed ??= []).push(answer);
-        if (answer.state === "recorded" && !hasWorkspaceOmissions(answer)) {
-          this.unsavedSince = this.pending?.since;
-          this.warned = false;
-        } else if (answer.state === "superseded") {
-          break;
-        } else if (answer.unsavedSinceMs !== undefined) {
-          this.unsavedSince = Math.min(this.unsavedSince ?? write.since, answer.unsavedSinceMs);
-        }
-      }
-    } finally {
-      this.running = false;
-    }
   }
 }
 

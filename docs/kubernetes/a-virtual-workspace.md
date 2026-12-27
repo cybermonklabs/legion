@@ -113,8 +113,9 @@ Each call names the session that makes it.
 The shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSION_ID`: the id of `--session-id` or `--resume`, or the id a resumed session file's name holds.
 Where the launch names no session, the shim of a virtual-mode pod chooses one and starts Oh My Pi with `--session-id <id>`; the image probe holds a virtual deployment's Oh My Pi to that flag (`legion probe-image --virtual-workspace`).
 
-After a tool call that can write, Oh My Pi asks the sidecar to save without waiting for the save to finish.
-The tool result warns while the latest write may still be only on the pod and reports earlier save replies that arrived since the last result, including any omitted paths or scratch.
+After a tool call that can write, Oh My Pi asks the sidecar to save and waits up to 2 s for the answer, which the tool result states: `local`, `stored`, `recorded` or `superseded`, with any path the save did not capture or cover in time and any scratch it did not save.
+A read, including an `lsp` action that only reads, asks for no save.
+Where the sidecar has no save service, says saves are off, or does not answer its status request, the tool result says the write is `local` and that nothing is saved off the pod, and shutdown asks for no final save and reports none.
 On shutdown the harness asks for one final save. It waits at most one second for the reply, so it has time to report an incomplete or unconfirmed save to the daemon before the worker stops. The sidecar can keep saving after the harness stops waiting.
 Project release waits within its existing stop deadline if the identified pod reports that the final save is pending.
 A launcher or sidecar that cannot report save status adds no wait.

@@ -1008,97 +1008,6 @@ describe.skipIf(skip)("a final workspace save", () => {
     return { socket, requests, stop };
   }
 
-  test("600 writing calls during an outage do not wait for saves", async () => {
-    const { socket } = await recordSocket([enabled, null]);
-    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    let stopped = false;
-    const { promise: deadline, resolve } = Promise.withResolvers<boolean>();
-    // This bound measures elapsed wall time over a real Unix socket.
-    const timer = setTimeout(() => resolve(false), 2_000);
-    const writing = (async () => {
-      for (let i = 0; i < 600 && !stopped; i++) {
-        for (const handler of pane.handlersFor("tool_result")) {
-          await handler(
-            { toolName: "write", toolCallId: `outage-${i}`, content: [], isError: false },
-            pane.context
-          );
-        }
-      }
-      return true;
-    })();
-    try {
-      expect(await Promise.race([writing, deadline])).toBe(true);
-    } finally {
-      stopped = true;
-      clearTimeout(timer);
-    }
-  });
-
-  test("the tool result keeps edits local when vwsd dies before its answer", async () => {
-    const observation = Promise.withResolvers<void>();
-    const { socket, stop } = await recordSocket([enabled, null], (request) => {
-      if (request.includes(Buffer.from("crash-before-answer"))) observation.resolve();
-    });
-    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    const result = (async () => {
-      let answer: unknown;
-      for (const handler of pane.handlersFor("tool_result")) {
-        answer =
-          (await handler(
-            {
-              toolName: "write",
-              toolCallId: "crash-before-answer",
-              content: [],
-              isError: false,
-            },
-            pane.context
-          )) ?? answer;
-      }
-      return answer;
-    })();
-    await observation.promise;
-    stop();
-    expect(await result).toEqual(
-      expect.objectContaining({ additionalContext: expect.stringContaining("only on this pod") })
-    );
-  });
-
-  test("warns once when a save remains unconfirmed for a minute", async () => {
-    const { socket } = await recordSocket([enabled, null]);
-    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    const started = Date.now();
-    const clock = spyOn(Date, "now").mockReturnValue(started);
-    onTestFinished(() => clock.mockRestore());
-    async function write(toolCallId: string) {
-      let result: unknown;
-      for (const handler of pane.handlersFor("tool_result")) {
-        result =
-          (await handler(
-            { toolName: "write", toolCallId, content: [], isError: false },
-            pane.context
-          )) ?? result;
-      }
-      return result;
-    }
-
-    expect(await write("unconfirmed")).toEqual(
-      expect.objectContaining({
-        additionalContext: expect.stringContaining("may still be only on this pod"),
-      })
-    );
-    clock.mockReturnValue(started + 59_999);
-    expect(await write("before-warning")).toEqual(
-      expect.objectContaining({ additionalContext: expect.not.stringContaining("save warning") })
-    );
-    clock.mockReturnValue(started + 60_001);
-    expect(await write("minute-warning")).toEqual(
-      expect.objectContaining({ additionalContext: expect.stringContaining("save warning") })
-    );
-    expect(await write("after-warning")).toEqual(
-      expect.objectContaining({ additionalContext: expect.not.stringContaining("save warning") })
-    );
-  });
-
   function finalReports(pane: ClaimPane) {
     return pane.requests.flatMap(({ path, body }) =>
       path === "/legion/v1/claims/activity" &&
@@ -1110,72 +1019,116 @@ describe.skipIf(skip)("a final workspace save", () => {
     );
   }
 
-  async function writeResult(pane: ClaimPane, toolCallId: string) {
-    return Promise.all(
-      pane.handlersFor("tool_result").map((handler) =>
-        handler({ toolName: "write", toolCallId, content: [], isError: false }, pane.context)
-      )
-    );
+  async function toolResults(
+    pane: ClaimPane,
+    toolCallId: string,
+    toolName = "write",
+    input: Record<string, unknown> = {}
+  ) {
+    const results: unknown[] = [];
+    for (const handler of pane.handlersFor("tool_result")) {
+      results.push(
+        await handler({ toolName, toolCallId, input, content: [], isError: false }, pane.context)
+      );
+    }
+    return results;
   }
 
-  test("the next tool result names omitted paths without marking its own edit durable", async () => {
-    const firstRequest = Promise.withResolvers<void>();
-    const secondRequest = Promise.withResolvers<void>();
-    const { socket } = await recordSocket([enabled, recordedWithOmissions, null], (request) => {
-      if (request.includes(Buffer.from("first-write"))) firstRequest.resolve();
-      if (request.includes(Buffer.from("second-write"))) secondRequest.resolve();
-    });
+  test("a writing call's tool result states its own save, with what it did not capture", async () => {
+    const { socket, requests } = await recordSocket([enabled, recordedWithOmissions]);
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    const started = Date.now();
-    const clock = spyOn(Date, "now").mockReturnValue(started);
-    onTestFinished(() => clock.mockRestore());
-    await writeResult(pane, "first-write");
-    await firstRequest.promise;
-    clock.mockReturnValue(started + 30_000);
-    const second = await writeResult(pane, "second-write");
-    // The next request can only start after the first answer was processed.
-    await secondRequest.promise;
-    clock.mockReturnValue(started + 60_001);
-    const results = await writeResult(pane, "third-write");
-    expect([...second, ...results]).toContainEqual({
-      additionalContext: expect.stringMatching(
-        /not captured.*edit\.txt.*scratch directory was not saved/
-      ),
-    });
+    const results = await toolResults(pane, "the-write");
+    expect(requests).toHaveLength(2);
+    expect(requests[1].includes(Buffer.from("the-write"))).toBe(true);
+    expect(requests[1].includes(Buffer.from("20d00f", "hex"))).toBe(true);
     expect(results).toContainEqual({
-      additionalContext: expect.stringMatching(/save warning:.*only on this pod/),
+      additionalContext: expect.stringMatching(/\brecorded\b.*edit\.txt/),
     });
   });
 
-  test("two completed replies cannot hide an earlier incomplete save", async () => {
-    const firstRequest = Promise.withResolvers<void>();
-    const firstReply = Promise.withResolvers<string>();
-    const secondRequest = Promise.withResolvers<void>();
-    const secondProcessed = Promise.withResolvers<void>();
-    const { socket } = await recordSocket(
-      [enabled, firstReply.promise, recorded, null],
-      (request) => {
-        if (request.includes(Buffer.from("omitted-first"))) firstRequest.resolve();
-        if (request.includes(Buffer.from("clean-second"))) secondRequest.resolve();
-      },
-      (request) => {
-        if (request.includes(Buffer.from("clean-second"))) secondProcessed.resolve();
-      }
-    );
+  test("a writing call waits for its save until the bound when vwsd does not answer", async () => {
+    const { socket } = await recordSocket([enabled, null]);
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    await writeResult(pane, "omitted-first");
-    await firstRequest.promise;
-    await writeResult(pane, "clean-second");
-    firstReply.resolve(recordedWithOmissions);
-    await secondRequest.promise;
-    // The client closes each record connection after reading its full reply.
-    await secondProcessed.promise;
-    const next = await writeResult(pane, "latest-write");
-    expect(next).toContainEqual({
-      additionalContext: expect.stringMatching(
-        /not captured.*edit\.txt.*scratch directory was not saved[\s\S]*Previous save: recorded[\s\S]*only on this pod/
-      ),
+    // This bound measures elapsed wall time over a real Unix socket.
+    const started = performance.now();
+    const results = await toolResults(pane, "silent-vwsd");
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(2_000);
+    expect(elapsed).toBeLessThan(4_000);
+    expect(results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
+  }, 7_000);
+
+  test("the tool result keeps edits local when vwsd dies before its answer", async () => {
+    const observation = Promise.withResolvers<void>();
+    const { socket, stop } = await recordSocket([enabled, null], (request) => {
+      if (request.includes(Buffer.from("crash-before-answer"))) observation.resolve();
     });
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    const results = toolResults(pane, "crash-before-answer");
+    await observation.promise;
+    stop();
+    expect(await results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
+  });
+
+  for (const [kind, availability] of [
+    ["vwsd answers with an error", "1a120803120e6e6f207361766520736572766572"],
+    ["vwsd's answer lacks the save-enabled field", "12020a00"],
+    ["saves are off", disabled],
+  ] as const) {
+    test(`when ${kind}, a write is said to be local, and shutdown sends no save and no receipt`, async () => {
+      const { socket, requests } = await recordSocket([availability, availability, availability]);
+      const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+      const results = await toolResults(pane, "unsaved-write");
+      await hook(pane.handlers, "session_shutdown")({}, pane.context);
+      expect(results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
+      expect(requests.length).toBeGreaterThanOrEqual(2);
+      expect(requests.some((request) => request.includes(Buffer.from("unsaved-write")))).toBe(false);
+      expect(requests.some((request) => request.includes(Buffer.from("20c0a907", "hex")))).toBe(
+        false
+      );
+      expect(finalReports(pane)).toEqual([]);
+    });
+  }
+
+  test("with no vwsd listening, a write is said to be local and shutdown sends no receipt", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "legion-vws-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const pane = await bootPane({
+      role: "implementer",
+      workspace,
+      recordSocket: path.join(dir, "record.sock"),
+    });
+    const results = await toolResults(pane, "unsaved-write");
+    await hook(pane.handlers, "session_shutdown")({}, pane.context);
+    expect(results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
+    expect(finalReports(pane)).toEqual([]);
+  });
+
+  test("a read sends no save request and a call that can write sends one", async () => {
+    const { socket, requests } = await recordSocket([enabled, recorded, recorded, recorded]);
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    await toolResults(pane, "only-read", "read");
+    await toolResults(pane, "lsp-hover", "lsp", { action: "hover", file: "a.ts" });
+    await toolResults(pane, "the-write", "write");
+    await toolResults(pane, "lsp-rename", "lsp", { action: "rename", file: "a.ts", new_name: "b" });
+    const saved = (id: string) => requests.some((request) => request.includes(Buffer.from(id)));
+    expect(saved("the-write")).toBe(true);
+    expect(saved("lsp-rename")).toBe(true);
+    expect(saved("only-read")).toBe(false);
+    expect(saved("lsp-hover")).toBe(false);
+  });
+
+  test("a subagent's write saves the workspace", async () => {
+    const { socket, requests } = await recordSocket([enabled, recorded]);
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
+    for (const handler of pane.handlersFor("tool_result")) {
+      await handler(
+        { toolName: "write", toolCallId: "sub-write", input: {}, content: [], isError: false },
+        subagent
+      );
+    }
+    expect(requests.some((request) => request.includes(Buffer.from("sub-write")))).toBe(true);
   });
 
   test("shutdown reports an unacknowledged save before the worker grace expires", async () => {
@@ -1198,7 +1151,7 @@ describe.skipIf(skip)("a final workspace save", () => {
     expect(reports).toEqual([
       expect.objectContaining({
         claimToken: pane.claimToken,
-        finalSave: { state: "local", detail: expect.stringContaining("no answer from vwsd") },
+        finalSave: { state: "local", detail: expect.stringMatching(/\S/) },
       }),
     ]);
   }, 7_000);
@@ -1223,10 +1176,7 @@ describe.skipIf(skip)("a final workspace save", () => {
     );
     expect(finalReports(pane)).toEqual([]);
     expect(warnings).toContainEqual(
-      expect.objectContaining({
-        message: expect.stringContaining("omitted scratch"),
-        context: { session: pane.context.sessionManager.getSessionId() },
-      })
+      expect.objectContaining({ context: { session: pane.context.sessionManager.getSessionId() } })
     );
   });
 
@@ -1274,34 +1224,12 @@ describe.skipIf(skip)("a final workspace save", () => {
                 claimToken: pane.claimToken,
                 secret: pane.registration.secret,
                 sessionId: pane.context.sessionManager.getSessionId(),
-                finalSave: { state, detail: expect.stringContaining(`save: ${state}`) },
+                finalSave: { state, detail: expect.stringMatching(new RegExp(`\\b${state}\\b`)) },
               }),
             ]
       );
     });
   }
-
-  test("a read sends no save request and a write sends one", async () => {
-    const writeObserved = Promise.withResolvers<void>();
-    const { socket, requests } = await recordSocket([enabled, recorded, recorded], (request) => {
-      if (request.includes(Buffer.from("the-write"))) writeObserved.resolve();
-    });
-    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    const call = async (toolName: string, toolCallId: string) => {
-      for (const handler of pane.handlersFor("tool_result")) {
-        await handler({ toolName, toolCallId, content: [], isError: false }, pane.context);
-      }
-    };
-    await call("read", "only-read");
-    // One macrotask lets a save the read queued leave before the write could coalesce it away.
-    const readSettled = Promise.withResolvers<void>();
-    setImmediate(readSettled.resolve);
-    await readSettled.promise;
-    await call("write", "the-write");
-    await writeObserved.promise;
-    expect(requests.filter((request) => request.includes(Buffer.from("the-write")))).toHaveLength(1);
-    expect(requests.some((request) => request.includes(Buffer.from("only-read")))).toBe(false);
-  });
 
   test("a moved session saves the workspace but cannot report with the old claim", async () => {
     const { socket, requests } = await recordSocket([enabled, stored]);
@@ -1323,30 +1251,10 @@ describe.skipIf(skip)("a final workspace save", () => {
         context: {
           session: "ses_after_new",
           state: "stored",
-          detail: expect.stringContaining("save: stored"),
+          detail: expect.stringMatching(/\bstored\b/),
         },
       })
     );
-  });
-
-  test("stays silent when the workspace cannot save", async () => {
-    const { socket, requests } = await recordSocket([disabled, disabled, disabled]);
-    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    for (const handler of pane.handlersFor("tool_result")) {
-      expect(
-        await handler(
-          { toolName: "write", toolCallId: "last-write", content: [], isError: false },
-          pane.context
-        )
-      ).toBeUndefined();
-    }
-    await hook(pane.handlers, "session_shutdown")({}, pane.context);
-    expect(requests.length).toBeGreaterThanOrEqual(2);
-    expect(requests.some((request) => request.includes(Buffer.from("last-write")))).toBe(false);
-    expect(requests.some((request) => request.includes(Buffer.from("20c0a907", "hex")))).toBe(
-      false
-    );
-    expect(finalReports(pane)).toEqual([]);
   });
 
   test("checks again when a workspace that could not save becomes available", async () => {

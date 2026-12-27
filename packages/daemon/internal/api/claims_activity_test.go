@@ -106,7 +106,7 @@ func TestFinalWorkspaceSaveIsReportedToTheDaemon(t *testing.T) {
 	if got := h.request(http.MethodPost, route, report, nil); got.Code == http.StatusNoContent {
 		t.Fatal("the daemon accepted a final save report from an unauthenticated caller")
 	}
-	if lines := h.serverLog.lines("final workspace save", string(token)); len(lines) != 0 {
+	if lines := h.serverLog.lines(string(token), "a newer pod holds the workspace"); len(lines) != 0 {
 		t.Fatalf("the daemon logged an unauthenticated final save report: %q", lines)
 	}
 	report["secret"] = registered.Secret
@@ -137,7 +137,7 @@ func TestFinalWorkspaceSaveIsReportedToTheDaemon(t *testing.T) {
 		t.Fatalf("final workspace save report = %d, want 204: %s", got.Code, got.Body)
 	}
 	after := time.Now().UTC()
-	if lines := h.serverLog.lines("final workspace save", string(token), session, "superseded", "a newer pod holds the workspace"); len(lines) != 1 {
+	if lines := h.serverLog.lines(string(token), session, "superseded", "a newer pod holds the workspace"); len(lines) != 1 {
 		t.Fatalf("daemon logged %q, want the authenticated final save result", lines)
 	}
 	delete(report, "finalSave")

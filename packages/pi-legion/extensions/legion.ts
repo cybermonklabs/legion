@@ -503,9 +503,10 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
   };
   pi.on("tool_result", async (event, context) => {
     if (!subagentEvent(context)) stallWatch?.resultDelivered(event);
-    if (!canWrite(event.toolName)) return;
-    const notice = currentWorkspaceSaves()?.wrote(saveSessionId(context), event.toolCallId);
-    return notice === undefined ? undefined : { additionalContext: notice };
+    if (!canWrite(event.toolName, event.input)) return;
+    const saves = currentWorkspaceSaves();
+    if (saves === undefined) return;
+    return { additionalContext: await saves.wrote(saveSessionId(context), event.toolCallId) };
   });
   pi.on("turn_end", async (_event, context) => {
     if (subagentEvent(context)) return;

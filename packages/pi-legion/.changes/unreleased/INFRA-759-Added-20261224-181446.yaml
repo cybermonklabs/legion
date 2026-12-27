@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-    A tool call that can write starts an asynchronous save in a ready virtual workspace. The result warns that the newest changes may still be on the pod and reports the previous save's result, including any omissions, when available. Reads and ordinary checkouts do not start a save. Shutdown asks for one final save and reports an unconfirmed or incomplete workspace save to the daemon.
+    In a virtual workspace, a tool call that can write asks the save sidecar to save and waits up to 2 s; its result states the save's state and any path the save did not capture. Reads, read-only `lsp` actions and ordinary checkouts ask for no save. Without a working save service the result says the write is local and nothing is saved off the pod, and shutdown reports nothing. Otherwise shutdown asks for one final save and reports an unconfirmed or incomplete workspace save to the daemon.
 time: 2026-12-24T18:14:46Z
 custom:
     Issue: INFRA-759
