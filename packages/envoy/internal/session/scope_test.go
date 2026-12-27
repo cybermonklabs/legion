@@ -114,7 +114,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client := givenUpClient(t)
+			client := setupNATS(t)
 			now := clocktest.New(time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC))
 			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 			ctx := testwait.Context(t)
@@ -195,7 +195,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 			}
 			t.Run(row.name+", "+clockName, func(t *testing.T) {
 				t.Parallel()
-				client := givenUpClient(t)
+				client := setupNATS(t)
 				now := clocktest.New(time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC))
 				r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 				other := openBindingRegistry(t, client, WithSessionClock(now.Now))
@@ -314,7 +314,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			}
 			t.Run(row.name+", "+clockName, func(t *testing.T) {
 				t.Parallel()
-				client := givenUpClient(t)
+				client := setupNATS(t)
 				now := clocktest.New(time.Date(2026, 12, 23, 6, 0, 0, 0, time.UTC))
 				r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 				other := openBindingRegistry(t, client, WithSessionClock(now.Now))
@@ -363,7 +363,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 // and the relay hands every frame. Control: the same narrowing of a broker token's entry writes.
 func TestARefusedRegistrationNarrowsNoServiceEntry(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	for _, row := range []struct {
@@ -394,7 +394,7 @@ func TestARefusedRegistrationNarrowsNoServiceEntry(t *testing.T) {
 
 func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	now := clocktest.New(time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC))
 	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 	ctx := testwait.Context(t)
@@ -877,7 +877,7 @@ func TestAStopCopiesTheLiveEntrysScopeOntoTheKnownRecord(t *testing.T) {
 
 func TestAStopWhoseCopyFailsDeletesNothing(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	known := openKnown(t, time.Now)
 	ctx := testwait.Context(t)
