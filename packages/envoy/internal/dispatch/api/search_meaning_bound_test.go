@@ -786,27 +786,16 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 
-	type meaningReach struct {
-		projects searchProjectScope
-		window   searchWindow
-	}
-	reachOf := map[string]meaningReach{}
-	for _, form := range new(searchMeaningForms).forms() {
-		reachOf[form.name] = meaningReach{form.projects, form.window}
-	}
 	sets := len(searchStatementsByKinds)
 	texts := map[string]string{}
 	want := 0
 	for set := range searchKinds(sets) {
-		reached := map[meaningReach]bool{}
-		for _, field := range set.statements().fields() {
-			switch reach, meaning := reachOf[field.name]; {
-			case !meaning:
-				want++
-			case !reached[reach]:
-				reached[reach] = true
-				want++
-			}
+		fields := set.statements().fields()
+		want += len(fields)
+		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
+			want -= 2
+		}
+		for _, field := range fields {
 			if _, named := texts[field.text]; !named {
 				texts[field.text] = searchSetStatementName(set, field.name)
 			}
