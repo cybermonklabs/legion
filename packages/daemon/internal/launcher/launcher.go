@@ -961,7 +961,7 @@ func flushRoleOutput(output []io.Writer) {
 func (m *manager) ghRoot(env []string) string {
 	switch {
 	case m.namespaced:
-		return filepath.Join(m.cfg.RolesDir, m.role, RoleGHDir)
+		return slotGHDir(m.cfg.RolesDir, m.role)
 	case m.cfg.GHDir != "":
 		return m.cfg.GHDir
 	}

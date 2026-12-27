@@ -269,7 +269,7 @@ func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 		}
 	}
 	for _, role := range slices.Sorted(maps.Keys(f.Roles)) {
-		if err := writeRoleFiles(filepath.Join(p.cfg.RolesDir, role), f.Roles[role]); err != nil {
+		if err := writeRoleFiles(p.cfg.RolesDir, role, f.Roles[role]); err != nil {
 			return fmt.Errorf("launcher: write role %s's credentials: %w", role, err)
 		}
 	}
@@ -278,7 +278,21 @@ func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 
 func (m *manager) refreshGitHub(f shimwire.LauncherRefreshGitHub) shimwire.LauncherRefreshGitHubResult {
 	answer := shimwire.LauncherRefreshGitHubResult{ID: f.ID}
-	if err := writeGitHubFiles(m.ghRoot(nil), f.GH); err != nil {
+	if len(f.GH) == 0 {
+		answer.OK = true
+		return answer
+	}
+	dir := m.ghRoot(nil)
+	var err error
+	switch {
+	case dir == "":
+		err = errors.New("launcher: a credential update is written to the slot's gh directory under its roles directory (--roles-dir), and this launcher has none")
+	case !filepath.IsAbs(dir):
+		err = fmt.Errorf("launcher: the slot's gh directory %q is not absolute", dir)
+	default:
+		err = writeGitHubFiles(dir, f.GH)
+	}
+	if err != nil {
 		answer.Error = err.Error()
 		return answer
 	}
@@ -286,11 +300,15 @@ func (m *manager) refreshGitHub(f shimwire.LauncherRefreshGitHub) shimwire.Launc
 	return answer
 }
 
-func writeRoleFiles(slot string, files shimwire.LauncherAdoptRole) error {
-	if err := writeAdopted(filepath.Join(slot, RoleLauncherDir), LauncherTokenFile, files.LauncherToken+"\n"); err != nil {
+func slotGHDir(rolesDir, role string) string {
+	return filepath.Join(rolesDir, role, RoleGHDir)
+}
+
+func writeRoleFiles(rolesDir, role string, files shimwire.LauncherAdoptRole) error {
+	if err := writeAdopted(filepath.Join(rolesDir, role, RoleLauncherDir), LauncherTokenFile, files.LauncherToken+"\n"); err != nil {
 		return fmt.Errorf("write the launcher token: %w", err)
 	}
-	return writeGitHubFiles(filepath.Join(slot, RoleGHDir), files.GH)
+	return writeGitHubFiles(slotGHDir(rolesDir, role), files.GH)
 }
 
 func writeGitHubFiles(dir string, files map[string]string) error {
@@ -330,7 +348,7 @@ func prepareRoleFiles(cfg Config, brokerTokenFile string) error {
 			}
 		}
 		if source != nil {
-			if err := copyProjectedRole(source, role, slot); err != nil {
+			if err := copyProjectedRole(source, cfg.RolesDir, role); err != nil {
 				return fmt.Errorf("launcher: copy slot %s's projected credentials: %w", role, err)
 			}
 		}
@@ -338,7 +356,7 @@ func prepareRoleFiles(cfg Config, brokerTokenFile string) error {
 	return nil
 }
 
-func copyProjectedRole(source *os.Root, role, slot string) error {
+func copyProjectedRole(source *os.Root, rolesDir, role string) error {
 	root, err := source.OpenRoot(role)
 	if err != nil {
 		return err
@@ -368,7 +386,7 @@ func copyProjectedRole(source *os.Root, role, slot string) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return writeRoleFiles(slot, files)
+	return writeRoleFiles(rolesDir, role, files)
 }
 
 // provision runs the adoption's workspace provision, `legion workspace-init provision` as the
