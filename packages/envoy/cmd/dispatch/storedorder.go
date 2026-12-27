@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,6 +60,10 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		return 1
 	}
 	defer database.Pool.Close()
+	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+		fmt.Fprintf(out, "stored-order: install the block schema from the store: %v\n", err)
+		return 1
+	}
 	ids := []string(artifacts)
 	if len(ids) == 0 {
 		if ids, err = docs.StoredOrderDocuments(ctx, database.Pool); err != nil {
@@ -87,7 +92,7 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		default:
 			clean++
 		}
-		if !report.Clean() && (report.Checked() || report.Refused != "" || len(artifacts) > 0) {
+		if !report.Clean() && (len(report.Mismatches) > 0 || report.Refused != "" || len(artifacts) > 0) {
 			exitCode = 1
 		}
 	}

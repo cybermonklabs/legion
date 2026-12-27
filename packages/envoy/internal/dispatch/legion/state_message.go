@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -244,11 +245,11 @@ const (
 
 // decodeStateMessage decodes one message's envelope, unless keying decoded it already, and its
 // payload, and converts each event into the observations it makes (decodeEvents). A message with
-// no project, no store, no sequence, sequences that do not run forwards or no time, events that do
-// not run from firstSeq to seq one sequence each, or an event whose value is not of its field's
-// type, does not decode. The events' rule is the contract's (legionStateMessage's refine): the
-// cursor moves to a message's seq (applyBatch), so a seq its events do not reach would move it
-// past every later event, and no whole read would follow.
+// no project, no store or one that holds U+0000, no sequence, sequences that do not run forwards or
+// no time, events that do not run from firstSeq to seq one sequence each, or an event whose value
+// is not of its field's type, does not decode. The events' rule is the contract's
+// (legionStateMessage's refine): the cursor moves to a message's seq (applyBatch), so a seq its
+// events do not reach would move it past every later event, and no whole read would follow.
 func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage, error) {
 	if envelope == nil {
 		var decoded contracts.Envelope
@@ -266,6 +267,8 @@ func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage
 		return stateMessage{}, errors.New("the message names no project")
 	case message.StateID == "":
 		return stateMessage{}, errors.New("the message names no store (stateId)")
+	case strings.ContainsRune(message.StateID, 0):
+		return stateMessage{}, errors.New("the message's store (stateId) holds U+0000, which PostgreSQL text cannot")
 	case message.FirstSeq < 1 || message.Seq < message.FirstSeq:
 		return stateMessage{}, fmt.Errorf("the message's sequences %d to %d do not run forwards from 1", message.FirstSeq, message.Seq)
 	case message.At.IsZero():

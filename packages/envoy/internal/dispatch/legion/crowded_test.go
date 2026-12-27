@@ -416,6 +416,35 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 	}
 }
 
+func TestAMessagePastTheCapWhoseStoreHoldsU0000IsFinished(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	rig.start()
+	daemon := newFakeDaemon(t, daemonState("INFRA", 30, inPhase("implementing")))
+	daemon.holds(t)
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
+	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 1 }, func() string {
+		return "control: INFRA's first message never made the starting read"
+	})
+	for seq := 12; seq < 12+stateMaxWaiting-1; seq++ {
+		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
+	}
+	rig.publish("INFRA", change(31, "INFRA-1", moved("phase", "testing")))
+	rig.awaitLogRecords(heldLine, 1)
+
+	rig.publishIn("INFRA", rig.run, rigStateID+"\x00", time.Now().UTC().Truncate(time.Microsecond), false,
+		change(32, "INFRA-1", moved("phase", "merging")))
+	last := rig.lastStreamSeq()
+	rig.waitFor(20*time.Second, func() bool {
+		info := rig.consumerInfo()
+		return info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == stateMaxWaiting+1
+	}, func() string {
+		return fmt.Sprintf("the message whose store holds U+0000 is not finished: %+v, and its database steps tried again: %v",
+			rig.consumerInfo(), rig.logRecords("legion intake: a database step failed; trying it again"))
+	})
+}
+
 func readsLockWaiters(t *testing.T, rig *intakeRig) int {
 	t.Helper()
 	var waiters int
