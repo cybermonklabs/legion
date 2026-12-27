@@ -11,9 +11,10 @@
 # its release stopped), shown (claims_live or claims_issue_lifecycle, claims_issue and
 # claims_tree, with indexed roots), launch-replay (the boot's replay of unapplied launches:
 # claims_live, the project's live claims, and claims_pkey, each claim an open run of the project's
-# issues names), migration (the send of a migrations.Migration's SQL,
-# which applies an embedded migration: no read at run time, so no plan row holds it, and migration
-# time and its tests prove it), and index-build (the daemon's build of an index of claims while it
+# issues names), migration (the send of a migrations.Migration's SQL, which applies an embedded
+# migration, or store.Store.RetireObsoleteWorkAtBoot's send of the functions its data migration runs at
+# boot to retire kept parked answers: the send creates functions and reads nothing, so no plan row
+# holds it, and migration time, that boot and their tests prove it), and index-build (the daemon's build of an index of claims while it
 # serves, store.Store.BuildClaimIndexes: one create index concurrently, drop index concurrently or
 # reindex index concurrently of an index of claims; no read with a plan, so no
 # plan row holds it, and its own tests prove it). The plan rows of internal/store and
@@ -98,6 +99,7 @@ internal/store Store.PutClaimStep 1 token
 internal/store Store.ReadClaim 1 token
 internal/store Store.RecordClaimsTx 1 live
 internal/store Store.ReleasePodReplacement 1 token
+internal/store Store.RetireObsoleteWorkAtBoot 1 migration
 internal/store Store.ShownClaimsPage 1 shown
 internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token
