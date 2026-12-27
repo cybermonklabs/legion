@@ -27,7 +27,7 @@ A fact passes through one pipeline:
   The bridge waits for the phase lifecycle's acknowledgment of each event.
   A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
   Queued turns report numbered provider outcomes through the claim API.
-  The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
+  The supervisor orders them with the turn outcomes the claim records and defers wait-expiry or design news while the exact retired assignment can still be restored.
   Wait news names an exact wait.
   An update-ask delivery leaves that wait standing only when the daemon recognizes the claim's issued key, including its once-forwarded form.
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
