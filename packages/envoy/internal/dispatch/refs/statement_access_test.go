@@ -104,8 +104,9 @@ func closureStatementLines(t *testing.T, ctx context.Context, pool *store.Pool, 
 // TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt reads the rows the edge statement and
 // both closure statements send, before node resolution, for bob, who may not read PRIV, and alice,
 // who may, each held (accessOutsider, accessInsider) and with a viewer that sees every row. A row
-// whose other end bob may not read is no row of his held inbound read; on his held outbound read a
-// tie to such an end is none, while a text link to it stays, its far end withheld by the loaders.
+// whose other end bob may not read is no row of his held inbound read. On his held outbound edge
+// read a tie to such an end is none and a text link to it stays. His outbound closure statement
+// answers every row. The loaders withhold the far end of each that stays, as his answers show.
 // Every other read answers every row.
 func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 	t.Parallel()
@@ -139,7 +140,7 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 	}
 	linksOut := rows{
 		every:   []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [decided_by]"},
-		bobHeld: []string{"artifact PRIV-1/secret [mentions]"},
+		bobHeld: []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [decided_by]"},
 	}
 	linksIn := rows{
 		every:   []string{"artifact PRIV-1/secret [mentions]", "comment " + accessPrivateComment + " [mentions]", "issue PUB-2 [mentions]"},

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 // referencesAccessConcurrentReads is how many of the comparison's read pairs are in flight at once:
@@ -64,7 +65,7 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 //
 //nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
 	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Readable })
 	requireReadableRows(t, full)
 	referencesAccessTimestampSwap(t, full.world, full.client)
@@ -107,7 +108,7 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 //
 //nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
 	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return !read.Readable })
 }
 
@@ -185,6 +186,13 @@ func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccess
 		return
 	}
 	t.Fatal("the X read has no spec attachment for the timestamp substitution")
+}
+
+func seedReferencesAccessWithout(
+	t testing.TB, client apitest.Client, database apitest.ReferencesAccessDatabase, full *apitest.ReferencesAccessWorld,
+) *apitest.ReferencesAccessWorld {
+	t.Helper()
+	return apitest.SeedReferencesAccessWithout(t, client, database, full, graphstore.Write)
 }
 
 type referencesAccessArm struct {
