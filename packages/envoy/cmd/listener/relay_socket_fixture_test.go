@@ -85,6 +85,7 @@ type relaySocketRigConfig struct {
 	checkContext              func() (context.Context, context.CancelFunc)
 	upgradeWait               time.Duration
 	brokerHTTP                *http.Client
+	movedAfterAdmission       time.Duration
 	newExpiryTimer            func(time.Duration) clock.Timer
 	connectOptions            []bus.ConnectOption
 }
@@ -151,6 +152,10 @@ func withUpgradeWait(wait time.Duration) relaySocketRigOption {
 
 func withBrokerHTTP(client *http.Client) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.brokerHTTP = client }
+}
+
+func withClockMovedAfterAdmission(d time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.movedAfterAdmission = d }
 }
 
 func withExpiryTimer(newTimer func(time.Duration) clock.Timer) relaySocketRigOption {
@@ -262,7 +267,14 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	sockets.now = clock.now
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
-	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+	var admitted http.Handler = routes
+	if config.movedAfterAdmission > 0 {
+		admitted = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clock.advance(config.movedAfterAdmission)
+			routes.ServeHTTP(w, r)
+		})
+	}
+	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, admitted))
 	if config.held != nil {
 		server.Listener = config.held.listen(server.Listener)
 	}

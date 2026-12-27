@@ -3689,7 +3689,7 @@ func TestCheckSelfHealth_HealthyReturnsNil(t *testing.T) {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err != nil {
+	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil, nil); err != nil {
 		t.Fatalf("healthy probe should not error: %v", err)
 	}
 }
@@ -3710,17 +3710,17 @@ func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 
 	bustest.Close(t, client)
 
-	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err == nil {
+	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil, nil); err == nil {
 		t.Fatal("probe after conn close should return error")
 	}
 }
 
 func TestCheckSelfHealth_DurableProbeFailurePropagates(t *testing.T) {
 	t.Parallel()
-	if err := checkSelfHealth(nil, nil, func() error { return nil }); err != nil {
+	if err := checkSelfHealth(nil, nil, func() error { return nil }, nil); err != nil {
 		t.Fatalf("healthy durable probe should not error: %v", err)
 	}
-	err := checkSelfHealth(nil, nil, func() error { return natsgo.ErrConsumerNotFound })
+	err := checkSelfHealth(nil, nil, func() error { return natsgo.ErrConsumerNotFound }, nil)
 	if err == nil {
 		t.Fatal("missing durable consumer should surface as unhealthy")
 	}
@@ -4311,6 +4311,7 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		const trials = 64
+		const interval = 10 * time.Millisecond
 		stuck := errors.New("durable consumer not found")
 		probedAfterStop, terminatedAfterStop := 0, 0
 		for range trials {
@@ -4333,12 +4334,12 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 					connected,
 					nil,
 					func() { terminates.Add(1) },
-					monitorTestInterval,
+					interval,
 					2,
 				)
 			}()
 			testwait.Receive(t, "the connected check after the first probe", held)
-			time.Sleep(2 * monitorTestInterval)
+			time.Sleep(2 * interval)
 			cancel()
 			close(release)
 			testwait.Receive(t, "the stopped monitor to return", done)
@@ -4386,11 +4387,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 		defer close(done)
 		runSelfHealthMonitor(ctx, clk, logger,
 			func() error {
-				checkCopiedBuckets(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, missing)
-				err := checkSelfHealth(caches, nil, nil)
-				if err == nil {
-					err = missing.err()
-				}
+				err := probeSelfHealth(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, nil, missing, caches, nil, nil)
 				last.Store(&err)
 				probes.Add(1)
 				return err
@@ -4594,7 +4591,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	if registry.NeedsRead() {
 		t.Fatal("with its probe's re-read of the recreated bucket due, the interest copy reads as needing a read, which the self-health probe reports without the watcher's end")
 	}
-	probe := func() error { return checkSelfHealth(caches, nil, nil) }
+	probe := func() error { return checkSelfHealth(caches, nil, nil, nil) }
 	err = probe()
 	if err == nil {
 		t.Fatal("the self-health probe passed with the interest bucket recreated under its watcher, want the watcher's end")
