@@ -535,6 +535,88 @@ func TestOverlappingChallengesAnswerOneInstanceEach(t *testing.T) {
 	}
 }
 
+// A restart: the executor comes back on a new boot with a new incarnation. The session continues
+// under it at once, every claim made under the incarnation it replaced is refused, and the reaper
+// that forked nothing still owes evidence no live process can give - only the fence of that boot
+// ends it, and then the stop completes.
+func TestARestartContinuesAndItsStaleIncarnationIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, started := registeredToolWorkspace(t, l, "restart-exec")
+	stale := reporterOf(t, started)
+	epoch := acquire(t, l, sid, "driver")
+
+	reg := Registration{Executor: Executor{ID: started.ExecutorID, URL: "http://127.0.0.1:1", Token: "test",
+		Incarnation: uuid.New()}, HostRef: "host:test:b2", Evidence: "reaper", RecordDirID: uuid.New()}
+	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+		t.Fatalf("the executor registered its restart: %v", err)
+	}
+	fresh := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+
+	// Nothing the replaced incarnation claims is taken: not a right, not evidence.
+	if _, err := l.ReserveToolAttempt(ctx, sid, stale, epoch, LaunchRequest{AttemptID: uuid.New(),
+		LaunchKind: "reaper", Generation: 2, LauncherID: uuid.New()}); !errors.Is(err, ErrFenced) {
+		t.Fatalf("the replaced incarnation reserved a right: %v, want ErrFenced", err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, stale, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: stale.ExecutorID, Incarnation: stale.Incarnation},
+			Generation: 1})); !errors.Is(err, ErrFenced) {
+		t.Fatalf("the replaced incarnation reported: %v, want ErrFenced", err)
+	}
+
+	// The restart works on the session at once: its own generation 1, and a call inside it.
+	reaper := reapGeneration(t, l, sid, fresh, epoch, 1, 1)
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, fresh, reaper.AttemptID, reaper.LauncherID,
+		executorForker()); err != nil || !granted {
+		t.Fatalf("the restart took its reaper's right: %v, %v", granted, err)
+	}
+	if err := l.HandoffLaunchTicket(ctx, sid, fresh, reaper.AttemptID, reaper.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatal(err)
+	}
+	start := started
+	start.CallID, start.ExecutorIncarnation = "after-restart", fresh.Incarnation.String()
+	mustWrite(t, l, sid, epoch,
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: start.CallID,
+			Name: "bash", Placement: event.PlacementExecutor}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start))
+	if _, err := l.AppendResult(ctx, sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor,
+		event.ToolResult{CallID: start.CallID, Status: event.StatusOK})); err != nil {
+		t.Fatalf("a call of the restarted executor: %v", err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+		event.TurnEnded{Turn: 1, Code: event.CodeDone}))
+
+	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-restart", Reason: "test"}), AppendOpts{})
+	drain, err := l.ConfirmDrained(ctx, sid, fresh, DrainRequest{RequestSeq: request,
+		Incarnation: fresh.Incarnation, Generation: 1})
+	if err != nil {
+		t.Fatalf("the restart's drain: %v", err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, fresh, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: fresh.ExecutorID, Incarnation: fresh.Incarnation},
+			Generation: 1, RequestSeq: request, Cutoff: drain.Cutoff, DrainID: &drain.DrainID})); err != nil {
+		t.Fatalf("the restart's report: %v", err)
+	}
+	// The boot that is gone owes evidence that no live process can give.
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-restart"})); !errors.Is(err, ErrStopNotDone) {
+		t.Fatalf("the stop completed over a boot that owes evidence: %v, want ErrStopNotDone", err)
+	}
+	fenceID, fenced, err := l.FenceExecutor(ctx, Fence{ExecutorID: stale.ExecutorID, Incarnation: stale.Incarnation,
+		HostRef: "host:test:b1", Method: "host_rebooted", Proof: reg.Token})
+	if err != nil || fenceID == 0 || !slices.Contains(fenced, sid) {
+		t.Fatalf("the fence of the replaced boot: %d, %v, %v; want it to name the session", fenceID, fenced, err)
+	}
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-restart"})); err != nil {
+		t.Fatalf("the stop after the fence: %v", err)
+	}
+}
+
 // settledIncarnations lists the incarnation of every aggregate the log wrote, in log order.
 func settledIncarnations(t *testing.T, l *PG, sid uuid.UUID) []uuid.UUID {
 	t.Helper()
