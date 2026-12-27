@@ -1044,9 +1044,15 @@ describe("launch_rpc", () => {
     for (const [wait, stdout] of [
       ['(rpc_await "$deadline" gone late false) 2>&1', "skill-scenarios: gone\n"],
       ['rpc_answer none success "$deadline"', ""],
+      [
+        '(rpc_prompt "$R/start.txt" "$deadline") 2>&1 | sed "s#$R/##g"; status=${PIPESTATUS[0]}',
+        "skill-scenarios: Oh My Pi exited before it answered the prompt of start.txt; see omp-stderr.txt\n",
+      ],
     ] as const) {
       const run = framedRpcRun({
+        response: "continue",
         script: [
+          'echo "Do the work." >"$R/start.txt"',
           "until_definition=$(declare -f rpc_until)",
           `eval "\${until_definition/rpc_until/rpc_clock_until}"`,
           'rpc_until() { kill "$omp_pid" 2>/dev/null; while kill -0 "$omp_pid" 2>/dev/null; do sleep 0.05; done; rpc_clock_until "$@"; }',

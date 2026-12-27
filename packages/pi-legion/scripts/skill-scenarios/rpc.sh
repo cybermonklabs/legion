@@ -244,7 +244,11 @@ rpc_prompt() {
     case $answer in
     true) return 0 ;;
     false) ;;
-    *) fail "Oh My Pi did not answer the prompt of $1 within 30 s; see $R/rpc-events.jsonl" ;;
+    *)
+      kill -0 "$omp_pid" 2>/dev/null ||
+        fail "Oh My Pi exited before it answered the prompt of $1; see $R/omp-stderr.txt"
+      fail "Oh My Pi did not answer the prompt of $1 within 30 s; see $R/rpc-events.jsonl"
+      ;;
     esac
     while :; do
       status=0
