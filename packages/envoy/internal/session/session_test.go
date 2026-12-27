@@ -4,21 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	session "github.com/sjawhar/envoy/internal/session"
 )
-
-func newSessionRegistry(t *testing.T, options ...session.SessionRegistryOption) *session.SessionRegistry {
-	t.Helper()
-	client := session.SetupNATS(t)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionTTL(10 * time.Second)}, options...)...)
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
-	return sessions
-}
 
 func TestResolve(t *testing.T) {
 	t.Parallel()
