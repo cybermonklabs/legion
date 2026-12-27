@@ -45,6 +45,9 @@ def observed_archives(ctx, go, roots, native, rewrite = None, relabel = None):
     found = False
     for archive in archive_closure(roots):
         info = archive.source
+        if info.importpath == NATIVE and ctx.label.name == "callables_generated":
+            found = True
+            continue
         deps = [rebuilt.get(dep.source.importmap, dep) for dep in info.deps]
         changed = info.importpath == NATIVE or info.importmap == relabel or any([before.data.file != after.data.file for before, after in zip(info.deps, deps)])
         if rewrite != None and rewrite.select(info):
