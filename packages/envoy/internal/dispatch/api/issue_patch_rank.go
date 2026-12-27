@@ -219,7 +219,10 @@ func (s *server) seenBlockersForLongLists(ctx context.Context, call issueWriteCa
 		seen, err = visibleBlockers(ctx, q, call.writer.callerProject, held)
 		return err
 	})
-	return seen, err
+	if err != nil || len(seen) <= contracts.MaxIssueBlockers {
+		return nil, err
+	}
+	return seen, nil
 }
 
 func (s *server) readIssueWritePreflight(ctx context.Context, read func(queryer) error) error {

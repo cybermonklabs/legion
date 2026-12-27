@@ -453,12 +453,14 @@ func TestABlockerWriteThatAddsNoneIsNeverRefusedForTheLimit(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		for person, unseen := range map[string]bool{"alice": true, "bob": false} {
 			t.Run(fmt.Sprintf("%s/private=%t", version, unseen), func(t *testing.T) {
-				database, mounted := newBlockerWriteServer(t, 21, true, unseen)
-				held := append(publicIssueKeys(2, 22), "PRIV-10")
+				database, mounted := newBlockerWriteServer(t, 22, true, unseen)
+				held := append(publicIssueKeys(2, 23), "PRIV-10")
 				patch := func(body map[string]any) *httptest.ResponseRecorder {
 					return issueWriteRequest(t, mounted, person, http.MethodPatch, "/api/"+version+"/issues/PUB-1", body)
 				}
-				kept := held[1:]
+				requireTaken(t, "remove one of twenty-three blockers", patch(map[string]any{"needs_remove": held[:1]}), http.StatusOK)
+				requireStoredBlockers(t, "after the removal of one", database, held[1:]...)
+				kept := held[2:]
 				dropped := patch(map[string]any{"blocked_by": kept})
 				requireTaken(t, "drop one of twenty-two blockers with a full list", dropped, http.StatusOK)
 				if answer := decodeBody[blockerChangeAnswer](t, dropped); !sameBlockerKeys(answer.BlockedBy, kept) {
@@ -468,9 +470,9 @@ func TestABlockerWriteThatAddsNoneIsNeverRefusedForTheLimit(t *testing.T) {
 				before := issueBoundaryRevisionOf(t, database, "PUB-1")
 				requireTaken(t, "add a held blocker over the limit", patch(map[string]any{"needs_add": kept[:1]}), http.StatusOK)
 				requireBlockerLimitRefusal(t, "a list that swaps a blocker over the limit",
-					patch(map[string]any{"blocked_by": append(slices.Clone(kept[1:]), "PUB-23")}), over)
+					patch(map[string]any{"blocked_by": append(slices.Clone(kept[1:]), "PUB-24")}), over)
 				requireBlockerLimitRefusal(t, "a merge that swaps a blocker over the limit",
-					patch(map[string]any{"needs_add": []string{"PUB-23"}, "needs_remove": kept[:1]}), over)
+					patch(map[string]any{"needs_add": []string{"PUB-24"}, "needs_remove": kept[:1]}), over)
 				if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
 					t.Fatal("a merge that moves no blocker or a refused write changed the issue or its events")
 				}
@@ -482,6 +484,29 @@ func TestABlockerWriteThatAddsNoneIsNeverRefusedForTheLimit(t *testing.T) {
 				requireStoredBlockers(t, "after the removal of every blocker", database)
 			})
 		}
+	}
+}
+
+func TestALongBlockerListIsRefusedFirstWhereNoIssueHoldsMore(t *testing.T) {
+	const over = "is 1 over the 20-item limit (21/20)"
+	database, mounted := newBlockerWriteServer(t, 20, false, false)
+	held := publicIssueKeys(2, 21)
+	before := issueBoundaryRevisionOf(t, database, "PUB-1")
+	for name, keys := range map[string][]string{
+		"one more":                      append(slices.Clone(held), "PUB-22"),
+		"every held blocker, one twice": append(slices.Clone(held), held[0]),
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			for _, field := range []string{"blocked_by", "needs_add", "needs_remove"} {
+				t.Run(name+"/"+version+"/"+field, func(t *testing.T) {
+					requireBlockerLimitRefusal(t, "a list of twenty-one beside a missing parent",
+						issueWriteRequest(t, mounted, "alice", http.MethodPatch, "/api/"+version+"/issues/PUB-1", map[string]any{field: keys, "parent": "PUB-999"}), field+" "+over)
+				})
+			}
+		}
+	}
+	if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
+		t.Fatal("a refused list changed the issue or its events")
 	}
 }
 

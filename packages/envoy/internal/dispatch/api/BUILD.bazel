@@ -298,6 +298,7 @@ ISSUE_SURFACE_GROUPS = {
     ],
     "api_issue_needs_prechecks_test": [
         "TestABlockerWriteThatAddsNoneIsNeverRefusedForTheLimit",
+        "TestALongBlockerListIsRefusedFirstWhereNoIssueHoldsMore",
         "TestAFullBlockerListKeepsAHiddenBlockerWithoutASign",
         "TestAHeldHiddenBlockerInAListAnswersAsAMissingOne",
         "TestHiddenNeedsRemovalsCannotMakeRoomPastTwenty",

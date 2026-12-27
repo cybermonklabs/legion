@@ -21,8 +21,8 @@ var blockerListText = fmt.Sprintf("needs or blocked_by replaces the blockers tha
 	"A write that adds a blocker and would leave more than %d blockers that the credential sees is 400 BLOCKED_BY_INPUT, or NEEDS_INPUT for needs. "+
 	"A write that adds none is never refused for that limit. "+
 	"A needs, blocked_by, needs_add or needs_remove list of more than %d keys, counted before duplicates are removed, "+
-	"is refused with the same code unless each key is a blocker that the credential sees. ",
-	contracts.MaxIssueBlockers, contracts.MaxIssueBlockers)
+	"is refused with the same code unless the credential sees more than %d blockers on the issue and each key is one of them. ",
+	contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers)
 
 type issueWaitsInput struct {
 	targets  []string
