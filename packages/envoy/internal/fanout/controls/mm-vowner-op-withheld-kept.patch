@@ -14,7 +14,7 @@ TestMarksVOwner10:
  	e.mu.Unlock()
  	for akey, a := range scheduled {
  		due := a.AnsweredAt.Add(l.endKeyKeep())
-@@ -233,25 +233,7 @@ func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
+@@ -233,25 +233,6 @@ func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
  		e.mu.Unlock()
  		l.scheduledDelete(ctx, s, akey, a)
  	}
@@ -24,7 +24,7 @@ TestMarksVOwner10:
 -			next = earlier(next, due)
 -			continue
 -		}
--		if l.stateLost(ctx) {
+-		if l.endsStateDue(ctx) != endsApply {
 -			return time.Time{}
 -		}
 -		err := s.DeleteEndKeyAt(ctx, store.EndKeyDelete{Key: d.Key, Seq: d.Seq, StreamID: d.StreamID, StoredAt: d.StoredAt})
@@ -37,7 +37,6 @@ TestMarksVOwner10:
 -		delete(e.withheld, k)
 -		e.mu.Unlock()
 -	}
-+	// Control mm-vowner-op-withheld-kept: the withheld end keys are kept, never deleted at their keep.
  	if !now.Before(e.sweepAt) {
  		l.sweepRecords(ctx, s, now)
  		l.sweepTombstones(ctx, s, now)

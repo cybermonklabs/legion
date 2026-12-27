@@ -198,6 +198,7 @@ func (l *marksLoop) readWakeKey(ctx context.Context) (wakeKeyRead, error) {
 	if err != nil {
 		return wakeKeyRead{state: wakeUnreadable, revision: k.revision}, nil
 	}
+	l.foundWakeKey()
 	return wakeKeyRead{state: wakeReads, value: v, revision: k.revision}, nil
 }
 

@@ -143,7 +143,7 @@ func (l *marksLoop) walkAnswered(ctx context.Context) bool {
 	now := p.clock.Now()
 	prefix := "$KV." + topology.FanoutStateBucket + "."
 	for subject := range listing.Subjects {
-		if l.stateLost(ctx) {
+		if l.endsStateDue(ctx) != endsApply {
 			return false
 		}
 		akey := strings.TrimPrefix(subject, prefix)
@@ -223,7 +223,7 @@ func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
 			next = earlier(next, due)
 			continue
 		}
-		if l.stateLost(ctx) {
+		if l.endsStateDue(ctx) != endsApply {
 			return time.Time{}
 		}
 		e.mu.Lock()
@@ -239,7 +239,7 @@ func (l *marksLoop) removalsDue(ctx context.Context) time.Time {
 			next = earlier(next, due)
 			continue
 		}
-		if l.stateLost(ctx) {
+		if l.endsStateDue(ctx) != endsApply {
 			return time.Time{}
 		}
 		err := s.DeleteEndKeyAt(ctx, store.EndKeyDelete{Key: d.Key, Seq: d.Seq, StreamID: d.StreamID, StoredAt: d.StoredAt})
@@ -314,7 +314,7 @@ func (l *marksLoop) sweepRecords(ctx context.Context, s MarkStore, now time.Time
 		return
 	}
 	for _, sid := range ended {
-		if l.stateLost(ctx) {
+		if l.endsStateDue(ctx) != endsApply {
 			return
 		}
 		read, err := l.readMark(ctx, s, sid)
@@ -392,7 +392,7 @@ func (l *marksLoop) sweepTombstones(ctx context.Context, s MarkStore, now time.T
 		if native.FanoutPartition(sid, p.cfg.Partitions) != p.partition {
 			continue
 		}
-		if l.stateLost(ctx) {
+		if l.endsStateDue(ctx) != endsApply {
 			return
 		}
 		read, err := s.ReadFanoutKey(ctx, native.MarkCopyKeyPrefix+sid)

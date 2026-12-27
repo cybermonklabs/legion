@@ -419,6 +419,7 @@ func (l *marksLoop) wakeKey(ctx context.Context, s MarkStore) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	l.foundWakeKey()
 	return value.Key[:], nil
 }
 

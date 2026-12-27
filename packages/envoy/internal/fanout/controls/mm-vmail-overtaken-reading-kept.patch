@@ -1,0 +1,16 @@
+Control mm-vmail-overtaken-reading-kept of marks-v-mail (beyond the Verification's): a reading that no mark
+can stand is kept although another read found wake-key while it was made.
+It must fail TestAReadingThatAFoundWakeKeyOvertookIsNotKept:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAReadingThatAFoundWakeKeyOvertookIsNotKept$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_endstate.go
++++ b/packages/envoy/internal/fanout/scan/marks_endstate.go
+@@ -90,7 +90,7 @@ func (s *endsReadings) now() (*endsReading, uint64) {
+ func (s *endsReadings) keep(r *endsReading, found uint64) (*endsReading, bool) {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	if r.row.noMark() && s.found != found {
++	if false && r.row.noMark() && s.found != found {
+ 		return nil, false
+ 	}
+ 	last := s.last

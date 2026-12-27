@@ -1,0 +1,16 @@
+Control mm-vlongstop-reading-never-stands of marks-v-long-stop (beyond the Verification's): the ends
+step reads the state of its ends at each pass, so each idle partition sends requests every second.
+It must fail TestAnIdlePartitionReadsTheStateOfItsEndsRarely:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 180s -run '^TestAnIdlePartitionReadsTheStateOfItsEndsRarely$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_endstate.go
++++ b/packages/envoy/internal/fanout/scan/marks_endstate.go
+@@ -66,7 +66,7 @@ func (r *endsReading) stands(now time.Time) bool {
+ 	if r.row.noMark() {
+ 		good = noMarkStands
+ 	}
+-	return now.Sub(r.at) < good && time.Since(r.wall) < good
++	return false && now.Sub(r.at) < good && time.Since(r.wall) < good
+ }
+ 
+ // endsReadings are the partition's last reading of its state, nil before the first and where a found

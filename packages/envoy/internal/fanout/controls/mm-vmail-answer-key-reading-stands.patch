@@ -1,0 +1,15 @@
+Control mm-vmail-answer-key-reading-stands of marks-v-mail (beyond the Verification's): a read that finds
+wake-key to key an answer leaves the partition's reading that no mark can stand.
+It must fail TestAReadThatOnlyKeysAnAnswerEndsAReadingThatNoMarkCanStand:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAReadThatOnlyKeysAnAnswerEndsAReadingThatNoMarkCanStand$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_loop.go
++++ b/packages/envoy/internal/fanout/scan/marks_loop.go
+@@ -419,7 +419,6 @@ func (l *marksLoop) wakeKey(ctx context.Context, s MarkStore) ([]byte, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	l.foundWakeKey()
+ 	return value.Key[:], nil
+ }
+ 

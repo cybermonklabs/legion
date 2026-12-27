@@ -4,14 +4,14 @@ takes long and never reads keeps each end unanswered.
 It must fail TestAnAnsweredKeyThatNeverReadsStopsNoOtherEnd:
   go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAnAnsweredKeyThatNeverReadsStopsNoOtherEnd$' ./internal/fanout/scan/
 
---- a/packages/envoy/internal/fanout/scan/marks_endstate.go
-+++ b/packages/envoy/internal/fanout/scan/marks_endstate.go
-@@ -88,7 +88,7 @@ func (l *marksLoop) stateLost(ctx context.Context) bool {
- 	if last := l.frontier.state.Load(); last != nil && time.Since(last.at) < gateCheckEvery {
- 		return last.row != endsApply
- 	}
--	return l.endsState(ctx) != endsApply
-+	return true
- }
- 
- // lastEndsRow is the row of the partition's last reading of its state, from any goroutine.
+--- a/packages/envoy/internal/fanout/scan/marks_removals.go
++++ b/packages/envoy/internal/fanout/scan/marks_removals.go
+@@ -143,7 +143,7 @@ func (l *marksLoop) walkAnswered(ctx context.Context) bool {
+ 	now := p.clock.Now()
+ 	prefix := "$KV." + topology.FanoutStateBucket + "."
+ 	for subject := range listing.Subjects {
+-		if l.endsStateDue(ctx) != endsApply {
++		if last, _ := l.frontier.state.now(); last == nil || !last.stands(p.clock.Now()) || last.row != endsApply {
+ 			return false
+ 		}
+ 		akey := strings.TrimPrefix(subject, prefix)

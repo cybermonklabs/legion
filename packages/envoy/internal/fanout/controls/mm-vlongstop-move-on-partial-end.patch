@@ -11,8 +11,8 @@ It must fail TestTheFrontierFollowsTheHoldPredicate, its scripted row, then Test
  	stored    time.Time
 +	holds     int
  
- 	// state is the partition's last reading of its state (marks_endstate.go), nil before the first.
- 	state atomic.Pointer[endsReading]
+ 	// state is the partition's last reading of its state (marks_endstate.go).
+ 	state endsReadings
 @@ -114,13 +115,30 @@ func (p *Partition) observeFrontier(ctx context.Context) {
  	}
  	f := &l.frontier

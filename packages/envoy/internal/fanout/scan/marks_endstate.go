@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -20,7 +21,7 @@ import (
 // since they decide only a new mark's answer.
 
 // endsRow is a row of the copy rules' table "What each state allows an end", by its number there,
-// or endsUnread before the partition has read its state.
+// or endsUnread before the partition has read its state and where a found wake-key has ended its reading.
 type endsRow uint32
 
 const (
@@ -47,72 +48,120 @@ func (r endsRow) noMark() bool { return r == endsObjectAbsent || r == endsNeverO
 // holds reports whether the state itself holds every end of the partition.
 func (r endsRow) holds() bool { return r != endsApply && !r.noMark() }
 
-// endsReading is the partition's last reading of its state: the row, what a row that holds waits on,
-// how wake-key read, and when.
+// noMarkStands is how long a reading of a state in which no mark can stand is good for, since any read
+// that finds wake-key ends it (foundWakeKey); any other is good for gateCheckEvery.
+const noMarkStands = time.Minute
+
+// endsReading is one reading of the partition's state: the row, what a row that holds waits on, and
+// when its last read answered, on the partition's clock and on the wall clock.
 type endsReading struct {
-	row     endsRow
-	waitsOn string
-	wake    wakeKeyState
-	own     bool
-	at      time.Time
+	row      endsRow
+	waitsOn  string
+	at, wall time.Time
 }
 
-// endsState reads the state of the partition's ends now and keeps it for the hold predicate.
+// stands reports whether r is still good at now on the partition's clock, and by the wall clock.
+func (r *endsReading) stands(now time.Time) bool {
+	good := gateCheckEvery
+	if r.row.noMark() {
+		good = noMarkStands
+	}
+	return now.Sub(r.at) < good && time.Since(r.wall) < good
+}
+
+// endsReadings are the partition's last reading of its state, nil before the first and where a found
+// wake-key has ended it, and how many reads have found wake-key.
+type endsReadings struct {
+	mu    sync.Mutex
+	last  *endsReading
+	found uint64
+}
+
+// now is the last reading and how many reads have found wake-key.
+func (s *endsReadings) now() (*endsReading, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last, s.found
+}
+
+// keep keeps r, begun once found reads had found wake-key, and answers the reading it replaces, false
+// where r is not kept: another read has found wake-key since, so r's row, in which no mark can stand,
+// may be over.
+func (s *endsReadings) keep(r *endsReading, found uint64) (*endsReading, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.row.noMark() && s.found != found {
+		return nil, false
+	}
+	last := s.last
+	s.last = r
+	return last, true
+}
+
+// foundKey counts a read that found wake-key and reports whether it ended the last reading, one in
+// which no mark can stand.
+func (s *endsReadings) foundKey() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.found++
+	if s.last == nil || !s.last.row.noMark() {
+		return false
+	}
+	s.last = nil
+	return true
+}
+
+// endsState reads the state of the partition's ends now, keeps it for the hold predicate, and logs a
+// state that begins to hold every end, with what it waits on, and one that no longer does, but at a
+// stop, whose reads fail with it.
 func (l *marksLoop) endsState(ctx context.Context) endsRow {
-	w, err := l.readWakeKey(ctx)
-	if err != nil {
-		return l.keepEndsReading(endsReading{row: endsStateUnknown, waitsOn: "wake-key"})
+	_, found := l.frontier.state.now()
+	row, waitsOn := endsStateUnknown, "wake-key"
+	if w, err := l.readWakeKey(ctx); err == nil {
+		row, waitsOn = l.endsRowOf(ctx, w)
 	}
-	row, waitsOn := l.endsRowOf(ctx, w)
-	return l.keepEndsReading(endsReading{row: row, waitsOn: waitsOn, wake: w.state, own: l.ownWake(w)})
-}
-
-// endsStateDue is endsState for the ends step, which runs at least once a second and at each end's
-// outcome: a row that waits for no repair stands for gateCheckEvery while wake-key reads as it did.
-func (l *marksLoop) endsStateDue(ctx context.Context) endsRow {
-	last := l.frontier.state.Load()
-	if last == nil || last.row.holds() || time.Since(last.at) >= gateCheckEvery {
-		return l.endsState(ctx)
+	last, kept := l.frontier.state.keep(&endsReading{row: row, waitsOn: waitsOn, at: l.p.clock.Now(), wall: time.Now()}, found)
+	if !kept {
+		return endsUnread
 	}
-	if w, err := l.readWakeKey(ctx); err != nil || w.state != last.wake || l.ownWake(w) != last.own {
-		return l.endsState(ctx)
-	}
-	return last.row
-}
-
-// stateLost reports, before each key of a removal's loop, whether the partition's state no longer lets
-// an end apply, read again once its last reading is gateCheckEvery old. The ends step reads that state,
-// and so counts its hold in the lag, only between two passes, and a loop over many keys of a store that
-// does not answer waits for each read's bound.
-func (l *marksLoop) stateLost(ctx context.Context) bool {
-	if last := l.frontier.state.Load(); last != nil && time.Since(last.at) < gateCheckEvery {
-		return last.row != endsApply
-	}
-	return l.endsState(ctx) != endsApply
-}
-
-// lastEndsRow is the row of the partition's last reading of its state, from any goroutine.
-func (l *marksLoop) lastEndsRow() endsRow {
-	if last := l.frontier.state.Load(); last != nil {
-		return last.row
-	}
-	return endsUnread
-}
-
-// keepEndsReading keeps r as the partition's last reading, and logs a state that begins to hold every
-// end, with what it waits on, and one that no longer does, but at a stop, whose reads fail with it.
-func (l *marksLoop) keepEndsReading(r endsReading) endsRow {
-	r.at = time.Now()
-	last := l.frontier.state.Swap(&r)
 	held := last != nil && last.row.holds()
 	switch {
 	case l.p.running.Err() != nil:
-	case r.row.holds() && (!held || last.waitsOn != r.waitsOn):
-		l.p.log.Warn("the partition's state holds every end", "waits_on", r.waitsOn)
-	case held && !r.row.holds():
+	case row.holds() && (!held || last.waitsOn != waitsOn):
+		l.p.log.Warn("the partition's state holds every end", "waits_on", waitsOn)
+	case held && !row.holds():
 		l.p.log.Info("the partition's state no longer holds its ends")
 	}
-	return r.row
+	return row
+}
+
+// endsStateDue is the row of the partition's last reading while that stands, and else of one made now.
+// The ends step asks it at each pass, and each loop of the removals before each key: a loop over many
+// keys of a store that does not answer waits for each read's bound, and the lag on ends counts a hold of
+// the state only once a reading shows it.
+func (l *marksLoop) endsStateDue(ctx context.Context) endsRow {
+	if last, _ := l.frontier.state.now(); last != nil && last.stands(l.p.clock.Now()) {
+		return last.row
+	}
+	return l.endsState(ctx)
+}
+
+// foundWakeKey ends the partition's reading of a state in which no mark can stand and wakes the ends
+// step, which reads the state again. Each read of the partition that finds wake-key calls it; under
+// the setting none that key is no key of fan-out's.
+func (l *marksLoop) foundWakeKey() {
+	if !l.objectNone() && l.frontier.state.foundKey() {
+		l.ends.signal()
+	}
+}
+
+// lastEndsRow is the row of the partition's last reading of its state, endsUnread where there is none,
+// from any goroutine.
+func (l *marksLoop) lastEndsRow() endsRow {
+	if last, _ := l.frontier.state.now(); last != nil {
+		return last.row
+	}
+	return endsUnread
 }
 
 // endsRowOf is the first row of the table that the state fits, w being wake-key's read, and, where

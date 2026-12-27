@@ -3,11 +3,15 @@
 package scan_test
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/marksobject"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -234,4 +238,153 @@ func TestAListedRecordThatCannotBeReadHoldsTheGate(t *testing.T) {
 			return m.MarksStreamID, m.MarksStreamID != ""
 		})
 	})
+}
+
+// requestCounts counts subjects by their first five tokens, which name the request and its stream.
+func requestCounts(subjects []string) map[string]int {
+	counts := map[string]int{}
+	for _, s := range subjects {
+		parts := strings.Split(s, ".")
+		counts[strings.Join(parts[:min(len(parts), 5)], ".")]++
+	}
+	return counts
+}
+
+// An idle partition reads the state of its ends once a minute where no mark can stand, as before a
+// stack's first turn-on, and once each five seconds where an end applies. Each reading reads wake-key
+// once, and nothing else of an idle partition does, so ten minutes of its clock show at most ten reads
+// in row 3 and 120 in row 1, fewer where the test moves the clock on while a reading runs.
+func TestAnIdlePartitionReadsTheStateOfItsEndsRarely(t *testing.T) {
+	t.Parallel()
+	const span = 10 * time.Minute
+	for _, row := range []struct {
+		name             string
+		world            zeroOptions
+		row, least, most int
+	}{
+		{"row 3, the marks-on object absent", zeroOptions{partitions: 2, marks: true, object: http.StatusNotFound}, 3, 6, 10},
+		{"row 1, wake-key and every store read", zeroOptions{partitions: 2, marks: true, wake: true, ends: true, reconciled: true, object: http.StatusOK}, 1, 60, 120},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := startZeroWorld(t, row.world)
+			w.start(t, 0, w.marksConfig("replica-0", w.marks(t, false)), 0, nil)
+			if row.row == 3 {
+				w.requireNeverOnSettle(t, 0)
+			}
+			fake := clocktest.New(time.Now())
+			cfg := w.marksConfig("replica-1", w.marks(t, true))
+			cfg.Clock = fake
+			r := w.start(t, 1, cfg, 1, nil)
+			testwait.Until(t, "the partition's first reading of its state", func() (int, bool) {
+				got := r.LastEndsRow()
+				return got, got == row.row
+			})
+			for range 30 {
+				fake.Advance(time.Second)
+				time.Sleep(20 * time.Millisecond)
+			}
+			reads := r.proxy.RecordAnswers("$JS.API.STREAM.MSG.GET.KV_"+native.FanoutBucket, native.WakeKeyKey)
+			r.proxy.TakeSubjects(t)
+			for moved := time.Duration(0); moved < span; moved += time.Second {
+				fake.Advance(time.Second)
+				time.Sleep(20 * time.Millisecond)
+			}
+			sent := r.proxy.TakeSubjects(t)
+			got := len(reads.Answers())
+			t.Logf("in %s of its clock the idle partition read wake-key %d times and sent %d requests and publishes: %v", span, got, len(sent), requestCounts(sent))
+			if got < row.least || got > row.most {
+				t.Errorf("in %s of its clock the idle partition read the state of its ends %d times, want %d to %d", span, got, row.least, row.most)
+			}
+		})
+	}
+}
+
+// The first mark after a stack's turn-on ends the partition's reading that no mark can stand, which
+// would stand for up to a minute more: the mark step's read finds wake-key, the ends step reads the
+// state again at once, and an end right after the mark is answered.
+func TestTheFirstMarkEndsAReadingThatNoMarkCanStand(t *testing.T) {
+	t.Parallel()
+	w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, ends: true, reconciled: true, object: http.StatusOK})
+	sid := w.sessionIn(t, "ses_first_mark", 1)
+	w.owned(t, sid, ctxN(1), 1)
+	r := w.start(t, 1, w.marksConfig("replica-1", w.marks(t, true)), 1, nil)
+	testwait.Until(t, "the partition's reading of a stack before its first turn-on", func() (int, bool) {
+		got := r.LastEndsRow()
+		return got, got == 4
+	})
+	w.wake = w.plantWakeKey(t)
+	if answer := w.markAnswered(t, sid, 1, 1); answer.Applied == nil {
+		t.Fatalf("the first mark is answered %+v, want applied", answer)
+	}
+	w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+	if answer := w.awaitEndAnswerWithin(t, sid, ownerEndKey(t, sid), 20*time.Second); !endedBy(answer, native.MarkEndCaseA, 1) {
+		t.Errorf("the end right after the first mark is answered %+v, want ended (a) at N 1", answer)
+	}
+}
+
+// Every read of the partition that finds wake-key ends the reading that no mark can stand, one that
+// only keys an answer too: a refused mark of an owner that the setting does not list applies nothing,
+// but shows that a mark can stand now.
+func TestAReadThatOnlyKeysAnAnswerEndsAReadingThatNoMarkCanStand(t *testing.T) {
+	t.Parallel()
+	w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, ends: true, reconciled: true, object: http.StatusOK})
+	sid := w.sessionIn(t, "ses_undeclared", 1)
+	w.owned(t, sid, ctxN(1), 1)
+	cfg := w.marks(t, true)
+	cfg.OwnerLanes = []string{"another-owner"}
+	r := w.start(t, 1, w.marksConfig("replica-1", cfg), 1, nil)
+	testwait.Until(t, "the partition's reading of a stack before its first turn-on", func() (int, bool) {
+		got := r.LastEndsRow()
+		return got, got == 4
+	})
+	w.wake = w.plantWakeKey(t)
+	if answer := w.markAnswered(t, sid, 1, 1); answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalOff {
+		t.Fatalf("the undeclared owner's mark is answered %+v, want refused: off", answer)
+	}
+	if !testwait.Holds(20*time.Second, 100*time.Millisecond, func() bool { return r.LastEndsRow() == 1 }) {
+		t.Errorf("20s after the answer keyed by wake-key the partition's reading is row %d, want row 1", r.LastEndsRow())
+	}
+}
+
+// overtakenObject is the marks-on object whose next read first runs before.
+type overtakenObject struct {
+	scan.MarksObject
+	before func()
+}
+
+func (o *overtakenObject) Read(ctx context.Context) (marksobject.State, error) {
+	if run := o.before; run != nil {
+		o.before = nil
+		run()
+	}
+	return o.MarksObject.Read(ctx)
+}
+
+// A reading that no mark can stand, begun before wake-key was created, is not kept where another read
+// of the partition found wake-key before it ended: kept, it would hold for a minute that no mark can
+// stand while one may.
+func TestAReadingThatAFoundWakeKeyOvertookIsNotKept(t *testing.T) {
+	t.Parallel()
+	w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, ends: true, reconciled: true, object: http.StatusOK})
+	cfg := w.marks(t, true)
+	object := &overtakenObject{MarksObject: cfg.MarksOnObject}
+	cfg.MarksOnObject = object
+	p, _ := w.steppedIn(t, 1, w.marksConfig("replica-1", cfg))
+	ctx := testnats.Context(t)
+	if got := p.EndsRow(ctx); got != 4 {
+		t.Fatalf("before the turn-on the state is row %d of the table, want row 4", got)
+	}
+	object.before = func() {
+		w.plantWakeKey(t)
+		if err := p.ReadWakeKey(ctx); err != nil {
+			t.Fatalf("read wake-key: %v", err)
+		}
+	}
+	if got, kept := p.EndsRow(ctx), p.LastEndsRow(); got != 0 || kept != 0 {
+		t.Errorf("a reading that a found wake-key overtook answers row %d and is kept as row %d, want neither", got, kept)
+	}
+	if got := p.EndsRow(ctx); got != 1 {
+		t.Errorf("the next reading is row %d, want row 1", got)
+	}
 }

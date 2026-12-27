@@ -15,6 +15,15 @@ func (p *Partition) HoldsEnds() bool { return p.marks.holdsEnds(p.commitsThrough
 // an end".
 func (p *Partition) EndsRow(ctx context.Context) int { return int(p.marks.endsState(ctx)) }
 
+// LastEndsRow is the row of p's last reading of its state, 0 where none stands.
+func (p *Partition) LastEndsRow() int { return int(p.marks.lastEndsRow()) }
+
+// ReadWakeKey reads wake-key as any act of p does.
+func (p *Partition) ReadWakeKey(ctx context.Context) error {
+	_, err := p.marks.readWakeKey(ctx)
+	return err
+}
+
 // DrainMarks reads p's state as a pass of the ends step does, which a stepped partition does not
 // run, then serves its views hand-off and observes its frontier, as each drain does; on p's
 // goroutine.

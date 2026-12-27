@@ -37,8 +37,8 @@ type frontierState struct {
 	recovered listenerwire.FanoutCheckpoint
 	stored    time.Time
 
-	// state is the partition's last reading of its state (marks_endstate.go), nil before the first.
-	state atomic.Pointer[endsReading]
+	// state is the partition's last reading of its state (marks_endstate.go).
+	state endsReadings
 	// posted are the end (c) waits put on the hand-off, under postMu.
 	postMu sync.Mutex
 	posted map[string]bool
@@ -59,13 +59,13 @@ const owedSkew = 2 * contracts.ClockSkewBound
 
 // holdsEnds reports whether the partition defers an end check for the position through, from what it
 // keeps in memory alone. A state in which no mark can stand defers none, whatever else holds. A state
-// that lets no end apply defers each, and so does one the partition has not read yet, so no commit
-// clears the frontier between an activation and that read. Otherwise these defer one: the activation's
-// hold, until the reconcile's listings have returned and each listed session is settled or held; a
-// session the reconcile has not settled or holds in markheld.<sid>; the reconcile's gate as the last
-// drain copied it; a view a write-back left pending; a mark's own put still in flight once the
-// checkpoint may pass its source; and a session whose end (c) waits on an authority read. It runs on
-// the partition's goroutine.
+// that lets no end apply defers each, and so does one the partition has not read yet, so no commit clears
+// the frontier between an activation, or a found wake-key, and that read. Otherwise these defer one: the
+// activation's hold, until the reconcile's listings have returned and each listed session is settled or
+// held; a session the reconcile has not settled or holds in markheld.<sid>; the reconcile's gate as the
+// last drain copied it; a view a write-back left pending; a mark's own put still in flight once the
+// checkpoint may pass its source; and a session whose end (c) waits on an authority read. It runs on the
+// partition's goroutine.
 func (l *marksLoop) holdsEnds(through uint64) bool {
 	if !l.configured {
 		return false

@@ -1,0 +1,17 @@
+Control mm-vmail-first-mark-reading-stands of marks-v-mail (beyond the Verification's): a read that finds
+wake-key leaves the partition's reading that no mark can stand, so an end right after the first mark
+waits up to a minute.
+It must fail TestTheFirstMarkEndsAReadingThatNoMarkCanStand:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestTheFirstMarkEndsAReadingThatNoMarkCanStand$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_endstate.go
++++ b/packages/envoy/internal/fanout/scan/marks_endstate.go
+@@ -104,7 +104,7 @@ func (s *endsReadings) foundKey() bool {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 	s.found++
+-	if s.last == nil || !s.last.row.noMark() {
++	if true || s.last == nil || !s.last.row.noMark() {
+ 		return false
+ 	}
+ 	s.last = nil
