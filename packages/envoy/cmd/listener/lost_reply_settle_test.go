@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *testing.T) {
 	t.Parallel()
 	rig, hold, _, client := heldReplyListener(t)
+	met := metrics.New()
+	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
 	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -25,8 +26,6 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_lost_settle"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	met := metrics.New()
-	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
 	log, lines := newTestRelayLog(t)
 	relays.setLog(log)
 	unanswered, err := rig.consumers.Pull(testwait.Context(t), sessionID, fixedConsumerName(t, sessionID))

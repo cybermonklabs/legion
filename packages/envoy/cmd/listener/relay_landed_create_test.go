@@ -196,10 +196,11 @@ func (r *landedCreateRig) leaveStartBelowFirst(t *testing.T) contracts.Envelope 
 }
 
 // A create that lands gives the session a new consumer whether or not the restart can then confirm
-// the stream it stands on. The restart counts it, invalidates the registration and settles the
-// filter at once, and starts no pull. The relay's next start then has what the create decided: the
-// facts of the consumer where that start keeps it, and those of its positions where that start is
-// on the stream the create named.
+// the stream it stands on. The restart counts it, invalidates the registration and checks the
+// filter against the stored row, and starts no pull. The relay's next start writes the filter
+// where it is still wrong, before it pulls, and has what the create decided: the facts of the
+// consumer where that start keeps it, and those of its positions where that start is on the stream
+// the create named.
 func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 	t.Parallel()
 	const (
@@ -483,8 +484,9 @@ func (r *floorRig) boundary(streamID string) uint64 {
 	return r.run.relay.positions[streamID].boundary
 }
 
-// A run's landed create is recorded for that run, wherever its relay ends it: at the start of a run
-// that took the relay over, or at the relay's end under that run. Several can wait for one start.
+// A run's create is recorded for that run, though another run owns the relay by then: at the start
+// of the run that took the relay over, at the relay's end under that run, or at once, at the
+// first run's own start. Several creates can wait for one start.
 func TestALandedCreateIsRecordedForTheRunThatMadeIt(t *testing.T) {
 	t.Parallel()
 	created := presenceStart.Add(-time.Hour)
@@ -493,14 +495,22 @@ func TestALandedCreateIsRecordedForTheRunThatMadeIt(t *testing.T) {
 		end      func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart)
 		boundary float64
 		records  int
+		third    string
 	}{
 		{name: "the next run's start", boundary: 60, records: 2, end: func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart) {
 			last.LastSeq = 70
 			rig.relays.relayStarted(next, last)
 		}},
-		{name: "the next run's own create", boundary: 80, records: 3, end: func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart) {
+		{name: "the next run's own create", boundary: 80, records: 3, third: "run-next", end: func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart) {
 			last.CreatedAt, last.Created, last.LastSeq = last.CreatedAt.Add(time.Minute), true, 80
 			rig.relays.relayStarted(next, last)
+		}},
+		{name: "the first run's own create, once the next run owns the relay", boundary: 80, records: 3, third: "run-first", end: func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart) {
+			if rig.run.relay.owner != next {
+				t.Error("the plant did not take: the next run does not own the relay")
+			}
+			last.CreatedAt, last.Created, last.LastSeq = last.CreatedAt.Add(time.Minute), true, 80
+			rig.relays.relayStarted(rig.run, last)
 		}},
 		{name: "the relay's end", boundary: 10, records: 2, end: func(rig *floorRig, next *relayRun, _ bus.SessionConsumerStart) {
 			rig.relays.runExited(next, relayCancelNotOurs)
@@ -533,7 +543,7 @@ func TestALandedCreateIsRecordedForTheRunThatMadeIt(t *testing.T) {
 			for i, want := range []struct {
 				run     string
 				reading float64
-			}{{"run-first", 40}, {"run-first", 60}, {"run-next", 80}}[:row.records] {
+			}{{"run-first", 40}, {"run-first", 60}, {row.third, 80}}[:row.records] {
 				if got := wrote[i]; got["run_id"] != want.run || got["last_seq"] != want.reading || got["boundary"] != row.boundary {
 					t.Errorf("record %d says run %v, last_seq %v and boundary %v; want %s, %g and %g", i+1, got["run_id"], got["last_seq"], got["boundary"], want.run, want.reading, row.boundary)
 				}

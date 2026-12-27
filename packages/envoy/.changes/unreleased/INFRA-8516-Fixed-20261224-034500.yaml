@@ -99,8 +99,9 @@ body: |-
   `redelivered`, when its message was removed from the stream before the relay framed it.
   A message stored on a stream made again while a relay created its consumer sends its own role
   receipt, where the relay took it for the old stream's message at that sequence. A restart that
-  creates a consumer and cannot confirm its stream still counts and logs the recreation once, and
-  the session's next heartbeat answers the consumer's new `consumer_start`.
+  creates or adopts a consumer and cannot confirm its stream or give it its filter still counts
+  and logs the recreation once, and the session's next heartbeat answers the consumer's new
+  `consumer_start`.
   The first frame after a consumer is created below the stream's first message carries `Envoy-Gap`
   where the relay's pull failed or ended before it.
   A stream read that ends after its relay moved to another stream no longer replaces the floor the
