@@ -345,11 +345,13 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	if view.Key != issue {
 		t.Fatalf("operator-spawned issue key = %q, want %q", view.Key, issue)
 	}
-	architectView := api.ClaimView{Session: "session-1", State: string(supervise.StateReady), UpdateState: api.UpdateStateNone}
+	architectView := api.ClaimViewOf(supervise.Claim{Session: "session-1", State: supervise.StateReady})
+	architectView.State, architectView.InTurn, architectView.UpdateState = string(api.ClaimRunning), new(false), api.UpdateStateNone
 	if !reflect.DeepEqual(view.Architect, &architectView) {
 		t.Fatalf("operator-spawned architect = %#v, want %#v", view.Architect, &architectView)
 	}
-	implementerView := api.ClaimView{Session: "session-2", State: string(supervise.StateIdle), UpdateState: api.UpdateStateNone}
+	implementerView := api.ClaimViewOf(supervise.Claim{Session: "session-2", State: supervise.StateIdle})
+	implementerView.State, implementerView.InTurn, implementerView.UpdateState = string(api.ClaimRunning), new(false), api.UpdateStateNone
 	if got, want := view.Workers[claim.RoleImplementer], (api.PhaseView{Claim: implementerView}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("operator-spawned implementer = %#v, want %#v", got, want)
 	}
@@ -438,9 +440,13 @@ func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
 	}
 	for _, c := range claims[:2] {
 		got := view.Claims[c.Token]
-		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != string(c.State) {
-			t.Errorf("claim %s = %+v, want role %s, session %s and state %s", c.Token, got, c.Role, c.Session, c.State)
+		word, inTurn := string(api.ClaimWordOf(c.State)), api.InTurn(c.State)
+		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != word || got.Claim.InTurn == nil || *got.Claim.InTurn != inTurn {
+			t.Errorf("claim %s = %+v, want role %s, session %s, state %s and inTurn %t", c.Token, got, c.Role, c.Session, word, inTurn)
 		}
+	}
+	if !api.InTurn(claims[1].State) {
+		t.Fatalf("premise: the second claim %s is in no turn, so nothing pins inTurn true", claims[1].State)
 	}
 }
 
@@ -544,7 +550,7 @@ func TestProjectNamesALaunchHeldForItsFailedLaunchesOnItsClaimAlone(t *testing.T
 	}
 }
 
-func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
+func TestProjectShowsALaunchWithNoProcessWithoutALocator(t *testing.T) {
 	token := claim.Token("legion-208-architect")
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "todo", Rank: "00042U"}},
@@ -553,17 +559,19 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 		},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{{
-		Token: token, Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateLaunchUncertain,
+		Token: token, Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateLaunching,
 	}}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
 	view := got.Issues["LEGION-208"].Architect
 	if view == nil {
-		t.Fatal("launch_uncertain architect is absent from the projected state")
+		t.Fatal("the architect launching with no process is absent from the projected state")
 	}
-	if view.State != string(supervise.StateLaunchUncertain) || view.Locator != nil {
-		t.Fatalf("launch_uncertain architect = %#v, want its state with no locator", view)
+	want := api.ClaimViewOf(supervise.Claim{State: supervise.StateLaunching})
+	want.State, want.InTurn, want.UpdateState = string(api.ClaimStarting), new(false), api.UpdateStateNone
+	if !reflect.DeepEqual(view, &want) {
+		t.Fatalf("the architect launching with no process = %#v, want it starting, in no turn and stored launching with no locator, %#v", view, &want)
 	}
 }
 
@@ -1305,7 +1313,7 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		FailedAt: failedAt, Budgets: supervise.Budgets{LaunchFailures: 3, Deaths: 1},
 	}
 	retired := supervise.Claim{
-		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateRetired,
+		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateQueued,
 		Session: "ses_implementer_221", Failure: "prompt retirements ran out",
 		FailureCause: supervise.CausePromptRetiresExhausted, FailedAt: failedAt,
 		Budgets: supervise.Budgets{PromptFailures: 3, PromptRetires: 2},
@@ -1611,9 +1619,9 @@ func TestTheServedStateNamesTheRunningPlanRole(t *testing.T) {
 	claims := []supervise.Claim{
 		{Token: realToken("LEGION-70", claim.RoleImplementer), Issue: "LEGION-70", Role: claim.RoleImplementer, State: supervise.StateIdle,
 			Session: "ses_implementer_70", GivenEntry: 2},
-		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateQueued,
 			Session: "ses_checker_70", GivenEntry: 1},
-		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateQueued,
 			Session: "ses_checker_71", GivenEntry: 1},
 		{Token: realToken("LEGION-72", claim.RoleTester), Issue: "LEGION-72", Role: claim.RoleTester, State: supervise.StateWorking,
 			Session: "ses_tester_72", GivenEntry: 2},
