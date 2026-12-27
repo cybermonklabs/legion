@@ -1,26 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# gazelle:exclude builders_fixture_test.go
-# gazelle:exclude export_test.go
-# gazelle:exclude fresh_partition_fixture_test.go
-# gazelle:exclude search_builder_fixture_test.go
-
-# keep
-CONTRACTSOURCE_FIXTURE_CASES = {
-    "fresh_partition": "TestActualFreshPartition",
-    "fresh_partition_escapes_and_rewriters": "TestActualFreshPartitionEscapesAndRewriters",
-    "actual_builders_source_spans": "TestActualBuildersSourceSpans",
-    "actual_builders_answered_heads": "TestActualBuildersAnsweredHeads",
-    "actual_builders_arbitrary_executor": "TestActualBuildersArbitraryExecutorRemainsUnknown",
-    "actual_builders_unresolved_identifier": "TestActualBuildersUnresolvedIdentifierRefuses",
-    "actual_builders_counterexamples": "TestActualBuildersDraftCounterexamples",
-    "actual_search_source_spans": "TestActualSearchBuilderSourceSpans",
-    "actual_search_coverage": "TestActualSearchBuilderCoverageAndContractions",
-    "actual_search_helper_mutation": "TestActualSearchBuilderHelperMutationReversesAdmission",
-    "actual_search_unresolved_map_store": "TestActualSearchBuilderUnresolvedMapStoreRefuses",
-    "actual_search_unresolved_identifier": "TestActualSearchBuilderUnresolvedIdentifierRefuses",
-    "actual_search_arbitrary_executor": "TestActualSearchBuilderArbitraryExecutorRemainsUnknown",
-}
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "contractsource",
@@ -82,35 +60,39 @@ go_library(
 
 go_test(
     name = "contractsource_test",
-    size = "small",  # keep
+    size = "small",
     srcs = [
         "address_test.go",
         "aggregate_inventory_test.go",
         "analyze_test.go",
         "assignment_test.go",
         "batch_state_test.go",
+        "builders_fixture_test.go",
         "composed_sql_test.go",
         "driver_state_test.go",
         "empty_package_test.go",
         "execution_test.go",
+        "export_test.go",
         "external_input_source_test.go",
         "external_input_test.go",
+        "fresh_partition_fixture_test.go",
         "inventory_test.go",
         "load_test.go",
         "manifest_file_test.go",
         "registry_caller_test.go",
+        "search_builder_fixture_test.go",
         "semantic_test.go",
         "source_links_test.go",
         "store_index_test.go",
         "summary_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(CONTRACTSOURCE_FIXTURE_CASES.values()),
-    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":contractsource"],
-    tools = ["go_stdlib"],  # keep
+    shards = 8,  # keep
+    tools = [
+        "go",
+        "go_stdlib",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables/contractstore",
         "//packages/envoy/internal/dispatch/tables/sqlsites",
@@ -119,53 +101,3 @@ go_test(
         "@org_golang_x_tools//go/ssa",
     ],
 )
-
-# keep
-go_test(
-    name = "contractsource_fresh_partition_test",
-    size = "small",
-    timeout = "short",
-    srcs = [
-        "builders_fixture_test.go",
-        "export_test.go",
-        "fresh_partition_fixture_test.go",
-        "search_builder_fixture_test.go",
-    ],
-    args = [
-        "-test.run",
-        anchored([CONTRACTSOURCE_FIXTURE_CASES["fresh_partition"]]),
-    ],
-    data = glob(["testdata/**"]),
-    deadline = 60,
-    embed = [":contractsource"],
-    shared_inner = True,
-    tools = [
-        "go",
-        "go_stdlib",
-    ],
-    deps = [
-        "//packages/envoy/internal/dispatch/tables/contractstore",
-    ],
-)
-
-# keep
-[
-    go_test_part(
-        name = "contractsource_" + part + "_test",
-        size = "small",
-        timeout = "short",
-        of = "contractsource_fresh_partition_test",
-        args = [
-            "-test.run",
-            anchored([case]),
-        ],
-        deadline = 60,
-        shared = True,
-        tools = [
-            "go",
-            "go_stdlib",
-        ],
-    )
-    for part, case in CONTRACTSOURCE_FIXTURE_CASES.items()
-    if part != "fresh_partition"
-]
