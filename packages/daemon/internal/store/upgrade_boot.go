@@ -20,8 +20,10 @@ import (
 // committed before the refusal, in the order it applied them; each committed in its own
 // transaction and stays applied. Applied counts them, and LastApplied is the last of them, zero
 // where the boot applied none. RecordedVersions is every version schema_version recorded when the
-// boot refused, ascending. WaysBack names the migration of each version of AppliedVersions, in
-// the same order, and whether its header carries a way back.
+// boot refused, newest first: by applied_at descending, then by version descending. Where the
+// store records every version of 6ca8f1c4, RollbackTarget is RollbackTo6ca8f1c4 and Rollback is
+// RollbackPlan's answer for it over RecordedVersions; otherwise RollbackTarget is "" and Rollback
+// is empty. Both come from the store, so a second boot that applies nothing names the same.
 type UpgradeRefusedError struct {
 	Result           UpgradePrecheck
 	Version          int64
@@ -29,55 +31,78 @@ type UpgradeRefusedError struct {
 	LastApplied      int64
 	AppliedVersions  []int64
 	RecordedVersions []int64
-	WaysBack         []UpgradeWayBack
-}
-
-// UpgradeWayBack is a migration the boot applied before it refused: its version, its name
-// (<version>_<name>), and whether the last paragraph of its header is its way back. A migration
-// that carries no way back is gone past by a restore of the database from a point-in-time clone
-// taken before its schema_version.applied_at.
-type UpgradeWayBack struct {
-	Version   int64  `json:"version"`
-	Migration string `json:"migration"`
-	WayBack   bool   `json:"way_back"`
+	RollbackTarget   RollbackTarget
+	Rollback         []RollbackStep
 }
 
 const rollbackGuide = "docs/kubernetes/the-ways-back-a-rollback-runs.md"
 
 const rollbackPages = "docs/rollbacks"
 
-// Stopped says where the boot stopped and which migrations it applied first, then the rule for the
-// release that may start on the store over the versions schema_version records, the rollback that
-// lets one start that the rule refuses, and the way back or the restore of each migration this boot
-// applied. It is the refusal's one text: Error and the boot's log line both carry it.
+// Stopped says where the boot stopped, what this boot applied, the count of versions
+// schema_version records and the rule for a release that may start on the store, the rollback to
+// 6ca8f1c4 step by step, newest first, the rollback to any other release, and that nothing here
+// runs a rollback. It is the refusal's one text: Error and the boot's log line both carry it.
 func (e *UpgradeRefusedError) Stopped() string {
 	var text strings.Builder
-	switch {
-	case e.Version == 0:
-		text.WriteString("the upgrade precheck stopped the boot before its first migration, and this boot applied none")
-	case e.Applied == 0:
-		fmt.Fprintf(&text, "the upgrade precheck stopped the boot inside the transaction of migration %d, before this boot applied any migration", e.Version)
-	default:
+	if e.Version == 0 {
+		text.WriteString("the upgrade precheck stopped the boot before its first migration")
+	} else {
+		fmt.Fprintf(&text, "the upgrade precheck stopped the boot inside the transaction of migration %d", e.Version)
+	}
+	if e.Applied == 0 {
+		text.WriteString("; this boot applied no migration, and a store this boot did not change needs no rollback for this boot")
+	} else {
 		applied := make([]string, 0, len(e.AppliedVersions))
 		for _, version := range e.AppliedVersions {
 			applied = append(applied, strconv.FormatInt(version, 10))
 		}
-		fmt.Fprintf(&text, "the upgrade precheck stopped the boot inside the transaction of migration %d, after this boot applied %s, %s in that order, "+
-			"the last of them %d; they stay applied", e.Version, counted(e.Applied, "migration"), strings.Join(applied, " "), e.LastApplied)
+		fmt.Fprintf(&text, "; before that, this boot applied %s, %s in that order, the last of them %d, and they stay applied",
+			counted(e.Applied, "migration"), strings.Join(applied, " "), e.LastApplied)
 	}
-	fmt.Fprintf(&text, "; schema_version records %s, and no release may start on this store that does not hold every one of them, "+
-		"until a rollback takes back the versions that release lacks, with every daemon stopped: the way back of each, newest first, "+
-		"or the restore of the database a migration's header requires", counted(len(e.RecordedVersions), "version"))
-	for _, way := range e.WaysBack {
-		if way.WayBack {
-			fmt.Fprintf(&text, "; the way back of %s is the last paragraph of its header", way.Migration)
-			continue
+	fmt.Fprintf(&text, "; schema_version records %s, and a release may start on this store only where each version it records "+
+		"is one that release holds or one that stands for it", counted(len(e.RecordedVersions), "version"))
+	text.WriteString(e.rollbackTo6ca8f1c4())
+	text.WriteString("; for any other release, take back, with every daemon stopped, each version the store records and that release lacks, " +
+		"newest first, as the command in " + rollbackGuide + ` ("The command that prints them") prints for its tag; ` +
+		"this build proves for no other release that it runs with a version that carries no way back")
+	text.WriteString("; before each way back, read the header of its migration and " + rollbackPages + "/<migration>.md where the repository holds one, " +
+		`as the guide's "How to run them" says; this boot runs no rollback`)
+	return text.String()
+}
+
+func (e *UpgradeRefusedError) rollbackTo6ca8f1c4() string {
+	const named = "6ca8f1c4 (the migrations of legion-v34.1.0)"
+	switch {
+	case e.RollbackTarget != RollbackTo6ca8f1c4:
+		return "; the store does not record every version of " + named + ", so this build names no rollback to it"
+	case len(e.Rollback) == 0:
+		return "; " + named + " holds every version the store records, so a rollback to it takes nothing back"
+	}
+	var text strings.Builder
+	text.WriteString("; to take the store back to " + named + ", with every daemon stopped, newest first, where way_back runs the last " +
+		"paragraph of the migration's header, standing leaves the version recorded and unknown means nothing proves 6ca8f1c4 runs with it recorded:")
+	var unknown []string
+	for i, step := range e.Rollback {
+		if i > 0 {
+			text.WriteString(",")
 		}
-		fmt.Fprintf(&text, "; %s carries no way back, so going back past it restores the database from a point-in-time clone "+
-			"taken before its schema_version.applied_at", way.Migration)
+		name := step.Migration
+		if name == "" {
+			name = strconv.FormatInt(step.Version, 10)
+		}
+		text.WriteString(" " + name + " " + string(step.Action))
+		if step.Reason != "" {
+			text.WriteString(" (" + step.Reason + ")")
+		}
+		if step.Action == RollbackUnknown {
+			unknown = append(unknown, strconv.FormatInt(step.Version, 10))
+		}
 	}
-	text.WriteString("; read " + rollbackPages + "/<migration>.md where the repository holds one, and the sections " +
-		`"Which ways back", "In what order" and "How to run them" of ` + rollbackGuide)
+	if len(unknown) > 0 {
+		fmt.Fprintf(&text, "; 6ca8f1c4 may not start while %s is recorded: remove the stop the findings name and boot this release again",
+			strings.Join(unknown, " or "))
+	}
 	return text.String()
 }
 
@@ -148,9 +173,9 @@ func (e *UpgradeRefusedError) FindingLines() []string {
 // could still make the loss between the two reads. A refusal answers an *UpgradeRefusedError. Each
 // migration commits in its own transaction, so a refusal inside version V leaves applied every
 // pending version the boot reached before V: the error names them in the order the boot applied
-// them, with the way back of each, and the versions from V onwards stay unapplied. The versions
-// the error names as recorded are those the refusing read saw: the pre-check's snapshot, or V's
-// transaction, which holds the migration lock from its read of schema_version to its end.
+// them, and the versions from V onwards stay unapplied. The versions the error names as recorded,
+// and the rollback it plans from them, are those the refusing read saw: the pre-check's snapshot,
+// or V's transaction, which holds the migration lock from its read of schema_version to its end.
 func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error) {
 	all, err := migrations.All()
 	if err != nil {
@@ -179,7 +204,7 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 	if err := pg.TransactRaw(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead},
 		func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			if checked, err = recordedVersionList(ctx, tx); err != nil {
+			if checked, err = recordedNewestFirstOf(ctx, tx); err != nil {
 				return err
 			}
 			result = PrecheckUpgrade(ctx, tx, project)
@@ -188,7 +213,7 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 		return 0, err
 	}
 	if upgradeStopsTheBoot(result, pending) {
-		return 0, &UpgradeRefusedError{Result: result, AppliedVersions: []int64{}, RecordedVersions: checked, WaysBack: []UpgradeWayBack{}}
+		return 0, withRollback(&UpgradeRefusedError{Result: result, AppliedVersions: []int64{}, RecordedVersions: checked})
 	}
 	committed := []int64{}
 	var passed int64
@@ -198,7 +223,7 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 			passed = 0
 		}
 		if slices.Contains(guarded, int64(version)) {
-			recordedNow, err := recordedVersionList(ctx, tx)
+			recordedNow, err := recordedNewestFirstOf(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -216,32 +241,28 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 		if len(committed) > 0 {
 			refused.LastApplied = committed[len(committed)-1]
 		}
-		refused.WaysBack = waysBackOf(all, committed)
-		return applied, refused
+		return applied, withRollback(refused)
 	}
 	return applied, err
 }
 
-func recordedVersionList(ctx context.Context, q UpgradePrecheckReader) ([]int64, error) {
-	rows, err := q.Query(ctx, "select version::bigint from schema_version order by version")
+func withRollback(refused *UpgradeRefusedError) error {
+	refused.RollbackTarget, refused.Rollback = "", []RollbackStep{}
+	recorded := make(map[int64]bool, len(refused.RecordedVersions))
+	for _, version := range refused.RecordedVersions {
+		recorded[version] = true
+	}
+	for _, version := range RollbackTargetVersions(RollbackTo6ca8f1c4) {
+		if !recorded[version] {
+			return refused
+		}
+	}
+	steps, err := rollbackPlanOf(refused.RecordedVersions, RollbackTo6ca8f1c4)
 	if err != nil {
-		return nil, fmt.Errorf("read schema_version: %w", err)
+		return errors.Join(refused, fmt.Errorf("plan the rollback to %s: %w", RollbackTo6ca8f1c4, err))
 	}
-	versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return nil, fmt.Errorf("read schema_version: %w", err)
-	}
-	return versions, nil
-}
-
-func waysBackOf(all []migrations.Migration, versions []int64) []UpgradeWayBack {
-	ways := make([]UpgradeWayBack, 0, len(versions))
-	for _, version := range versions {
-		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version })
-		_, err := migrations.WayBack(int(version))
-		ways = append(ways, UpgradeWayBack{Version: version, Migration: strings.TrimSuffix(all[at].Name, ".up.sql"), WayBack: err == nil})
-	}
-	return ways
+	refused.RollbackTarget, refused.Rollback = RollbackTo6ca8f1c4, steps
+	return refused
 }
 
 func upgradeStopsTheBoot(result UpgradePrecheck, pending []int64) bool {

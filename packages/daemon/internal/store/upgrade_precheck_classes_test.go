@@ -3,13 +3,16 @@ package store
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const classIssue = "PROOF-1"
@@ -268,6 +271,17 @@ func classNamed(t *testing.T, name string) upgradeClass {
 	return upgradeClasses[at]
 }
 
+func classCaseAt(t *testing.T, class upgradeClass) upgradeClassCase {
+	t.Helper()
+	for label, tc := range upgradeClassCases() {
+		if tc.condition(label) == class.name && tc.version == class.version {
+			return tc
+		}
+	}
+	t.Fatalf("no case shows %s at %d", class.name, class.version)
+	return upgradeClassCase{}
+}
+
 func classCoverage(cases map[string]upgradeClassCase, classes []upgradeClass) (missing, extra []string) {
 	for _, class := range classes {
 		covered := false
@@ -398,36 +412,39 @@ func rowsLeftWhereTheGuardedColumnsWent(t *testing.T, class upgradeClass, tc gua
 
 // A guarded column is one whose absence means the upgrade has already taken every row its class
 // could count, so the class may count nothing without saying it cannot tell. Each refusing class
-// that guards a column proves it over its own fixture: once the real migrations have dropped the
-// column, no row the class describes is left. The control is a planted class that guards a column
-// which only narrows what it counts, and whose rows the same migrations keep.
+// that guards a column proves it over its own fixture, at each migration it is read for: once the
+// real migrations have dropped the column, no row the class describes is left. The control is a
+// planted class that guards a column which only narrows what it counts, and whose rows the same
+// migrations keep.
 func TestAGuardedColumnGoesWithEveryRowItsClassCounts(t *testing.T) {
 	t.Parallel()
 	cases := guardedVacuityCases()
-	var guarded []string
+	var guarded []upgradeClass
+	var names []string
 	for _, class := range upgradeClasses {
 		if class.refuses && len(class.guarded) > 0 {
-			guarded = append(guarded, class.name)
+			guarded = append(guarded, class)
+			names = append(names, class.name)
 		}
 	}
-	slices.Sort(guarded)
+	slices.Sort(names)
+	names = slices.Compact(names)
 	covered := make([]string, 0, len(cases))
 	for name := range cases {
 		covered = append(covered, name)
 	}
 	slices.Sort(covered)
-	if !slices.Equal(covered, guarded) {
-		t.Fatalf("this test covers %v; the refusing classes that guard a column are %v", covered, guarded)
+	if !slices.Equal(covered, names) {
+		t.Fatalf("this test covers %v; the refusing classes that guard a column are %v", covered, names)
 	}
 
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, class := range guarded {
+		t.Run(fmt.Sprintf("%s at %d", class.name, class.version), func(t *testing.T) {
 			t.Parallel()
-			class := classNamed(t, name)
-			seed := upgradeClassCases()[name].seed(classIssue, "in_progress", 0)
-			if left := rowsLeftWhereTheGuardedColumnsWent(t, class, tc, seed); left != "0" {
-				t.Fatalf("%s leaves %s row(s) its predicate describes once %v went; a guarded column may not narrow a class",
-					name, left, class.guarded)
+			seed := classCaseAt(t, class).seed(classIssue, "in_progress", 0)
+			if left := rowsLeftWhereTheGuardedColumnsWent(t, class, cases[class.name], seed); left != "0" {
+				t.Fatalf("%s at %d leaves %s row(s) its predicate describes once %v went; a guarded column may not narrow a class",
+					class.name, class.version, left, class.guarded)
 			}
 		})
 	}
@@ -492,6 +509,200 @@ func TestAReadThatFailsLeavesTheLaterReadsTheirOwnAnswer(t *testing.T) {
 			}
 			if notes := notesOfClass(precheck, versionUnownedReleaseRemoved, "release.history"); len(notes) != 2 {
 				t.Fatalf("with %s unreadable a class after it reports %+v; want its two notes", name, notes)
+			}
+		})
+	}
+}
+
+func classDescribes(t *testing.T, st *Store, name string) map[string]bool {
+	t.Helper()
+	described := map[string]bool{}
+	read := 0
+	for _, class := range upgradeClasses {
+		if class.name != name {
+			continue
+		}
+		read++
+		rows, err := st.Pool().Query(t.Context(), class.rows)
+		var issues []string
+		if err == nil {
+			issues, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		var gone *pgconn.PgError
+		if errors.As(err, &gone) && (gone.Code == "42703" || gone.Code == "42P01") {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read %s at %d: %v", name, class.version, err)
+		}
+		for _, issue := range issues {
+			described[issue] = true
+		}
+	}
+	if read == 0 {
+		t.Fatalf("the precheck reads no class named %s", name)
+	}
+	return described
+}
+
+func migrationTaking(t *testing.T, st *Store, name, row string, members, quiet []string) map[string]int64 {
+	t.Helper()
+	described := classDescribes(t, st, name)
+	for _, issue := range members {
+		if !described[issue] {
+			t.Fatalf("before any migration %s does not describe %s, which its fixture seeds as a row of it", name, issue)
+		}
+	}
+	for _, issue := range quiet {
+		if described[issue] {
+			t.Fatalf("before any migration %s describes %s, which its fixture seeds as no row of it", name, issue)
+		}
+	}
+	rowsOf := func() map[string][]string {
+		read := map[string][]string{}
+		for _, issue := range members {
+			read[issue] = rowsAsText(t, st, row, issue)
+		}
+		return read
+	}
+	recorded := rowsAsText(t, st, `select max(version)::text from schema_version`)
+	newest, err := strconv.Atoi(recorded[0])
+	if err != nil {
+		t.Fatalf("read the newest version the store records, %v: %v", recorded, err)
+	}
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	taken := map[string]int64{}
+	before := rowsOf()
+	for _, migration := range all {
+		if len(taken) == len(members) {
+			break
+		}
+		if migration.Version <= newest {
+			continue
+		}
+		applyVersion(t, st, migration.Version)
+		after, described := rowsOf(), classDescribes(t, st, name)
+		for _, issue := range members {
+			if _, done := taken[issue]; done || described[issue] {
+				continue
+			}
+			if slices.Equal(before[issue], after[issue]) {
+				t.Fatalf("after %s no read of %s describes %s, yet the migration left its row as it was: %v",
+					migration.Name, name, issue, after[issue])
+			}
+			taken[issue] = int64(migration.Version)
+		}
+		before = after
+	}
+	for _, issue := range members {
+		if _, done := taken[issue]; !done {
+			t.Fatalf("no embedded migration takes the row of %s out of %s", issue, name)
+		}
+	}
+	return taken
+}
+
+func migrationsNaming(precheck UpgradePrecheck, name string) map[string][]int64 {
+	named := map[string][]int64{}
+	for _, finding := range precheck.Findings {
+		if finding.Condition == name {
+			for _, issue := range finding.Issues {
+				named[issue] = append(named[issue], finding.Migration)
+			}
+		}
+	}
+	for _, note := range precheck.Reported {
+		if note.Condition == name {
+			for _, issue := range note.Issues {
+				named[issue] = append(named[issue], note.Migration)
+			}
+		}
+	}
+	return named
+}
+
+// Each row of a class that more than one migration takes is named once, under the migration whose
+// statements take it. That migration comes from the real migrations, applied one at a time to a
+// store that holds the row: the first after which no read of the class describes the row, and
+// which rewrote or deleted the row itself. A row the class does not describe is named under none.
+func TestEachRowOfASplitClassIsNamedAtTheMigrationThatTakesIt(t *testing.T) {
+	t.Parallel()
+	queued := func(issue, kind, payload string, release ...string) []string {
+		return append([]string{issueRow(issue, "in_progress", "implementing", "", ""), outboxSeed(kind, issue, payload)}, release...)
+	}
+	recorded := func(issue string) string {
+		return fmt.Sprintf(`insert into pod_releases (project, issue, at, issue_release_id)
+			select '%s', '%s', now(), m.id from issue_releases m where m.issue = '%s'`, precheckProject, issue, issue)
+	}
+	beside := func(issue string) string {
+		return fmt.Sprintf(`insert into issue_releases (project, issue, generation, boundary_row, started_row, role,
+			first_row, last_row, kind, committed, wake_row, suspended)
+			select '%s', '%s', 1, max(o.id) + 1, 0, 'implementer', max(o.id) + 1, max(o.id) + 1, 'idle', false, 0, '{}'
+			from outbox o where o.issue = '%s'`, precheckProject, issue, issue)
+	}
+	outboxRow := func(kind string) string {
+		return `select to_jsonb(o)::text from outbox o where o.issue = $1 and o.kind = '` + kind + `'`
+	}
+	stopped := func(issue, by string) []string { return keptPhaseTask(by)(issue, "in_progress", 0) }
+	for name, tc := range map[string]struct {
+		row            string
+		members, quiet map[string][]string
+	}{
+		"release.queued.teardown": {
+			row: outboxRow("issue_release"),
+			members: map[string][]string{
+				"PROOF-1": queued("PROOF-1", "issue_release", `{"op":"teardown"}`, releaseOverOutbox("PROOF-1", false)),
+				"PROOF-2": queued("PROOF-2", "issue_release", `{"op":"teardown"}`, releaseOverOutbox("PROOF-2", true)),
+				"PROOF-3": queued("PROOF-3", "issue_release", `{"op":"teardown"}`),
+				"PROOF-4": queued("PROOF-4", "issue_release", `{"op":"teardown"}`, releaseOverOutbox("PROOF-4", false), recorded("PROOF-4")),
+				"PROOF-5": queued("PROOF-5", "issue_release", `{"op":"teardown"}`, beside("PROOF-5")),
+			},
+		},
+		"release.queued.workspace_check": {
+			row: outboxRow("issue_bundle"),
+			members: map[string][]string{
+				"PROOF-1": queued("PROOF-1", "issue_bundle", `{}`, releaseOverOutbox("PROOF-1", false)),
+				"PROOF-2": queued("PROOF-2", "issue_bundle", `{}`, releaseOverOutbox("PROOF-2", true)),
+				"PROOF-3": queued("PROOF-3", "issue_bundle", `{}`),
+			},
+			quiet: map[string][]string{
+				"PROOF-9": queued("PROOF-9", "issue_bundle", `{"close":true}`, releaseOverOutbox("PROOF-9", false)),
+			},
+		},
+		"claim.suspended.kept_phase_task": {
+			row: `select to_jsonb(c)::text from claims c where c.issue = $1`,
+			members: map[string][]string{
+				"PROOF-1": stopped("PROOF-1", "released"),
+				"PROOF-2": stopped("PROOF-2", "operator"),
+				"PROOF-3": stopped("PROOF-3", "controller"),
+				"PROOF-4": stopped("PROOF-4", "project_release"),
+			},
+			quiet: map[string][]string{"PROOF-9": stopped("PROOF-9", "daemon")},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := classStore(t)
+			for _, seed := range tc.members {
+				execAll(t, st, seed...)
+			}
+			for _, seed := range tc.quiet {
+				execAll(t, st, seed...)
+			}
+			named := migrationsNaming(precheckRead(t, st, precheckProject), name)
+			taken := migrationTaking(t, st, name, tc.row, slices.Sorted(maps.Keys(tc.members)), slices.Sorted(maps.Keys(tc.quiet)))
+			for _, issue := range slices.Sorted(maps.Keys(tc.members)) {
+				if got := named[issue]; !slices.Equal(got, []int64{taken[issue]}) {
+					t.Errorf("the precheck names the row of %s under %s at %v; migration %d takes it", issue, name, got, taken[issue])
+				}
+			}
+			for issue := range tc.quiet {
+				if got := named[issue]; len(got) != 0 {
+					t.Errorf("the precheck names the row of %s under %s at %v; the class does not describe it", issue, name, got)
+				}
 			}
 		})
 	}

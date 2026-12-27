@@ -241,7 +241,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			log.Error("legion daemon: "+refused.Stopped(),
 				"project", cfg.Project, "status", refused.Result.Status, "code", refused.Code(),
 				"migration", refused.Version, "applied", refused.Applied, "last_applied", refused.LastApplied,
-				"applied_versions", refused.AppliedVersions, "recorded_versions", refused.RecordedVersions, "ways_back", refused.WaysBack,
+				"applied_versions", refused.AppliedVersions, "recorded_versions", refused.RecordedVersions,
+				"rollback_target", refused.RollbackTarget, "rollback", refused.Rollback,
 				"checks", refused.CheckLines(), "findings", refused.FindingLines())
 		}
 		return stopOrFail("legion daemon stopped during database migrations", err)

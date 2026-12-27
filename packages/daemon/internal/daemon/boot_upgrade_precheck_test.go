@@ -110,56 +110,72 @@ func listedVersions(value any) ([]string, bool) {
 	return versions, true
 }
 
-func listedWaysBack(value any) ([]store.UpgradeWayBack, bool) {
+type listedStep struct {
+	version   int64
+	migration string
+	action    store.RollbackAction
+}
+
+func listedRollback(value any) ([]listedStep, bool) {
 	entries, listed := value.([]any)
 	if !listed {
 		return nil, false
 	}
-	ways := make([]store.UpgradeWayBack, 0, len(entries))
+	steps := make([]listedStep, 0, len(entries))
 	for _, entry := range entries {
 		fields, _ := entry.(map[string]any)
 		version, isNumber := fields["version"].(float64)
 		migration, isText := fields["migration"].(string)
-		wayBack, isFlag := fields["way_back"].(bool)
-		if !isNumber || !isText || !isFlag {
+		action, isAction := fields["action"].(string)
+		if !isNumber || !isText || !isAction {
 			return nil, false
 		}
-		ways = append(ways, store.UpgradeWayBack{Version: int64(version), Migration: migration, WayBack: wayBack})
+		steps = append(steps, listedStep{version: int64(version), migration: migration, action: store.RollbackAction(action)})
 	}
-	return ways, true
+	return steps, true
 }
 
-func migrationHeaderOf(t *testing.T, version int64) store.UpgradeWayBack {
+const firstMigrationAbove6ca8f1c4 = 20261223231252
+
+var bootRollbackActions = map[int64]store.RollbackAction{
+	20261224171038: store.RollbackStanding,
+	20261224115614: store.RollbackWayBack,
+	20261224115613: store.RollbackWayBack,
+	20261224115612: store.RollbackWayBack,
+	20261224110445: store.RollbackWayBack,
+	20261224080503: store.RollbackWayBack,
+	20261224064840: store.RollbackWayBack,
+	20261224055525: store.RollbackWayBack,
+	20261224053600: store.RollbackWayBack,
+	20261224034600: store.RollbackStanding,
+	20261224031758: store.RollbackWayBack,
+	20261224031636: store.RollbackWayBack,
+	20261224023049: store.RollbackStanding,
+	20261223231252: store.RollbackWayBack,
+}
+
+func expectedRollback(t *testing.T, newestFirst []string) []listedStep {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version })
-	if at < 0 {
-		t.Fatalf("no embedded migration has version %d", version)
-	}
-	name := strings.TrimSuffix(all[at].Name, ".up.sql")
-	var paragraph []string
-	for line := range strings.SplitSeq(all[at].SQL, "\n") {
-		comment, isComment := strings.CutPrefix(line, "--")
-		if !isComment {
-			break
+	var steps []listedStep
+	for _, recorded := range newestFirst {
+		version, err := strconv.ParseInt(recorded, 10, 64)
+		if err != nil {
+			t.Fatalf("read the recorded version %q: %v", recorded, err)
 		}
-		if strings.TrimSpace(comment) == "" {
-			paragraph = nil
+		if version < firstMigrationAbove6ca8f1c4 {
 			continue
 		}
-		paragraph = append(paragraph, strings.TrimSpace(comment))
+		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version })
+		if at < 0 {
+			t.Fatalf("no embedded migration has the recorded version %d", version)
+		}
+		steps = append(steps, listedStep{version: version, migration: strings.TrimSuffix(all[at].Name, ".up.sql"), action: bootRollbackActions[version]})
 	}
-	switch {
-	case len(paragraph) > 0 && strings.HasSuffix(paragraph[len(paragraph)-1], ";"):
-		return store.UpgradeWayBack{Version: version, Migration: name, WayBack: true}
-	case strings.Contains(strings.Join(strings.Fields(strings.Join(paragraph, " ")), " "), "carries no way back"):
-		return store.UpgradeWayBack{Version: version, Migration: name}
-	}
-	t.Fatalf("the last paragraph of the header of %s neither ends with ';' nor says it carries no way back: %q", name, paragraph)
-	return store.UpgradeWayBack{}
+	return steps
 }
 
 func claimsShareLockAwaited(t *testing.T, st *store.Store) bool {
@@ -174,10 +190,11 @@ func claimsShareLockAwaited(t *testing.T, st *store.Store) bool {
 
 // A daemon whose store holds a claim an operator stopped refuses before its first migration,
 // with one error line whose message is the refusal's own text and which names the finding, where
-// it stopped, that it applied nothing and the versions the store records, and leaves the recorded
-// versions as they were. Where the operator's stop lands while the boot waits in the first lossy
-// version's transaction, after it applied the migration before that one, the line names that
-// migration with whether its header carries a way back, and the versions the store then records.
+// it stopped, that it applied nothing, the versions the store records, newest first, and the
+// rollback to 6ca8f1c4: each recorded version 6ca8f1c4 lacks, newest first, with its action. It
+// leaves the recorded versions as they were. Where the operator's stop lands while the boot waits
+// in the first lossy version's transaction, after it applied the migration before that one, the
+// line names that migration as applied, and the versions and the rollback the store then records.
 // Its control is the same store without that row, which boots and migrates.
 func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *testing.T) {
 	t.Parallel()
@@ -275,19 +292,23 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 			} else if line["status"] != "refused" || line["migration"] != float64(0) || line["applied"] != float64(0) || line["last_applied"] != float64(0) {
 				t.Errorf("the boot's refusal line is %v; want status refused, migration 0, applied 0 and last_applied 0", line)
 			}
-			if named, listed := listedVersions(line["recorded_versions"]); !listed || !slices.Equal(named, after) {
-				t.Errorf("the boot's refusal line names recorded_versions %#v; schema_version records %d versions, %v", line["recorded_versions"], len(after), after)
+			newestFirst := textRows(t, st.Pool(), "select version::text from schema_version order by applied_at desc, version desc")
+			if named, listed := listedVersions(line["recorded_versions"]); !listed || !slices.Equal(named, newestFirst) {
+				t.Errorf("the boot's refusal line names recorded_versions %#v; schema_version records %d versions, newest first %v",
+					line["recorded_versions"], len(newestFirst), newestFirst)
 			}
-			want := make([]store.UpgradeWayBack, 0, len(added))
-			for _, version := range added {
-				number, err := strconv.ParseInt(version, 10, 64)
-				if err != nil {
-					t.Fatalf("read the recorded version %q: %v", version, err)
-				}
-				want = append(want, migrationHeaderOf(t, number))
+			if line["rollback_target"] != string(store.RollbackTo6ca8f1c4) {
+				t.Errorf("the boot's refusal line names rollback_target %#v; want %q, whose every version the store records", line["rollback_target"], store.RollbackTo6ca8f1c4)
 			}
-			if ways, listed := listedWaysBack(line["ways_back"]); !listed || !slices.Equal(ways, want) {
-				t.Errorf("the boot's refusal line names ways_back %#v; the headers of the versions the boot applied give %+v", line["ways_back"], want)
+			want := expectedRollback(t, newestFirst)
+			if len(want) != len(bootRollbackActions) {
+				t.Fatalf("the store records %d versions above 6ca8f1c4's; this case expects the %d it names actions for", len(want), len(bootRollbackActions))
+			}
+			if steps, listed := listedRollback(line["rollback"]); !listed || !slices.Equal(steps, want) {
+				t.Errorf("the boot's refusal line names rollback %#v; want each recorded version 6ca8f1c4 lacks, newest first, %+v", line["rollback"], want)
+			}
+			if _, named := line["ways_back"]; named {
+				t.Errorf("the boot's refusal line still names ways_back %#v", line["ways_back"])
 			}
 			if message, _ := line["msg"].(string); !strings.HasSuffix(message, refused.Stopped()) {
 				t.Errorf("the boot's refusal line says %q; want it to end with the refusal's own text %q", message, refused.Stopped())

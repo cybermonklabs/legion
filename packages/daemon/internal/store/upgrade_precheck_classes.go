@@ -32,6 +32,15 @@ const heldIssue = `i.issue_state not in ('done', 'verifying') and i.phase not in
 const uncommittedIdleRelease = `m.kind <> 'unowned' and not m.committed
 	and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)`
 
+const inUncommittedIdleRelease = `exists (select 1 from issue_releases m
+	where m.issue = o.issue and o.id between m.first_row and m.last_row and ` + uncommittedIdleRelease + `)`
+
+const queuedWorkspaceCheck = `o.kind = 'issue_bundle' and not coalesce((o.payload->>'close')::boolean, false)
+	and coalesce(jsonb_array_length(o.payload->'closeRoles'), 0) = 0`
+
+const keptPhaseTaskStoppedBy = `select c.issue from claims c join pending_task_deliveries d on d.claim_token = c.token
+	where c.state = 'suspended' and d.phase <> '' and c.suspended_by in `
+
 var upgradeClasses = []upgradeClass{{
 	version: versionObsoleteHolds, name: "hold.person", refuses: true, rowsBeforeBuilt: true,
 	reads: []string{"issues", "plan_tasks"},
@@ -96,6 +105,13 @@ var upgradeClasses = []upgradeClass{{
 		and c.token in (select s.claim from project_pause_stops s
 			join project_pauses p on p.id = s.pause_id where p.ended_at is null)`,
 }, {
+	version: versionIdleReleaseRemoved, name: "claim.suspended.kept_phase_task", refuses: true,
+	reads: []string{"claims", "pending_task_deliveries"},
+	needs: []string{"claims.state", "claims.issue", "claims.token", "pending_task_deliveries.claim_token",
+		"pending_task_deliveries.phase"},
+	guarded: []string{"claims.suspended_by"},
+	rows:    keptPhaseTaskStoppedBy + `('released')`,
+}, {
 	version: versionIdleReleaseRemoved, name: "pause.held_wake",
 	reads:   []string{"pod_resumes"},
 	guarded: []string{"pod_resumes.pause_id", "pod_resumes.closed_at", "pod_resumes.issue"},
@@ -145,10 +161,24 @@ var upgradeClasses = []upgradeClass{{
 			and m.kind <> 'unowned' and not m.committed
 			and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)`,
 }, {
+	version: versionIdleReleaseRemoved, name: "release.queued.teardown",
+	reads: []string{"outbox", "issue_releases", "pod_releases"},
+	needs: []string{"outbox.issue", "outbox.id", "outbox.kind", "issue_releases.issue", "issue_releases.first_row",
+		"issue_releases.last_row", "issue_releases.kind", "issue_releases.committed", "issue_releases.id",
+		"pod_releases.issue_release_id"},
+	rows: `select o.issue from outbox o where o.kind = 'issue_release' and ` + inUncommittedIdleRelease,
+}, {
 	version: versionIdleReleaseRemoved, name: "release.queued.role_stop",
 	reads: []string{"outbox"},
 	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
 	rows:  `select o.issue from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'release'`,
+}, {
+	version: versionIdleReleaseRemoved, name: "release.queued.workspace_check",
+	reads: []string{"outbox", "issue_releases", "pod_releases"},
+	needs: []string{"outbox.issue", "outbox.id", "outbox.kind", "outbox.payload", "issue_releases.issue",
+		"issue_releases.first_row", "issue_releases.last_row", "issue_releases.kind", "issue_releases.committed",
+		"issue_releases.id", "pod_releases.issue_release_id"},
+	rows: `select o.issue from outbox o where ` + queuedWorkspaceCheck + ` and ` + inUncommittedIdleRelease,
 }, {
 	version: versionIdleReleaseRemoved, name: "release.resume_mark",
 	reads: []string{"outbox"},
@@ -192,6 +222,13 @@ var upgradeClasses = []upgradeClass{{
 	needs: []string{"claims.state", "claims.suspended_by", "claims.issue"},
 	rows:  `select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'controller'`,
 }, {
+	version: versionSuspensionRemoved, name: "claim.suspended.kept_phase_task", refuses: true,
+	reads: []string{"claims", "pending_task_deliveries"},
+	needs: []string{"claims.state", "claims.issue", "claims.token", "pending_task_deliveries.claim_token",
+		"pending_task_deliveries.phase"},
+	guarded: []string{"claims.suspended_by"},
+	rows:    keptPhaseTaskStoppedBy + `('operator', 'controller')`,
+}, {
 	version: versionSuspensionRemoved, name: "release.unowned_operator_hold",
 	reads: []string{"pod_holds"},
 	needs: []string{"pod_holds.reason", "pod_holds.issue"},
@@ -226,6 +263,13 @@ var upgradeClasses = []upgradeClass{{
 	guarded: []string{"claims.suspended_by"},
 	rows: `select c.issue from claims c where c.state = 'suspended'
 		and c.suspended_by not in ('operator', 'controller', 'released', 'project_release', 'daemon', 'exit')`,
+}, {
+	version: versionClaimSuspensionRemoved, name: "claim.suspended.kept_phase_task", refuses: true,
+	reads: []string{"claims", "pending_task_deliveries"},
+	needs: []string{"claims.state", "claims.issue", "claims.token", "pending_task_deliveries.claim_token",
+		"pending_task_deliveries.phase"},
+	guarded: []string{"claims.suspended_by"},
+	rows:    keptPhaseTaskStoppedBy + `('project_release')`,
 }, {
 	version: versionClaimSuspensionRemoved, name: "claim.suspended.locator",
 	reads: []string{"claims"},
@@ -288,15 +332,6 @@ var upgradeClasses = []upgradeClass{{
 	needs: []string{"claims.state", "claims.issue"},
 	rows:  `select c.issue from claims c where c.state = 'launch_uncertain'`,
 }, {
-	version: versionClaimsEndKeptTask, name: "claim.suspended.kept_phase_task", refuses: true,
-	reads: []string{"claims", "pending_task_deliveries"},
-	needs: []string{"claims.state", "claims.issue", "claims.token", "pending_task_deliveries.claim_token",
-		"pending_task_deliveries.phase"},
-	guarded: []string{"claims.suspended_by"},
-	rows: `select c.issue from claims c join pending_task_deliveries d on d.claim_token = c.token
-		where c.state = 'suspended' and d.phase <> ''
-			and c.suspended_by in ('operator', 'controller', 'released', 'project_release')`,
-}, {
 	version: versionControllerNoticesDropped, name: "notice.controller_provider_errors",
 	reads: []string{"outbox"},
 	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
@@ -322,16 +357,18 @@ var upgradeClasses = []upgradeClass{{
 	rows:    `select m.issue from issue_releases m where m.kind = 'unowned'`,
 }, {
 	version: versionUnownedReleaseRemoved, name: "release.queued.teardown",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.issue"},
-	rows:  `select o.issue from outbox o where o.kind = 'issue_release'`,
+	reads: []string{"outbox", "issue_releases", "pod_releases"},
+	needs: []string{"outbox.issue", "outbox.id", "outbox.kind", "issue_releases.issue", "issue_releases.first_row",
+		"issue_releases.last_row", "issue_releases.kind", "issue_releases.committed", "issue_releases.id",
+		"pod_releases.issue_release_id"},
+	rows: `select o.issue from outbox o where o.kind = 'issue_release' and not ` + inUncommittedIdleRelease,
 }, {
 	version: versionUnownedReleaseRemoved, name: "release.queued.workspace_check",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows: `select o.issue from outbox o where o.kind = 'issue_bundle'
-		and not coalesce((o.payload->>'close')::boolean, false)
-		and coalesce(jsonb_array_length(o.payload->'closeRoles'), 0) = 0`,
+	reads: []string{"outbox", "issue_releases", "pod_releases"},
+	needs: []string{"outbox.issue", "outbox.id", "outbox.kind", "outbox.payload", "issue_releases.issue",
+		"issue_releases.first_row", "issue_releases.last_row", "issue_releases.kind", "issue_releases.committed",
+		"issue_releases.id", "pod_releases.issue_release_id"},
+	rows: `select o.issue from outbox o where ` + queuedWorkspaceCheck + ` and not ` + inUncommittedIdleRelease,
 }, {
 	version: versionUnownedReleaseRemoved, name: "release.history",
 	reads:   []string{"pod_releases"},

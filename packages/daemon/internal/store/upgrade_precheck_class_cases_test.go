@@ -422,23 +422,29 @@ func upgradeClassCases() map[string]upgradeClassCase {
 			after:      `select state from claims where issue = '` + classIssue + `'`,
 			wantBefore: []string{"launch_uncertain"}, wantAfter: []string{"launching"},
 		},
+		"claim.suspended.kept_phase_task of a release's stop": {
+			version: versionIdleReleaseRemoved, class: "claim.suspended.kept_phase_task",
+			seed:       keptPhaseTask("released"),
+			quiet:      keptPhaseTask("operator")(classQuiet, "in_progress", 0),
+			before:     keptPhaseTaskReadback,
+			after:      keptPhaseTaskReadback,
+			wantBefore: []string{"suspended released"}, wantAfter: []string{"suspended daemon"},
+		},
+		"claim.suspended.kept_phase_task of an operator's stop": {
+			version: versionSuspensionRemoved, class: "claim.suspended.kept_phase_task",
+			seed:       keptPhaseTask("operator"),
+			quiet:      keptPhaseTask("released")(classQuiet, "in_progress", 0),
+			before:     keptPhaseTaskReadback,
+			after:      keptPhaseTaskReadback,
+			wantBefore: []string{"suspended operator"}, wantAfter: []string{"suspended daemon"},
+		},
 		"claim.suspended.kept_phase_task": {
-			version: versionClaimsEndKeptTask,
-			seed: func(issue, status string, _ int) []string {
-				return []string{
-					issueRow(issue, status, "implementing", "", ""),
-					claimSeed(claimOf(issue), issue, "suspended", ", suspended_by", ", 'operator'"),
-					fmt.Sprintf(`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, phase)
-						values ('%s', 'delivery-%s', 'a', now(), 'implementing')`, claimOf(issue), issue),
-				}
-			},
-			quiet: []string{claimSeed(claimOf(classQuiet), classQuiet, "suspended", ", suspended_by", ", 'operator'"),
-				fmt.Sprintf(`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, phase)
-					values ('%s', 'delivery-quiet', 'a', now(), '')`, claimOf(classQuiet))},
-			before: `select count(*)::text from information_schema.columns
-				where table_name = 'claims' and column_name = 'end_kept_task'`,
-			after:      `select end_kept_task::text from claims where issue = '` + classIssue + `'`,
-			wantBefore: []string{"0"}, wantAfter: []string{"false"},
+			version:    versionClaimSuspensionRemoved,
+			seed:       keptPhaseTask("project_release"),
+			quiet:      keptPhaseTask("operator")(classQuiet, "in_progress", 0),
+			before:     keptPhaseTaskReadback,
+			after:      keptPhaseTaskReadback,
+			wantBefore: []string{"suspended project_release"}, wantAfter: []string{"queued -"},
 		},
 		"notice.controller_provider_errors": {
 			version:    versionControllerNoticesDropped,
@@ -495,6 +501,28 @@ func upgradeClassCases() map[string]upgradeClassCase {
 			quiet:      []string{outboxSeed("issue_bundle", classQuiet, `{"close":true}`)},
 			before:     `select issue from outbox order by issue`,
 			after:      `select issue from outbox order by issue`,
+			wantBefore: []string{classIssue, classQuiet}, wantAfter: []string{classQuiet},
+		},
+		"release.queued.teardown of an uncommitted idle release": {
+			version: versionIdleReleaseRemoved, class: "release.queued.teardown",
+			seed: func(issue, status string, _ int) []string {
+				return []string{issueRow(issue, status, "implementing", "", ""),
+					outboxSeed("issue_release", issue, `{"op":"teardown"}`), releaseOverOutbox(issue, false)}
+			},
+			quiet:      []string{outboxSeed("issue_release", classQuiet, `{"op":"teardown"}`), releaseOverOutbox(classQuiet, true)},
+			before:     `select issue from outbox where kind = 'issue_release' order by issue`,
+			after:      `select issue from outbox where kind = 'issue_release' order by issue`,
+			wantBefore: []string{classIssue, classQuiet}, wantAfter: []string{classQuiet},
+		},
+		"release.queued.workspace_check of an uncommitted idle release": {
+			version: versionIdleReleaseRemoved, class: "release.queued.workspace_check",
+			seed: func(issue, status string, _ int) []string {
+				return []string{issueRow(issue, status, "implementing", "", ""),
+					outboxSeed("issue_bundle", issue, `{}`), releaseOverOutbox(issue, false)}
+			},
+			quiet:      []string{outboxSeed("issue_bundle", classQuiet, `{}`), releaseOverOutbox(classQuiet, true)},
+			before:     `select issue from outbox where kind = 'issue_bundle' order by issue`,
+			after:      `select issue from outbox where kind = 'issue_bundle' order by issue`,
 			wantBefore: []string{classIssue, classQuiet}, wantAfter: []string{classQuiet},
 		},
 		"release.history": {
@@ -571,3 +599,24 @@ func resumeSeed(issue, pause, closed string) string {
 		values (0, '%s', '%s', 'implementer', '%s', 'delivery', now(), now(), %s, %s)`,
 		precheckProject, issue, claimOf(issue), pause, closed)
 }
+
+func releaseOverOutbox(issue string, committed bool) string {
+	return fmt.Sprintf(`insert into issue_releases (project, issue, generation, boundary_row, started_row, role,
+		first_row, last_row, kind, committed, wake_row, suspended)
+		select '%s', '%s', 1, min(o.id), 0, 'implementer', min(o.id), max(o.id), 'idle', %t, 0, '{}'
+		from outbox o where o.issue = '%s'`, precheckProject, issue, committed, issue)
+}
+
+func keptPhaseTask(stoppedBy string) func(issue, status string, _ int) []string {
+	return func(issue, status string, _ int) []string {
+		return []string{
+			issueRow(issue, status, "implementing", "", ""),
+			claimSeed(claimOf(issue), issue, "suspended", ", suspended_by", ", '"+stoppedBy+"'"),
+			fmt.Sprintf(`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, phase)
+				values ('%s', 'delivery-%s', 'a', now(), 'implementing')`, claimOf(issue), issue),
+		}
+	}
+}
+
+const keptPhaseTaskReadback = `select c.state || ' ' || coalesce(to_jsonb(c)->>'suspended_by', '-') from claims c
+	where c.issue = '` + classIssue + `'`
