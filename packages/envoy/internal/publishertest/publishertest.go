@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unsafe"
 	"sync"
 	"testing"
 	"time"
@@ -49,6 +50,34 @@ func Connect(t testing.TB, urls []string, env func(string) (string, bool), clock
 	t.Cleanup(publisher.Close)
 	testwait.Eventually(t, "the publisher connection", publisher.Connected)
 	return publisher
+}
+
+// ConnectPromptReconnect opens a publisher whose reconnect attempts start without the ordinary delay.
+func ConnectPromptReconnect(t testing.TB, urls []string, clocks envoybus.PublisherClocks) *envoybus.Publisher {
+	t.Helper()
+	options := []bus.ConnectOption{bus.WithName(t.Name()), bus.WithPromptReconnect()}
+	if clocks.Window != nil {
+		options = append(options, bus.WithWindowClock(clocks.Window))
+	}
+	if clocks.Acknowledgement != nil {
+		options = append(options, bus.WithPublishAcknowledgementClock(clocks.Acknowledgement))
+	}
+	client, err := bus.Connect(urls, options...)
+	if err != nil {
+		t.Fatalf("publishertest: connect prompt-reconnect publisher: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	publisher := new(envoybus.Publisher)
+	value := reflect.ValueOf(publisher).Elem()
+	for i := range value.NumField() {
+		field := value.Field(i)
+		if field.Type() == reflect.TypeFor[*bus.Client]() {
+			reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Set(reflect.ValueOf(client))
+			return publisher
+		}
+	}
+	t.Fatal("publishertest: publisher contains no bus client")
+	return nil
 }
 
 // MarkFixture marks conn as a test fixture connection so registries may create copied buckets on it.
@@ -537,6 +566,20 @@ func (s *Stream) PutSessionRecord(t testing.TB, holder string, record []byte) {
 	if _, err := kv.Put(holder, record); err != nil {
 		t.Fatalf("publishertest: put session %s: %v", holder, err)
 	}
+}
+
+// SessionRecord reads a session's raw registration bytes.
+func (s *Stream) SessionRecord(t testing.TB, holder string) ([]byte, error) {
+	t.Helper()
+	kv, err := s.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := kv.Get(holder)
+	if err != nil {
+		return nil, err
+	}
+	return entry.Value(), nil
 }
 
 // ExpireSessionRecord purges holder's key from the session bucket without leaving a delete marker.
