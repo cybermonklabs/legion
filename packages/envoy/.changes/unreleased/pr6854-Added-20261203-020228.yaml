@@ -3,9 +3,9 @@ body: |-
   Dispatch keeps one epoch fence per Legion daemon project (`legion_fences`, migration
   `20261202165325_legion_fences`), starting at 0 until raised. A daemon write (a write whose broker
   token proves `legion-daemon:<project>`, including writes to issues of another project) may send
-  `Legion-Epoch: <project>/<epoch>`, compared against that project's fence before any effect (key
-  claim and body read included) and again before each writing transaction commits: an epoch below
-  the fence, or no header once the fence is above 0, answers `409 STALE_EPOCH`; an epoch above the
+  `Legion-Epoch: <project>/<epoch>`, compared against that project's fence before the write has any
+  effect (key claim and body read included) and again before each writing transaction commits: an
+  epoch below the fence, or no header once the fence is above 0, answers `409 STALE_EPOCH`; an epoch above the
   fence answers `409 EPOCH_NOT_RAISED`; a malformed, repeated or wrong-project header answers
   `400 EPOCH_INPUT`; no header while the fence is 0 passes unfenced; and non-daemon writes ignore
   the header. A keyed write that the check before `COMMIT` refuses answers `409 STALE_EPOCH`, and its
@@ -18,7 +18,8 @@ body: |-
   A document settlement that a daemon's issue close runs first, when refused at its step, stores
   the block ids it already wrote into the room, after the room's own updates from before them that
   were not stored yet, and fails no room, unless it also wrote reconciled ask, CI check or decision
-  blocks there, in which case the room fails and reloads.
+  blocks there, the document is gone or storing those block ids fails too. The room then fails, and
+  it reloads unless the document is gone.
 
   `PUT /api/v1/projects/{key}/legion/fence` and `PUT /api/v2/projects/{key}/legion/fence` (keyed at
   `/api/v2`), with body `{"epoch": <e>}`, raise a project's fence and return

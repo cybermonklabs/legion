@@ -201,8 +201,8 @@ type Refusal string
 
 const (
 	// BrowserGate refuses a route that only a person signed in at a browser may call, which a
-	// daemon's broker token never is (api's refusesAllButABrowser, in the early part of the caller
-	// gate).
+	// daemon's broker token never is (api's refusesAllButABrowser, in the scope part or the early
+	// part of the caller gate, by the kind).
 	BrowserGate Refusal = "the browser sign-in gate"
 	// ScopeGate refuses a route whose OAuth scopes name any scope but legion-status, the one a
 	// daemon's token holds, but a route that names the controller rule: the scope part of the caller
@@ -214,8 +214,9 @@ const (
 	ProjectCheck Refusal = "the project check"
 )
 
-// OuterRefusal is the first layer outside the fence's wrapper, in the order the server runs them,
-// that refuses every Legion daemon's write to route, and "" where none refuses them all.
+// OuterRefusal names a layer outside the fence's wrapper that refuses every Legion daemon's write
+// to route whatever the server's settings, and is "" where none does. The issue creates get "":
+// their caller rule refuses a daemon only with DISPATCH_ISSUE_CREATE_SCOPE on.
 func OuterRefusal(route Route) Refusal {
 	switch {
 	case route.Browser:

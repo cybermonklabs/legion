@@ -555,12 +555,12 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
- * Dispatch's verdict, and the same key would be answered with it again, except three that Dispatch
- * does not store and this rule still does not retry: a 401, `403 ISSUE_CREATE_SCOPE_REQUIRED`,
- * since it wrote nothing and the grant it lacked can be turned on, and `409 STALE_EPOCH`, since it
- * holds for the refused write's epoch alone and a later daemon leader sends the write again under
- * its key. The page and the `dispatch` command both retry by this rule. The page first classifies a
- * Define's stored 5xx as Dispatch's refusal, before consulting this rule.
+ * Dispatch's verdict, which this rule does not retry, also where the key keeps no answer. Among
+ * those are a 401, `403 ISSUE_CREATE_SCOPE_REQUIRED`, since it wrote nothing and the grant it
+ * lacked can be turned on, and `409 STALE_EPOCH`, since it holds for the refused write's epoch
+ * alone and a later daemon leader sends the write again under its key. The page and the `dispatch`
+ * command both retry by this rule. The page first classifies a Define's stored 5xx as Dispatch's
+ * refusal, before consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;

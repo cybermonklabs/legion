@@ -46,8 +46,9 @@ type CallSite struct {
 	Into      []string
 }
 
-// Argument is the functions a call hands its callee at one place. Index is the callee's parameter,
-// or -1 for the receiver that a method expression's call gives, which is no parameter.
+// Argument is the functions a call hands its callee at one place. Index is the place in the called
+// signature, from which Receivers' offset gives the callee's parameter, or -1 for the receiver that
+// a method expression's call gives, which is no parameter.
 type Argument struct {
 	Index int
 	Funcs []*Func

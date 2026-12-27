@@ -294,7 +294,7 @@ type servedDaemonWrite struct {
 // by name, are absent: no tester, no status, no new version of the spec and its settlement still
 // owed, no row of the message's key, no object or version of the refused bytes. A control upload
 // first shows that an upload's object does reach the bucket. Then each is sent at FENCEA/2 and
-// answers as today, storing what it writes, the FENCEB issue's status among them: the writer's
+// answers 200 or 201, storing what it writes, the FENCEB issue's status among them: the writer's
 // fence decides, not the fence of the issue's project. A daemon of FENCEC, which has no fence, has
 // a write at FENCEC/1 refused 409 EPOCH_NOT_RAISED and its write with no header stored, a daemon
 // write that no route serves, the daemon's client's direct reply (api's

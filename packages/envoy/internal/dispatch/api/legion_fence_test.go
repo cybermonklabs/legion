@@ -585,7 +585,7 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 // An outer layer's refusal comes first on every write: the early part of the role-holder writes'
 // caller rule refuses a credential that holds person, a daemon's session among them, 403
 // ROLE_HOLDER_FORBIDDEN below the fence and at it, before the fence's check counts the write, and
-// nothing is stored.
+// no role holder is stored.
 func TestAnEarlyCallerRefusalComesBeforeTheFence(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -897,7 +897,7 @@ func TestARaiseWaitsForEveryProcessToCheckTheFence(t *testing.T) {
 // FENCE_NOT_CHECKED naming the process. The raise first: held at afterRaiseGate, past the
 // activation lock it holds shared until it commits, it makes the registration's trigger wait for
 // that lock; released, the raise answers 200 at 1 and the registration is refused LF002. Never both
-// commit: after each order no row at 0 stands beside a fence above 0.
+// commit: after each order no row of a build without the fence stands beside a fence above 0.
 func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -1630,8 +1630,9 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 // epoch-2 write of FENCEA's daemon passes the first check, which reads the fence at 2, and its
 // transaction's step queues on the gate. Released, the raise commits 3, and the write's step,
 // whose read of the fence is a statement of its own after the gate was granted, reads 3: the write
-// answers 409 STALE_EPOCH and stores nothing. A step that took the gate and read the fence in one
-// statement would read the snapshot it took before its wait, the fence at 2, and store the write.
+// answers 409 STALE_EPOCH and stores nothing of its own. A step that took the gate and read the
+// fence in one statement would read the snapshot it took before its wait, the fence at 2, and store
+// the write.
 func TestAWriteQueuedBehindARaiseReadsTheRaisedFence(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -1656,7 +1657,7 @@ func TestAWriteQueuedBehindARaiseReadsTheRaisedFence(t *testing.T) {
 // TestTheFirstRaiseCutsAnUnfencedWrite: a write of FENCEA's daemon that names no epoch while the
 // fence stands at 0 passes the first check unfenced and is held there (afterFenceCheck). The
 // project's first raise, to 1, is taken; released, the write's transaction, whose step runs at
-// epoch 0, is refused at that step: the write answers 409 STALE_EPOCH and stores nothing.
+// epoch 0, is refused at that step: the write answers 409 STALE_EPOCH and stores nothing of its own.
 func TestTheFirstRaiseCutsAnUnfencedWrite(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
