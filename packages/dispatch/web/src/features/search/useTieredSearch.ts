@@ -31,26 +31,32 @@ export function useTieredSearch({
   readonly words: string;
 }): TieredSearch {
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [restedQuery, setRestedQuery] = useState("");
+  const [pauseEnded, setPauseEnded] = useState(false);
+  const restedQuery = pauseEnded ? debouncedQuery : "";
   const pausedAt = useRef(0);
   const ready = enabled && words.length >= minimumLength && words.length <= SEARCH_QUERY_MAX;
 
   useEffect(() => {
-    setRestedQuery("");
     if (!ready) {
       setDebouncedQuery("");
       return;
     }
     const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
-    const pause = window.setTimeout(() => {
-      pausedAt.current = performance.now();
-      setRestedQuery(words);
-    }, MEANING_PAUSE_MS);
     return () => {
       window.clearTimeout(keystroke);
-      window.clearTimeout(pause);
     };
   }, [ready, words]);
+  useEffect(() => {
+    if (!ready) return;
+    const pause = window.setTimeout(() => {
+      pausedAt.current = performance.now();
+      setPauseEnded(true);
+    }, MEANING_PAUSE_MS);
+    return () => {
+      window.clearTimeout(pause);
+      setPauseEnded(false);
+    };
+  }, [ready]);
 
   const asksKeywords = ready && debouncedQuery === words;
   const askedIn = useRef<{ readonly within: string | undefined; readonly words: Set<string> }>({
