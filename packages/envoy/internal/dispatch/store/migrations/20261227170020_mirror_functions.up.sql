@@ -887,7 +887,8 @@ begin
     created_at = excluded.created_at, claimed_at = excluded.claimed_at, duplicate = excluded.duplicate,
     requested_by = excluded.requested_by, accepted_at = excluded.accepted_at, accepted_as = excluded.accepted_as,
     urgency = excluded.urgency, connected_only = excluded.connected_only, withdrawn_at = excluded.withdrawn_at,
-    command_outcome = excluded.command_outcome, command_outcome_at = excluded.command_outcome_at
+    command_outcome = excluded.command_outcome, command_outcome_at = excluded.command_outcome_at,
+    kept_sequence = case when c.envelope_id is not distinct from excluded.envelope_id then c.kept_sequence end
   where (c.post_attempt, c.delivery, c.session_id, c.envelope_id, c.state, c.error, c.reply_id, c.created_at,
          c.claimed_at, c.duplicate, c.requested_by, c.accepted_at, c.accepted_as, c.urgency, c.connected_only,
          c.withdrawn_at, c.command_outcome, c.command_outcome_at)

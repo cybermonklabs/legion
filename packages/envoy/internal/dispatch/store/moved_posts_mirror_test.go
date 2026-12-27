@@ -305,6 +305,21 @@ func mirrorMessageSideSteps() []mirrorStep {
 			twin: "comment_deliveries", writes: 1,
 			sql: []string{`update message_deliveries set state = 'sent', envelope_id = 'env-m1-1', claimed_at = now()
 				where message_id = '{M1}' and attempt = 1`}},
+		{name: "a base write that leaves the envelope of a kept send", pairs: []string{deliveries}, side: "message",
+			source: "message_deliveries", twin: "comment_deliveries", writes: 1,
+			sql: []string{`update comment_deliveries set kept_sequence = 7 where comment_id = '{M1}' and post_attempt = 1`,
+				`update message_deliveries set claimed_at = claimed_at + interval '1 second' where message_id = '{M1}' and attempt = 1`},
+			check: func(t *testing.T, w *mirrorWorld) {
+				w.expect(t, "the kept send's sequence", `select kept_sequence::text from comment_deliveries
+					where comment_id = '{M1}' and post_attempt = 1`, "7")
+			}},
+		{name: "a base write of another envelope beside a kept send's sequence", pairs: []string{deliveries}, side: "message",
+			source: "message_deliveries", twin: "comment_deliveries", writes: 1,
+			sql: []string{`update message_deliveries set envelope_id = 'env-m1-1-again' where message_id = '{M1}' and attempt = 1`},
+			check: func(t *testing.T, w *mirrorWorld) {
+				w.expect(t, "the replaced send's sequence", `select coalesce(kept_sequence::text, 'none') from comment_deliveries
+					where comment_id = '{M1}' and post_attempt = 1`, "none")
+			}},
 		{name: "a base retry", pairs: []string{deliveries}, side: "message", source: "message_deliveries", twin: "comment_deliveries", writes: 1,
 			sql: []string{`insert into message_deliveries
 				(message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
