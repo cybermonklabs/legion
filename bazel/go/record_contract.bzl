@@ -74,3 +74,35 @@ recorded_as_test = analysistest.make(
     attrs = {"want": attr.string_dict(mandatory = True)},
     config_settings = {str(Label(RECORD_FLAG)): True},
 )
+
+def _nogo_choice_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".label")
+    ctx.actions.write(out, str(ctx.attr.nogo.label) + "\n")
+    return [DefaultInfo(files = depset([out]))]
+
+# What //bazel/go:nogo resolves to in the configuration this target is built in.
+nogo_choice = rule(
+    implementation = _nogo_choice_impl,
+    attrs = {"nogo": attr.label(default = "//bazel/go:nogo")},
+    doc = "The label of the nogo the configuration takes, for the two rows of nogo_choice_test.",
+)
+
+def _nogo_impl(ctx):
+    env = analysistest.begin(ctx)
+    written = [action.content for action in analysistest.target_actions(env) if action.mnemonic == "FileWrite"]
+    asserts.equals(env, 1, len(written), "nogo_choice writes one file")
+    if written:
+        asserts.equals(env, ctx.attr.want + "\n", written[0], "the nogo this configuration takes")
+    return analysistest.end(env)
+
+_NOGO_ATTRS = {"want": attr.string(mandatory = True)}
+
+nogo_choice_test = analysistest.make(_nogo_impl, attrs = _NOGO_ATTRS)
+
+# Recording is the one configuration this repository leaves nogo out of. The row above it is what
+# keeps that from spreading: a change that switched nogo off in the ordinary build would fail here.
+nogo_choice_under_the_setting_test = analysistest.make(
+    _nogo_impl,
+    attrs = _NOGO_ATTRS,
+    config_settings = {str(Label(RECORD_FLAG)): True},
+)

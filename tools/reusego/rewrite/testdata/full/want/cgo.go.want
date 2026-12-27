@@ -1,3 +1,4 @@
+//line testdata/full/src/cgo.go:1
 package full
 
 /*

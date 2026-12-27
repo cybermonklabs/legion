@@ -106,7 +106,7 @@ func table(t *testing.T, n int) *Pkg {
 		decls[i] = "example.com/" + t.Name() + "." + strconv.Itoa(i)
 		hashes[i] = strconv.Itoa(i)
 	}
-	p := Package("example.com/"+t.Name(), decls, hashes, 0)
+	p := Package("example.com/"+t.Name(), decls, hashes, make([]string, len(decls)), 0)
 	if p == nil {
 		t.Fatal("Package gave no handle while the process records")
 	}
@@ -334,7 +334,7 @@ func TestAPackageLineComesBeforeTheFirstLineThatMarksIntoIt(t *testing.T) {
 
 func TestAPackageWithADeclarationThatCarriesNoMarkIsNamedWhereNoTestMarksIt(t *testing.T) {
 	read := recordInto(t)
-	holed := Package("example.com/"+t.Name()+"/holed", []string{"example.com/holed.F"}, []string{"h"}, 2)
+	holed := Package("example.com/"+t.Name()+"/holed", []string{"example.com/holed.F"}, []string{"h"}, []string{""}, 2)
 	p := table(t, 1)
 
 	for _, name := range []string{"TestFirst", "TestSecond"} {
@@ -392,7 +392,7 @@ func TestAProcessThatDoesNotRecordHasNoHandleAndMarksNothing(t *testing.T) {
 	if Recording() {
 		t.Fatal("the process records while no directory is named")
 	}
-	p := Package("example.com/none", []string{"example.com/none.A"}, []string{"a"}, 0)
+	p := Package("example.com/none", []string{"example.com/none.A"}, []string{"a"}, []string{""}, 0)
 	if p != nil {
 		t.Fatalf("Package gave the handle %v while the process does not record", p)
 	}
@@ -635,7 +635,7 @@ func benchPackage(b *testing.B) *Pkg {
 		file.Close()
 		raw.file = previous
 	})
-	p := Package("example.com/bench", []string{"example.com/bench.F"}, []string{"f"}, 0)
+	p := Package("example.com/bench", []string{"example.com/bench.F"}, []string{"f"}, []string{""}, 0)
 	if p == nil {
 		b.Fatal("Package gave no handle while the process records")
 	}

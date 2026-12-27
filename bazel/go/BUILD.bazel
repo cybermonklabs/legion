@@ -1,12 +1,14 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":record_contract.bzl", "nogo_choice", "nogo_choice_test", "nogo_choice_under_the_setting_test")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
 all_files()
@@ -49,14 +51,28 @@ tool_harness_test(
         "go_build_tags.py",
         "go_name_lists.py",
         "//bazel:bazel_patterns.py",
+        # Four cases read the export resolver of the Bun timeout census, which reads these.
+        "//bazel/casecap:bun_timeouts.py",
+        "//bazel/casecap:go_census.py",
+        "//bazel/casecap:graph.py",
+        "//bazel/casecap:stale.py",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["go"],
 )
 
+# Under //bazel/go:record a Go package compiles from the recorder's rewritten copies, and nogo
+# would judge those. It has judged the files a person wrote already, in the ordinary build of the
+# same commit, so in the recorded configuration it can only repeat itself or be wrong: at
+# cf33494c4fb it reported 227 lockwaits and 48 itemwriters findings that the ordinary build of the
+# same tree does not, because an analyser that reads a statement out of a body meets a body with a
+# mark in it. The recorded configuration therefore takes rules_go's own empty nogo. What that
+# gives up is a finding in the few lines the rewriter generates, which no analyser of this
+# repository is written for; nogo_test holds the other side, that the ordinary build keeps it.
 alias(
     name = "nogo",
     actual = select({
+        ":recording": "@rules_go//:default_nogo",
         ":race": ":nogo_race",
         "//conditions:default": ":nogo_full",
     }),
@@ -67,6 +83,22 @@ alias(
 config_setting(
     name = "race",
     flag_values = {"@rules_go//go/config:race": "true"},
+)
+
+nogo_choice(name = "nogo_choice")
+
+nogo_choice_test(
+    name = "nogo_in_the_ordinary_configuration_test",
+    size = "small",
+    target_under_test = ":nogo_choice",
+    want = "@@//bazel/go:nogo_full",
+)
+
+nogo_choice_under_the_setting_test(
+    name = "nogo_in_the_recorded_configuration_test",
+    size = "small",
+    target_under_test = ":nogo_choice",
+    want = "@@rules_go+//:default_nogo",
 )
 
 bool_flag(
@@ -149,6 +181,24 @@ sh_test(
     data = ["wrapper.sh"],
 )
 
+# Every rule that reads the Go sources of its deps, held to reading them as a person wrote them.
+# The .bzl files come from the tree, so a new rule in a new package joins the check by itself.
+tree_files(
+    name = "bzl_files",
+    srcs = ["//:tree"],
+    name_suffixes = [".bzl"],
+)
+
+sh_test(
+    name = "as_written_check_test",
+    size = "small",
+    srcs = ["as-written-check.test.sh"],
+    data = [
+        "as_written_check.py",
+        ":bzl_files",
+    ],
+)
+
 exports_files(
     ["shard-partition-check.sh"],
     visibility = ["//visibility:public"],
@@ -202,6 +252,7 @@ go_sdk_command(
     name = "test2json",
     command = "cmd/test2json",
     visibility = [
+        "//:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",

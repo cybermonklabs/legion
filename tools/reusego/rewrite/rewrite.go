@@ -41,6 +41,7 @@ type Options struct {
 }
 
 type source struct {
+	path string
 	base string
 	src  []byte
 	file *ast.File
@@ -117,7 +118,7 @@ func Rewrite(o Options) error {
 		} else if data, err = rewriteFile(s, recPrefix+o.Var, stub, report); err != nil {
 			return err
 		}
-		rewritten = append(rewritten, output{s.base, data})
+		rewritten = append(rewritten, output{s.base, located(o.Out, s.path, data)})
 	}
 	outputs := make([]output, 0, len(pkgs)+len(rewritten)+1)
 	for _, p := range pkgs {
@@ -161,11 +162,30 @@ func parse(fset *token.FileSet, paths []string) ([]*source, error) {
 		if err != nil {
 			return nil, err
 		}
-		s := &source{base: base, src: src, file: file, tf: fset.File(file.FileStart)}
+		s := &source{path: path, base: base, src: src, file: file, tf: fset.File(file.FileStart)}
 		s.cgo = slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"C"` })
 		sources = append(sources, s)
 	}
 	return sources, nil
+}
+
+// located puts a line directive above a rewritten copy, so that the Go runtime, a panic's stack
+// and anything that reads a file beside its own source name the file the caller gave rather than
+// the copy. Code that finds its data from runtime.Caller breaks without it: the copy stands in a
+// directory of the rewrite's, and that is what the compiler would record.
+//
+// A relative name in the directive is read against the directory of the file that holds it, by the
+// compiler (cmd/compile/internal/syntax, updateBase) as by go/parser, so the name is the source's
+// path relative to the output directory. Where the two paths cannot be compared, one absolute and
+// one not, the source's path goes in as it was given. The directive is a line comment, so a
+// //go:build constraint below it is still preceded only by blank lines and line comments, and
+// every line of the source keeps the number it had.
+func located(out, path string, data []byte) []byte {
+	named := path
+	if rel, err := filepath.Rel(out, path); err == nil {
+		named = rel
+	}
+	return append([]byte("//line "+filepath.ToSlash(named)+":1\n"), data...)
 }
 
 func split(o Options, sources []*source) ([]*pkg, error) {
@@ -229,6 +249,8 @@ func registration(variable string, p *pkg) []byte {
 	writeStrings(&b, p.decls, func(d DeclReport) string { return d.ID })
 	b.WriteString(", ")
 	writeStrings(&b, p.decls, func(d DeclReport) string { return d.Hash })
+	b.WriteString(", ")
+	writeStrings(&b, p.decls, func(d DeclReport) string { return strings.Join(d.Unseen, ",") })
 	b.WriteString(", " + strconv.Itoa(p.skipped) + ")\n")
 	return b.Bytes()
 }
@@ -289,7 +311,10 @@ func rewriteFile(s *source, variable string, stub *testingStub, report *Report) 
 			return nil, err
 		}
 		index := len(s.pkg.decls)
-		s.pkg.decls = append(s.pkg.decls, DeclReport{Index: index, ID: d.id, Hash: hash, File: s.base, Line: s.line(d.decl.Pos())})
+		s.pkg.decls = append(s.pkg.decls, DeclReport{
+			Index: index, ID: d.id, Hash: hash, File: s.base, Line: s.line(d.decl.Pos()),
+			Unseen: unseenOf(s.file, d.decl),
+		})
 
 		if fn, ok := d.decl.(*ast.FuncDecl); ok {
 			start, named := stub.start(s, fn, variable)

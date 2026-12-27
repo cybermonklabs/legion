@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,17 +75,69 @@ func TestTheFixtureIsRewrittenToWhatTestdataHolds(t *testing.T) {
 	}
 }
 
-func TestEveryRewrittenLineKeepsItsNumber(t *testing.T) {
+// TestEveryRewrittenLineKeepsItsNumberAndItsFile reads the rewrite as the compiler does, through
+// the line directive the rewriter writes above it: every declaration must stand at the line and in
+// the file of the source, so that a failure, a panic's stack and runtime.Caller name what a person
+// wrote. Counting the newlines of the two files would not do it: the directive is a line of its own.
+func TestEveryRewrittenLineKeepsItsNumberAndItsFile(t *testing.T) {
 	out := rewritten(t, Options{ImportPath: fixturePath, Var: "full", External: true, Files: fixtureSources(t)})
 	for _, source := range fixtureSources(t) {
-		src, err := os.ReadFile(source)
+		name := filepath.Base(source)
+		fset := token.NewFileSet()
+		was, err := parser.ParseFile(fset, source, nil, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := filepath.Base(source)
-		if got, want := bytes.Count(out[name], []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
-			t.Errorf("%s holds %d lines, and its rewrite holds %d", name, want, got)
+		now, err := parser.ParseFile(fset, filepath.Join("rewritten", name), out[name], parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("the rewrite of %s does not parse: %v", name, err)
 		}
+		// The rewrite can hold one declaration the source does not: the import of the hooks, which
+		// stands on the package clause's own line. Each declaration a person wrote must stand where
+		// it stood. These sources are relative and the output directory is not, so the directive
+		// holds the path as given and only its end can be compared here;
+		// TestARewriteNamesItsSourceExactly compares the whole path.
+		stands := map[int]string{}
+		for _, decl := range now.Decls {
+			at := fset.PositionFor(decl.Pos(), true)
+			stands[at.Line] = at.Filename
+		}
+		for _, decl := range was.Decls {
+			want := fset.PositionFor(decl.Pos(), true)
+			got, found := stands[want.Line]
+			if !found {
+				t.Errorf("%s declares at line %d, and its rewrite declares nothing there", name, want.Line)
+			} else if !strings.HasSuffix(filepath.ToSlash(got), filepath.ToSlash(want.Filename)) {
+				t.Errorf("the rewrite of %s names %s at line %d, want the path of %s", name, got, want.Line, want.Filename)
+			}
+		}
+	}
+}
+
+// Bazel gives the rewriter a source and an output directory that are both relative to one root,
+// and the compiler joins a relative directive to the directory of the file that holds it, as
+// go/parser does here. A directive holding the source's path as given, which was this change's
+// first form, names a file below the output directory and is wrong.
+func TestARewriteNamesItsSourceExactly(t *testing.T) {
+	t.Chdir(t.TempDir())
+	source, out := filepath.Join("packages", "p", "a.go"), filepath.Join("bin", "packages", "p", "p.record")
+	if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("package p\n\nfunc F() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Rewrite(Options{ImportPath: "example.com/p", Var: "p", Out: out, Files: []string{source}}); err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filepath.Join(out, "a.go"), nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := fset.PositionFor(file.Decls[len(file.Decls)-1].Pos(), true)
+	if at.Filename != source || at.Line != 3 {
+		t.Errorf("the rewrite places F at %s:%d, want %s:3", at.Filename, at.Line, source)
 	}
 }
 
@@ -103,8 +157,14 @@ func TestTheCgoFileIsCopiedAsItIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(out["cgo.go"], src) {
-		t.Errorf("cgo.go was rewritten:\n%s", out["cgo.go"])
+	// Below the line directive, which every rewritten copy carries and which leaves the preamble
+	// cgo reads where it was, directly above import "C".
+	copied, found := bytes.CutPrefix(out["cgo.go"], []byte("//line "+filepath.Join("testdata", "full", "src", "cgo.go")+":1\n"))
+	if !found {
+		t.Fatalf("the copy of cgo.go carries no line directive:\n%s", out["cgo.go"])
+	}
+	if !bytes.Equal(copied, src) {
+		t.Errorf("cgo.go was rewritten:\n%s", copied)
 	}
 }
 
