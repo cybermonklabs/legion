@@ -29,6 +29,10 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 	rig.publishRoles(t, parent, architectOf(childStatusArchitect))
 	managing := rig.provenSession(t, childStatusArchitect)
 	tour := &routeTour{handler: rig.handler, database: rig.database, served: rig.served, brokerTokens: rig.broker}
+	// One daemon credential for the whole test: the broker binds the project's daemon token to the
+	// first caller's key, so a second credential for the same project is refused with
+	// BROKER_TOKEN_KEY_MISMATCH.
+	daemonCaller := outageByItsDaemon(t, tour, brokerTestProject, nil).As
 
 	newChild := func(t *testing.T) string {
 		t.Helper()
@@ -134,7 +138,7 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 	t.Run("worker_with_custody", func(t *testing.T) {
 		target := newChild(t)
 		actor := "ses-cancellation-custody-worker"
-		worker := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: target}, daemon: outageByItsDaemon(t, tour, brokerTestProject, nil).As}
+		worker := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: target}, daemon: daemonCaller}
 		worker.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
 		team := uuid.NewString()
 		attempt := worker.take(t, "work", team)
@@ -156,10 +160,13 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 		sibling := newChild(t)
 		// The child gets a real attempt and an open, unmerged pull request. The no-credit check after the
 		// close then reads at least one attempt and one pull request.
-		subject := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: child}, daemon: outageByItsDaemon(t, tour, brokerTestProject, nil).As}
+		subject := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: child}, daemon: daemonCaller}
 		subject.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
 		subjectAttempt := subject.take(t, "work", uuid.NewString())
 		writeHeadOnBase(t, rig.database, closeRepo, cancelledChildPull, headCommit, "open", child, "main")
+		// A task-form workflow reads a pull as a subject when the issue's task binds it, or when the
+		// head row is attributed to the issue. Seed both, so the no-credit read has a real subject.
+		bindTaskPull(t, rig.database, closeRepo, cancelledChildPull, child, "work")
 		if openBefore := openChildKeys(t, "open-children-before"); !slices.Contains(openBefore, child) || !slices.Contains(openBefore, sibling) {
 			t.Fatalf("CAPACITY_NOTICE_INCOMPLETE open-child check cannot see fixture children %s and %s before the request: %v", child, sibling, openBefore)
 		}

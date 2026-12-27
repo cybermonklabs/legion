@@ -194,6 +194,7 @@ func seedRevokedPassSubject(t *testing.T, statuses *legionStatusRig, rig closeRi
 	subject.setPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false})
 	attempt := subject.take(t, "work", uuid.NewString())
 	writeHeadOnBase(t, rig.database, closeRepo, revokedPassPull, headCommit, "closed", rig.issue, "main")
+	bindTaskPull(t, rig.database, closeRepo, revokedPassPull, rig.issue, "work")
 	return attempt
 }
 

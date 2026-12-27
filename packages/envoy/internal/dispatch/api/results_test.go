@@ -228,6 +228,18 @@ func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number in
 
 var mergedHeadsAt = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
+// bindTaskPull makes a seeded pull request a subject of the issue's task-form workflow: the task
+// binding the production binder writes, and the complete attribution the pull reader requires.
+func bindTaskPull(t *testing.T, database *store.Store, repo string, number int, issue, task string) {
+	t.Helper()
+	seedExec(t, database, "attribute the seeded pull to its issue", `update pull_request_heads
+		set attribution_complete = true, issue_key = $3 where repo = $1 and number = $2`, repo, number, issue)
+	seedExec(t, database, "bind the seeded pull to the issue's task", `insert into workflow_task_pull_requests
+		(repo, number, issue_key, task_key) values ($1, $2, $3, $4)
+		on conflict (repo, number) do update set issue_key = excluded.issue_key, task_key = excluded.task_key`,
+		repo, number, issue, task)
+}
+
 func recordMerge(t *testing.T, database *store.Store, repo string, number int, issueKey, baseRef string) {
 	t.Helper()
 	attributed := issueKey
