@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,6 +31,10 @@ func TestManagingParentCloseRechecksRevokedPass(t *testing.T) {
 			statuses, rig, parent := newCancellationEvidenceRig(t)
 			result := recordCancellationEvidencePass(t, statuses, rig).Result
 			rig.passStands(t, "d1", model.PassStandsYes)
+			// A real attempt and an unmerged pull request give the no-delivery read after the refused close a
+			// non-empty subject. The pull request is closed, not open: an open one adds CLOSE_PULL_REQUEST_OPEN,
+			// and the close below would then refuse before it pauses on the standing pass.
+			subjectAttempt := seedRevokedPassSubject(t, statuses, rig)
 			standing := rig.closeState(t, tourPerson("alice"))
 			if len(standing.Blockers) != 0 {
 				t.Fatalf("fixture child cannot be verified before the race: %+v", standing.Blockers)
@@ -87,6 +93,7 @@ func TestManagingParentCloseRechecksRevokedPass(t *testing.T) {
 			if events := rig.events(t, "issue.closed"); events != 0 {
 				t.Fatalf("the refused close left %d close events", events)
 			}
+			requireNoRevokedPassDelivery(t, rig, tc.name, subjectAttempt)
 
 			if tc.retract && tc.reason != "" {
 				path := "/api/v2/issues/" + rig.issue + "/close"
@@ -172,5 +179,58 @@ func requireOnlyOriginalPass(t *testing.T, rig closeRig, id string, wantStanding
 	}
 	if count != 1 || standing != wantStanding {
 		t.Errorf("%s has %d passes, original stands=%t, want one original pass and stands=%t", rig.issue, count, standing, wantStanding)
+	}
+}
+
+// revokedPassPull is the closed, unmerged pull request the revoked-pass child holds.
+const revokedPassPull = 4402
+
+// seedRevokedPassSubject gives the child a plan task that does not merge, a real take of it, and a
+// closed, unmerged pull request. None of them adds a close blocker.
+func seedRevokedPassSubject(t *testing.T, statuses *legionStatusRig, rig closeRig) string {
+	t.Helper()
+	tour := &routeTour{handler: statuses.handler, database: statuses.database, served: statuses.served, brokerTokens: statuses.broker}
+	subject := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: rig.issue}, daemon: outageByItsDaemon(t, tour, brokerTestProject, nil).As}
+	subject.setPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false})
+	attempt := subject.take(t, "work", uuid.NewString())
+	writeHeadOnBase(t, rig.database, closeRepo, revokedPassPull, headCommit, "closed", rig.issue, "main")
+	return attempt
+}
+
+// requireNoRevokedPassDelivery reads the delivery surfaces of the no-credit check after the refused close.
+func requireNoRevokedPassDelivery(t *testing.T, rig closeRig, label, attempt string) {
+	t.Helper()
+	credit := readCancellationCredit(t, rig.database, rig.issue)
+	for _, subject := range []struct {
+		claim string
+		size  int
+	}{
+		{"revoked-pass-attempts", len(credit.attempts)},
+		{"revoked-pass-close-pulls", len(credit.pulls)},
+	} {
+		t.Logf("CAPACITY_NOTICE_SUBJECT claim=%s size=%d issue=%s case=%s", subject.claim, subject.size, rig.issue, label)
+		if subject.size == 0 {
+			t.Errorf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=%s issue=%s case=%s", subject.claim, rig.issue, label)
+		}
+	}
+	if !slices.ContainsFunc(credit.attempts, func(a workflowstore.TaskAttempt) bool { return a.ID == attempt }) {
+		t.Errorf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=revoked-pass-attempts issue=%s case=%s: the read lost attempt %s: %+v",
+			rig.issue, label, attempt, credit.attempts)
+	}
+	if !slices.ContainsFunc(credit.pulls, func(pull workflowstore.TaskPull) bool {
+		return pull.Repository == closeRepo && pull.Number == revokedPassPull && pull.State == "closed"
+	}) {
+		t.Errorf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=revoked-pass-close-pulls issue=%s case=%s: the read lost %s#%d: %+v",
+			rig.issue, label, closeRepo, revokedPassPull, credit.pulls)
+	}
+	for _, pull := range credit.pulls {
+		if merge := pull.DeliveryMerge(); merge != "" {
+			t.Errorf("CAPACITY_NOTICE_PRODUCT_FAIL revoked-pass-delivery issue=%s case=%s pull=%s#%d merge=%s", rig.issue, label, pull.Repository, pull.Number, merge)
+		}
+	}
+	for _, a := range credit.attempts {
+		if a.Delivered {
+			t.Errorf("CAPACITY_NOTICE_PRODUCT_FAIL revoked-pass-delivery issue=%s case=%s attempt=%s delivered=true", rig.issue, label, a.ID)
+		}
 	}
 }
