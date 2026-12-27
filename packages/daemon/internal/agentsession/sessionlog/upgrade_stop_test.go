@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -345,5 +346,160 @@ func TestLegacyHoldStaysPending(t *testing.T) {
 		('agentsession_reader','agentsession_gateway','agentsession_driver','agentsession_executor','agentsession_fencer')
 		and (has_table_privilege(r.oid,'public.legacy_holds','UPDATE') or has_table_privilege(r.oid,'public.legacy_holds','DELETE'))`).Scan(&writes); err != nil || writes != 0 {
 		t.Fatalf("a harness login can modify old holds: %d, %v", writes, err)
+	}
+}
+
+func TestUpgradeLocksOutLegacyQueries(t *testing.T) {
+	l, dsn := restoreLegacyFixture(t, "pre-stop-ready.sql")
+	ctx := testwait.Context(t)
+	if _, err := l.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	var sid uuid.UUID
+	var executors, incarnations int
+	if err := conn.QueryRow(ctx, `select id,(select count(*) from executors),(select count(*) from executor_incarnations)
+		from sessions where create_key='f-lost-result'`).Scan(&sid, &executors, &incarnations); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		role, sql, code, failure string
+		args                     []any
+	}{
+		{"agentsession_gateway", `select state, close_pending, child_end_published from sessions where id=$1 for no key update`,
+			"42703", "the core gateway's append read was not blocked", []any{sid}},
+		{"agentsession_driver", `select detached, state, close_pending, child_end_published from sessions where id=$1`,
+			"42703", "the core driver's head read was not blocked", []any{sid}},
+		{"agentsession_executor", `insert into executors(id, url, token, incarnation, expires_at)
+			values ('old-reconnect','http://127.0.0.1:9','fixture-token',gen_random_uuid(),clock_timestamp() + interval '30 seconds')
+			on conflict(id) do update set url=excluded.url,token=excluded.token,incarnation=excluded.incarnation,expires_at=excluded.expires_at`,
+			"42501", "the core's executor registered after the upgrade", nil},
+		{"agentsession_executor", `select public.agentsession_append_event($1,10000::bigint,'tool_result','executor',0::bigint,
+			'{"status":"ok"}'::jsonb,null::bytea,'old-call','agentsession')`,
+			"42883", "the core's executor wrote a result after the upgrade", []any{sid}},
+		{"agentsession_executor", `update executors set expires_at=clock_timestamp()`, "42501",
+			"the old executor could update its lease directly", nil},
+		{"agentsession_driver", `delete from executors where expires_at <= clock_timestamp()`, "42501",
+			"the old driver could reap leases directly", nil},
+	} {
+		if _, err := conn.Exec(ctx, "set role "+tc.role); err != nil {
+			t.Fatal(err)
+		}
+		_, err := conn.Exec(ctx, tc.sql, tc.args...)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != tc.code {
+			t.Errorf("%s: got %v, want SQLSTATE %s", tc.failure, err, tc.code)
+		}
+		if _, err := conn.Exec(ctx, "reset role"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var afterExecutors, afterIncarnations int
+	if err := conn.QueryRow(ctx, `select (select count(*) from executors),(select count(*) from executor_incarnations)`).
+		Scan(&afterExecutors, &afterIncarnations); err != nil || afterExecutors != executors || afterIncarnations != incarnations {
+		t.Fatalf("reconnecting old writers changed registrations: %d/%d to %d/%d, %v",
+			executors, incarnations, afterExecutors, afterIncarnations, err)
+	}
+}
+
+// Schema transition only: the old start trigger accepts the real stored
+// namespace fields, and the old end trigger creates its own obligation.
+// No namespace is started by this test, and neither row proves process exit.
+func TestUpgradeQueuesLegacyNamespaceObligations(t *testing.T) {
+	ctx := testwait.Context(t)
+	dsn := testdb.PlainDatabase(t, "legion_upgrade_namespace")
+	l, err := Open(ctx, dsn, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	// All embedded migrations through this one are byte-identical to the
+	// namespace-capable aedef68f4033 tree.
+	const lastNamespaceSchema = "20261225142917_active_descendants_with_work.up.sql"
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := slices.IndexFunc(all, func(m migration) bool { return m.name == lastNamespaceSchema })
+	if last < 0 {
+		t.Fatal("missing the namespace-capable predecessor schema")
+	}
+	if _, err := l.migrate(ctx, all[:last+1]); err != nil {
+		t.Fatal(err)
+	}
+	open, ended, inc := uuid.New(), uuid.New(), uuid.New()
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(ctx, pg.Write(`insert into executors (id,url,token,incarnation,expires_at)
+			values ('d33','http://127.0.0.1:9','fixture-only',$1, clock_timestamp() + interval '1 minute')`, inc)); err != nil {
+			return err
+		}
+		for _, row := range []struct {
+			id    uuid.UUID
+			state string
+		}{{open, "open"}, {ended, "ended"}} {
+			if _, err := tx.Exec(ctx, pg.Write(`insert into sessions
+				(id,root_id,depth,agent,agent_digest,workspace,owner,ancestors,state,head_seq)
+				values ($1,$1,0,'worker','','{"executor_id":"d33","dir":"/d33-fixture"}','person:fixture@example.com','{}',$2,3)`,
+				row.id, row.state)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, pg.Write(`insert into events (session_id,seq,kind,author,epoch,body) values
+				($1,1,'tool_planned','driver',1,'{"call_id":"namespace-call","turn":1,"placement":"executor"}'),
+				($1,2,'tool_started','executor',1,jsonb_build_object('call_id','namespace-call','executor_id','d33',
+					'executor_incarnation',$2::text,'workspace_dir','/d33-fixture','namespace',true)),
+				($1,3,'tool_result','executor',1,'{"call_id":"namespace-call","status":"ok"}')`, row.id, inc.String())); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, pg.Write(`insert into events (session_id,seq,kind,author,epoch,body)
+			values ($1,4,'session_ended','driver',2,'{"code":"done"}')`, ended)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, pg.Write(`update sessions set head_seq=4 where id=$1`, ended))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantOpen int) {
+		t.Helper()
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			var openStops, endedStops int
+			var endedEpoch *int64
+			if err := tx.QueryRow(ctx, pg.Read(`select count(*) filter (where session_id=$1), count(*) filter (where session_id=$2),
+				max(epoch) filter (where session_id=$2) from executor_stops where executor_id='d33' and call_id='namespace-call'`,
+				open, ended)).Scan(&openStops, &endedStops, &endedEpoch); err != nil {
+				return err
+			}
+			if openStops != wantOpen || endedStops != 1 || endedEpoch == nil || *endedEpoch != 2 {
+				t.Errorf("namespace calls before/after migration: open=%d ended=%d ended epoch=%v; want open=%d and the original ended obligation",
+					openStops, endedStops, endedEpoch, wantOpen)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(0)
+	if _, err := l.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var fabricated int
+		if err := tx.QueryRow(ctx, pg.Read(`select count(*) from events where session_id in ($1,$2)
+			and kind in ('stop_complete','processes_ended','calls_fenced')`, open, ended)).Scan(&fabricated); err != nil {
+			return err
+		}
+		if fabricated != 0 {
+			t.Fatalf("migration turned a namespace obligation into evidence: %d records", fabricated)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
