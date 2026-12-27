@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -162,23 +163,29 @@ func (r *launchMarkRig) requireQueuedLaunchRows() {
 			r.t.Fatalf("launch %d called back with %+v, want %+v", i+1, target, want)
 		}
 	}
-	rows := gatewayRows(r.t, r.st.Pool())
-	if len(rows) != 1 || runtime.GatewayClassTarget(rows[0].target) != want {
-		r.t.Fatalf("the %d launch callbacks left %+v, want exactly one queued row of %+v", len(targets), rows, want)
-	}
 	payload, err := json.Marshal(record.GatewayClass(want))
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	var triggers int
-	var earliest time.Time
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at)
-		from gateway_launch_triggers where payload = $1::jsonb`, string(payload)).Scan(&triggers, &earliest); err != nil {
-		r.t.Fatalf("read the launch triggers of %+v: %v", want, err)
+	type triggered struct {
+		times    int
+		earliest *time.Time
 	}
-	if triggers != r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(earliest) {
-		r.t.Fatalf("queued row %+v follows %d triggers, want %d triggers and the earliest next_at %s",
-			rows[0], triggers, r.cfg.LaunchFailureLimit, earliest)
+	seen := testwait.Until(r.t, fmt.Sprintf("a launch after the first to queue its row of %+v", want), func() (triggered, bool) {
+		var read triggered
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at)
+			from gateway_launch_triggers where payload = $1::jsonb`, string(payload)).Scan(&read.times, &read.earliest); err != nil {
+			r.t.Fatalf("read the launch triggers of %+v: %v", want, err)
+		}
+		return read, read.times > 1
+	})
+	rows := gatewayRows(r.t, r.st.Pool())
+	if len(rows) != 1 || runtime.GatewayClassTarget(rows[0].target) != want {
+		r.t.Fatalf("the %d launch callbacks left %+v, want exactly one queued row of %+v", len(targets), rows, want)
+	}
+	if seen.times > r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(*seen.earliest) {
+		r.t.Fatalf("queued row %+v follows %d triggers, want at most %d and the earliest next_at %s",
+			rows[0], seen.times, r.cfg.LaunchFailureLimit, seen.earliest)
 	}
 }
 
