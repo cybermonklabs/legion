@@ -180,13 +180,16 @@ beforeAll(async () => {
 }, 4_913_000);
 
 const TARGET_TERM_AFTER_END_MS = 5_000;
-const SHELL_CLEANUP_MS = 1_000;
 const FAILURE_PRINT_MS = 500;
 
-function shellTimeLeft(): number {
-  const end = Number(process.env.LEGION_DEADLINE_END || Number.NaN) * 1_000;
-  if (Number.isNaN(end)) return timeLeft();
-  return end + TARGET_TERM_AFTER_END_MS - SHELL_CLEANUP_MS - FAILURE_PRINT_MS - Date.now();
+function shellTime(): { readonly leftMs: number; readonly cleanupMs: number } {
+  const end = process.env.LEGION_DEADLINE_END;
+  if (!end) return { leftMs: timeLeft(), cleanupMs: 30_000 };
+  if (!/^[1-9][0-9]*$/.test(end))
+    throw new Error(`LEGION_DEADLINE_END is '${end}', not whole epoch seconds`);
+  const cleanupMs = 1_000;
+  const targetTerm = Number(end) * 1_000 + TARGET_TERM_AFTER_END_MS;
+  return { leftMs: targetTerm - cleanupMs - FAILURE_PRINT_MS - Date.now(), cleanupMs };
 }
 
 function runShell(
@@ -229,10 +232,11 @@ exit "$status"
     { mode: 0o755 }
   );
   const command = args.map((arg) => (path.isAbsolute(arg) ? path.basename(arg) : arg)).join(" ");
-  const bound = Math.floor(Math.min(timeout, shellTimeLeft()));
+  const { leftMs, cleanupMs } = shellTime();
+  const bound = Math.floor(Math.min(timeout, leftMs));
   if (bound <= 0) throw new Error(`${command} was not started: the target has no time left for it`);
   const started = performance.now();
-  const shell = ["timeout", `--kill-after=${SHELL_CLEANUP_MS / 1_000}`, `${bound / 1_000}`, "bash"];
+  const shell = ["timeout", `--kill-after=${cleanupMs / 1_000}`, `${bound / 1_000}`, "bash"];
   const result = Bun.spawnSync([...shell, ...args], {
     cwd: root,
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
@@ -256,7 +260,8 @@ exit "$status"
     },
   });
   const stopped =
-    result.exitCode !== 0 && performance.now() - started >= bound
+    (result.exitCode === 124 || result.signalCode === "SIGKILL") &&
+    performance.now() - started >= bound
       ? `${command} was stopped: it still ran after ${bound / 1_000} s\n`
       : "";
   if (stopped !== "") console.error(stopped.trimEnd());
@@ -339,6 +344,7 @@ interface RpcLine {
 test.skipIf(skip)(
   "controller-p0 TEXTS: the label's default world, launch and plan checks pass independently",
   () => {
+    useRowGuard(60_000);
     const work = path.join(workRoot, "default-texts");
     const script = path.join(workRoot, "default-texts.sh");
     writeFileSync(
@@ -479,6 +485,7 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller takes the daemon's start once its kept tick is held, then reads the tick in the turn the card wake opens, and exits idle",
   () => {
+    useRowGuard(60_000);
     const work = path.join(workRoot, "kept-tick");
     try {
       const { launch, paneEnv, ready, rpc, cardWakes, card, wake, assistants } =
@@ -504,7 +511,8 @@ test.skipIf(skip)(
     } finally {
       dropRunDatabases(work);
     }
-  }
+  },
+  60_000
 );
 
 const T38_STARTUP_TURN_CAP_MS = 3000;
@@ -512,6 +520,7 @@ const T38_STARTUP_TURN_CAP_MS = 3000;
 test.skipIf(skip)(
   "controller-p0 T38: with no start, the label's controller holds its kept tick until the pane's 3 s startup cap passes, then wakes on it, runs one turn and exits idle",
   () => {
+    useRowGuard(60_000);
     const work = path.join(workRoot, "start-cap");
     try {
       const { paneEnv, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work, {
@@ -537,7 +546,8 @@ test.skipIf(skip)(
     } finally {
       dropRunDatabases(work);
     }
-  }
+  },
+  60_000
 );
 
 const captureInline = "Inline notes from the capture.\n";
@@ -832,7 +842,9 @@ test.skipIf(skip)(
         env: {
           CONTROLLER_P0_FOREIGN_REQUEST: request,
           CONTROLLER_P0_FOREIGN_REPORT: report,
-          LEGION_PROOF_DEADLINE_MS: String(Date.now() + Math.floor(timeLeft())),
+          LEGION_PROOF_DEADLINE_MS: String(
+            Date.now() + Math.floor(Math.min(timeLeft(), shellTime().leftMs - 1_000))
+          ),
         },
       });
       expect(
