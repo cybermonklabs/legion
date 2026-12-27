@@ -28,6 +28,7 @@ type callerValueCheck struct {
 	code              apicode.Code
 	check, value, why string
 	mounts            []string
+	witness           callerMounted
 	layer             func(mount callerMount, credential callerCredential) bool
 	ruleAfter         bool
 	vary              func(t *testing.T, v callerVary) callerReply
@@ -39,6 +40,7 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
+		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
 		layer: func(mount callerMount, credential callerCredential) bool {
 			switch kind := mount.rule().Kind; {
 			case judgesItsWriterByBody(kind):
@@ -65,6 +67,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.NotAuthor, check: "the author check of an ask's, a comment's or a message's edit",
 		value: "the object the path names", why: "only its author edits it, which the stored row says",
+		witness: callerMounted{mount: "PATCH /api/v1/comments/{id}"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "messages"}[v.mount.segmentBefore("{id}")]
@@ -73,6 +76,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.RetractionForbidden, check: "the retraction of a check result (results_retract.go)",
 		value: "the result the path names", why: "only the session that recorded it, the claimant of its issue or a person retracts it, which the stored row says",
+		witness: callerMounted{mount: "PUT /api/v2/results/{id}/state"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			var recorder model.Actor
@@ -84,6 +88,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SearchRecordNotYours, check: "the opened hit of a search record (search_opened_hits.go)",
 		value: "the search record the path names", why: "only the caller who searched writes its opened hits, which the stored record says",
+		witness: callerMounted{mount: "POST /api/v2/search-records/{id}/opened-hits"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			search, hit := v.ownSearch(t)
 			send := v.built.send.rekeyed()
@@ -93,6 +98,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SettleNotPermitted, check: "settleNode (maySettle)",
 		value: "the proposal the path names", why: "a caller who is not a person settles only a proposal whose stored author it proves",
+		witness: callerMounted{mount: "POST /api/v1/issues/{key}/nodes/{id}/settle"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			kind, id, _ := strings.Cut(v.mount.pathValue(built.send.target, "{id}"), "/")
@@ -101,6 +107,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.ReaderWordsForbidden, check: "the read of a reader's recorded words (reader_words.go)",
 		value: "the reader the query names", why: "a person reads their own words alone, and the query names another person",
+		witness: callerMounted{mount: "GET /api/v2/words"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			var reader model.Actor
 			if err := json.Unmarshal(v.recorded(t, v.built), &reader); err != nil {
@@ -110,7 +117,8 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.IssueCreateScopeRequired, check: "the issue-create scope's project check (refuseIssueCreateWithoutScope)",
 		value: "the body's project", why: "the rule admits a credential that holds issue-create, which creates issues in the one project it names alone",
-		mounts: callerIssueCreateMounts,
+		mounts:  callerIssueCreateMounts,
+		witness: callerMounted{server: callerServer{issueCreateScope: true}, mount: "POST /api/v2/issues"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			actor, _, err := v.w.served.optionalActor(v.kind.present(t, v.w, built.send.rekeyed(), built.target))
@@ -129,6 +137,7 @@ var callerValueChecks = []callerValueCheck{
 	{code: apicode.SessionScope, check: "gateV2Authorities, the sessions a /api/v2 body names (sessionAddressing)",
 		value: "the session of each `agent` item of the body", why: "a broker token of one session writes the agent mark of that session alone, whatever scopes it holds",
 		mounts: []string{"PATCH /api/v2/me/marks"}, layer: callerALayer,
+		witness: callerMounted{mount: "PATCH /api/v2/me/marks"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			var session model.Actor
@@ -193,7 +202,7 @@ var callerValueChecks = []callerValueCheck{
 func callerAuthority(mount, value string, vary func(t *testing.T, v callerVary) callerReply) callerValueCheck {
 	return callerValueCheck{code: apicode.OAuthScopeRequired, check: "gateV2Authorities, an authority rule of the route", value: value,
 		why: "the route's caller rule implies no scope; the scope is one this value of the request needs", mounts: []string{mount},
-		layer: callerALayer, vary: vary}
+		witness: callerMounted{mount: mount}, layer: callerALayer, vary: vary}
 }
 
 func (mount callerMount) valueCheck(reply callerReply) (string, callerValueCheck, bool) {
@@ -242,21 +251,24 @@ type callerHandlerCheck struct {
 	code       apicode.Code
 	check, why string
 	mounts     []string
+	witness    callerMounted
 	admit      func(t *testing.T, v callerVary) callerReply
 }
 
 var callerHandlerChecks = []callerHandlerCheck{
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
-		why:    "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
-		mounts: []string{"POST /api/v2/issues/{key}/parent-approvals"},
+		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
+		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/parent-approvals"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			v.w.holdParentArchitect(t, v.mount.pathValue(built.send.target, "{key}"), v.credentialActor(t, built).ID)
 			return v.send(t, built.send, built.target)
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
-		why:    "the browser rule admits any person at a browser, and the handler alone reads whether the deployment's sign-in holds a verified principal for that browser",
-		mounts: []string{"GET /api/v1/me/github-account", "DELETE /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
+		why:     "the browser rule admits any person at a browser, and the handler alone reads whether the deployment's sign-in holds a verified principal for that browser",
+		mounts:  []string{"GET /api/v1/me/github-account", "DELETE /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
+		witness: callerMounted{mount: "GET /api/v2/me/github-account"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			var person model.Actor
 			if err := json.Unmarshal(v.recorded(t, v.built), &person); err != nil {
@@ -271,6 +283,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		why: "the step writer's rule admits every credential that holds person, and only the write's transaction reads the issue's assignee and the run its write names",
 		mounts: []string{"PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v2/issues/{key}/steps/{id}",
 			"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/steps/{id}"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			person := v.credentialActor(t, v.built)
 			login := person.ID
@@ -295,6 +308,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts: []string{"PUT /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
 			"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
 			"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "PUT /api/v2/projects/{key}/access"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			person := v.credentialActor(t, v.built)
 			login := person.ID
@@ -311,8 +325,9 @@ var callerHandlerChecks = []callerHandlerCheck{
 			return v.send(t, v.built.send.rekeyed(), v.built.target)
 		}},
 	{code: apicode.IssueCreateScopeRequired, check: "the outage join's hold of an opening issue to DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS (outageIssueGranted)",
-		why:    "the project-daemon rule admits the project's proven daemon, and the outage handler alone reads whether the deployment grants that project an outage issue when the join opens one",
-		mounts: []string{"POST /api/v2/projects/{key}/legion-outages"},
+		why:     "the project-daemon rule admits the project's proven daemon, and the outage handler alone reads whether the deployment grants that project an outage issue when the join opens one",
+		mounts:  []string{"POST /api/v2/projects/{key}/legion-outages"},
+		witness: callerMounted{server: callerServer{issueCreateScope: true}, mount: "POST /api/v2/projects/{key}/legion-outages"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			key := v.mount.pathValue(v.built.send.target, "{key}")
 			prior := v.w.served.deps.OutageIssueProjects
@@ -452,25 +467,33 @@ func (v callerVary) exec(t *testing.T, statement string, args ...any) {
 
 func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
-	v.w.tour.issue(t)
-	created := dispatchRequest(t, v.w.handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": callerOtherProject, "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.", "force": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create an issue of %s: status=%d body=%s", callerOtherProject, created.Code, cutBody(created.Body.String()))
+	answer := v.searchToured(t)
+	if len(answer.Items) == 0 {
+		v.w.tour.issue(t)
+		created := dispatchRequest(t, v.w.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": callerOtherProject, "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.", "force": true,
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create an issue of %s: status=%d body=%s", callerOtherProject, created.Code, cutBody(created.Body.String()))
+		}
+		awaitSettled(t, v.w.database, decodeBody[tourIssue](t, created).Document)
+		answer = v.searchToured(t)
 	}
-	awaitSettled(t, v.w.database, decodeBody[tourIssue](t, created).Document)
-	response := httptest.NewRecorder()
-	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
-	if response.Code != http.StatusOK {
-		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, cutBody(response.Body.String()))
-	}
-	answer := decodeBody[searchResultsV2](t, response)
 	awaitBackgroundWrites(t, v.w.served)
 	if len(answer.Items) == 0 {
 		return answer.SearchID, displaymodel.SearchResult{Kind: "issue", ID: "NONE-1"}
 	}
 	return answer.SearchID, answer.Items[0]
+}
+
+func (v callerVary) searchToured(t *testing.T) searchResultsV2 {
+	t.Helper()
+	response := httptest.NewRecorder()
+	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
+	if response.Code != http.StatusOK {
+		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, cutBody(response.Body.String()))
+	}
+	return decodeBody[searchResultsV2](t, response)
 }
 
 func (mount callerMount) segmentBefore(wildcard string) string {

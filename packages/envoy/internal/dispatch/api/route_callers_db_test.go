@@ -20,8 +20,8 @@ import (
 )
 
 func init() {
-	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge, finish: callerListedChecksReached,
-		passes: []string{passGate, passMalformed, passRuleTable}}
+	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge,
+		witnesses: callerWitnesses, unreached: callerWitnessUnreached, passes: []string{passGate, passMalformed, passRuleTable}}
 }
 
 const (
@@ -335,7 +335,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 					where, want, check.check, check.value, moved, answer)
 				return
 			}
-			run.reach(entry)
+			run.reach(entry, w, mount)
 			run.count(passGate, maker+" check of a request value, answered "+answer+" once its value changes, "+check.check)
 			return
 		}
@@ -345,7 +345,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 					where, want, check.check, admitted)
 				return
 			}
-			run.reach(entry)
+			run.reach(entry, w, mount)
 			run.count(passGate, "a decided check of the server's own state, answered a 2xx once that state admits the caller, "+check.check)
 			return
 		}
@@ -506,22 +506,19 @@ func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
 	}
 }
 
-func (run *callerRun) reach(entry string) {
-	run.mu.Lock()
-	defer run.mu.Unlock()
-	run.reached[entry] = true
-}
-
-func callerListedChecksReached(run *callerRun) {
+func callerWitnesses() []callerWitness {
+	var witnesses []callerWitness
 	for at, check := range callerValueChecks {
-		if !run.reached[callerValueEntry(at)] {
-			run.fail(passGate, "%s lists %s, %s (%s), on %v, and it held no request of the run to its kind",
-				callerValueEntry(at), check.code.Name(), check.check, check.value, check.mounts)
-		}
+		witnesses = append(witnesses, callerWitness{callerReach{callerValueEntry(at), check.witness},
+			fmt.Sprintf("%s, %s (%s)", check.code.Name(), check.check, check.value)})
 	}
 	for at, check := range callerHandlerChecks {
-		if !run.reached[callerHandlerEntry(at)] {
-			run.fail(passGate, "%s lists %s, %s, on %v, and it held no request of the run to its kind", callerHandlerEntry(at), check.code.Name(), check.check, check.mounts)
-		}
+		witnesses = append(witnesses, callerWitness{callerReach{callerHandlerEntry(at), check.witness},
+			fmt.Sprintf("%s, %s", check.code.Name(), check.check)})
 	}
+	return witnesses
+}
+
+func callerWitnessUnreached(run *callerRun, witness callerWitness) {
+	run.fail(passGate, "%s lists %s, and its witness, %s, held no request to it", witness.entry, witness.lists, witness.at)
 }

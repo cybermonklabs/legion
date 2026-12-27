@@ -31,7 +31,10 @@ body: |-
   holds `issue-create` alone and names one project to that project). The server refuses to start
   with a route or socket that declares no rule. The caller-read analyzer runs in non-race Bazel
   builds and in the supplemental code-rule checks; call-only entries permit no direct verifier
-  or caller-context read. Follower and subscription-removal rules compare a credential's proved
+  or caller-context read. The test that holds each caller's answer to the base's is split into
+  parts, so that each keeps Bazel's time limit of a test case, and a check that starts no server
+  holds the parts to every row of the committed table of those answers, once each.
+  Follower and subscription-removal rules compare a credential's proved
   session with the path independently of the body's actor, before claiming or replaying a key.
   The v1 agent-upload rule refuses an established wrong actor before a key is claimed and checks
   the actor before a saved success is replayed, preserving the original bytes for the request digest.

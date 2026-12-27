@@ -437,10 +437,11 @@ func callerMounts(t *testing.T) []callerMount {
 }
 
 type callerRuleCheck struct {
-	decided func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
-	judge   func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
-	finish  func(run *callerRun)
-	passes  []string
+	decided   func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
+	judge     func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
+	witnesses func() []callerWitness
+	unreached func(run *callerRun, witness callerWitness)
+	passes    []string
 }
 
 var callerRuleChecks *callerRuleCheck
@@ -457,7 +458,7 @@ type callerRun struct {
 	held     map[callerRow]bool
 	failures map[string][]string
 	counts   map[string]map[string]int
-	reached  map[string]bool
+	reached  map[callerReach]bool
 }
 
 func (run *callerRun) fail(pass, format string, args ...any) {
@@ -574,57 +575,49 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key)
 }
 
-// TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit holds every mount to the answer the base gives
-// each kind of caller. The mounts are read from the code (callerMounts): each row of the route
-// table, the test hooks among them, and the two sockets. Each is sent its valid request
-// (callerRequests) as each kind of caller (capturedCallers), on a server that mounts it: a test
-// hook on one with the test hooks on, and every other mount on one with them off, and again on one
-// whose world leaves its projects public; the two issue-create mounts also on one with
-// Deps.IssueCreateScope on. Once every mount has been sent, each pass is a subtest of its own:
+// TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit and its parts, the tests callerParts lists,
+// hold every mount to the answer the base gives each kind of caller. The mounts are read from the
+// code (callerMounts): each row of the route table, the test hooks among them, and the two sockets.
+// Each is sent its valid request (callerRequests) as each kind of caller (capturedCallers), on a
+// server that mounts it: a test hook on one with the test hooks on, and every other mount on one
+// with them off, and again on one whose world leaves its projects public; the two issue-create
+// mounts and the outage join also on one with Deps.IssueCreateScope on.
+//
+// This test starts no server. It holds the parts to a partition of those sends
+// (callerPartitionProblems), so that each row of testdata/caller_answers_base.json is one part's to
+// answer, and the table to the callers, the command and the base commit this package names. The
+// mounts no caller is answered below 400 on must be the ones callerUnadmitted names.
+//
+// Each part (compareCallerPart) sends its own mounts to a world of its own, in the table's order,
+// since a write's answer and the order a later request finds it in decide what a caller after it
+// is answered. Each pass is then a subtest of the part:
 //
 //   - (a) Each answer's status, code, WWW-Authenticate, Connection and Cache-Control, whether it
 //     names the request's Idempotency-Key back and whether it names a personal token's expiry
-//     (Dispatch-Token-Expires), must be its row's of
-//     testdata/caller_answers_base.json, or, where a decision changes the row, the answer the
-//     decision gives in its place (callerRuleCheck.decided); a mount or a caller with no row
-//     fails, and so does a row no answer was held to. The mounts no caller is answered below 400
-//     on must be the ones callerUnadmitted names.
+//     (Dispatch-Token-Expires), must be its row's of the table, or, where a decision changes the
+//     row, the answer the decision gives in its place (callerRuleCheck.decided); a mount or a
+//     caller with no row fails, and so does a row of the part's mounts no answer was held to.
 //   - (b), (c) and (d), on a tree whose routes declare who may call them, are
 //     route_callers_db_test.go's (callerRuleChecks).
 //
-// With -capture-caller-answers the test writes that table from the answers it gets, and judges no
-// pass but the mounts no caller is answered below 400 on, which must be callerUnadmitted's for it
-// to write the table. The table records the checkout's commit and the command; its answers are the
-// base's only when the checkout's product code is.
-//
-// Each server setting has a world of the reads and one of the writes, and the deployment's writes,
-// the most, are dealt by their order to callerWriteLanes worlds of their own; each world runs as a
-// subtest of its own beside the others. Within a world the mounts are sent one after another, in
-// the table's order, since a write's answer and the order a later request finds it in decide what
-// a caller after it is answered.
+// With -capture-caller-answers this test alone runs. It writes the table from the answers it gets,
+// and judges only the mounts no caller is answered below 400 on, which must be callerUnadmitted's
+// for it to write the table. The table records the checkout's commit and the command; its answers
+// are the base's only when the checkout's product code is. A capture has worlds of its own, which
+// are not the parts': one of the reads and one of the writes for each server setting, and the
+// deployment's writes, the most, dealt by their order to callerWriteLanes worlds. The parts deal
+// those writes, on projects private and public, to a multiple of callerWriteLanes lanes, so that
+// no two mounts share a world in a part that shared none when the table was captured.
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
 	mounts := callerMounts(t)
-	requests := callerRequests(t, mounts)
-	run := &callerRun{capture: *captureCallerAnswers, failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[string]bool{}}
-	if !run.capture {
-		run.want, run.held = map[callerRow]callerAnswer{}, map[callerRow]bool{}
-		table := readCallerAnswers(t)
-		if table.BaseCommit != callerAnswersBaseCommit || table.Command != callerAnswersCommand {
-			t.Errorf("%s names base %s and the command %q, and the table is captured at %s with %q", callerAnswersPath,
-				table.BaseCommit, table.Command, callerAnswersBaseCommit, callerAnswersCommand)
-		}
-		if !slices.Equal(table.Callers, callerEntries()) {
-			t.Errorf("%s names the callers %v, and the test sends %v", callerAnswersPath, table.Callers, callerEntries())
-		}
-		for _, row := range table.rows(t) {
-			if _, twice := run.want[row.row()]; twice {
-				t.Fatalf("%s holds two rows for %+v", callerAnswersPath, row.row())
-			}
-			run.want[row.row()] = row
-		}
+	if !*captureCallerAnswers {
+		holdCallerPartition(t, mounts)
+		return
 	}
+	requests := callerRequests(t, mounts)
+	run := &callerRun{capture: true}
 	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
 	t.Run("worlds", func(t *testing.T) {
 		for _, server := range callerServers {
@@ -666,64 +659,15 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			}
 		}
 	})
-	worldFailed := t.Failed()
-	if !run.capture && !worldFailed && callerRuleChecks != nil {
-		callerRuleChecks.finish(run)
-	}
-	if run.capture {
-		if worldFailed {
-			return
-		}
-		t.Logf("%s", callerTally(run.got, mounts, time.Since(began)))
-		if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
-			t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
-			return
-		}
-		callerTableOf(run.got).write(t)
+	if t.Failed() {
 		return
 	}
-	var rows []callerAnswer
-	var unheld []string
-	for name, row := range run.want {
-		rows = append(rows, row)
-		if !run.held[name] && !worldFailed {
-			unheld = append(unheld, row.where())
-		}
+	t.Logf("%s", callerTally(run.got, mounts, time.Since(began)))
+	if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
+		t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
+		return
 	}
-	t.Logf("%s", callerTally(rows, mounts, time.Since(began)))
-	passes := []string{passBase}
-	if callerRuleChecks != nil {
-		passes = append(passes, callerRuleChecks.passes...)
-	}
-	for _, pass := range passes {
-		t.Run(pass, func(t *testing.T) {
-			if pass == passBase && len(unheld) > 0 {
-				slices.Sort(unheld)
-				t.Errorf("%d rows of %s name a mount or a caller that no answer was held to: nothing serves the mount, or no caller is of the kind:\n\t%s",
-					len(unheld), callerAnswersPath, strings.Join(unheld, "\n\t"))
-			}
-			if pass == passBase {
-				for _, problem := range callerUnadmittedProblems(rows, mounts) {
-					t.Error(problem)
-				}
-			}
-			failures := slices.Sorted(slices.Values(run.failures[pass]))
-			for _, failure := range failures {
-				t.Error(failure)
-			}
-			counts := run.counts[pass]
-			judged := 0
-			var lines []string
-			for _, label := range slices.Sorted(maps.Keys(counts)) {
-				judged += counts[label]
-				lines = append(lines, fmt.Sprintf("%s: %d", label, counts[label]))
-			}
-			t.Logf("%d sends judged, %d failures; by kind:\n\t%s", judged, len(failures), strings.Join(lines, "\n\t"))
-			if judged == 0 {
-				t.Error("the pass judged no send")
-			}
-		})
-	}
+	callerTableOf(run.got).write(t)
 }
 
 var callerUnadmitted = map[string]string{

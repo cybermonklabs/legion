@@ -216,6 +216,18 @@ type callerEntry struct {
 	What string `json:"what"`
 }
 
+func (table callerAnswers) byRow(t *testing.T) map[callerRow]callerAnswer {
+	t.Helper()
+	want := map[callerRow]callerAnswer{}
+	for _, row := range table.rows(t) {
+		if _, twice := want[row.row()]; twice {
+			t.Fatalf("%s holds two rows for %+v", callerAnswersPath, row.row())
+		}
+		want[row.row()] = row
+	}
+	return want
+}
+
 func callerEntries() []callerEntry {
 	entries := make([]callerEntry, len(capturedCallers))
 	for at, kind := range capturedCallers {
