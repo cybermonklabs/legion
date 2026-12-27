@@ -175,6 +175,7 @@ _TEST_MEMBERSHIP = {
         "board_telemetry",
         "dispatch_cli",
         "either_ranker",
+        "issue_list_ancestor_filters",
         "issue_list_filters",
         "issue_list_gathering",
         "issue_list_gathering_in_one_project",
@@ -227,6 +228,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_statements"] +
             _TEST_MEMBERSHIP["issue_list_statements_filled"] +
             _TEST_MEMBERSHIP["issue_list_filters"] +
+            _TEST_MEMBERSHIP["issue_list_ancestor_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
             _TEST_MEMBERSHIP["issue_list_stream"],
@@ -640,6 +642,23 @@ go_test_part(
     services = [],
     shared = True,
     tags = ["resources:memory:4000"],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_ancestor_filters_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["issue_list_ancestor_filters"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep
