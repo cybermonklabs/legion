@@ -327,6 +327,27 @@ func (r *rig) connects(t *testing.T, role, password, db string) (bool, string) {
 	return code == 0 && strings.TrimSpace(out) == role, out
 }
 
+func (r *rig) watchedPassword(t *testing.T, clients ...string) (unique, password string) {
+	t.Helper()
+	unique = rand.Text()
+	pattern := "[" + unique[:1] + "]" + unique[1:]
+	for _, client := range clients {
+		r.stub(t, client, `grep -las '`+pattern+`' /proc/[0-9]*/cmdline | while read -r arguments; do
+  tr '\0\n' '  ' < "$arguments"
+  echo
+done | sed 's/`+pattern+`[^@]*/<password>/g' | sort -u >> /work/arguments
+`+verifiedThroughTestCA(client))
+	}
+	return unique, unique + "'\"\\@/%&= \n"
+}
+
+func (r *rig) requirePasswordInNoArguments(t *testing.T) {
+	t.Helper()
+	arguments, err := os.ReadFile(filepath.Join(r.root, "work/arguments"))
+	require.NoError(t, err)
+	require.Empty(t, string(arguments), "the arguments that held the password while a client ran")
+}
+
 // The database bootstrap, run against PostgreSQL by a master that is no
 // superuser: it creates the login and a database the login owns, installs pgvector there, keeps
 // CONNECT from PUBLIC and grants it to the two people's roles, and runs again cleanly. It
@@ -395,6 +416,57 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.NotZero(t, code)
 		require.Contains(t, out, `role "`+connectRoles[1]+`" does not exist`)
 	})
+}
+
+// The database bootstrap, run as rendered on an empty server and again as every update runs it,
+// with a password that would end an SQL string: while psql runs, no process's arguments hold the
+// password, Dispatch's login works after each run, and the second run changes no role, membership,
+// owner or grant. Without the password, the task fails before a client starts.
+func TestTheDatabaseBootstrapGetsNoPasswordArgumentAsRendered(t *testing.T) {
+	t.Parallel()
+	children := renderedDispatch(t)
+	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
+	r := newRig(t, "PGBIN")
+	login := r.renderedCredentials(t, children)
+	unique, password := r.watchedPassword(t, "psql")
+	login.password = password
+	access := func(t *testing.T) string {
+		t.Helper()
+		return r.sql(t, "postgres", `
+SELECT concat_ws(' | ',
+  (SELECT string_agg(r::text, ',' ORDER BY oid) FROM pg_roles r),
+  (SELECT string_agg(m::text, ',' ORDER BY oid) FROM pg_auth_members m),
+  (SELECT string_agg(concat_ws(' ', datname, datdba::regrole, datacl), ',' ORDER BY datname) FROM pg_database))`)
+	}
+	prepare := func(t *testing.T) {
+		t.Helper()
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "dispatch", login.username))
+		require.False(t, strings.Contains(out, unique), "the task's output holds the password")
+		require.Zero(t, code, out)
+		ok, out := r.connects(t, login.username, password, "dispatch")
+		require.True(t, ok, out)
+	}
+	empty := access(t)
+
+	t.Run("without the password", func(t *testing.T) {
+		env := bootstrapEnv(login, "dispatch", login.username)
+		delete(env, "DISPATCH_DB_PASSWORD")
+		code, out := r.script(t, bootstrap, env)
+		require.NotZero(t, code, out)
+		require.Contains(t, out, "DISPATCH_DB_PASSWORD")
+		require.NoFileExists(t, filepath.Join(r.root, "work/arguments"), "no client starts")
+		require.Equal(t, empty, access(t))
+	})
+	t.Run("an empty server", func(t *testing.T) {
+		prepare(t)
+		require.NotEqual(t, empty, access(t))
+	})
+	t.Run("a second run", func(t *testing.T) {
+		prepared := access(t)
+		prepare(t)
+		require.Equal(t, prepared, access(t))
+	})
+	r.requirePasswordInNoArguments(t)
 }
 
 func TestTheBootstrapAfterAnEngineUpgrade(t *testing.T) {
@@ -768,20 +840,11 @@ func TestTheDatabaseClientsGetNoPasswordArgumentAsRendered(t *testing.T) {
 	t.Parallel()
 	d := newDataRig(t, "log_connections=on")
 	d.asService(t, beforeTheHop)
-	unique := rand.Text()
-	uniquePattern := "[" + unique[:1] + "]" + unique[1:]
-	password := unique + "'\"\\@/%&= \n"
+	unique, password := d.watchedPassword(t, "psql", "pg_dump")
 	setPassword := d.command(t.Context(), []string{"psql", "-U", "postgres", "-d", "postgres", "--set=ON_ERROR_STOP=1"}, nil)
 	setPassword.Stdin = strings.NewReader("ALTER ROLE " + d.login.username + " PASSWORD '" + strings.ReplaceAll(password, "'", "''") + "';")
 	if _, err := setPassword.CombinedOutput(); err != nil {
 		t.Fatal("setting the fixture password failed")
-	}
-	for _, client := range []string{"psql", "pg_dump"} {
-		d.stub(t, client, `grep -las '`+uniquePattern+`' /proc/[0-9]*/cmdline | while read -r arguments; do
-  tr '\0\n' '  ' < "$arguments"
-  echo
-done | sed 's/`+uniquePattern+`[^@]*/<password>/g' | sort -u >> /work/arguments
-`+verifiedThroughTestCA(client))
 	}
 	connection := regexp.MustCompile(`connection authorized: [^(\n]*[^( \n]`)
 	run := func(t *testing.T, task func(*testing.T, string) (int, string), password string) (int, string, []string) {
@@ -822,9 +885,7 @@ done | sed 's/`+uniquePattern+`[^@]*/<password>/g' | sort -u >> /work/arguments
 	require.Equal(t, []string{loggedIn("psql"), loggedIn("psql")}, connections, "the session check and the restore")
 	require.Equal(t, dumped, d.state(t))
 
-	arguments, err := os.ReadFile(filepath.Join(d.root, "work/arguments"))
-	require.NoError(t, err)
-	require.Empty(t, string(arguments), "the arguments that held the password while a client ran")
+	d.requirePasswordInNoArguments(t)
 }
 
 func TestTheRestoreOfADatabaseThatHoldsPgTextsearch(t *testing.T) {

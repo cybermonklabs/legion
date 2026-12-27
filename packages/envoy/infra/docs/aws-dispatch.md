@@ -34,7 +34,8 @@ server, whichever server it is. S3 bucket names are unique across the whole part
 
 The bootstrap signs in as the master and sends the login's password in its `CREATE ROLE` and
 `ALTER ROLE`, so it never connects in plain text, which psql's own default, `sslmode=prefer`, falls
-back to. On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
+back to. `psql` reads that password from the task's environment, so its arguments do not hold it.
+On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
 verifies the server against the RDS roots of the endpoint's own region, which the component writes
 into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy-<id>.…`), whose
 certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
