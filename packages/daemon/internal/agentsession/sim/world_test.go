@@ -474,7 +474,8 @@ func (m *machine) start() {
 		m.t.Fatal(err)
 	}
 	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Registration{
-		Executor: sessionlog.Executor{ID: executorID, URL: "http://127.0.0.1:1", Token: "test"},
+		Executor: sessionlog.Executor{ID: executorID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:  "host:sim:boot", Evidence: "reaper", RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		_ = ex.Close()
