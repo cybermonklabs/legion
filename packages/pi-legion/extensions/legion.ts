@@ -20,6 +20,7 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
+import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
@@ -120,12 +121,6 @@ import {
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
-
-// Static import would fail plugin loading on hosts without this optional registry module.
-const hostAgentRegistry = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry").then(
-  (module) => module.AgentRegistry,
-  () => undefined
-);
 
 const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 
