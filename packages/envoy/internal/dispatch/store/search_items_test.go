@@ -163,16 +163,9 @@ func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, c
 
 func drainSearchItems(t *testing.T, store *Store) {
 	t.Helper()
-	for range 100 {
-		taken, err := store.DrainSearchItemsQueue(context.Background(), versions.HeadForm)
-		if err != nil {
-			t.Fatalf("drain the search items queue: %v", err)
-		}
-		if taken == 0 {
-			return
-		}
+	if _, err := store.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {
+		t.Fatalf("drain the search items queue: %v", err)
 	}
-	t.Fatal("the search items queue was not empty after 100 batches")
 }
 
 type searchItemRow [11]string

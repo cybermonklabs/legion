@@ -326,9 +326,10 @@ const SearchItemsFillBatch = 200
 // its whole markdown, read and normalized again - and a count that is short for issues and
 // comments is long for documents of hundreds of KB: on a seeded database whose documents run to
 // that size, a fill that read 200 items in every batch put the writes' p95 at 1.949 s while it
-// ran. 250 ms, an eighth of the two seconds, leaves the tick, the worker's own batch and the one
-// fill batch it can wait behind well inside them, and is still long beside the fixed costs each
-// batch pays, which a shorter target would pay for fewer items.
+// ran. 250 ms, an eighth of the two seconds, leaves the tick, a worker batch of ordinary items and
+// the one fill batch it can wait behind well inside them, and is still long beside the fixed costs
+// each batch pays, which a shorter target would pay for fewer items. A worker batch of long items
+// can hold the lock for the two seconds by itself (SearchItemsQueueBatchTarget).
 const SearchItemsFillBatchTarget = 250 * time.Millisecond
 
 const searchItemsFillProgressEvery = 30 * time.Second
