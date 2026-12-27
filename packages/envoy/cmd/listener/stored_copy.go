@@ -190,6 +190,7 @@ type keyedRepeat struct {
 var errKeyedLookupFailed = errors.New("the keyed send lookup failed")
 
 func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Envelope, seq uint64) (*keyedRepeat, error) {
+	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, agentSubjectSession(item.Topic))
 	stored, err := readStoredAt(ctx, reader, ">", seq)
 	if err == nil && stored.Subject != item.Topic && !isLegionHandoffSubject(stored.Subject) {
 		err = fmt.Errorf("sequence %d holds a message on %s, which is neither %s nor a hand-off subject", seq, stored.Subject, item.Topic)
