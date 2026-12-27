@@ -140,6 +140,145 @@ func TestDeclaredRegistryRefusesAPatchesBaseOffMain(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("merged-range shared patches_base", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{
+			"first.txt":  "first before\n",
+			"second.txt": "second before\n",
+		})
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		side, err := r.CommitTree(ctx, nil, parent+"^{tree}", []string{parent}, "a side commit with the same tree\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		maps := []manifest.Manifest{
+			{ID: "20261201130000-first", Kind: manifest.FileRename, Sources: []string{"first.txt"}, Destinations: []string{"moved/first.txt"}, Writes: []string{"first.txt", "moved/first.txt"}},
+			{ID: "20261201140000-second", Kind: manifest.FileRename, Sources: []string{"second.txt"}, Destinations: []string{"moved/second.txt"}, Writes: []string{"second.txt", "moved/second.txt"}},
+		}
+		var diffs []string
+		for i, m := range maps {
+			testrepo.Git(t, dir, "checkout", "-q", "--force", "--detach", testrepo.MoveCommit(t, r, parent, m))
+			testrepo.Write(t, dir, map[string]string{m.Destinations[0]: strings.TrimSuffix(m.Sources[0], ".txt") + " patched\n"})
+			diffs = append(diffs, testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--", m.Destinations[0])+"\n")
+			maps[i].Patches = []string{"diffs/change.diff"}
+		}
+		entry := func(t *testing.T, parents []string, m manifest.Manifest, diff string) string {
+			t.Helper()
+			testrepo.Git(t, dir, "checkout", "-q", "--force", "--detach", parents[0])
+			raw, err := json.MarshalIndent(m, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry := manifest.RegistryDir + "/" + m.ID
+			testrepo.Write(t, dir, map[string]string{
+				registry + "/manifest.json":   string(raw) + "\n",
+				registry + "/" + m.Patches[0]: diff,
+			})
+			testrepo.Git(t, dir, "add", "-A")
+			tree := testrepo.Git(t, dir, "write-tree")
+			m.Registry = testrepo.Git(t, dir, "rev-parse", tree+":"+registry)
+			tree = testrepo.MoveTree(t, r, tree, m)
+			commit, err := r.CommitTree(ctx, nil, tree, parents, "move "+m.ID+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testrepo.Git(t, dir, "checkout", "-q", "--force", "--detach", commit)
+			return commit
+		}
+		wantRefusal := func(t *testing.T, route string, err error, patchesBase string) {
+			t.Helper()
+			var refusal *refuse.Refusal
+			file := manifest.RegistryDir + "/" + maps[0].ID + "/manifest.json"
+			if !errors.As(err, &refusal) || refusal.Kind != "bad-move-map" || refusal.Subject != refuse.Path(file) ||
+				!strings.Contains(refusal.Reason, "patches_base "+patchesBase+" is not a commit of main") {
+				t.Errorf("%s = %v; want a bad-move-map refusal naming %s and patches_base %s", route, err, file, patchesBase)
+			}
+		}
+		for _, tc := range []struct {
+			name, firstBase string
+			refused         bool
+		}{
+			{"the later entry cannot authorize the earlier entry's base", side, true},
+			{"each entry has its own eligible base", parent, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				first, second := maps[0], maps[1]
+				first.PatchesBase, second.PatchesBase = tc.firstBase, side
+				earlier := entry(t, []string{parent, side}, first, diffs[0])
+				head := entry(t, []string{earlier}, second, diffs[1])
+				out, err := projectInputs(t, projector, dir, "merged-range", parent, head)
+				if err != nil {
+					t.Fatal(err)
+				}
+				packed, entries := projectedComparison(t, out, "merged-range")
+				if len(entries) != 2 || entries[0].Base != parent || entries[0].Head != earlier ||
+					entries[1].Base != earlier || entries[1].Head != head {
+					t.Fatalf("declared entries = %+v; want exactly the two move commits against their first parents", entries)
+				}
+				for _, object := range []string{side + "^{commit}", side + "^{tree}"} {
+					if present, err := packed.Exists(ctx, object); err != nil || !present {
+						t.Fatalf("the shared pack holds %s = %t, %v; want the later entry's patches_base and its tree available", object, present, err)
+					}
+				}
+				native, nativeErr := registryReport(ctx, dir, "merged-range", true, parent, head)
+				if tc.refused {
+					wantRefusal(t, "native comparison", nativeErr, side)
+					for _, target := range append([]string{""}, registryTargets...) {
+						report, err := compareDeclared(ctx, packed, entries, target)
+						wantRefusal(t, "declared comparison under "+target, err, side)
+						if len(report.Moves) != 0 || len(report.Problems) != 0 {
+							t.Errorf("declared comparison under %s = %+v; want refusal before selection or regeneration", target, report)
+						}
+					}
+					return
+				}
+				want := []string{first.ID, second.ID}
+				if nativeErr != nil || len(native.Problems) != 0 || !slices.Equal(native.Moves, want) {
+					t.Fatalf("native comparison = %+v, %v; want both maps %v regenerated", native, nativeErr, want)
+				}
+				for _, target := range append([]string{""}, registryTargets...) {
+					report, err := compareDeclared(ctx, packed, entries, target)
+					selected := want
+					if target != "" && target != registryTestTarget {
+						selected = nil
+					}
+					if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, selected) {
+						t.Errorf("declared comparison under %s = %+v, %v; want maps %v regenerated", target, report, err, selected)
+					}
+				}
+				raw, err := os.ReadFile(filepath.Join(out, "comparison.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var data struct {
+					Entries []map[string]json.RawMessage
+				}
+				if err := json.Unmarshal(raw, &data); err != nil {
+					t.Fatal(err)
+				}
+				delete(data.Entries[0], "patches_bases")
+				raw, err = json.Marshal(data.Entries)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var missing []comparison
+				if err := json.Unmarshal(raw, &missing); err != nil {
+					t.Fatal(err)
+				}
+				for _, target := range append([]string{""}, registryTargets...) {
+					report, err := compareDeclared(ctx, packed, missing, target)
+					wantRefusal(t, "declared comparison without eligibility metadata under "+target, err, parent)
+					if len(report.Moves) != 0 || len(report.Problems) != 0 {
+						t.Errorf("declared comparison without eligibility metadata under %s = %+v; want refusal before selection or regeneration", target, report)
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
