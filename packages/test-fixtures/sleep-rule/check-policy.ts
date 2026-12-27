@@ -49,8 +49,6 @@ const ADDED: ReadonlyMap<string, string> = new Map([
   ["packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts", "timing-as-subject"],
 ]);
 const PENDING: ReadonlyMap<string, string> = new Map([
-  ["packages/claude-envoy/tests/codex-delivery.test.ts", "#8671"],
-  ["packages/claude-envoy/tests/mod-link.test.ts", "#8671"],
   ["packages/claude-envoy/tests/mod.test.ts", "#8671"],
 ]);
 const BOUNDARY = `the fixed boundary (${SEED.size} seed paths, ${ADDED.size} added, ${PENDING.size} pending)`;

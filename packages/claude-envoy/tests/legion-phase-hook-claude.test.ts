@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -6,7 +6,6 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { type RoleSkillRow as Role, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -162,7 +161,7 @@ afterAll(async () => {
   for (const directory of [pluginScratch, pluginCopy]) {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   }
-}, 150_000)
+})
 
 const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "600000",
@@ -173,10 +172,7 @@ const QUIET_LIMITS: Record<string, string> = {
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-}, 150_000)
-
-const ROW_TIMEOUT_MS = 180_000
-beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
+})
 
 function backgroundCommand() {
   const finished = Promise.withResolvers<void>()
@@ -623,7 +619,6 @@ test.skipIf(skipped)(
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
   },
-  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -662,7 +657,6 @@ test.skipIf(skipped)(
     })
     expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
   },
-  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -730,7 +724,6 @@ test.skipIf(skipped)(
       lastMessage: "I will complete the step.",
     })
   },
-  ROW_TIMEOUT_MS,
 )
 
 const resultQueued = (events: readonly Record<string, unknown>[]): boolean =>
@@ -791,7 +784,6 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
           .slice(-3),
       ).toEqual([{}, { decision: "block", reason: REMINDER }, {}])
     },
-    180_000,
   )
 }
 
@@ -850,7 +842,6 @@ test.skipIf(skipped)(
     expect(planner.others).toEqual(architect.others)
     expect(tester.others).toContain("claude-envoy:dispatch-first")
   },
-  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -910,7 +901,6 @@ test.skipIf(skipped)(
     expect(ran).toContain(`base: ${head}`)
     expect(ran).not.toContain("Permission denied")
   },
-  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -945,5 +935,4 @@ test.skipIf(skipped)(
     expect(implementer).toContain('"is_error":true')
     expect(implementer).not.toContain(join("compound-engineering", "skills", "ce-dogfood"))
   },
-  ROW_TIMEOUT_MS,
 )

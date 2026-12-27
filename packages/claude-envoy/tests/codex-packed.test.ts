@@ -64,11 +64,11 @@ beforeAll(async () => {
   expect(tarballs).toHaveLength(1)
   tarball = join(packed, tarballs[0] as string)
   version = JSON.parse(await readFile(join(codexPluginDir, "package.json"), "utf8")).version
-}, 180_000)
+})
 
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
-}, 60_000)
+})
 
 async function dispatchProblems(tar: string, name: string): Promise<string[]> {
   const modules = join(scratch, name, "node_modules")
@@ -113,7 +113,7 @@ async function dispatchProblems(tar: string, name: string): Promise<string[]> {
 
 test("the packed bin/dispatch runs the bundled CLI, as the installed plugin's and as npm's link to the package bin", async () => {
   expect(await dispatchProblems(tarball, "installed")).toEqual([])
-}, 60_000)
+})
 
 function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   return {

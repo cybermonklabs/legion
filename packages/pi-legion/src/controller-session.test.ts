@@ -8,11 +8,10 @@ import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
-import { settledInRealTime } from "../test/settled-in-real-time";
 import type { ControllerSession } from "./controller-session";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
 

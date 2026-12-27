@@ -119,7 +119,7 @@ describe("the built Codex plugin", () => {
       before.map(({ bytes }) => bytes),
     )
     manifest = JSON.parse(readFileSync(join(out, ".codex-plugin", "plugin.json"), "utf8"))
-  }, 150_000)
+  })
 
   test("no entry is writable by group or others, though the build ran under umask 0002", () => {
     const entries = [

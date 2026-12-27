@@ -65,7 +65,7 @@ export function nativeRelayFixture() {
             expect({ code, version: text.trim() }).toEqual({ code: 0, version: "codex-cli 0.171.0" })
             await checkManagedLifecycle(binary, variant, scratch)
           },
-          60_000,
+          50_000,
         )
       }
       return group

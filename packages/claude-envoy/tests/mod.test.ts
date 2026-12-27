@@ -541,14 +541,14 @@ beforeAll(async () => {
   const start = hooks.get("session.start") as SessionStartHook
   await start(engine, { cwd: directory, isInteractive: true }, async (e) => ({ cwd: e.cwd }))
   await waitUntil("the mod's first poll of the link", () => server.connected())
-}, 150_000)
+})
 
 afterAll(async () => {
   hostClock.release()
   await session?.server.close()
   session = undefined
   if (scratch !== undefined) await rm(scratch, { recursive: true, force: true })
-}, 150_000)
+})
 
 test("every post the mod makes names the one instance this process's mod is", () => {
   const posts = requested.filter(({ method }) => method === "POST")
@@ -1049,7 +1049,6 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
       transportBoundary = undefined
     }
   },
-  150_000,
 )
 
 test("a natural or cancelled stop leaves the person's row in the watch until a request reads it", async () => {
@@ -1202,7 +1201,6 @@ test.each(literalBodies)(
     expect(submits.at(-1)).toEqual({ asUser: true, text })
     await turn(`${token}-taken`, 1)
   },
-  150_000,
 )
 
 test("a missing marker fails closed, preserves newer input, and never attributes a matching stray row", async () => {
@@ -1533,7 +1531,6 @@ test.each(["changed marker", "replacement slash command", "changed arguments"] a
       engine.command.run = originalRun
     }
   },
-  150_000,
 )
 
 test("a command admitted before the proof deadline keeps the ordinary waiting reply and completes once after that deadline", async () => {
@@ -1671,7 +1668,6 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
       engine.command.run = originalRun
     }
   },
-  150_000,
 )
 
 // If this test fails because it is brittle, delete it.
@@ -1750,7 +1746,6 @@ test.each(["ordinary", "recovered"] as const)(
       engine.command.run = originalRun
     }
   },
-  150_000,
 )
 
 test.each(["newer input", "refused restoration"] as const)(
@@ -1796,7 +1791,6 @@ test.each(["newer input", "refused restoration"] as const)(
       engine.prompt.fill = originalFill
     }
   },
-  150_000,
 )
 
 test("a prompt an SDK client submits is stamped on its row, and a `!` command's output of the same words is not", async () => {

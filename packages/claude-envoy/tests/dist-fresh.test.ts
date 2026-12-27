@@ -20,7 +20,7 @@ beforeAll(async () => {
   distDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-fresh-dist-"))
   builtHere = true
   await buildBundles(distDirectory)
-}, 60_000)
+})
 
 afterAll(async () => {
   if (builtHere) await rm(distDirectory, { recursive: true, force: true })

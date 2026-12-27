@@ -41,12 +41,12 @@ beforeAll(async () => {
   bundleDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-bundle-"))
   await buildBundles(bundleDirectory)
   bundle = join(bundleDirectory, "session-hook.js")
-}, 60_000)
+})
 
 afterAll(async () => {
   if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true })
   await rm(timingDirectory, { recursive: true, force: true })
-}, 150_000)
+})
 
 const SESSION = "11111111-2222-4333-8444-555555555555"
 const DISPATCH_TOKEN = fixtureSecret("dsp")

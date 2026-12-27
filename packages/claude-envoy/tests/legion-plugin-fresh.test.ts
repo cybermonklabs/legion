@@ -13,11 +13,11 @@ beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "claude-envoy-legion-"))
   builtHere = true
   await buildLegionPlugin(scratch)
-}, 120_000)
+})
 
 afterAll(async () => {
   if (builtHere) await rm(scratch, { recursive: true, force: true })
-}, 120_000)
+})
 
 // If this test fails because it is brittle, delete it.
 test("generated plugins expose the canonical task agents", async () => {
@@ -91,7 +91,7 @@ test("each generated role plugin carries its row but does not duplicate skills i
     )
     expect(text).toContain(`skills: [claude-envoy:${agent}]`)
   }
-}, 60_000)
+})
 
 test("the implementer's executing-plans task-start, run by its path, runs subagent-driven-development's task-brief by its path", async () => {
   const repo = await mkdtemp(join(tmpdir(), "claude-envoy-task-start-"))
@@ -146,7 +146,7 @@ test("the implementer's executing-plans task-start, run by its path, runs subage
   } finally {
     await rm(repo, { recursive: true, force: true })
   }
-}, 30_000)
+})
 
 // If this test fails because it is brittle, delete it.
 test("an agent's tools take Claude Code's names, and its autoloaded skills its skills field", () => {

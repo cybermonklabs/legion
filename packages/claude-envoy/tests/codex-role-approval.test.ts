@@ -421,5 +421,5 @@ test.skipIf(nativeRoleBinary === undefined)(
     await nativeRoleApproval(binary, false)
     await nativeRoleApproval(binary, true)
   },
-  60_000,
+  50_000,
 )

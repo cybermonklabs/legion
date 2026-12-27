@@ -14,7 +14,7 @@
     },
     "packages/claude-envoy/tests/envoy-channel-reopen.test.ts": {
       "category": "outside-process-or-server",
-      "reason": "Bounds exit and observes heartbeats of a real spawned channel server subprocess outside this process clock."
+      "reason": "Watches a real spawned channel server subprocess, whose clock no fake timer reaches, for 1.5 s in which it must not register a new session."
     },
     "packages/claude-envoy/tests/mod.test.ts": {
       "category": "converted-by-pull-request",

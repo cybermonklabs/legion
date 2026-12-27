@@ -37,13 +37,13 @@ beforeAll(async () => {
   for (const part of ["bin", "dist"]) {
     await cp(join(out, part), join(copy, part), { recursive: true })
   }
-}, 120_000)
+})
 
 afterAll(async () => {
   for (const directory of [scratch, copy]) {
     await rm(directory, { recursive: true, force: true })
   }
-}, 120_000)
+})
 
 // If this test fails because it is brittle, delete it.
 test("--out copies the skills as files, not links, and generates each role's plugins", async () => {
@@ -75,7 +75,7 @@ test("--out ships the Codex role server apart from the dist copied into codex-en
   expect(code).not.toBe(0)
   expect(stdout).toBe("")
   expect(stderr).toContain("LEGION_ROLE")
-}, 30_000)
+})
 
 test("--out keeps bin/dispatch executable, and it runs the built CLI", async () => {
   const shim = join(out, "bin", "dispatch")
@@ -87,7 +87,7 @@ test("--out keeps bin/dispatch executable, and it runs the built CLI", async () 
     stderr: "pipe",
   })
   expect(await run.exited).toBe(0)
-}, 30_000)
+})
 
 test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", async () => {
   const run = Bun.spawn(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", copy], {
@@ -106,7 +106,7 @@ test("bin/dispatch started by a relative path from the plugin's directory runs u
     stderr: "",
     usage: true,
   })
-}, 30_000)
+})
 
 test("--out refuses a directory inside the repository and creates nothing", async () => {
   const inside = join(packageRoot, `build-out-${randomUUID()}`)
@@ -117,7 +117,7 @@ test("--out refuses a directory inside the repository and creates nothing", asyn
   } finally {
     await rm(inside, { recursive: true, force: true })
   }
-}, 30_000)
+})
 
 test("--out refuses an existing directory that is not empty and leaves it as it was", async () => {
   const occupied = await mkdtemp(join(tmpdir(), "claude-envoy-build-out-occupied-"))
@@ -129,7 +129,7 @@ test("--out refuses an existing directory that is not empty and leaves it as it 
   } finally {
     await rm(occupied, { recursive: true, force: true })
   }
-}, 30_000)
+})
 
 // If this test fails because it is brittle, delete it.
 test("with no mode, more than one, --out without a directory, or a mode that writes the package's own files the script exits 2", async () => {
@@ -138,4 +138,4 @@ test("with no mode, more than one, --out without a directory, or a mode that wri
   expect((await build("--out")).exitCode).toBe(2)
   expect((await build("--unknown")).exitCode).toBe(2)
   expect((await build("--in-place")).exitCode).toBe(2)
-}, 30_000)
+})

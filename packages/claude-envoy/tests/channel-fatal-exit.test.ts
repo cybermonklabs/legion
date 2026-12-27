@@ -5,6 +5,7 @@ import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -338,5 +339,6 @@ test("a stop asked for while the dial waits on a mute hub exits 0, its socket re
 
 // If this test fails because it is brittle, delete it.
 test("a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed", async () => {
+  useRowGuard(60_000)
   await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
-})
+}, 60_000)

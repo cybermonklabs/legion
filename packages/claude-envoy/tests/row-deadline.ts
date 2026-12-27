@@ -31,7 +31,7 @@ export function collected(stream: ReadableStream<Uint8Array>): Collected {
   return { text: () => text, ended, cancel }
 }
 
-export function untilTheGuard(guardMs: number = ROW_GUARD_MS): number {
+function untilTheGuard(guardMs: number = ROW_GUARD_MS): number {
   return Math.max(0, rowStartedAt + guardMs - NAMED_BEFORE_GUARD_MS - performance.now())
 }
 

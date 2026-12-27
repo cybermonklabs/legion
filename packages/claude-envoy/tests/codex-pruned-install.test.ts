@@ -29,12 +29,12 @@ beforeAll(async () => {
     ? resolve(import.meta.dir, "../dist")
     : undefined
   await settled("the Codex plugin's build", buildCodexPlugin(built, dist))
-}, 150_000)
+})
 
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-}, 150_000)
+})
 
 const makeDirectory = temporaryDirectories("codex-pruned")
 

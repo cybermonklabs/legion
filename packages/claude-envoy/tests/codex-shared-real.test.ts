@@ -2447,6 +2447,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
   if (enabled) {
     beforeAll(setup, 480_000)
     afterAll(async () => {
+      useRowGuard(60_000)
       for (const socket of sockets) socket.close()
       for (const { server } of controls.values()) server.close()
       const failures: unknown[] = []

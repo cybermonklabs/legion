@@ -1129,7 +1129,7 @@ describe("a shared owner's standby startup failures", () => {
 describe("a standby still waiting for ownership when Codex stops the app server", () => {
   const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
   const stops: Stop[] = []
-  afterEach(() => runStops(stops), 30_000)
+  afterEach(() => runStops(stops))
 
   async function standingBy(name: string) {
     const directory = join(root, name)
@@ -1388,7 +1388,7 @@ describe("cleanup of ended shared registrations", () => {
   isolatePaneEnvironment()
   restoreEnvironment(["ENVOY_URL", "ENVOY_NATS_URL", "ENVOY_INBOUND"])
   const stops: Stop[] = []
-  afterEach(() => runStops(stops), 150_000)
+  afterEach(() => runStops(stops))
 
   async function cleanupFixture(name: string) {
     const directory = join(root, name)

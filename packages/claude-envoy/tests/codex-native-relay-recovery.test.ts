@@ -262,7 +262,7 @@ test.skipIf(nativeBinary === undefined)(
       await model.stop(true)
     }
   },
-  60_000,
+  50_000,
 )
 
 export const registeredGroup = registerManagedTests("recovery")

@@ -51,7 +51,7 @@ isolatePaneEnvironment()
 const scratchState = useScratchState()
 afterEach(() => {
   jest.useRealTimers()
-}, 150_000)
+})
 reportReleaseFailures(releases)
 
 function held(): { readonly promise: Promise<void>; readonly resolve: () => void } {

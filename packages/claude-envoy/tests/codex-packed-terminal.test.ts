@@ -56,7 +56,7 @@ beforeAll(async () => {
   await mkdir(join(modules, ".bin"))
   npmLink = join(modules, ".bin", "dispatch")
   await symlink(join("..", "@sjawhar", "codex-envoy", "bin", "dispatch"), npmLink)
-}, 180_000)
+})
 
 async function deviceLogin(name: string, command: string[]) {
   const home = join(scratch, `home-${name}`)
@@ -119,7 +119,7 @@ test("the packed dispatch starts and keeps a device login, as the install text's
   })
   expect(viaPluginBin).toEqual(viaNpmLink)
   expect(viaDistJs).toEqual(viaNpmLink)
-}, 60_000)
+})
 
 test("bin/dispatch started by a relative path from the package's directory runs under an exported CDPATH", async () => {
   const result = await run(
@@ -136,4 +136,4 @@ test("bin/dispatch started by a relative path from the package's directory runs 
     stderr: result.stderr,
     usage: result.stdout.startsWith("Usage: dispatch "),
   }).toEqual({ exitCode: 0, stderr: "", usage: true })
-}, 60_000)
+})

@@ -20,7 +20,6 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-export const PROCESS_WAIT_MS = 120_000
 export const ROW_TIMEOUT_MS = 600_000
 
 export async function startSessionMod(

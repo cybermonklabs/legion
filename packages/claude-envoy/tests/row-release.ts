@@ -15,18 +15,18 @@ interface Held {
 
 const held = new WeakMap<Release[], Held>()
 
-export function rowReleases(): Release[] {
+export function rowReleases(release = releaseTogether): Release[] {
   const releases: Release[] = []
   afterEach(async () => {
     const report = held.get(releases)
     if (report !== undefined) report.skipped.push(...report.row.splice(0))
     try {
-      await releaseTogether(releases)
+      await release(releases)
     } catch (error) {
       if (report === undefined) throw error
       report.row.push(error)
     }
-  }, 150_000)
+  })
   return releases
 }
 
@@ -37,7 +37,22 @@ export async function releaseTogether(releases: Release[]): Promise<void> {
       .reverse()
       .map(async (release) => release()),
   )
-  const failures = ended.flatMap((end) => (end.status === "rejected" ? [end.reason] : []))
+  throwReleaseFailures(ended.flatMap((end) => (end.status === "rejected" ? [end.reason] : [])))
+}
+
+export async function releaseInTurn(releases: Release[]): Promise<void> {
+  const failures: unknown[] = []
+  for (const release of releases.splice(0).reverse()) {
+    try {
+      await release()
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  throwReleaseFailures(failures)
+}
+
+function throwReleaseFailures(failures: readonly unknown[]): void {
   if (failures.length === 1) throw failures[0]
   if (failures.length > 1) {
     throw new AggregateError(failures, `${failures.length} of the row's releases failed`)
@@ -50,13 +65,13 @@ export function reportReleaseFailures(releases: Release[]): void {
   afterEach(() => {
     const failures = report.row.splice(0)
     if (failures.length > 0) throw failures[0]
-  }, 150_000)
+  })
   afterAll(() => {
     const lost = [...report.skipped.splice(0), ...report.row.splice(0)]
     if (lost.length > 0) {
       throw new AggregateError(lost, "release failures whose report a failed afterEach skipped")
     }
-  }, 150_000)
+  })
 }
 
 interface Naming {
