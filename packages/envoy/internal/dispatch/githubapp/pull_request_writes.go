@@ -67,7 +67,7 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 	options := restOptions{scope: c.TokenScope(token)}
 	var comments []IssueComment
 	var items int
-	err := c.walkPages(path, pageWalk{perPage: numberedPerPage, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
+	err := c.walkPages(path, pageWalk{perPage: objectsPerPage, uncountedItems: &items}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
 		if err != nil {
 			return nil, false, err
