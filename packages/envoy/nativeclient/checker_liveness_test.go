@@ -543,6 +543,7 @@ func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.
 			later := uint64(5)
 			read := one[nativeclient.SendCatchup](t, r.tailRestored(r.subscribe(), streamB, 9, &later)).Request
 			answer := r.pairCheck(read.RequestID, streamB, 3, cursorOf(read))
+			answer.Answer.Result.Registration.Watermark.MailboxStreamID = streamA
 			return r, func() { r.stepBroken(answer, func() { nativeclient.SetActivated(r.m, r.ctx, true) }) }
 		},
 	}} {
@@ -818,6 +819,48 @@ func TestTheInvariantCheckerTakesTheMarkerTheRebuildStoresAgainAsThePoint(t *tes
 			r.restoredMarker(read, rebuildMarkerHeader(streamB), 13, 12, true)
 			wantCounts(t, r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 14), r.siblingMailbox, 14, streamB, read, 13, envelopeBody(t, 14))), nativeclient.CountNotInView)
 			wantNoFailure(t, failures())
+		})
+	}
+}
+
+func TestTheInvariantCheckerFailsAMarkerOfARestoredCaptureStoredAtOrBelowRestoredThrough(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, captured      string
+		marker              uint64
+		unresolved, invalid bool
+	}{
+		{"captured after the restore", streamB, 5, false, true},
+		{"at restored_through", streamB, 10, false, true},
+		{"above restored_through", streamB, 11, false, false},
+		{"captured before the restore", streamA, 5, false, false},
+		{"unresolved at the restore boundary", streamB, 5, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, func(cc *nativeclient.ContextConfig) {
+				withPosition(0, 0)(cc)
+				cc.Position.MailboxStreamID = streamB
+			})
+			r.registrations[r.ctx] = tailRegistration(tc.captured, r.now)
+			failures := recordFailures(r)
+			var faults []boundFault
+			r.inv.belowBound = func(f boundFault) { faults = append(faults, f) }
+			r.inv.unresolved[r.ctx] = tc.unresolved
+			through := uint64(10)
+			read := one[nativeclient.SendCatchup](t, r.tailRestored(r.subscribe(), streamB, 15, &through)).Request.RequestID
+			wantNoFailure(t, failures())
+			r.live(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, tc.marker, streamB, read, 0, nil))
+			var want []boundFault
+			if tc.invalid {
+				want = []boundFault{{context: r.ctx, identity: streamB, pair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, marker: tc.marker, through: 10}}
+			}
+			if !slices.Equal(faults, want) || len(failures()) != len(want) {
+				t.Fatalf("the marker at %d captured under %s left bound faults %+v and failures %q; want faults %+v and %d failures", tc.marker, tc.captured, faults, failures(), want, len(want))
+			}
+			if tc.invalid {
+				wantFailure(t, failures(), fmt.Sprintf("is stored at %d, at or below its restored_through 10", tc.marker))
+			}
 		})
 	}
 }
