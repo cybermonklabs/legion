@@ -1734,8 +1734,7 @@ before it sends anything, because the deployed stream does not capture the lette
 from `bus.Client.PublishStoredAs`), is a publish that failed for a reason that can pass: the walk ends
 as a failed one with the copy's claim left, so the copy is not released, and the walk that takes
 the claim over once it is past `bus.KeptRoleClaimWindow` sends the dead letter again
-(`endKeptCopyWithPublish`). A copy stored more than two hours before the walk, and that
-no walk has claimed, is dropped as stale and still gets its dead letter; the drop line and the
+(`endKeptCopyWithPublish`). A copy with no keep time of its own, stored more than two hours before the walk and claimed by no walk, is dropped as stale and still gets its dead letter; the drop line and the
 count name it stale. A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its
 hour when the role's live holder does not take its delivery mode, the walk tells Dispatch with an
 expiry notice instead (below). Nor does a copy of a role publish that names a Dispatch post and

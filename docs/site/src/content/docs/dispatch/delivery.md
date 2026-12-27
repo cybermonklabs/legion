@@ -230,6 +230,7 @@ The merge window posts a `merge-window` check at the head of each open pull requ
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
 For priority outside the queue, a pull request must not belong to an issue in Backlog.
 A standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
+Where the base's rules require the check that `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` names, that check's success takes the place of the review.
 See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for how an approval counts and for the wait behind a queued entry.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 

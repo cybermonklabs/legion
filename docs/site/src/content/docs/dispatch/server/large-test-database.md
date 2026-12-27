@@ -17,7 +17,7 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 
 One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
 No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
-It attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs.
+The seed attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs.
 The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`.
 
 Complete the server's release passes before timing requests through a server; seeding does not replace server startup.

@@ -4,7 +4,7 @@
 `packages/envoy/ARCHITECTURE.md`, "The Dispatch server", holds what the server holds, where its settings and routes live, and where its state lives.
 The [server guides](../../../../docs/site/src/content/docs/dispatch/server/) hold the operator details.
 The site's sidebar lists each page of that directory, so a new guide adds only its own page, and no heading or link in `README.md`.
-The migration rules are in [`internal/pgmigrate`](../../internal/pgmigrate) and the [store's README](../../internal/dispatch/store/README.md), and every error code the API's error writers render is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go).
+The migration rules are in [`internal/pgmigrate`](../../internal/pgmigrate), the [store's README](../../internal/dispatch/store/README.md) and "Invariants" of [`packages/envoy/ARCHITECTURE.md`](../../ARCHITECTURE.md), and every error code the API's error writers render is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go).
 The [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) lists the settings.
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) and [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) list the routes.
 

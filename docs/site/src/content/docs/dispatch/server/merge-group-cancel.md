@@ -24,7 +24,7 @@ After a release the next claim is no takeover, and only a takeover marks `unknow
 Only a worker's pass purges, so while `DISPATCH_MERGE_GROUP_CANCELS` is unset the rows stay.
 
 The hourly projections of `TestCancelCallBudgetBoundaries` multiply 170 new groups an hour by the costliest `checks_requested` event plus the costliest `destroyed` one.
-That is ten times the busiest hour of one measured day: 17 groups at 2026-12-04T02:00Z.
+That is ten times the busiest hour of one measured day: 17 groups at 2026-12-04T02:00Z, of 149 runs from 2026-12-03T17:00Z to 2026-12-04T17:00Z.
 The costliest cases of the shared table project to 3,400 requests an hour, below the deployment's threshold of 12,000, 80% of the cancel App's installation limit of 15,000 (its `x-ratelimit-limit` on 2026-12-06).
 The costliest boundary cases project to 26,860, above that limit.
 The `checks_requested` part rests on 1,004 queued runs and no recorded delivery in each group, and the `destroyed` part on two failed tries of every read.

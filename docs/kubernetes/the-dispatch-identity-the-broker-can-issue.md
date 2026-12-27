@@ -182,7 +182,7 @@ While Dispatch cannot say what kind of member a person is, every enrollment unde
 A session name belongs to one principal: a service account, workflow, result entry's workflow, Google account, person or one Dispatch sign-in of a person.
 A service account is that principal by its name alone, whichever cluster's issuer signed its token.
 A result entry's workflow keeps its principal across refs.
-Another principal naming that session gets `invalid_grant`, except for the transfers and the admission below and a machine's trade under the holder's enrolled key (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
+Another principal naming that session gets `invalid_grant`, except for the transfers and the admission below and the trade, under the holder's enrolled key, of a machine whose token names no person and no project (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
 
 An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service account can take the name.
 The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.

@@ -602,7 +602,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
   nowhere, which no event reaches. The webhook redelivery sweep recovers merge and deploy-run deliveries that failed in the last 72 hours instead of this pass searching or listing them. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
-- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
+- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads the open heads for which no webhook recorded a check run, or whose record has expired, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -663,13 +663,11 @@ The second kind is a part of its read that a loop gives up:
 
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
-- The legacy CI reconcile: a project's default repository without a live App installation, an unreadable
-  head or commit-status read, or a rate limit that ends the pass.
+- The legacy CI reconcile: a project's default repository without a live App installation (looked for once an hour, so an attempt between two looks can read `succeeded`), an unreadable head or commit-status read, or a rate limit that ends the pass.
   Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
 - The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
   runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
-  fails, a project's default repository is one the App is not installed on or whose App
-  installation is suspended, or a rate limit ends the repair, also one already in force when it
+  fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for once an hour), or a rate limit ends the repair, also one already in force when it
   starts. A request that the repair's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
@@ -867,8 +865,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
-  worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
-  reads), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
+  worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intakes), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
@@ -1420,7 +1417,7 @@ files and configuration that its servers will use:
 
 1. Run `envoy-dispatch config check` to check the configuration without contacting the database
    or other services. It names each unknown or removed `DISPATCH_` setting, an unknown `_FILE`
-   form among them, and each configuration error, by the setting's name and never its value. As
+   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
    the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
@@ -1574,9 +1571,8 @@ A rollback of the image leaves the default; to undo it, run the migration's `.do
 Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Three run in order on one lease-pool connection, each under a lease of its
-own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
-On a step-on server, the parent status repair runs first on the same connection, under the lease
+server is registered. Three run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
+On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait

@@ -661,10 +661,7 @@ read its subjects, does not capture the hand-off subject itself, as during a hub
 the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was
 not sent and may be sent again later, and the refused hand-off costs the sender nothing. Nothing
 is stored, so nothing is handed off later by itself: the same message sent again is handed off
-once the stream captures the subject again . Each Legion daemon with an `envoy_url` writes
-its agents to the registry and its answering record every minute, under its `envoy_token_file`
-bearer or, with none, its own secrets-broker token, which the listener takes for its own project's
-entries and record alone; every other session's broker token is refused. The record says the
+once the stream captures the subject again. Each Legion daemon with an `envoy_url` writes its agents to the registry, and its answering record every minute, under its `envoy_token_file` bearer or, with none and with `runtime: kubernetes` and an `exchange_audience`, its own secrets-broker token, which the listener takes for its own project's entries and record alone; a daemon with neither presents no credential, and every other session's broker token is refused. The record says the
 daemon does not answer, as no daemon runs an answer loop, so the listener hands nothing off. A
 role is handed off to its newest session whether its issue has left the workflow or not. A
 message handed off raises
