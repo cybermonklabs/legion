@@ -14,7 +14,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
@@ -98,7 +97,10 @@ var rootTables = []rootTable{
 	{name: "api.keyedRoute", what: "the replay, refusal and reread the keyed layer runs for a route, in its fields", read: fieldsOf(routes.APIPackage + ".keyedRoute")},
 }
 
-const deploymentScope = "deployment"
+const (
+	deploymentScope   = "deployment"
+	legionStatusScope = "legion-status"
+)
 
 var unreadFields = []string{
 	routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOAuthScopes,
@@ -214,7 +216,7 @@ func OuterRefusal(route Route) Refusal {
 	switch {
 	case route.Browser:
 		return BrowserGate
-	case !route.ControllerRule && slices.ContainsFunc(route.OAuthScopes, func(scope string) bool { return scope != oauthwire.ScopeLegionStatus }):
+	case !route.ControllerRule && slices.ContainsFunc(route.OAuthScopes, func(scope string) bool { return scope != legionStatusScope }):
 		return ScopeGate
 	case route.WriteClass == deploymentScope:
 		return ProjectCheck

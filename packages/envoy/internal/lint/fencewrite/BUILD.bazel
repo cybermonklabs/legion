@@ -12,7 +12,6 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/lint/internal/program",
         "//packages/envoy/internal/lint/internal/routes",
         "//packages/envoy/internal/lint/keyedwrite",
@@ -27,6 +26,7 @@ go_analysis_test(
     data = glob(["testdata/**"]),
     deps = [
         ":fencewrite",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],

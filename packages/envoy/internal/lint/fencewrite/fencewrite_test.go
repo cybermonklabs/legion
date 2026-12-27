@@ -2,15 +2,35 @@ package fencewrite_test
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/lint/fencewrite"
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
+
+// The scope gate lets a daemon's token past a route whose one scope is the token's own. fencewrite
+// spells that scope itself, since an import of oauthwire would put the wire contracts into the
+// checker, and each edit of them would check every package again.
+func TestTheScopeOfADaemonsTokenPassesTheScopeGate(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		scopes []string
+		want   fencewrite.Refusal
+	}{
+		{[]string{oauthwire.ScopeLegionStatus}, ""},
+		{[]string{oauthwire.ScopeLegionStatus, oauthwire.ScopePerson}, fencewrite.ScopeGate},
+	} {
+		if got := fencewrite.OuterRefusal(fencewrite.Route{Method: http.MethodPost, OAuthScopes: c.scopes}); got != c.want {
+			t.Errorf("a route with the scopes %v is refused by %q, want %q", c.scopes, got, c.want)
+		}
+	}
+}
 
 func reported(t *testing.T, dir string, keep func(line string) bool) []string {
 	t.Helper()
