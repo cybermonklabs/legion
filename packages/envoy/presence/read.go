@@ -23,6 +23,11 @@ const (
 
 const kvOperationHeader = "KV-Operation"
 
+// readSession reads each key of the session at the stream's leader. A session that changes its process
+// stores the new process's record before the old one's is stopped, so where no key that it listed holds
+// a record, it lists the keys once more and reads the new ones: only a list with no new key shows that
+// the session has none. It answers the entries that it read beside an error about another key, since a
+// stop needs the stopped process's own record alone.
 func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([]PresenceEntry, error) {
 	if !native.ValidNativeSessionID(sid) {
 		return nil, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
@@ -33,47 +38,44 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
 	info := prefix + "STREAM.INFO." + presenceStream
-	listed := func() ([]string, error) {
-		subjects, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
-		if err != nil {
-			return nil, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
-		}
-		return subjects, nil
-	}
-	subjects, err := listed()
-	if err != nil {
-		return nil, err
-	}
 	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
 	if err != nil {
 		return nil, failure(op, err, nil, nil)
 	}
-	messages, err := leaderMessages(ctx, legacy, subjects)
-	if err != nil {
-		return nil, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
-	}
-	entries := make([]PresenceEntry, 0, len(subjects))
+	entries := []PresenceEntry{}
+	read := map[string]bool{}
 	var unread []string
-	for i, message := range messages {
-		if message == nil {
-			unread = append(unread, subjects[i])
-		} else if _, entry, ok := entryOf(message); ok {
-			entries = append(entries, entry)
+	for {
+		subjects, _, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
+		if err != nil {
+			return entries, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
+		}
+		for _, subject := range unread {
+			if slices.Contains(subjects, subject) {
+				return entries, &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
+			}
+		}
+		subjects = slices.DeleteFunc(subjects, func(subject string) bool { return read[subject] })
+		if len(entries) > 0 || len(subjects) == 0 {
+			return entries, nil
+		}
+		messages, err := leaderMessages(ctx, legacy, subjects)
+		if err != nil {
+			return nil, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
+		}
+		unread = nil
+		for i, message := range messages {
+			read[subjects[i]] = true
+			if message == nil {
+				unread = append(unread, subjects[i])
+			} else if _, entry, ok := entryOf(message); ok {
+				entries = append(entries, entry)
+			}
+		}
+		if len(entries) > 0 && len(unread) == 0 {
+			return entries, nil
 		}
 	}
-	if len(unread) == 0 {
-		return entries, nil
-	}
-	still, err := listed()
-	if err != nil {
-		return nil, err
-	}
-	for _, subject := range unread {
-		if slices.Contains(still, subject) {
-			return nil, &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
-		}
-	}
-	return entries, nil
 }
 
 func entryOf(message *nats.RawStreamMsg) (sid string, entry PresenceEntry, ok bool) {
@@ -196,7 +198,7 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 	return page, nil
 }
 
-func processSubjects(ctx context.Context, conn *nats.Conn, request, filter string) ([]string, error) {
+func processSubjects(ctx context.Context, conn *nats.Conn, request, filter string) (subjects []string, lastSeq uint64, err error) {
 	seen := map[string]bool{}
 	total, pages := -1, 0
 	var first streamState
@@ -206,22 +208,22 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 			Offset         int    `json:"offset,omitempty"`
 		}{filter, offset})
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		page, err := leaderPage(ctx, conn, request, body)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		held := len(page.State.Subjects)
 		switch {
 		case offset == 0 && page.Total == 0 && held == 0:
-			return nil, nil
+			return nil, 0, nil
 		case page.Offset != offset:
-			return nil, fmt.Errorf("the presence stream's info asked from offset %d answered from offset %d", offset, page.Offset)
+			return nil, 0, fmt.Errorf("the presence stream's info asked from offset %d answered from offset %d", offset, page.Offset)
 		case total >= 0 && page.Total != total:
-			return nil, fmt.Errorf("the presence stream's info counted %d subjects, then %d at offset %d", total, page.Total, offset)
+			return nil, 0, fmt.Errorf("the presence stream's info counted %d subjects, then %d at offset %d", total, page.Total, offset)
 		case page.Limit <= 0 || held != min(page.Limit, page.Total-offset):
-			return nil, fmt.Errorf("the presence stream's info at offset %d of %d subjects, a page of at most %d, holds %d", offset, page.Total, page.Limit, held)
+			return nil, 0, fmt.Errorf("the presence stream's info at offset %d of %d subjects, a page of at most %d, holds %d", offset, page.Total, page.Limit, held)
 		}
 		if total < 0 {
 			total, first = page.Total, page.State.streamState
@@ -232,26 +234,26 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 		offset += held
 	}
 	if len(seen) != total {
-		return nil, fmt.Errorf("the presence stream's info named %d distinct subjects of the %d it counts", len(seen), total)
+		return nil, 0, fmt.Errorf("the presence stream's info named %d distinct subjects of the %d it counts", len(seen), total)
 	}
 	if pages > 1 {
 		after, err := leaderPage(ctx, conn, request, nil)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if state := after.State.streamState; state != first {
-			return nil, fmt.Errorf("the presence stream held %d messages to sequence %d at the first page of its info and %d to sequence %d after the last, so a page may have shifted",
+			return nil, 0, fmt.Errorf("the presence stream held %d messages to sequence %d at the first page of its info and %d to sequence %d after the last, so a page may have shifted",
 				first.Messages, first.LastSeq, state.Messages, state.LastSeq)
 		}
 	}
-	subjects := make([]string, 0, len(seen))
+	subjects = make([]string, 0, len(seen))
 	for subject := range seen {
 		if _, _, ok := processOf(subject); ok {
 			subjects = append(subjects, subject)
 		}
 	}
 	slices.Sort(subjects)
-	return subjects, nil
+	return subjects, first.LastSeq, nil
 }
 
 func processOf(subject string) (sid, clientInstanceID string, ok bool) {

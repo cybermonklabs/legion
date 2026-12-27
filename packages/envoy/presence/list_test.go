@@ -4,9 +4,11 @@ package presence_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
@@ -134,14 +137,15 @@ func TestListSessionsNamesEachLiveSessionAndNoStoppedOne(t *testing.T) {
 	store("ses_own_status", value("ses_own_status"), natsgo.Header{
 		"Status": []string{"404"}, "Description": []string{"No Results"},
 		"Nats-Subject": []string{"$KV." + native.PresenceBucket + ".ses_forged.YQ"}, "Nats-Sequence": []string{"none"}, "Nats-Time-Stamp": []string{"never"},
+		"Nats-Last-Sequence": []string{"0"},
 	})
 	store("ses_empty_status", nil, natsgo.Header{"Status": []string{"503"}})
 
 	r.write(t, "ses_stopped", "process-1")
-	r.stop(t, "ses_stopped")
+	r.stop(t, "ses_stopped", "process-1")
 	store("ses_expired", nil, natsgo.Header{jetstream.MarkerReasonHeader: []string{"MaxAge"}})
 	r.write(t, "ses_half_stopped", "process-1")
-	r.stop(t, "ses_half_stopped")
+	r.stop(t, "ses_half_stopped", "process-1")
 	r.write(t, "ses_half_stopped", "process-2")
 	for _, key := range []string{"ses_odd.YR", "ses~odd._"} {
 		_, err := r.js.Publish(ctx, "$KV."+native.PresenceBucket+"."+key, value("ses_odd"))
@@ -224,7 +228,14 @@ func TestAListAnswersEverySessionOrAnError(t *testing.T) {
 	}
 	page := infoPage(fleet, 0, subjectsPerPage, "n1", keys...)
 	messageThen := func(status *natsgo.Msg) directAnswer {
-		return func(subjects []string) []*natsgo.Msg { return []*natsgo.Msg{directMessage(subjects[0]), status} }
+		return func(subjects []string) []*natsgo.Msg { return []*natsgo.Msg{directMessage(subjects[0], 1), status} }
+	}
+	losing := func(lost func(answer []*natsgo.Msg) (from, to int)) directAnswer {
+		return func(subjects []string) []*natsgo.Msg {
+			answer := everyMessage(subjects)
+			from, to := lost(answer)
+			return slices.Delete(answer, from, to)
+		}
 	}
 	only := func(status *natsgo.Msg) directAnswer {
 		return func([]string) []*natsgo.Msg { return []*natsgo.Msg{status} }
@@ -239,12 +250,16 @@ func TestAListAnswersEverySessionOrAnError(t *testing.T) {
 		"404 Message Not Found":                     {only(directStatus("404", "Message Not Found", nil)), "404 Message Not Found"},
 		"404 Message Not Found after a message":     {messageThen(directStatus("404", "Message Not Found", nil)), "404 Message Not Found"},
 		"404 No Results after a message":            {messageThen(directStatus("404", "No Results", nil)), "404 No Results"},
-		"an end that leaves records unsent":         {messageThen(endOfBatch(3)), "3"},
-		"a message whose stored time does not read": {messageThen(&natsgo.Msg{Header: natsgo.Header{"Nats-Stream": []string{presenceStream}, "Nats-Subject": []string{"$KV.x"}, "Nats-Sequence": []string{"8"}}}), "Nats-Time-Stamp"},
+		"an end that leaves records unsent":         {messageThen(endOfBatch(3, 1, 4)), `"3" unsent`},
+		"a message whose stored time does not read": {messageThen(&natsgo.Msg{Header: natsgo.Header{"Nats-Stream": []string{presenceStream}, "Nats-Subject": []string{"$KV.x"}, "Nats-Sequence": []string{"8"}, "Nats-Last-Sequence": []string{"1"}}}), "Nats-Time-Stamp"},
+		"its first message lost":                    {losing(func([]*natsgo.Msg) (int, int) { return 0, 1 }), "lost"},
+		"a message of its middle lost":              {losing(func(answer []*natsgo.Msg) (int, int) { return len(answer) / 2, len(answer)/2 + 1 }), "lost"},
+		"its last message lost":                     {losing(func(answer []*natsgo.Msg) (int, int) { return len(answer) - 2, len(answer) - 1 }), "lost"},
+		"every message lost but its end":            {losing(func(answer []*natsgo.Msg) (int, int) { return 0, len(answer) - 1 }), "lost"},
 	} {
 		t.Run("a second request answered with "+name+" is an outage", func(t *testing.T) {
 			s := startStandIn(t)
-			s.serve(t, page)
+			s.serve(t, page, page)
 			s.serveDirectGets(t, everyMessage, tc.second)
 			sessions, err := presence.ListSessions(testnats.Context(t), s.client, time.Now())
 			var outage *presence.Outage
@@ -287,26 +302,183 @@ func TestAListAnswersEverySessionOrAnError(t *testing.T) {
 		require.Nil(t, sessions)
 	})
 
+	noResults := only(directStatus("404", "No Results", nil))
 	t.Run("a request whose keys have all left since the list reads the rest", func(t *testing.T) {
 		s := startStandIn(t)
-		s.serve(t, page)
-		var left []string
-		s.serveDirectGets(t, func(subjects []string) []*natsgo.Msg {
-			left = subjects
-			return []*natsgo.Msg{directStatus("404", "No Results", nil)}
+		var left atomic.Int64
+		answered := s.serveDirectGets(t, func(subjects []string) []*natsgo.Msg {
+			left.Store(int64(len(subjects)))
+			return noResults(subjects)
 		}, everyMessage)
+		_, err := s.api.Subscribe("$JS.API.STREAM.INFO."+presenceStream, func(m *natsgo.Msg) {
+			_ = m.Respond([]byte(infoPage(fleet-int(left.Load()), 0, subjectsPerPage, "n1", keys[left.Load():]...)))
+		})
+		require.NoError(t, err)
+		require.NoError(t, s.api.FlushWithContext(testnats.Context(t)))
 		sessions, err := presence.ListSessions(testnats.Context(t), s.client, time.Now())
 		require.NoError(t, err)
-		require.NotEmpty(t, left)
-		require.Equal(t, ids[len(left):], sessionIDs(sessions))
+		testwait.Receive(t, "the list to ask for the rest", answered)
+		require.NotZero(t, left.Load())
+		require.Equal(t, ids[left.Load():], sessionIDs(sessions))
 	})
 
-	t.Run("a key that the answer leaves out has left", func(t *testing.T) {
+	t.Run("a key that the server's own answer leaves out has left", func(t *testing.T) {
 		s := startStandIn(t)
-		s.serve(t, page)
+		s.serve(t, page, infoPage(fleet-1, 0, subjectsPerPage, "n1", keys[1:]...))
 		s.serveDirectGets(t, func(subjects []string) []*natsgo.Msg { return everyMessage(subjects[1:]) }, everyMessage)
 		sessions, err := presence.ListSessions(testnats.Context(t), s.client, time.Now())
 		require.NoError(t, err)
 		require.Equal(t, ids[1:], sessionIDs(sessions))
 	})
+}
+
+func TestAListWaitsForACopyThatHoldsWhatTheKeyListCounted(t *testing.T) {
+	const listedTo = 40
+	ids := []string{"ses_1", "ses_2", "ses_3"}
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		key, err := native.PresenceKey(id, "process-1")
+		require.NoError(t, err)
+		keys[i] = key
+	}
+	page := infoPageIn(streamState{Messages: uint64(len(ids)), LastSeq: listedTo}, len(ids), 0, subjectsPerPage, "n1", keys...)
+	behind := func(subjects []string) []*natsgo.Msg { return everyMessageUpTo(listedTo - 1)(subjects[1:]) }
+	noResults := func([]string) []*natsgo.Msg { return []*natsgo.Msg{directStatus("404", "No Results", nil)} }
+	current := everyMessageUpTo(listedTo)
+
+	for name, answers := range map[string][]directAnswer{
+		"a copy at the list's sequence is not asked again":          {current, behind},
+		"a copy past the list's sequence is not asked again":        {everyMessageUpTo(listedTo + 1), behind},
+		"a copy behind the list is asked again":                     {behind, behind, current},
+		"a copy that holds none of the listed keys is asked again":  {noResults, current},
+		"a copy that holds none and then too few is asked for more": {noResults, behind, noResults, current},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startStandIn(t)
+			s.serve(t, page, page, page)
+			s.serveDirectGets(t, answers...)
+			sessions, err := presence.ListSessions(testnats.Context(t), s.client, time.Now())
+			require.NoError(t, err)
+			require.Equal(t, ids, sessionIDs(sessions))
+		})
+	}
+
+	for name, answer := range map[string]directAnswer{
+		"a copy that stays behind":                            behind,
+		"a copy that goes on holding none of the listed keys": noResults,
+	} {
+		t.Run(name+" is an outage once the caller's time ends", func(t *testing.T) {
+			s := startStandIn(t)
+			s.serve(t, slices.Repeat([]string{page}, 50)...)
+			asked := s.serveDirectGets(t, answer, answer, answer)
+			ctx, cancel := context.WithCancel(testnats.Context(t))
+			defer cancel()
+			go func() {
+				select {
+				case <-asked:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			sessions, err := presence.ListSessions(ctx, s.client, time.Now())
+			var outage *presence.Outage
+			require.ErrorAs(t, err, &outage)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Nil(t, sessions, "a list that failed answered %d sessions", len(sessions))
+		})
+	}
+}
+
+func TestAListWhoseConnectionIsReplacedInABatchIsAnOutage(t *testing.T) {
+	const fleet = 30
+	s := startStandIn(t)
+	keys := make([]string, fleet)
+	for i := range keys {
+		key, err := native.PresenceKey(fmt.Sprintf("ses_%02d", i), "process-1")
+		require.NoError(t, err)
+		keys[i] = key
+	}
+	page := infoPage(fleet, 0, subjectsPerPage, "n1", keys...)
+	s.serve(t, page, page)
+	requests := make(chan *natsgo.Msg, 1)
+	_, err := s.api.ChanSubscribe(directGet, requests)
+	require.NoError(t, err)
+	ctx := testnats.Context(t)
+	require.NoError(t, s.api.FlushWithContext(ctx))
+	proxy := testnats.StartProxy(t, s.url)
+	client, _ := connectJetStream(t, proxy.URL(), s.seed, func(o *natsgo.Options) error {
+		o.AllowReconnect, o.MaxReconnect, o.ReconnectWait, o.ReconnectJitter = true, -1, 10*time.Millisecond, 0
+		return nil
+	})
+
+	type answer struct {
+		sessions []presence.SessionPresence
+		err      error
+	}
+	listed := make(chan answer, 1)
+	go func() {
+		sessions, err := presence.ListSessions(ctx, client, time.Now())
+		listed <- answer{sessions, err}
+	}()
+	request := testwait.Receive(t, "the list's request for the records", requests)
+	var asked readRequest
+	require.NoError(t, json.Unmarshal(request.Data, &asked))
+	batch := everyMessage(asked.MultiLast)
+	send := func(messages []*natsgo.Msg) {
+		t.Helper()
+		for _, message := range messages {
+			require.NoError(t, request.RespondMsg(message))
+		}
+		require.NoError(t, s.api.FlushWithContext(ctx))
+	}
+	send(batch[:fleet/3])
+	proxy.Cut()
+	testnats.AwaitNoSubscription(t, s.api, request.Reply)
+	send(batch[fleet/3 : 2*fleet/3])
+	proxy.Restore()
+	testwait.Eventually(t, "the list's connection to subscribe its inbox again", func() bool {
+		return len(testnats.Subscriptions(t, s.api, request.Reply)) > 0
+	})
+	send(batch[2*fleet/3:])
+
+	got := testwait.Receive(t, "the list to end", listed)
+	var outage *presence.Outage
+	require.ErrorAs(t, got.err, &outage, "the list answered %d of %d sessions", len(got.sessions), fleet)
+	require.ErrorContains(t, got.err, "lost")
+	require.Nil(t, got.sessions)
+}
+
+func TestAKeyThatLeavesBetweenTheListAndTheReadIsNoError(t *testing.T) {
+	r := startDispatchWithBucket(t)
+	for _, id := range []string{"ses_a", "ses_b", "ses_c"} {
+		r.write(t, id, "process-1")
+	}
+	ctx := testnats.Context(t)
+	stream, err := r.js.Stream(ctx, presenceStream)
+	require.NoError(t, err)
+	proxy := testnats.StartProxy(t, r.url)
+	reader, _ := connectJetStream(t, proxy.URL(), r.seed)
+	for _, tc := range []struct {
+		name  string
+		purge []jetstream.StreamPurgeOpt
+		want  []string
+	}{
+		{"one key", []jetstream.StreamPurgeOpt{jetstream.WithPurgeSubject(processMessage(t, "ses_b", "process-1").Subject)}, []string{"ses_a", "ses_c"}},
+		{"every key", nil, []string{}},
+	} {
+		held := proxy.Withhold(directGet, "")
+		t.Cleanup(held.Release)
+		listed := make(chan error, 1)
+		var sessions []presence.SessionPresence
+		go func() {
+			var err error
+			sessions, err = presence.ListSessions(ctx, reader, time.Now())
+			listed <- err
+		}()
+		testwait.Receive(t, "the list's request for the records", held.Held())
+		require.NoError(t, stream.Purge(ctx, tc.purge...))
+		held.Release()
+		require.NoError(t, testwait.Receive(t, "the list to end", listed), "%s left", tc.name)
+		require.Equal(t, tc.want, sessionIDs(sessions), "%s left", tc.name)
+	}
 }

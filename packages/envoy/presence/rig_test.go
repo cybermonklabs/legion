@@ -60,13 +60,6 @@ func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	return &rig{cluster: cluster, conn: conn, js: js, kv: kv}
 }
 
-func (r *rig) settle(t *testing.T) {
-	t.Helper()
-	stream, err := r.js.Stream(testnats.Context(t), presenceStream)
-	require.NoError(t, err)
-	r.cluster.AwaitStreamStored(t, "$G", presenceStream, 3, stream.CachedInfo().State.LastSeq)
-}
-
 func (r *rig) deleteMarkers(t *testing.T, n int, key func(int) string) {
 	t.Helper()
 	r.publishAll(t, n, func(i int) *natsgo.Msg {
@@ -99,9 +92,23 @@ func (r *rig) publishAll(t *testing.T, n int, message func(int) *natsgo.Msg) {
 	}
 }
 
+func startServerRig(t *testing.T) *rig {
+	t.Helper()
+	_, url := testnats.StartConfig(t, "jetstream {}\n", nil, true)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	kv, err := js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	require.NoError(t, err)
+	return &rig{conn: conn, js: js, kv: kv}
+}
+
 type dispatchRig struct {
 	rig
 	url      string
+	seed     string
 	dispatch jetstream.JetStream
 	errs     <-chan error
 }
@@ -119,7 +126,7 @@ func startDispatch(t *testing.T, others ...testnats.GrantedUser) *dispatchRig {
 	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	dispatch, errs := connectJetStream(t, server.URL(), seed)
-	return &dispatchRig{rig: rig{conn: admin, js: js}, url: server.URL(), dispatch: dispatch, errs: errs}
+	return &dispatchRig{rig: rig{conn: admin, js: js}, url: server.URL(), seed: seed, dispatch: dispatch, errs: errs}
 }
 
 func startDispatchWithBucket(t *testing.T, others ...testnats.GrantedUser) *dispatchRig {
@@ -183,13 +190,14 @@ func (r *rig) write(t *testing.T, sid, clientInstanceID string) presence.Presenc
 	return presence.PresenceEntry{ClientInstanceID: clientInstanceID, InstanceMissing: clientInstanceID == "", Revision: revision, Record: &record}
 }
 
-func (r *rig) stop(t *testing.T, sid string) {
+func (r *rig) stop(t *testing.T, sid, clientInstanceID string) {
 	t.Helper()
 	ctx := testnats.Context(t)
 	held, err := presence.ReadSession(ctx, r.js, sid)
 	require.NoError(t, err)
-	require.Len(t, held.Entries, 1)
-	entry := held.Entries[0]
+	own := slices.IndexFunc(held.Entries, func(entry presence.PresenceEntry) bool { return entry.ClientInstanceID == clientInstanceID })
+	require.GreaterOrEqual(t, own, 0, "%s holds no record of %q", sid, clientInstanceID)
+	entry := held.Entries[own]
 	outcome, err := presence.StopIf(ctx, r.js, sid, presence.StopConditions{
 		ClientInstanceID: entry.ClientInstanceID, InstanceMissing: entry.InstanceMissing, Revision: entry.Revision, EndedAt: entry.StoredAt,
 	})
@@ -260,6 +268,8 @@ func granted(t *testing.T, errs <-chan error, what string, request func(ctx cont
 }
 
 type standIn struct {
+	url        string
+	seed       string
 	api        *natsgo.Conn
 	client     jetstream.JetStream
 	errs       <-chan error
@@ -280,7 +290,7 @@ func startStandIn(t *testing.T) *standIn {
 	require.NoError(t, err)
 	t.Cleanup(api.Close)
 	client, errs := connectJetStream(t, url, clientSeed)
-	return &standIn{api: api, client: client, errs: errs}
+	return &standIn{url: url, seed: clientSeed, api: api, client: client, errs: errs}
 }
 
 func (s *standIn) serve(t *testing.T, pages ...string) {
@@ -315,10 +325,10 @@ func (s *standIn) serveDirectGets(t *testing.T, answers ...directAnswer) (sent <
 	t.Helper()
 	done := make(chan struct{})
 	asked := 0
-	sub, err := s.api.Subscribe(directGet, func(m *natsgo.Msg) {
+	_, err := s.api.Subscribe(directGet, func(m *natsgo.Msg) {
 		var request readRequest
 		_ = json.Unmarshal(m.Data, &request)
-		for _, message := range answers[asked](request.MultiLast) {
+		for _, message := range answers[min(asked, len(answers)-1)](request.MultiLast) {
 			_ = m.RespondMsg(message)
 		}
 		if asked++; asked == len(answers) {
@@ -327,7 +337,6 @@ func (s *standIn) serveDirectGets(t *testing.T, answers ...directAnswer) (sent <
 		}
 	})
 	require.NoError(t, err)
-	require.NoError(t, sub.AutoUnsubscribe(len(answers)))
 	require.NoError(t, s.api.FlushWithContext(testnats.Context(t)))
 	return done
 }
@@ -340,25 +349,34 @@ func directStatus(code, description string, more natsgo.Header) *natsgo.Msg {
 	return &natsgo.Msg{Header: header}
 }
 
-func endOfBatch(unread int) *natsgo.Msg {
-	return directStatus("204", "EOB", natsgo.Header{"Nats-Num-Pending": []string{strconv.Itoa(unread)}})
+func endOfBatch(unread, last, upTo int) *natsgo.Msg {
+	return directStatus("204", "EOB", natsgo.Header{
+		"Nats-Num-Pending":   []string{strconv.Itoa(unread)},
+		"Nats-Last-Sequence": []string{strconv.Itoa(last)},
+		"Nats-UpTo-Sequence": []string{strconv.Itoa(upTo)},
+	})
 }
 
-func directMessage(subject string) *natsgo.Msg {
+func directMessage(subject string, sequence int) *natsgo.Msg {
 	return &natsgo.Msg{Data: []byte(`{}`), Header: natsgo.Header{
-		"Nats-Stream":     []string{presenceStream},
-		"Nats-Subject":    []string{subject},
-		"Nats-Sequence":   []string{"7"},
-		"Nats-Time-Stamp": []string{time.Now().UTC().Format(time.RFC3339Nano)},
+		"Nats-Stream":        []string{presenceStream},
+		"Nats-Subject":       []string{subject},
+		"Nats-Sequence":      []string{strconv.Itoa(sequence)},
+		"Nats-Time-Stamp":    []string{time.Now().UTC().Format(time.RFC3339Nano)},
+		"Nats-Last-Sequence": []string{strconv.Itoa(sequence - 1)},
 	}}
 }
 
-func everyMessage(subjects []string) []*natsgo.Msg {
-	messages := make([]*natsgo.Msg, 0, len(subjects)+1)
-	for _, subject := range subjects {
-		messages = append(messages, directMessage(subject))
+func everyMessage(subjects []string) []*natsgo.Msg { return everyMessageUpTo(len(subjects))(subjects) }
+
+func everyMessageUpTo(upTo int) directAnswer {
+	return func(subjects []string) []*natsgo.Msg {
+		messages := make([]*natsgo.Msg, 0, len(subjects)+1)
+		for i, subject := range subjects {
+			messages = append(messages, directMessage(subject, i+1))
+		}
+		return append(messages, endOfBatch(0, len(subjects), upTo))
 	}
-	return append(messages, endOfBatch(0))
 }
 
 func standInRead(t *testing.T, sid string, pages ...string) (presence.SessionPresence, error) {
@@ -398,23 +416,23 @@ func (r *rig) connect(t *testing.T, seed string) (jetstream.JetStream, <-chan er
 	return connectJetStream(t, r.cluster.URL(), seed)
 }
 
-func connectJetStream(t *testing.T, url, seed string) (jetstream.JetStream, <-chan error) {
+func connectJetStream(t *testing.T, url, seed string, options ...natsgo.Option) (jetstream.JetStream, <-chan error) {
 	t.Helper()
-	conn, errs := connectSeed(t, url, seed)
+	conn, errs := connectSeed(t, url, seed, options...)
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	return js, errs
 }
 
-func connectSeed(t *testing.T, url, seed string) (*natsgo.Conn, <-chan error) {
+func connectSeed(t *testing.T, url, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
-	conn, err := testnats.AwaitConnectSeed(t, url, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+	conn, err := testnats.AwaitConnectSeed(t, url, seed, append(options, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		select {
 		case errs <- err:
 		default:
 		}
-	}))
+	}))...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn, errs

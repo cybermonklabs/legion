@@ -40,7 +40,11 @@ func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Prese
 }
 
 // SessionPresence is what the presence bucket holds of one session: the last record of each of its
-// processes, in the order in which the bucket stored them. Present is false only where the bucket
+// processes, in the order in which the bucket stored them. The entry with the newest StoredAt decides
+// the state and says when the session was last seen, and it need not be the last entry.
+//
+// Present says that the bucket holds a record, not that the session is alive: a session that crashed
+// keeps its records, and StateAt alone says when it is gone. Present is false only where the bucket
 // holds none, whether the session never wrote one or each of its processes was stopped.
 type SessionPresence struct {
 	SessionID string

@@ -63,5 +63,6 @@ go_tagged_test(
     size = "small",
     of = "presence_test",
     deadline = 60,
+    shards = 2,
     tag = "natslive",
 )

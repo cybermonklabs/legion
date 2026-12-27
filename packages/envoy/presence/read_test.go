@@ -161,31 +161,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.False(t, stopped.Present, "the stop's delete reads as an entry: %+v", stopped.Entries)
 	})
 
-	t.Run("a live key past a first page of delete markers is read", func(t *testing.T) {
-		const sid = "ses_paged"
-		first, _, _ := instanceVectors(t)
-		record := first.record(t)
-		record.SessionID = sid
-		record.ClientInstanceID = "zzzz"
-		live, err := record.Key()
-		require.NoError(t, err)
-		markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
-		require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
-		started := time.Now()
-		r.deleteMarkers(t, subjectsPerPage, markerKey)
-		revision, err := presence.Write(ctx, r.conn, sid, record)
-		require.NoError(t, err)
-		t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
-		read := time.Now()
-		session, err := readGranted(t, reader, errs, sid)
-		require.NoError(t, err)
-		t.Logf("read in %s", time.Since(read))
-		require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
-		require.Len(t, session.Entries, 1)
-		require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
-		require.Equal(t, revision, session.Entries[0].Revision)
-	})
-
 	t.Run("a later page whose request fails is an outage", func(t *testing.T) {
 		first, _, _ := instanceVectors(t)
 		session, err := standInRead(t, "ses_a", infoPage(2, 0, 1, "n1", first.Key))
@@ -355,4 +330,31 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage)
 	})
+}
+
+func TestReadSessionReadsALiveKeyPastAFirstPageOfMarkers(t *testing.T) {
+	r := startDispatchWithBucket(t)
+	ctx := testnats.Context(t)
+	const sid = "ses_paged"
+	first, _, _ := instanceVectors(t)
+	record := first.record(t)
+	record.SessionID = sid
+	record.ClientInstanceID = "zzzz"
+	live, err := record.Key()
+	require.NoError(t, err)
+	markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
+	require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
+	started := time.Now()
+	r.deleteMarkers(t, subjectsPerPage, markerKey)
+	revision, err := presence.Write(ctx, r.conn, sid, record)
+	require.NoError(t, err)
+	t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
+	read := time.Now()
+	session, err := readGranted(t, r.dispatch, r.errs, sid)
+	require.NoError(t, err)
+	t.Logf("read in %s", time.Since(read))
+	require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
+	require.Len(t, session.Entries, 1)
+	require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
+	require.Equal(t, revision, session.Entries[0].Revision)
 }

@@ -3,6 +3,7 @@ package presence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -23,15 +24,25 @@ const (
 	keysPerDirectGet  = min(serverMaxResults, (defaultMaxPayload-len(`{"multi_last":[]}`))/(maxSubjectBytes+len(`"",`)))
 )
 
-const pendingHeader = "Nats-Num-Pending"
+const (
+	pendingHeader = "Nats-Num-Pending"
+	upToHeader    = "Nats-UpTo-Sequence"
+)
+
+const (
+	firstBehindPause = 10 * time.Millisecond
+	lastBehindPause  = 400 * time.Millisecond
+)
+
+var errNoResults = errors.New("the copy of the stream that answered holds none of the keys")
 
 // ListSessions reads every session that is live or unresponsive at now, in the order of their ids. An
 // error means what it means for ReadSession, and comes with no session.
 //
-// It serves Dispatch's two Agents lists alone. Any copy of the stream may answer for the records, and
-// a copy can be a moment behind the leader, so a decision about one session takes ReadSession. It
-// makes no consumer, since a right to make one under a free name covers fan-out's reader of the
-// bucket too.
+// It serves Dispatch's two Agents lists alone. The leader lists the keys, and any copy of the stream
+// that holds what the leader held then may answer for the records, so the list can be a moment behind
+// the leader and a decision about one session takes ReadSession. It makes no consumer, since a right
+// to make one under a free name covers fan-out's reader of the bucket too.
 //
 // ctx alone does not bound it: a caller with a deadline bounds the call from outside, for the reason
 // that ReadSession gives.
@@ -43,20 +54,32 @@ func ListSessions(ctx context.Context, js jetstream.JetStream, now time.Time) ([
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
 	info, directGet := prefix+"STREAM.INFO."+presenceStream, prefix+"DIRECT.GET."+presenceStream
-	subjects, err := processSubjects(ctx, conn, info, keyPrefix+"*.*")
-	if err != nil {
-		return nil, failure(op+": read the keys from the stream's leader", err, conn, before, info)
-	}
 	entries := map[string][]PresenceEntry{}
-	for batch := range slices.Chunk(subjects, keysPerDirectGet) {
-		messages, err := lastMessages(ctx, conn, directGet, batch)
+	read := map[string]bool{}
+	for again := true; again; {
+		subjects, listedTo, err := processSubjects(ctx, conn, info, keyPrefix+"*.*")
 		if err != nil {
-			return nil, failure(op+": read the records", err, conn, before, directGet)
+			return nil, failure(op+": read the keys from the stream's leader", err, conn, before, info)
 		}
-		for _, message := range messages {
-			if sid, entry, ok := entryOf(message); ok {
-				entries[sid] = append(entries[sid], entry)
+		subjects = slices.DeleteFunc(subjects, func(subject string) bool { return read[subject] })
+		for batch := range slices.Chunk(subjects, keysPerDirectGet) {
+			messages, err := caughtUpMessages(ctx, conn, info, directGet, batch, listedTo)
+			if err != nil {
+				return nil, failure(op+": read the records", err, conn, before, directGet, info)
 			}
+			for _, message := range messages {
+				if sid, entry, ok := entryOf(message); ok {
+					entries[sid] = append(entries[sid], entry)
+				}
+			}
+		}
+		// A session with no record may have changed its process since the keys were listed, as in
+		// readSession. One more list of every key shows it at one cost, however many were stopped.
+		again = false
+		for _, subject := range subjects {
+			read[subject] = true
+			sid, _, _ := processOf(subject)
+			again = again || len(entries[sid]) == 0
 		}
 	}
 	var sessions []SessionPresence
@@ -68,64 +91,123 @@ func ListSessions(ctx context.Context, js jetstream.JetStream, now time.Time) ([
 	return sessions, nil
 }
 
-func lastMessages(ctx context.Context, conn *nats.Conn, request string, subjects []string) ([]*nats.RawStreamMsg, error) {
+// caughtUpMessages asks again while the copy that answers does not hold the stream up to listedTo, the
+// leader's last sequence when it listed the keys: a copy serves direct gets before it has caught up. A
+// copy that holds none of the keys names no sequence, so there the leader says whether they have left.
+func caughtUpMessages(ctx context.Context, conn *nats.Conn, info, directGet string, subjects []string, listedTo uint64) ([]*nats.RawStreamMsg, error) {
+	for pause := firstBehindPause; ; pause = min(2*pause, lastBehindPause) {
+		messages, upTo, err := lastMessages(ctx, conn, directGet, subjects)
+		behind := err
+		switch {
+		case errors.Is(err, errNoResults):
+			still, _, err := processSubjects(ctx, conn, info, keyPrefix+"*.*")
+			if err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(subjects, func(subject string) bool {
+				_, listed := slices.BinarySearch(still, subject)
+				return listed
+			}) {
+				return nil, nil
+			}
+		case err != nil:
+			return nil, err
+		case upTo >= listedTo:
+			return messages, nil
+		default:
+			behind = fmt.Errorf("the copy of the stream that answered holds it to sequence %d, behind the %d of the key list", upTo, listedTo)
+		}
+		select {
+		case <-time.After(pause):
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: %w", behind, ctx.Err())
+		}
+	}
+}
+
+// lastMessages reads one batch, whole or as an error. nats.go subscribes the inbox again on a new
+// connection, so a connection that is replaced in the batch loses its middle and still receives its
+// end. The end's count of pending messages is of those that the server did not send, so only the
+// sequence that each answer names as the one before it shows a loss. A key that has left was never
+// sent, and breaks no such chain.
+func lastMessages(ctx context.Context, conn *nats.Conn, request string, subjects []string) (messages []*nats.RawStreamMsg, upTo uint64, err error) {
 	body, err := json.Marshal(struct {
 		MultiLast []string `json:"multi_last"`
 	}{subjects})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	answers := make(chan *nats.Msg, len(subjects)+1)
 	inbox := conn.NewInbox()
 	sub, err := conn.ChanSubscribe(inbox, answers)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	if err := conn.PublishRequest(request, inbox, body); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	messages := make([]*nats.RawStreamMsg, 0, len(subjects))
+	messages = make([]*nats.RawStreamMsg, 0, len(subjects))
+	var last uint64
 	for {
 		var answer *nats.Msg
 		select {
 		case answer = <-answers:
 		case <-ctx.Done():
-			return nil, fmt.Errorf("the batch had no end after %d messages: %w", len(messages), ctx.Err())
+			return nil, 0, fmt.Errorf("the batch had no end after %d messages: %w", len(messages), ctx.Err())
 		}
 		if answer.Header.Get(jetstream.StreamHeader) == "" {
-			if err := batchEnd(answer.Header, len(messages)); err != nil {
-				return nil, err
+			upTo, err := batchEnd(answer.Header, len(messages), last)
+			if err != nil {
+				return nil, 0, err
 			}
-			return messages, nil
+			return messages, upTo, nil
+		}
+		if err := follows(answer.Header, last); err != nil {
+			return nil, 0, err
 		}
 		message, err := storedMessage(answer)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		messages = append(messages, message)
+		last = message.Sequence
 	}
 }
 
-func batchEnd(header nats.Header, received int) error {
+func follows(header nats.Header, last uint64) error {
+	previous, err := serverNumber(header, jetstream.LastSequenceHeader)
+	if err != nil {
+		return err
+	}
+	if previous != last {
+		return fmt.Errorf("the batch lost messages: an answer follows sequence %d, and the last one received is %d", previous, last)
+	}
+	return nil
+}
+
+func batchEnd(header nats.Header, received int, last uint64) (upTo uint64, err error) {
 	status, description, pending := header.Get("Status"), header.Get("Description"), header.Get(pendingHeader)
 	switch {
 	case status == "204" && pending == "0":
-		return nil
+		if err := follows(header, last); err != nil {
+			return 0, err
+		}
+		return serverNumber(header, upToHeader)
 	case status == "204":
-		return fmt.Errorf("the batch ended after %d messages with %q unsent", received, pending)
+		return 0, fmt.Errorf("the batch ended after %d messages with %q unsent", received, pending)
 	case status == "404" && description == "No Results" && received == 0:
-		return nil
+		return 0, errNoResults
 	case status == "503":
-		return nats.ErrNoResponders
+		return 0, nats.ErrNoResponders
 	}
-	return fmt.Errorf("the batch ended after %d messages with the status %s %s", received, status, description)
+	return 0, fmt.Errorf("the batch ended after %d messages with the status %s %s", received, status, description)
 }
 
 func storedMessage(answer *nats.Msg) (*nats.RawStreamMsg, error) {
-	sequence, err := strconv.ParseUint(appendedByServer(answer.Header, jetstream.SequenceHeader), 10, 64)
+	sequence, err := serverNumber(answer.Header, jetstream.SequenceHeader)
 	if err != nil {
-		return nil, fmt.Errorf("read a message's %s: %w", jetstream.SequenceHeader, err)
+		return nil, err
 	}
 	stored, err := time.Parse(time.RFC3339Nano, appendedByServer(answer.Header, jetstream.TimeStampHeaer))
 	if err != nil {
@@ -135,6 +217,14 @@ func storedMessage(answer *nats.Msg) (*nats.RawStreamMsg, error) {
 		Subject: appendedByServer(answer.Header, jetstream.SubjectHeader), Sequence: sequence,
 		Header: answer.Header, Data: answer.Data, Time: stored,
 	}, nil
+}
+
+func serverNumber(header nats.Header, name string) (uint64, error) {
+	number, err := strconv.ParseUint(appendedByServer(header, name), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("read an answer's %s: %w", name, err)
+	}
+	return number, nil
 }
 
 func appendedByServer(header nats.Header, name string) string {
