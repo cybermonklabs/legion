@@ -355,6 +355,7 @@ func TestPodUpdateAskWaitsForTheStoredJoin(t *testing.T) {
 			next := resume(rig, wrapped)
 			next.s.settlePodUpdateAsks(next.ctx, next.snapshot())
 			testwait.Eventually(t, "the store to hold the tester's join", func() bool { return next.storedRound(tester) == podUpdateRound })
+			next.settleAll()
 			next.s.settlePodUpdateAsks(next.ctx, next.snapshot())
 			next.runLane()
 			if c := next.claimOf(tester); c.UpdateTaskedAt == nil || next.deliveredTo(tester) != 1 {
@@ -750,6 +751,132 @@ func TestPodUpdateAnAskIsWrittenFromTheClaimAsItIsOnceTheQueuedRowsAreRead(t *te
 			t.Fatalf("the enqueued ask's lines are %v, want one that names the claim's last ready, %s", lines, want)
 		}
 	})
+	t.Run("a role that is no longer ready since the claims were read", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer),
+			podUpdateRole{role: tester, state: supervise.StateLaunching, session: true, inPod: true, contract: api.DaemonAPIVersion()})
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitRound(tester, podUpdateRound)
+		rig.settleAll()
+		stored := rig.snapshot()
+		read := rig.s.noticeGroup(stored)
+		at := slices.IndexFunc(read, func(c supervise.Claim) bool { return c.Role == tester })
+		read[at].State = supervise.StateReady
+		rig.s.askRound(rig.ctx, podUpdateIssue, stored, read, podUpdateRound, podUpdatePod, rig.s.roundClockNow())
+		if n, now := rig.askedOf(tester), rig.claimOf(tester).State; n != 0 {
+			t.Fatalf("the tester, now %s, has %d asks, want none before it is ready again", now, n)
+		}
+	})
+	t.Run("a role whose round ended and opened again since the claims were read", func(t *testing.T) {
+		t.Parallel()
+		rig := open(t)
+		stored := rig.snapshot()
+		read := rig.s.noticeGroup(stored)
+		rig.handle(tester, supervise.PodUpdateEnded{Claim: rig.tokens[tester], Round: podUpdateRound})
+		rig.clock.advance(time.Second)
+		rig.handle(tester, supervise.PodUpdateOpen{Claim: rig.tokens[tester], Round: podUpdateRound, Reasons: podUpdateDrift})
+		rig.s.askRound(rig.ctx, podUpdateIssue, stored, read, podUpdateRound, podUpdatePod, rig.s.roundClockNow())
+		if n := rig.askedOf(tester); n != 0 {
+			t.Fatalf("the tester has %d asks from claims read before its round opened again, want none: they state the earlier bound", n)
+		}
+		rig.tick()
+		rig.awaitAskQueued(tester, podUpdateRound)
+	})
+}
+
+func TestPodUpdateAPublishedAskOfAClaimNoRoundEndsForGoesAGraceAfterItWasWritten(t *testing.T) {
+	t.Parallel()
+	const tester, late = claim.RoleTester, 3 * time.Minute
+	left := supervise.PodRound(podUpdatePreviousPod)
+	for name, dated := range map[string]bool{"a claim that records its opening": true, "a claim that records no opening": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer),
+				podUpdateRole{role: tester, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(), round: left, reasons: podUpdateDrift, unasked: true})
+			if !dated {
+				if _, err := rig.pool.Exec(rig.ctx, "update claims set update_opened_at = null where token = $1", rig.tokens[tester]); err != nil {
+					t.Fatal(err)
+				}
+				rig = rig.restart()
+			}
+			c := rig.claimOf(tester)
+			if !c.PassedOverByRound() || c.AskReached() || openPodRound(rig.snapshot()) != "" || (c.UpdateOpenedAt != nil) != dated {
+				t.Fatalf("premise: the tester is %+v, want an unasked claim passed over by a round that no walk reads as open, dated %t", c, dated)
+			}
+			rig.clock.advance(late)
+			if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{Role: tester, Round: left, Pod: podUpdatePreviousPod, Text: askedText}); err != nil || !written {
+				t.Fatalf("queue the ask = %t, %v", written, err)
+			}
+			if _, err := rig.pool.Exec(rig.ctx, `update outbox set first_publish = '{"message":"Push.","payload":"{}","dedupe_key":"an-earlier-attempt"}' where kind = 'update_ask'`); err != nil {
+				t.Fatal(err)
+			}
+			row := rig.awaitAskQueued(tester, left)
+			attempt := func(when string, waits bool) {
+				t.Helper()
+				if err := rig.lane.execute(rig.ctx, row); errors.Is(err, wait.ErrWaiting) != waits || !waits && err != nil {
+					t.Fatalf("the published ask %s ran as %v, want a wait %t", when, err, waits)
+				}
+			}
+			attempt("as it was written", true)
+			rig.clock.advance(podUpdateGrace - late)
+			attempt("a grace after the claim's opening", true)
+			rig.clock.advance(late)
+			attempt("a grace after it was written", false)
+			if n := rig.deliveredTo(tester); n != 0 {
+				t.Errorf("the ask was published %d times to a claim that runs no session, want none", n)
+			}
+		})
+	}
+}
+
+func TestPodUpdateARoundThatStandsPastItsBoundAsksNoRoleAgain(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	pastBound := func(rig *podUpdateRig) {
+		rig.clock.advance(podUpdateGrace)
+		rig.tick()
+		rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+	}
+	for name, pass := range map[string]func(rig *podUpdateRig, pause *orderPause){
+		"while its pod's drift is unread": func(rig *podUpdateRig, _ *orderPause) {
+			rig.rt.FailPodDrift(errors.New("the pod's drift cannot be read"))
+			pastBound(rig)
+		},
+		"while the project is paused": func(rig *podUpdateRig, pause *orderPause) {
+			pause.id.Store(1)
+			pastBound(rig)
+		},
+		"in a walk that read its clock before the bound": func(rig *podUpdateRig, _ *orderPause) {
+			stored, clock := rig.snapshot(), rig.s.roundClockNow()
+			rig.clock.advance(podUpdateGrace)
+			rig.s.askRound(rig.ctx, podUpdateIssue, stored, rig.s.noticeGroup(stored), podUpdateRound, podUpdatePod, clock)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pause := &orderPause{}
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: pause.Paused}, readyWorker(tester))
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			row := rig.awaitAskQueued(tester, podUpdateRound)
+			rig.settleAll()
+			if n := rig.askedOf(tester); n != 1 {
+				t.Fatalf("the tester has %d asks, want one", n)
+			}
+			if _, err := rig.pool.Exec(rig.ctx, "delete from outbox where id = $1", row.ID); err != nil {
+				t.Fatalf("drop the ask's row: %v", err)
+			}
+			pass(rig, pause)
+			rig.settleAll()
+			if c := rig.claimOf(tester); c.UpdateRound != podUpdateRound || c.AskReached() || !supervise.SaidReady(c.State) {
+				t.Fatalf("premise: the tester is %+v, want it ready and unasked in the round, which is held past its bound", c)
+			}
+			if n := rig.askedOf(tester); n != 1 {
+				t.Errorf("past the bound the tester has %d asks, want no second one: a row that ended rests on it", n)
+			}
+		})
+	}
 }
 
 func TestPodUpdateAnEndTheStoreTookBeforeItsMachineShowsItReopensNoRound(t *testing.T) {

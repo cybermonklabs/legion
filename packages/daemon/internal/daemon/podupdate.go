@@ -485,6 +485,11 @@ func (c roundClock) pastBoundBy(group []supervise.Claim, round string, d time.Du
 	return bound != nil && !c.now.Before(bound.Add(d))
 }
 
+func (s *supervision) updateAskLapsed(written time.Time) bool {
+	clock := s.roundClockNow()
+	return !clock.now.Before(written.Add(clock.grace))
+}
+
 func readReplacement(live []supervise.Claim, round string, clock roundClock) replacementReading {
 	through, reached := podProcess(live, round)
 	if clock.held() {
@@ -2154,6 +2159,10 @@ func (s *supervision) askRound(ctx context.Context, issue string, stored, group 
 			s.log.Error("supervise: read the update round's asks still queued; asking again at the next sweep",
 				"issue", issue, "round", round, "roles", namesOf(asking), "error", err)
 		}
+		return
+	}
+	clock = s.roundClockNow()
+	if clock.pastBound(group, round) {
 		return
 	}
 	asking = s.stillUnasked(slices.DeleteFunc(asking, queued.Of), round, clock)

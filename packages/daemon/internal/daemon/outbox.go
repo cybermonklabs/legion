@@ -120,6 +120,7 @@ type outbox struct {
 	limits                  map[githubrest.Budget]rateLimit
 	release                 *projectRelease
 	releaseStopped          *releaseStoppedClaims
+	updateAskLapsed         func(written time.Time) bool
 	hold                    func(record.OutboxRow) bool
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	beforeStatusWrite       func(record.OutboxRow)
@@ -2380,8 +2381,9 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	case err != nil:
 		return fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
 	}
-	if row.FirstPublish != nil && (outcome == supervise.UpdateAskSessionEnded || outcome == supervise.UpdateAskClaimFailed) {
-		return wait.New("the claim runs no session, and an earlier attempt of this ask may have reached it, so its row keeps its key")
+	if row.FirstPublish != nil && (outcome == supervise.UpdateAskSessionEnded || outcome == supervise.UpdateAskClaimFailed) &&
+		(r.updateAskLapsed == nil || !r.updateAskLapsed(row.CreatedAt)) {
+		return wait.New("the claim runs no session, and an earlier attempt of this ask may have reached it, so its row keeps its key until pod_update_grace_minutes after it was written")
 	}
 	switch outcome {
 	case supervise.UpdateAskDelivered:
