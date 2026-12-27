@@ -168,7 +168,7 @@ func TestAWholeCopyThatReachedTheSessionBeforeItsProbesNoticeDecidesAtItsDone(t 
 // the message, and adds one that arrives before to the notice's entry. Every receipt here counts
 // after a hand-over, since the restart's recreation of the consumer raised the relay's boundary
 // past the message, and the notice's refusal counts once.
-//   - Received before the notice's done, so the notice's done decides: one receipt, no
+//   - Received before the notice's done, so the notice's done decides: one receipt, left open, no
 //     completion, no role receipt, though the whole copy's frame is live when its done comes.
 //     Controls: a role receipt owed whatever settled the message sends one; a whole copy's receipt
 //     deciding the notice's done, the rule before the ruling, counts a completion and no refusal.
@@ -210,9 +210,9 @@ func TestAWholeCopyFramedBeforeItsNoticeSettledIsANewDeliveryOnlyIfItsFirstAnswe
 				}
 			}
 			r.requireSettledBeforeFence(t, r.session, row.holder, seq)
-			want := outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 1, doneOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0}
+			want := outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 1, doneOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 1, awaitingReceiptMetric: 0}
 			if row.after {
-				want[doneOutcome] = 2
+				want[doneOutcome], want[openReceiptsMetric] = 2, 0
 			}
 			requireCounts(t, r.met, want)
 			if row.after {

@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,7 +52,11 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const holder, role, key = "ses_probe_terminal", "probe-terminal", "legion-outbox:30"
-			rig, fake := newRelayRigUnownedOnFakeClock(t)
+			var edge *edgeGrant
+			if row.name == withheld {
+				edge = testEdgeGrant(t, metrics.New())
+			}
+			rig, fake := newRelayRigUnownedOnFakeClockAs(t, edge)
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
 			rig.relays.setOwned(true)

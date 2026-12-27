@@ -57,22 +57,20 @@ var cellStates = []struct {
 	{"S·o-r", "S·o", cellState{phase: cellS, open: true}, false},
 	{"S·o/refused", "S·o", cellState{phase: cellS, open: true, receipt: relayReceiptOpen, refused: true}, true},
 	{"S·o/seen", "S·o", cellState{phase: cellS, open: true, receipt: relayReceiptOpen, seen: true}, true},
-	{"D·c", "D·c", cellState{phase: cellD, receipt: relayReceiptClosed, refused: true}, false},
+	{"D·c", "D·c", cellState{phase: cellD, receipt: relayReceiptOpen, refused: true}, false},
 	{"D·c-r", "D·c", cellState{phase: cellD, refused: true}, false},
-	{"D·c+r", "D·c", cellState{phase: cellD, receipt: relayReceiptOpen, refused: true}, true},
-	{"D·c/seen", "D·c", cellState{phase: cellD, receipt: relayReceiptClosed, refused: true, seen: true}, true},
-	{"D·o", "D·o", cellState{phase: cellD, open: true, receipt: relayReceiptClosed, refused: true}, false},
-	{"D·o+r", "D·o", cellState{phase: cellD, open: true, receipt: relayReceiptOpen, refused: true}, false},
-	{"D·o/seen", "D·o", cellState{phase: cellD, open: true, receipt: relayReceiptClosed, refused: true, seen: true}, true},
-	{"A·c", "A·c", cellState{phase: cellA, receipt: relayReceiptClosed, refused: true}, false},
+	{"D·c/seen", "D·c", cellState{phase: cellD, receipt: relayReceiptOpen, refused: true, seen: true}, true},
+	{"D·o", "D·o", cellState{phase: cellD, open: true, receipt: relayReceiptOpen, refused: true}, false},
+	{"D·o/seen", "D·o", cellState{phase: cellD, open: true, receipt: relayReceiptOpen, refused: true, seen: true}, true},
+	{"A·c", "A·c", cellState{phase: cellA, receipt: relayReceiptOpen, refused: true}, false},
 	{"A·c-r", "A·c", cellState{phase: cellA, refused: true}, false},
-	{"A·c/seen", "A·c", cellState{phase: cellA, receipt: relayReceiptClosed, refused: true, seen: true}, true},
-	{"A·c/unrefused", "A·c", cellState{phase: cellA, receipt: relayReceiptClosed}, true},
+	{"A·c/seen", "A·c", cellState{phase: cellA, receipt: relayReceiptOpen, refused: true, seen: true}, true},
+	{"A·c/unrefused", "A·c", cellState{phase: cellA, receipt: relayReceiptOpen}, true},
 	{"S·c/seen", "S·c", cellState{phase: cellS, receipt: relayReceiptOpen, seen: true}, true},
 	{"C·c/seen", "C·c", cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleOwed, seen: true}, true},
 	{"F/seen", "F", cellState{phase: cellF, receipt: relayReceiptClosed, role: relayRoleInFlight, seen: true}, true},
-	{"A·o", "A·o", cellState{phase: cellA, open: true, receipt: relayReceiptClosed, refused: true}, false},
-	{"A·o/seen", "A·o", cellState{phase: cellA, open: true, receipt: relayReceiptClosed, refused: true, seen: true}, true},
+	{"A·o", "A·o", cellState{phase: cellA, open: true, receipt: relayReceiptOpen, refused: true}, false},
+	{"A·o/seen", "A·o", cellState{phase: cellA, open: true, receipt: relayReceiptOpen, refused: true, seen: true}, true},
 	{"C·c", "C·c", cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleOwed}, false},
 	{"C·c/none", "C·c", cellState{phase: cellC, receipt: relayReceiptClosed, direct: true}, false},
 	{"C·c/flight", "C·c", cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleInFlight}, false},
@@ -109,8 +107,10 @@ func (s cellState) cannotOccur() string {
 		return "a role receipt before the completion"
 	case s.phase == cellF && s.role != relayRoleInFlight:
 		return "F at rest with its role receipt not in flight"
-	case s.receipt == relayReceiptOpen && (s.phase == cellA || s.phase.completed()):
-		return "an open receipt in A, C or F"
+	case s.receipt == relayReceiptOpen && s.phase.completed():
+		return "an open receipt in C or F"
+	case s.receipt == relayReceiptClosed && !s.phase.completed():
+		return "a closed receipt before the completion"
 	case s.afterNak && s.phase.acknowledged():
 		return "the after-nak mark in A or F"
 	}
@@ -306,12 +306,12 @@ var cellReceivedRows = []cellRow{
 	{"U", cellWant{next: "S·o", receipt: "open", counts: orderCounts{sent: 1, received: 1}}},
 	{"S·c", cellWant{next: "S·o", receipt: "open", counts: orderCounts{received: 1}}},
 	{"S·c+r", cellWant{next: "S·o"}},
-	{"S·o D·o D·o+r A·o C·o F·o", cellWant{}},
+	{"S·o D·o A·o C·o F·o", cellWant{}},
 	{"S·o-r", cellWant{receipt: "open", counts: orderCounts{received: 1}}},
 	{"D·c", cellWant{next: "S·o"}},
 	{"D·c-r", cellWant{next: "S·o", receipt: "open", counts: orderCounts{received: 1}}},
 	{"A·c", cellWant{next: "A·o"}},
-	{"A·c-r", cellWant{next: "A·o", receipt: "closed", counts: orderCounts{received: 1}}},
+	{"A·c-r", cellWant{next: "A·o", receipt: "open", counts: orderCounts{received: 1}}},
 	{"C·c C·c/none C·c/flight C·c/sent", cellWant{next: "C·o"}},
 	{"F", cellWant{next: "F·o"}},
 	{"G/done", cellWant{counts: orderCounts{sent: 1, redelivered: 1}}},
@@ -327,11 +327,9 @@ var cellWithheldReceivedRows = []cellRow{
 }
 
 var cellInFrameRows = []cellRow{
-	{"S·c D·c D·c-r", cellWant{next: "A·c", counts: cellAck}},
+	{"S·c S·c+r D·c D·c-r", cellWant{next: "A·c", counts: cellAck}},
 	{"S·c/nak", cellWant{next: "A·c", afterNak: -1, counts: cellAck}},
-	{"S·c+r D·c+r", cellWant{next: "A·c", receipt: "closed", counts: cellAck}},
-	{"S·o-r D·o", cellWant{next: "A·o", counts: cellAck}},
-	{"S·o D·o+r", cellWant{next: "A·o", receipt: "closed", counts: cellAck}},
+	{"S·o S·o-r D·o", cellWant{next: "A·o", counts: cellAck}},
 	{"A·c A·c-r A·o F F·o G/done G", cellWant{counts: cellAck}},
 	{"C·c C·o", cellWant{role: "in flight", claims: true}},
 	{"C·c/none C·c/sent", cellWant{next: "G", counts: cellAck}},
@@ -339,7 +337,7 @@ var cellInFrameRows = []cellRow{
 }
 
 var cellFloorRows = []cellRow{
-	{"D·c D·c-r D·c+r D·c/seen A·c A·c-r A·c/seen C·c/none C·c/flight C·c/sent F F·o", cellWant{next: "G"}},
+	{"D·c D·c-r D·c/seen A·c A·c-r A·c/seen C·c/none C·c/flight C·c/sent F F·o", cellWant{next: "G"}},
 	{"C·c C·o", cellWant{next: "G", claims: true}},
 	{"*", cellWant{}},
 }
@@ -412,7 +410,7 @@ var cellEvents = []cellEvent{
 		{"S·o/seen D·o/seen A·o/seen C·o/seen F·o/seen", cellWant{joins: true}},
 	}},
 	{name: "E3 received through an answered token of the open entry", only: true, apply: func(c *cellRig) { c.reply("E", bus.RelayReplyReceived, nil) }, rows: []cellRow{
-		{"S·o S·o-r D·o D·o+r A·o C·o F·o", cellWant{}},
+		{"S·o S·o-r D·o A·o C·o F·o", cellWant{}},
 	}},
 	{name: "E4 progress", provesW: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyProgress, nil) }, rows: []cellRow{
 		{"U", cellWant{next: "S·c", counts: orderCounts{sent: 1}}},
@@ -423,8 +421,8 @@ var cellEvents = []cellEvent{
 	{name: "E5w done, a whole copy", answersW: true, provesW: true, done: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyDone, nil) }, rows: []cellRow{
 		{"U", cellWant{next: "C·c", receipt: "closed", role: "owed", counts: orderCounts{sent: 1, received: 1, done: 1}}},
 		{"S·c S·o-r D·c-r", cellWant{next: "C·c", receipt: "closed", role: "owed", counts: orderCounts{received: 1, done: 1}}},
-		{"S·c+r S·o D·c D·o D·o+r", cellWant{next: "C·c", receipt: "closed", role: "owed", counts: orderCounts{done: 1}}},
-		{"A·c A·o", cellWant{next: "F", role: "in flight", claims: true, counts: orderCounts{done: 1}}},
+		{"S·c+r S·o D·c D·o", cellWant{next: "C·c", receipt: "closed", role: "owed", counts: orderCounts{done: 1}}},
+		{"A·c A·o", cellWant{next: "F", receipt: "closed", role: "in flight", claims: true, counts: orderCounts{done: 1}}},
 		{"A·c-r", cellWant{next: "F", receipt: "closed", role: "in flight", claims: true, counts: orderCounts{received: 1, done: 1}}},
 		{"C·c C·c/none C·c/flight C·c/sent F", cellWant{}},
 		{"C·o", cellWant{next: "C·c"}},
@@ -434,12 +432,10 @@ var cellEvents = []cellEvent{
 	}},
 	{name: "E5n done, a notice", done: true, apply: func(c *cellRig) { c.reply("N", bus.RelayReplyDone, nil) }, rows: []cellRow{
 		{"U", cellWant{next: "D·c", counts: orderCounts{sent: 1, refused: 1, refusal: refusalTooLarge}}},
-		{"S·c S·o-r", cellWant{next: "D·c", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
-		{"S·c+r S·o", cellWant{next: "D·c", receipt: "closed", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
+		{"S·c S·c+r S·o S·o-r", cellWant{next: "D·c", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
 		{"D·c D·c-r A·c A·c-r C·c C·c/none C·c/flight C·c/sent F", cellWant{}},
 		{"A·c/unrefused", cellWant{counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
 		{"D·o", cellWant{next: "D·c"}},
-		{"D·o+r", cellWant{next: "D·c", receipt: "closed"}},
 		{"A·o", cellWant{next: "A·c"}},
 		{"C·o", cellWant{next: "C·c"}},
 		{"F·o", cellWant{next: "F"}},
@@ -455,7 +451,7 @@ var cellEvents = []cellEvent{
 	}, rows: []cellRow{
 		{"U", cellWant{next: "S·c", counts: orderCounts{sent: 1, nak: 1}}},
 		{"S·o S·o-r", cellWant{next: "S·c", counts: orderCounts{nak: 1}}},
-		{"D·o D·o+r", cellWant{next: "D·c", counts: orderCounts{nak: 1}}},
+		{"D·o", cellWant{next: "D·c", counts: orderCounts{nak: 1}}},
 		{"A·o", cellWant{next: "A·c", counts: orderCounts{nak: 1}}},
 		{"C·o", cellWant{next: "C·c", counts: orderCounts{nak: 1}}},
 		{"F·o", cellWant{next: "F", counts: orderCounts{nak: 1}}},
@@ -465,15 +461,12 @@ var cellEvents = []cellEvent{
 		{"*", cellWant{counts: orderCounts{nak: 1}}},
 	}},
 	{name: "E6 nak through a token not of the open entry", only: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyNak, nil) }, rows: []cellRow{
-		{"S·o S·o-r D·o D·o+r A·o C·o F·o S·o/seen D·o/seen A·o/seen C·o/seen F·o/seen", cellWant{counts: orderCounts{nak: 1}}},
+		{"S·o S·o-r D·o A·o C·o F·o S·o/seen D·o/seen A·o/seen C·o/seen F·o/seen", cellWant{counts: orderCounts{nak: 1}}},
 	}},
 	{name: "E7a the edge's withheld done", provesW: true, done: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyDone, withheldHeader(cellReason)) }, rows: []cellRow{
 		{"U", cellWant{next: "D·c", counts: orderCounts{sent: 1, refused: 1, refusal: cellReason}}},
-		{"S·c", cellWant{next: "D·c", counts: orderCounts{refused: 1, refusal: cellReason}}},
-		{"S·c+r", cellWant{next: "D·c", receipt: "closed", counts: orderCounts{refused: 1, refusal: cellReason}}},
-		{"S·o", cellWant{next: "D·o", receipt: "closed", counts: orderCounts{refused: 1, refusal: cellReason}}},
-		{"S·o-r", cellWant{next: "D·o", counts: orderCounts{refused: 1, refusal: cellReason}}},
-		{"D·o+r", cellWant{receipt: "closed"}},
+		{"S·c S·c+r", cellWant{next: "D·c", counts: orderCounts{refused: 1, refusal: cellReason}}},
+		{"S·o S·o-r", cellWant{next: "D·o", counts: orderCounts{refused: 1, refusal: cellReason}}},
 		{"A·c/unrefused", cellWant{counts: orderCounts{refused: 1, refusal: cellReason}}},
 		{"G/done", cellWant{counts: orderCounts{sent: 1, redelivered: 1, acks: 1}}},
 		{"G", cellWant{counts: orderCounts{sent: 1, acks: 1}}},
@@ -481,11 +474,8 @@ var cellEvents = []cellEvent{
 	}},
 	{name: "E7b the edge's withheld done to a notice", done: true, apply: func(c *cellRig) { c.reply("N", bus.RelayReplyDone, withheldHeader(cellReason)) }, rows: []cellRow{
 		{"U", cellWant{next: "D·c", counts: orderCounts{sent: 1, refused: 1, refusal: refusalTooLarge}}},
-		{"S·c", cellWant{next: "D·c", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
-		{"S·c+r", cellWant{next: "D·c", receipt: "closed", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
-		{"S·o", cellWant{next: "D·o", receipt: "closed", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
-		{"S·o-r", cellWant{next: "D·o", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
-		{"D·o+r", cellWant{receipt: "closed"}},
+		{"S·c S·c+r", cellWant{next: "D·c", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
+		{"S·o S·o-r", cellWant{next: "D·o", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
 		{"A·c/unrefused", cellWant{counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
 		{"G/done", cellWant{counts: orderCounts{sent: 1, redelivered: 1, acks: 1}}},
 		{"G", cellWant{counts: orderCounts{sent: 1, acks: 1}}},
@@ -511,11 +501,9 @@ var cellEvents = []cellEvent{
 	{name: "E8 in-frame ack", afterDone: true, apply: func(c *cellRig) { c.liveDone(false) }, rows: cellInFrameRows},
 	{name: "E8 in-frame ack, the probe's settlement", afterDone: true, apply: (*cellRig).probeSettled, rows: cellInFrameRows},
 	{name: "E9 out-of-band ack", apply: func(c *cellRig) { c.ackAbsentCopy(orderAcker{relay: c.r}) }, rows: []cellRow{
-		{"U S·c D·c D·c-r", cellWant{next: "A·c", counts: cellAck}},
+		{"U S·c S·c+r D·c D·c-r", cellWant{next: "A·c", counts: cellAck}},
 		{"S·c/nak", cellWant{next: "A·c", afterNak: -1, counts: cellAck}},
-		{"S·c+r D·c+r", cellWant{next: "A·c", receipt: "closed", counts: cellAck}},
-		{"S·o-r D·o", cellWant{next: "A·o", counts: cellAck}},
-		{"S·o D·o+r", cellWant{next: "A·o", receipt: "closed", counts: cellAck}},
+		{"S·o S·o-r D·o", cellWant{next: "A·o", counts: cellAck}},
 		{"C·c", cellWant{next: "F", role: "in flight", claims: true, counts: cellAck}},
 		{"C·o", cellWant{next: "F·o", role: "in flight", claims: true, counts: cellAck}},
 		{"C·c/none C·c/sent", cellWant{next: "G", counts: cellAck}},
@@ -527,15 +515,11 @@ var cellEvents = []cellEvent{
 		{"*", cellWant{}},
 	}},
 	{name: "E10 refuse, its ack sent", apply: func(c *cellRig) { c.refuse(orderAcker{relay: c.r}) }, rows: []cellRow{
-		{"U S·c", cellWant{next: "A·c", counts: orderCounts{refused: 1, refusal: cellReason, acks: 1}}},
+		{"U S·c S·c+r", cellWant{next: "A·c", counts: orderCounts{refused: 1, refusal: cellReason, acks: 1}}},
 		{"S·c/nak", cellWant{next: "A·c", afterNak: -1, counts: orderCounts{refused: 1, refusal: cellReason, acks: 1}}},
-		{"S·c+r", cellWant{next: "A·c", receipt: "closed", counts: orderCounts{refused: 1, refusal: cellReason, acks: 1}}},
-		{"S·o", cellWant{next: "A·o", receipt: "closed", counts: orderCounts{refused: 1, refusal: cellReason, acks: 1}}},
-		{"S·o-r", cellWant{next: "A·o", counts: orderCounts{refused: 1, refusal: cellReason, acks: 1}}},
+		{"S·o S·o-r", cellWant{next: "A·o", counts: orderCounts{refused: 1, refusal: cellReason, acks: 1}}},
 		{"U/refused S·c/refused D·c D·c-r", cellWant{next: "A·c", counts: cellAck}},
-		{"S·o/refused D·o+r", cellWant{next: "A·o", receipt: "closed", counts: cellAck}},
-		{"D·c+r", cellWant{next: "A·c", receipt: "closed", counts: cellAck}},
-		{"D·o", cellWant{next: "A·o", counts: cellAck}},
+		{"S·o/refused D·o", cellWant{next: "A·o", counts: cellAck}},
 		{"C·c", cellWant{next: "F", role: "in flight", claims: true, counts: cellAck}},
 		{"C·o", cellWant{next: "F·o", role: "in flight", claims: true, counts: cellAck}},
 		{"C·c/none C·c/sent", cellWant{next: "G", counts: cellAck}},
@@ -548,7 +532,7 @@ var cellEvents = []cellEvent{
 		{"U S·c S·c+r S·o S·o-r", cellWant{counts: orderCounts{refused: 1, refusal: cellReason}}},
 		{"S·c/nak", cellWant{afterNak: 1, counts: orderCounts{refused: 1, refusal: cellReason}}},
 		{"G", cellWant{next: "U", counts: orderCounts{refused: 1, refusal: cellReason}}},
-		{"U/refused S·c/refused S·o/refused D·c+r A·c/unrefused", cellWant{}},
+		{"U/refused S·c/refused S·o/refused A·c/unrefused", cellWant{}},
 		{"*", cellWant{}},
 	}},
 	{name: "E12 frames forgotten", apply: (*cellRig).forget, rows: []cellRow{
@@ -561,21 +545,29 @@ var cellEvents = []cellEvent{
 		c.m.framesMu.Unlock()
 	}, rows: []cellRow{
 		{"S·o S·o-r", cellWant{next: "S·c"}},
-		{"D·o D·o+r", cellWant{next: "D·c"}},
+		{"D·o", cellWant{next: "D·c"}},
 		{"A·o", cellWant{next: "A·c"}},
 		{"C·o", cellWant{next: "C·c"}},
 		{"F·o", cellWant{next: "F"}},
 		{"*", cellWant{}},
 	}},
+	{name: "E18 a later message acknowledged at the record's limit", apply: func(c *cellRig) { c.r.bound(orderSeq + 1) }, rows: []cellRow{
+		{"A·c A·c-r A·c/seen A·c/unrefused A·o A·o/seen", cellWant{next: "G", counts: orderCounts{evicted: 1}}},
+		{"*", cellWant{}},
+	}},
+	{name: "E18 an earlier message acknowledged at the record's limit", apply: func(c *cellRig) { c.r.bound(orderSeq - 1) }, rows: []cellRow{
+		{"A·c A·c-r A·c/seen A·c/unrefused A·o A·o/seen", cellWant{counts: orderCounts{evicted: 1}}},
+		{"*", cellWant{}},
+	}},
 	{name: "E14a removal, an exact read", apply: func(c *cellRig) { c.m.presenceRemoved(orderStream, orderSeq) }, rows: []cellRow{
 		{"U", cellWant{next: "G"}},
-		{"S·c S·c+r S·o S·o-r D·c D·c-r D·o D·o+r", cellWant{next: "G", counts: orderCounts{streamRemoved: 1}}},
+		{"S·c S·c+r S·o S·o-r D·c D·c-r D·o", cellWant{next: "G", counts: orderCounts{streamRemoved: 1}}},
 		{"D·c/seen A·c/seen", cellWant{}},
 		{"*", cellWant{}},
 	}},
 	{name: "E14b removal, below the first sequence", apply: (*cellRig).sweep, rows: []cellRow{
 		{"U D·c/seen A·c/seen C·c/none C·c/flight C·c/sent F F·o", cellWant{next: "G"}},
-		{"S·c S·c+r S·o S·o-r D·c D·c-r D·o D·o+r", cellWant{next: "G", counts: orderCounts{streamRemoved: 1}}},
+		{"S·c S·c+r S·o S·o-r D·c D·c-r D·o", cellWant{next: "G", counts: orderCounts{streamRemoved: 1}}},
 		{"C·c C·o", cellWant{next: "G", claims: true}},
 		{"*", cellWant{}},
 	}},
@@ -597,7 +589,7 @@ var cellEvents = []cellEvent{
 	{name: "E16 relay end", apply: (*cellRig).end, rows: []cellRow{
 		{"U S·c S·o-r", cellWant{next: "G", counts: orderCounts{refused: 1, refusal: refusalTooLarge}}},
 		{"S·c+r S·o", cellWant{next: "G", counts: orderCounts{refused: 1, refusal: refusalTooLarge, openReceiptsTotal: 1}}},
-		{"D·o+r D·c+r S·o/refused", cellWant{next: "G", counts: orderCounts{openReceiptsTotal: 1}}},
+		{"D·c D·o A·c A·o S·o/refused", cellWant{next: "G", counts: orderCounts{openReceiptsTotal: 1}}},
 		{"U/refused S·c/refused", cellWant{next: "G"}},
 		{"G/done G", cellWant{}},
 		{"*", cellWant{next: "G"}},
@@ -677,6 +669,7 @@ func cellDelta(before, after orderCounts) orderCounts {
 		handoverReceipts: after.handoverReceipts - before.handoverReceipts, done: after.done - before.done, nak: after.nak - before.nak,
 		refused: after.refused - before.refused, refusal: strings.TrimPrefix(after.refusal, before.refusal),
 		streamRemoved: after.streamRemoved - before.streamRemoved, openReceiptsTotal: after.openReceiptsTotal - before.openReceiptsTotal,
+		evicted:      after.evicted - before.evicted,
 		roleReceipts: after.roleReceipts - before.roleReceipts, receiptsRefused: after.receiptsRefused - before.receiptsRefused,
 		receiptsNotStored: after.receiptsNotStored - before.receiptsNotStored,
 		acks:              after.acks - before.acks, consumerNaks: after.consumerNaks - before.consumerNaks, inProgress: after.inProgress - before.inProgress,
@@ -833,7 +826,9 @@ func TestTheCellBuilderRefusesEveryStateThatCannotOccur(t *testing.T) {
 		{phase: cellF, receipt: relayReceiptClosed},
 		{phase: cellF, receipt: relayReceiptClosed, role: relayRoleOwed},
 		{phase: cellF, receipt: relayReceiptClosed, role: relayRoleSent},
-		{phase: cellA, receipt: relayReceiptOpen},
+		{phase: cellS, receipt: relayReceiptClosed},
+		{phase: cellD, receipt: relayReceiptClosed},
+		{phase: cellA, receipt: relayReceiptClosed},
 		{phase: cellC, receipt: relayReceiptOpen, role: relayRoleOwed},
 		{phase: cellF, receipt: relayReceiptOpen, role: relayRoleInFlight},
 		{phase: cellA, afterNak: true},

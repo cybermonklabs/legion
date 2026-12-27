@@ -1,12 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // An edge relay socket of another release can mark its answer to a role message it withholds with
@@ -40,7 +43,7 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const role, key = "withheld-mark", "legion-outbox:33"
-			rig := newOutcomeRig(t)
+			rig := newEdgeOutcomeRig(t)
 			rig.relays.nakDelay = 20 * time.Millisecond
 			rig.relays.setOwned(true)
 			session := startSessionStandIn(t, rig.url, row.holder, nil)
@@ -93,7 +96,7 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 func TestAReceivedMarkedWithheldAloneCountsAsAReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_withheld_mark_received", "withheld-mark", "legion-outbox:33"
-	rig := newOutcomeRig(t)
+	rig := newEdgeOutcomeRig(t)
 	rig.relays.setOwned(true)
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
@@ -112,4 +115,88 @@ func TestAReceivedMarkedWithheldAloneCountsAsAReceipt(t *testing.T) {
 	awaitAnswerRead(t, rig.relayRig, frame)
 	requireCounts(t, rig.met, outcomeCounts{receivedOutcome: 1, openReceiptsMetric: 1, awaitingReceiptMetric: 0,
 		refusedOutcome: 0, refusalSeries(metrics.Other): 0, doneOutcome: 0, nakOutcome: 0})
+}
+
+// The withheld marks are an edge relay socket's word, and a socket answers on the edge's reply
+// family, which no session's own grant reaches. A session on that grant that marks its own done, by
+// either header, has answered done: the message completes, and the record keeps nothing of it. The
+// same answer from an edge's grant on the edge's family is a refusal that leaves the client's
+// entry and receipt open, so the client's later done still counts its completion. Control: the
+// marks read on any reply subject count the session's done as a refusal and keep the acknowledged
+// message.
+func TestAWithheldMarkCountsOnlyOnTheEdgesReplyFamily(t *testing.T) {
+	t.Parallel()
+	for _, mark := range []struct {
+		name, reason string
+		headers      map[string]string
+	}{
+		{"Envoy-Relay-Answer", withheldProjectNotHeld,
+			map[string]string{relayHeaderAnswer: relayAnswerWithheld, relayHeaderAnswerReason: withheldProjectNotHeld}},
+		{"Envoy-Relay-Withheld", metrics.Other, map[string]string{relayHeaderWithheld: "true"}},
+	} {
+		for _, family := range []struct {
+			name string
+			edge bool
+		}{{"a session on its own grant", false}, {"an edge on its grant", true}} {
+			t.Run(mark.name+" from "+family.name, func(t *testing.T) {
+				t.Parallel()
+				session := newSessionUser(t, "ses_mark_authority_")
+				rig, answers := newGrantedOutcomeRig(t, session, family.edge)
+				rig.relays.setOwned(true)
+				standIn := startSessionStandInOn(t, answers, session.id, nil)
+				rig.register(t, session.id)
+				rig.awaitStarted(t, session.id)
+				item, seq := storeAs(t, rig.relayRig, session.id, "mark-")
+				frame := standIn.receive(t, 1)[0]
+				requireFrames(t, []relayedFrame{frame}, item)
+				answer := func(reply string, headers map[string]string) {
+					t.Helper()
+					msg := natsgo.NewMsg(frame.msg.Reply)
+					msg.Data = []byte(reply)
+					for name, value := range headers {
+						msg.Header.Set(name, value)
+					}
+					if err := answers.PublishMsg(msg); err != nil {
+						t.Fatalf("answer the frame %s: %v", reply, err)
+					}
+				}
+				answer(bus.RelayReplyReceived, nil)
+				answer(bus.RelayReplyDone, mark.headers)
+				awaitAcked(t, rig.consumers, session.id, seq)
+				gone := func(view relayView) bool { return len(view.identities) == 0 && len(view.kept) == 0 }
+				if !family.edge {
+					requireCounts(t, rig.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 1, refusedOutcome: 0, openReceiptsMetric: 0})
+					rig.awaitRelay(t, session.id, "drop the message its session completed", gone)
+					return
+				}
+				requireCounts(t, rig.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 0, refusedOutcome: 1, refusalSeries(mark.reason): 1, openReceiptsMetric: 1})
+				if view, _ := rig.relayOf(session.id); len(view.kept) != 1 || view.kept[0] != seq {
+					t.Fatalf("after the edge's withheld done the record keeps %v, want %d: the client's entry is open", view.kept, seq)
+				}
+				answer(bus.RelayReplyDone, nil)
+				rig.awaitRelay(t, session.id, "drop the message its client completed late", gone)
+				requireCounts(t, rig.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 1, refusedOutcome: 1, openReceiptsMetric: 0})
+			})
+		}
+	}
+}
+
+func newGrantedOutcomeRig(t *testing.T, session *sessionUser, edge bool) (rig *outcomeRig, answers *natsgo.Conn) {
+	t.Helper()
+	edgeSeed, edgePublic := testnats.User(t)
+	edgeUser, err := natsgrant.Edge("test-machine", []string{"PRIV"})
+	if err != nil {
+		t.Fatalf("the edge's grant: %v", err)
+	}
+	uri, listenerURI := startGrantServer(t, session.entry(),
+		fmt.Sprintf("{ nkey: %q, permissions: %s }", edgePublic, grantPermissions(edgeUser)))
+	client := relayRigClient(t, listenerURI)
+	if !edge {
+		return outcomeRigOver(newRelayRigUnownedOn(t, client, listenerURI, relayPauseFirst, relayPauseMax)), session.connect(t, uri)
+	}
+	if answers, err = testnats.ConnectSeed(t, uri, edgeSeed); err != nil {
+		t.Fatalf("connect as the edge: %v", err)
+	}
+	t.Cleanup(answers.Close)
+	return outcomeRigOver(newRelayRigUnownedOnAs(t, client, listenerURI, relayPauseFirst, relayPauseMax, testEdgeGrant(t, metrics.New()))), answers
 }

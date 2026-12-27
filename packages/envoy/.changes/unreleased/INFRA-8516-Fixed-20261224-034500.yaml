@@ -5,11 +5,13 @@ body: |-
   before it, of any of its copies until the client's own `done` or nak to it, and a `progress` or a
   nak is no first answer. The entry's first `done` decides by the copy it goes to, so a `done` to a
   whole copy counts the completion and sends the sender's role receipt, and a `done` to the notice
-  sent in a too-large message's place counts one `too_large` refusal, closes the open receipt with
-  no completion and sends no role receipt; later answers of that entry count nothing. The edge's
+  sent in a too-large message's place counts one `too_large` refusal and sends no role receipt;
+  later answers of that entry count nothing. The edge's
   withheld answers open and close no entry, so the entry's `done` counts the host's completion even
-  after a withheld `done` settled the message, and any settlement, a withheld `done` included,
-  closes the open receipt. A copy whose first answer comes while no entry is open is a new delivery
+  after a withheld `done` settled the message. Only the completion closes an open receipt: a
+  refusal, a nak and the relay's own acknowledgement leave it open, so
+  `envoy_session_delivery_open_receipts_total` counts, at the relay's end, each receipt whose
+  completion it did not see. A copy whose first answer comes while no entry is open is a new delivery
   to the host: it counts the receipt the relay had not counted for the message, the completion, and
   the role receipt it owes. A whole copy's `done` through a forgotten reply token leaves its role
   receipt to the message's next acknowledgement: its next live frame, a pause probe's settlement,
@@ -34,8 +36,8 @@ body: |-
   message with no completion drops it only once no client entry of it is open; a registration of a new
   delivery epoch with a new receiver, a new client instance, closes the session's open entries.
   An acknowledgement the relay sends outside a frame's answer, for a role takeover's copy to the
-  kept lane or an absent CI copy, also settles the message: it closes the open receipt, and the
-  floor drops the message once no client entry of it is open, so a client's later `done` counts.
+  kept lane or an absent CI copy, also settles the message, and the floor drops the message once
+  no client entry of it is open, so a client's later `done` counts.
   The four forgotten reply tokens a message keeps are only those whose publish succeeded: a
   notice-only frame keeps one, a token whose publish is in flight waits outside the four, and a
   copy or notice whose publish failed keeps no reply token unless an answer to it came first, which
@@ -43,7 +45,10 @@ body: |-
   back; a nak through a forgotten token counts once, and the edge's answer to one probe copy keeps
   the token answerable for the session's answers to another. A `done` that carries only
   `Envoy-Relay-Withheld: true` counts a refusal under `other` and makes no role receipt owed,
-  though a withheld `done` to a live frame sends one a completion already left owed. A copy framed
+  though a withheld `done` to a live frame sends one a completion already left owed. The relay
+  reads both withheld headers only on the edge's reply family, so a session that marks its own
+  answer on an ordinary reply inbox has answered it: its marked `done` counts the completion and
+  sends the role receipt. A copy framed
   after a message's role receipt went out sends none again, and a role receipt whose publish failed
   for a reason that can pass, or that a pause probe did not settle, stays owed to the next `done`.
   A message stays in the awaiting and oldest-owed gauges, and counts a `stream_removed` expiry if
@@ -60,12 +65,18 @@ body: |-
   so a failed resend leaves no false refusal and a successful resend still accepts the client's answer.
   The relay's acknowledgement of a copy the listener withholds itself settles the message as every
   other acknowledgement does, so the session's later `done` to the open entry counts the
-  completion. A `received` counted after the relay acknowledged the message counts its receipt and
-  leaves no receipt open. A floor past a completed message drops it whatever client entry of it is
+  completion. A `received` counted after the relay acknowledged the message opens its receipt as
+  any other does. A floor past a completed message drops it whatever client entry of it is
   open, and the stream's removal of a message no copy of which was sent drops it with no count. A
   new client instance's registration also clears the first answers of the closed entries' reply
   tokens, so pi-envoy's `done` to a copy it answered `received` before registering counts the
   completion.
+  The record keeps at most 1024 messages that the relay acknowledged without a completion; when
+  one more comes, the one with the lowest stream sequence leaves it, and the new counter
+  `envoy_session_delivery_history_evicted_total` counts it, so a client that leaves messages
+  unfinished cannot grow the listener's memory with them. A later answer to a message that left
+  counts nothing, while its open receipt stays counted until the relay ends. No message is held
+  back, dropped or sent again for that limit.
   A registration refused because it changes its principal without the recorded key or proof counts
   under `registration_continuity` in `envoy_registrations_refused_total`, and an answer of status
   400 or above that the registration route writes with no cause counted counts once under `other`,
@@ -77,13 +88,6 @@ body: |-
   purge removes from inside the stream counts `expired{reason="stream_removed"}` once the stream's
   first sequence passes it.
   A first-handling proof write that fails logs its storage error with the session and event.
-  Dispatch's heads-read lint recognizes a separately registered composed statement only where its
-  owner references it directly with no indirect alternate path. It rejects alias and re-export
-  registrations even with private owners, while retaining canonical wrapper ownership and
-  independent statement-bypass diagnostics. Its dependency graph isolates sibling initializers,
-  follows omitted const initializers and retains repeated statement-field references, including
-  fields discovered in initializers assigned to blank names without contaminating sibling reads.
-  The stored-history scalar query is unchanged.
   The listener's ten mode-dependent answer-order tests select their cuts at the top-level test
   and gain full plain-build Bazel routes alongside their unchanged race routes, without reducing
   their checked orders or raising their deadlines.

@@ -48,10 +48,6 @@ func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdenti
 		return
 	}
 	m.outcomes().received(identity.key.seq <= record.positions[identity.key.streamID].boundary)
-	if identity.phase == relayPhaseAcknowledged {
-		identity.receipt = relayReceiptClosed
-		return
-	}
 	identity.receipt = relayReceiptOpen
 	record.open++
 	m.openReceipts++
@@ -204,7 +200,6 @@ func (m *sessionRelays) nakLocked(identity *relayIdentity, token *relayToken, li
 }
 
 func (m *sessionRelays) settledWithoutCompletionLocked(record *relayRecord, identity *relayIdentity) {
-	m.closeReceiptLocked(record, identity)
 	if !identity.phase.settled() {
 		identity.phase = relayPhaseSettled
 	}
@@ -255,10 +250,10 @@ func (m *sessionRelays) acknowledgedLocked(record *relayRecord, identity *relayI
 	if record == nil || record.ended || !m.heldLocked(record, identity) {
 		return
 	}
-	m.closeReceiptLocked(record, identity)
+	added := false
 	switch identity.phase {
 	case relayPhaseUnsent, relayPhaseSent, relayPhaseSettled:
-		identity.phase = relayPhaseAcknowledged
+		identity.phase, added = relayPhaseAcknowledged, true
 	case relayPhaseCompleted:
 		identity.phase = relayPhaseFinished
 	}
@@ -266,6 +261,30 @@ func (m *sessionRelays) acknowledgedLocked(record *relayRecord, identity *relayI
 	identity.nakPending = false
 	m.receiptAfterAckLocked(record, identity)
 	m.dropFinishedLocked(record, identity)
+	if added {
+		m.boundAcknowledgedLocked(record)
+	}
+}
+
+func (m *sessionRelays) boundAcknowledgedLocked(record *relayRecord) {
+	if m.acknowledgedKept == 0 || len(record.identities) <= m.acknowledgedKept {
+		return
+	}
+	kept := 0
+	var oldest *relayIdentity
+	for _, identity := range record.identities {
+		if identity.phase != relayPhaseAcknowledged {
+			continue
+		}
+		kept++
+		if oldest == nil || identity.key.seq < oldest.key.seq {
+			oldest = identity
+		}
+	}
+	if kept > m.acknowledgedKept {
+		m.outcomes().historyEvicted()
+		m.dropIdentityLocked(record, oldest)
+	}
 }
 
 func (m *sessionRelays) acknowledgedOf(run *relayRun, streamID string, seq uint64) {

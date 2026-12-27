@@ -66,6 +66,7 @@
 # TYPE envoy_session_delivery_awaiting_receipt gauge
 # TYPE envoy_session_delivery_expiries_total counter
 # TYPE envoy_session_delivery_handover_receipts_total counter
+# TYPE envoy_session_delivery_history_evicted_total counter
 # TYPE envoy_session_delivery_open_receipts gauge
 # TYPE envoy_session_delivery_open_receipts_total counter
 # TYPE envoy_session_delivery_outcomes_total counter

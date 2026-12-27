@@ -215,7 +215,7 @@ func TestThreeNoticeOnlyFramesForgottenAtOnceKeepTheFirstNoticesToken(t *testing
 }
 
 // A whole copy that joins a notice's entry after an edge settlement must count only its receipt;
-// the notice's done must close that receipt without a completion.
+// the notice's done ends the entry with no completion, so that receipt must stay open.
 func TestACopyThatJoinsAnEntryAfterTheEdgesSettlementCountsOnlyItsReceipt(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{
@@ -233,7 +233,7 @@ func TestACopyThatJoinsAnEntryAfterTheEdgesSettlementCountsOnlyItsReceipt(t *tes
 		{kind: orderRelayEnd},
 	}}
 	requireOrderAt(t, s, 12, orderCounts{sent: 3, redelivered: 2, received: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 2,
-		oldestOwed: time.Hour})
+		openReceipts: 1, oldestOwed: time.Hour})
 }
 
 // A copy sent after a live nak must count in nak even when an earlier settlement acknowledged nothing.
@@ -255,8 +255,9 @@ func TestACopySentAfterANakFollowingASettlementThatAcknowledgedNothingCountsInNa
 		awaiting: 1, oldestOwed: time.Hour})
 }
 
-// A withheld done must close the receipt opened by another copy without closing the client's entry.
-func TestAWithheldDoneClosesTheOpenReceipt(t *testing.T) {
+// A withheld done must leave open both the receipt another copy counted and the client's entry; the
+// client's own done then closes them with its completion.
+func TestAWithheldDoneLeavesTheReceiptOpen(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{
 		{frame: 0}, {frame: 1}, {frame: 2, notice: true},
@@ -272,7 +273,10 @@ func TestAWithheldDoneClosesTheOpenReceipt(t *testing.T) {
 		replyTo(2, true, bus.RelayReplyDone),
 		{kind: orderRelayEnd},
 	}}
-	requireOrderAt(t, s, 5, orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 1, oldestOwed: time.Hour})
+	requireOrderAt(t, s, 5, orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 1,
+		openReceipts: 1, oldestOwed: time.Hour})
+	requireOrderAt(t, s, 11, orderCounts{sent: 3, redelivered: 2, received: 1, done: 1, refused: 1, refusal: withheldProjectNotHeld,
+		roleReceipts: 1, acks: 1})
 }
 
 // A hand-over through the relay's exit must nak outstanding pulling frames but no paused probe.
@@ -508,7 +512,7 @@ func TestAReplacedClientClosesTheSessionsOpenEntries(t *testing.T) {
 				{kind: orderRestartPastFloor, priorDelivered: true},
 				{kind: orderRelayEnd},
 			}}
-			counts := orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 1, oldestOwed: time.Hour}
+			counts := orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 1, openReceipts: 1, oldestOwed: time.Hour}
 			requireOrderAt(t, s, 7, counts)
 			counts.oldestOwed = row.pastFloor
 			requireOrderAt(t, s, 8, counts)
@@ -673,7 +677,8 @@ func TestTheKeptFieldsOfARoleMessageMakeItsReceipt(t *testing.T) {
 }
 
 // A client's forgotten answer after the listener's refusal acknowledgement must still count:
-// done completes the message, while nak leaves it for the next floor to drop.
+// done completes the message, while nak leaves it for the next floor to drop and its receipt open
+// until the relay ends.
 func TestAClientsAnswerAfterRefusesAcknowledgementCountsAsTheTableSays(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -684,7 +689,7 @@ func TestAClientsAnswerAfterRefusesAcknowledgementCountsAsTheTableSays(t *testin
 	}{
 		{"done", false, bus.RelayReplyDone, orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, done: 1, acks: 1}},
 		{"done to a role message", true, bus.RelayReplyDone, orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, done: 1, roleReceipts: 1, acks: 1}},
-		{"nak", false, bus.RelayReplyNak, orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, nak: 1, acks: 1}},
+		{"nak", false, bus.RelayReplyNak, orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, nak: 1, acks: 1, openReceipts: 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -698,6 +703,7 @@ func TestAClientsAnswerAfterRefusesAcknowledgementCountsAsTheTableSays(t *testin
 				{kind: orderRelayEnd},
 			}}
 			requireOrderAt(t, s, 5, row.want)
+			row.want.openReceiptsTotal, row.want.openReceipts = row.want.openReceipts, 0
 			requireOrderAt(t, s, 7, row.want)
 			requireRecordAfter(t, s, 7, 0)
 		})
@@ -705,7 +711,8 @@ func TestAClientsAnswerAfterRefusesAcknowledgementCountsAsTheTableSays(t *testin
 }
 
 // A client's first answer after an edge acknowledgement must not unacknowledge the message;
-// a later nak, receiver replacement or probe settlement must leave it droppable by the floor.
+// a later nak, receiver replacement or probe settlement must leave it droppable by the floor, and
+// its receipt, which no completion closes, must count at the relay's end.
 func TestAClientsAnswerAfterTheEdgesSettlementCountsAsTheTableSays(t *testing.T) {
 	t.Parallel()
 	withheld := withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld)
@@ -721,20 +728,20 @@ func TestAClientsAnswerAfterTheEdgesSettlementCountsAsTheTableSays(t *testing.T)
 		want   orderCounts
 	}{
 		{"the client's nak", one, []orderEvent{frameCopy(0, 1), publishCopy(0), withheld, received, replyTo(0, false, bus.RelayReplyNak), floor, end},
-			4, orderCounts{sent: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, nak: 1, acks: 1}},
+			4, orderCounts{sent: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, nak: 1, acks: 1, openReceipts: 1}},
 		{"the client replaced", one, []orderEvent{frameCopy(0, 1), publishCopy(0), withheld, received, {kind: orderClientReplaced}, floor, end},
-			4, orderCounts{sent: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, acks: 1, oldestOwed: time.Hour}},
+			4, orderCounts{sent: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, acks: 1, openReceipts: 1, oldestOwed: time.Hour}},
 		{"through the probe", []orderCopy{{frame: 0}, {frame: 0}}, []orderEvent{
 			frameCopy(0, 1), publishCopy(0), frameCopy(1, 0), publishCopy(1), withheld, {kind: orderProbeSettled},
 			received, replyTo(0, false, bus.RelayReplyNak), floor, end},
-			7, orderCounts{sent: 2, redelivered: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, nak: 1, acks: 1}},
+			7, orderCounts{sent: 2, redelivered: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, nak: 1, acks: 1, openReceipts: 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := orderSequence{message: orderMessage{age: time.Hour, copies: row.copies}, events: row.events}
 			requireOrderAt(t, s, row.at, row.want)
 			last := len(s.events) - 1
-			row.want.oldestOwed = 0
+			row.want.oldestOwed, row.want.openReceiptsTotal, row.want.openReceipts = 0, 1, 0
 			requireOrderAt(t, s, last, row.want)
 			requireRecordAfter(t, s, last, 0)
 		})

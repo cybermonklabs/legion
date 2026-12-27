@@ -30,7 +30,7 @@ const (
 	orderSessionID = "ses_order"
 	orderStream    = "stream-order"
 	orderSeq       = uint64(10)
-	orderInbox     = "_INBOX.order"
+	orderInbox     = bus.RelayReplyPrefix + "order.n"
 	orderRole      = "order-role"
 )
 
@@ -49,6 +49,7 @@ var errOrderReceiptUnstored = errors.New("the order's receipt store did not answ
 var orderSeries = []string{
 	deliveryOutcomesMetric, deliveryRefusalsMetric, deliveryExpiriesMetric, handoverReceiptsMetric,
 	openReceiptsTotalMetric, openReceiptsMetric, awaitingReceiptMetric, owedOldestMetric, orderRoleReceiptsMetric,
+	historyEvictedMetric,
 }
 
 const orderRoleReceiptsMetric = "envoy_role_receipts_total"
@@ -79,6 +80,7 @@ var orderCounted = func() map[string]int {
 	for _, result := range orderReceiptResults {
 		series = append(series, orderRoleReceiptsMetric+`{result="`+result+`"}`)
 	}
+	series = append(series, historyEvictedMetric)
 	at := make(map[string]int, len(series))
 	for i, name := range series {
 		at[name] = i
@@ -289,6 +291,21 @@ func (r *orderRelay) registered() {
 	r.relays.framesMu.Unlock()
 }
 
+func (r *orderRelay) bound(neighbour uint64) {
+	m, record := r.relays, r.run.relay
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	key := relayIdentityKey{streamID: orderStream, seq: neighbour}
+	if record.identities == nil {
+		record.identities = map[relayIdentityKey]*relayIdentity{}
+	}
+	record.identities[key] = &relayIdentity{key: key, phase: relayPhaseAcknowledged}
+	m.acknowledgedKept = 1
+	m.boundAcknowledgedLocked(record)
+	m.acknowledgedKept = 0
+	delete(record.identities, key)
+}
+
 func (r *orderRelay) newRun() *relayRun {
 	r.runs++
 	return &relayRun{sessionID: orderSessionID, id: "run-" + strconv.Itoa(r.runs), consumerCreated: r.created}
@@ -403,6 +420,8 @@ func (r *orderRelay) step(e orderEvent) {
 		m.framesMu.Lock()
 		m.floorPassedLocked(r.run.relay, relayIdentityKey{streamID: orderStream, seq: orderSeq + 1})
 		m.framesMu.Unlock()
+	case orderBounded:
+		r.bound(orderSeq + 1)
 	case orderReceiptResult:
 		held := r.held.Load()
 		if held == 0 {
@@ -542,6 +561,7 @@ func (r *orderRelay) counts() orderCounts {
 		roleReceipts:      int(values[12+len(orderReasons)]),
 		receiptsRefused:   int(values[13+len(orderReasons)]),
 		receiptsNotStored: int(values[14+len(orderReasons)]),
+		evicted:           int(values[15+len(orderReasons)]),
 		receiptsInFlight:  int(r.held.Load()),
 		acks:              int(r.acks.Load()), consumerNaks: int(r.naks.Load()), inProgress: int(r.progress.Load()),
 	}
@@ -649,6 +669,7 @@ const (
 	orderReplacing
 	orderReconnecting
 	orderFailingReached
+	orderBounding
 	orderAll           = orderFailing | orderRemoving | orderClosing | orderRestartingClient | orderFailingHost | orderProgressing
 	orderAcknowledging = orderRefusing | orderAckingOutOfBand | orderFloorReading
 	orderClientChanges = orderSweeping | orderRestartingClient | orderReplacing | orderReconnecting | orderFailingReached
@@ -835,6 +856,12 @@ func (w *orderWalk) acknowledge(visit func([]orderEvent)) {
 		w.branch(visit, func(n *orderWalk) bool {
 			n.extras++
 			return n.relay(orderEvent{kind: orderPendingFloor})
+		})
+	}
+	if w.spare(orderBounding) && w.oracle.held() && w.oracle.acked && !w.oracle.completed {
+		w.branch(visit, func(n *orderWalk) bool {
+			n.extras++
+			return n.relay(orderEvent{kind: orderBounded})
 		})
 	}
 }
@@ -1114,6 +1141,7 @@ func orderDifferences(want, got orderCounts) string {
 		{"received", want.received, got.received}, {"handover_receipts", want.handoverReceipts, got.handoverReceipts},
 		{"done", want.done, got.done}, {"nak", want.nak, got.nak}, {"refused", want.refused, got.refused},
 		{"stream_removed", want.streamRemoved, got.streamRemoved}, {"open_receipts_total", want.openReceiptsTotal, got.openReceiptsTotal},
+		{"history_evicted", want.evicted, got.evicted},
 		{"role_receipts", want.roleReceipts, got.roleReceipts}, {"role_receipts_refused", want.receiptsRefused, got.receiptsRefused},
 		{"role_receipts_not_stored", want.receiptsNotStored, got.receiptsNotStored}, {"role_receipts_in_flight", want.receiptsInFlight, got.receiptsInFlight},
 		{"acks", want.acks, got.acks},
@@ -1451,7 +1479,8 @@ func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOr
 }
 
 // Relay acknowledgements and asynchronous role receipt results must match the oracle, including
-// results after acknowledgement or removal and the final delivery allowed for a retry.
+// results after acknowledgement or removal, the final delivery allowed for a retry, and answers
+// and copies after the acknowledged message left the record at its limit.
 func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope := orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 1,
@@ -1466,6 +1495,9 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 	}
 	checkOrderScope(t, scope, floor)
 	checkOrderScope(t, late, lateFloor)
+	checkOrderScope(t, orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}}, plain: true, extras: 3, breaks: 1,
+		features: orderAckingOutOfBand | orderBounding, withholdings: orderWithheldAnswers[:1], roles: []bool{true}, receiptSteps: true,
+		forgets: []orderEventKind{orderRestartAtFloor}}, 1)
 }
 
 // Two whole copies must match the oracle through client replacement, reconnect, sweep and close.

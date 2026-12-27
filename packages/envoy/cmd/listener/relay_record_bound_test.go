@@ -1,0 +1,225 @@
+package main
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+type unfinishedRig struct {
+	*outcomeRig
+	session             *sessionStandIn
+	sessionID, receiver string
+}
+
+func newUnfinishedRig(t *testing.T, edge bool, credit int) *unfinishedRig {
+	t.Helper()
+	user := newSessionUser(t, "ses_record_bound_")
+	rig, answers := newGrantedOutcomeRig(t, user, edge)
+	rig.relays.delivery.consumers.SetMaxAckPending(credit)
+	rig.relays.receiptWait = time.Hour
+	rig.relays.setOwned(true)
+	return newUnfinishedSession(t, rig, answers, user.id)
+}
+
+func newUnfinishedSession(t *testing.T, rig *outcomeRig, conn *natsgo.Conn, sessionID string) *unfinishedRig {
+	t.Helper()
+	r := &unfinishedRig{outcomeRig: rig, session: startSessionStandInOn(t, conn, sessionID, nil), sessionID: sessionID, receiver: uuid.NewString()}
+	r.registerAgain(t)
+	r.awaitStarted(t, sessionID)
+	return r
+}
+
+func (r *unfinishedRig) registerAgain(t *testing.T) {
+	t.Helper()
+	r.subscribe(t, consumerRegistration(r.sessionID, bus.FirstHandlingEpochPrefix+r.receiver+"."+uuid.NewString()))
+}
+
+func (r *unfinishedRig) store(t *testing.T) (contracts.Envelope, uint64) {
+	t.Helper()
+	return storeAs(t, r.relayRig, r.sessionID, "record-")
+}
+
+func (r *unfinishedRig) next(t *testing.T, want contracts.Envelope) relayedFrame {
+	t.Helper()
+	frame := r.session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, want)
+	return frame
+}
+
+func (r *unfinishedRig) storeOwed(t *testing.T, role, key string) (item contracts.Envelope, seq uint64, receipt string) {
+	t.Helper()
+	item, header, receipt := owedFrame(role, receiptDaemon, r.sessionID, key, true)
+	return item, storeOwed(t, r.relayRig, r.sessionID, item, header), receipt
+}
+
+func (r *unfinishedRig) leaveOpenAtAnEdge(t *testing.T, _, items []contracts.Envelope) (frames []relayedFrame, settleFirst func()) {
+	t.Helper()
+	withhold := func(frame relayedFrame) {
+		withheld := &natsgo.Msg{Subject: frame.msg.Reply, Header: withheldHeader(withheldProjectNotHeld), Data: []byte(bus.RelayReplyDone)}
+		if err := r.session.conn.PublishMsg(withheld); err != nil {
+			t.Fatalf("answer the frame as an edge that withholds it: %v", err)
+		}
+	}
+	frames = make([]relayedFrame, len(items))
+	for i, item := range items {
+		frames[i] = r.next(t, item)
+		r.session.reply(frames[i], bus.RelayReplyReceived)
+		if i > 0 {
+			withhold(frames[i])
+		}
+	}
+	return frames, func() { withhold(frames[0]) }
+}
+
+func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts.Envelope) (frames []relayedFrame, settleFirst func()) {
+	t.Helper()
+	received := seriesValue(t, r.met, receivedOutcome)
+	frames, again := make([]relayedFrame, len(items)), make([]relayedFrame, len(items))
+	for i, item := range items {
+		frames[i] = r.next(t, item)
+		r.session.reply(frames[i], bus.RelayReplyReceived)
+	}
+	awaitCounts(t, r.met, outcomeCounts{receivedOutcome: received + float64(len(items))})
+	r.registerAgain(t)
+	requireFrames(t, r.session.receive(t, len(before)), before...)
+	for i, item := range items {
+		again[i] = r.next(t, item)
+		r.session.reply(again[i], bus.RelayReplyReceived)
+		r.session.reply(frames[i], bus.RelayReplyNak)
+		r.session.reply(frames[i], bus.RelayReplyReceived)
+	}
+	for _, frame := range again[1:] {
+		r.session.reply(frame, bus.RelayReplyDone)
+	}
+	return frames, func() { r.session.reply(again[0], bus.RelayReplyDone) }
+}
+
+func (r *unfinishedRig) requireNoForgottenToken(t *testing.T, seqs []uint64) {
+	t.Helper()
+	r.relays.framesMu.Lock()
+	defer r.relays.framesMu.Unlock()
+	for name, token := range r.relays.forgotten {
+		if token.sessionID == r.sessionID && token.identity != nil && slices.Contains(seqs, token.identity.key.seq) {
+			t.Errorf("the relay keeps the reply token %s of the message at %d, which left the record", name, token.identity.key.seq)
+		}
+	}
+}
+
+func (r *unfinishedRig) requireReceiptIDs(t *testing.T, want ...string) {
+	t.Helper()
+	var ids []string
+	for _, receipt := range reportsOn(t, r.harness.client, receiptReports) {
+		ids = append(ids, receipt.DedupeKey)
+	}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("the daemon holds the role receipts %q, want %q", ids, want)
+	}
+}
+
+func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *testing.T) {
+	t.Parallel()
+	const kept = 1024
+	for _, listener := range []struct {
+		name      string
+		edge      bool
+		credit    int
+		leaveOpen func(*unfinishedRig, *testing.T, []contracts.Envelope, []contracts.Envelope) ([]relayedFrame, func())
+	}{
+		{"an edge on its grant", true, relayEdgeInFlight, (*unfinishedRig).leaveOpenAtAnEdge},
+		{"a session on its own grant", false, 2 * kept, (*unfinishedRig).leaveOpenPlainly},
+	} {
+		t.Run(listener.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnfinishedRig(t, listener.edge, listener.credit)
+
+			other := newUnfinishedSession(t, r.outcomeRig, testnats.Connect(t, r.url), "ses_record_bound_other")
+			otherUnanswered, _ := other.store(t)
+			other.next(t, otherUnanswered)
+			otherItem, otherSeq, otherReceipt := other.storeOwed(t, "record-other", "legion-outbox:50")
+			otherFrames, settleOther := listener.leaveOpen(other, t, []contracts.Envelope{otherUnanswered}, []contracts.Envelope{otherItem})
+			settleOther()
+			otherKeeps := func(view relayView) bool { return slices.Equal(view.kept, []uint64{otherSeq}) }
+			other.awaitRelay(t, other.sessionID, "keep its one unfinished message", otherKeeps)
+
+			unanswered, unansweredSeq := r.store(t)
+			r.next(t, unanswered)
+			items, seqs := make([]contracts.Envelope, kept+1), make([]uint64, kept+1)
+			items[0], seqs[0], _ = r.storeOwed(t, "record-lowest", "legion-outbox:51")
+			for i := 1; i < kept; i++ {
+				items[i], seqs[i] = r.store(t)
+			}
+			items[kept], seqs[kept], _ = r.storeOwed(t, "record-highest", "legion-outbox:52")
+			before := []contracts.Envelope{unanswered}
+			frames, settleLowest := listener.leaveOpen(r, t, before, items)
+			r.awaitRelay(t, r.sessionID, "keep the 1024 messages above the lowest, which it has not acknowledged", func(view relayView) bool {
+				return slices.Equal(view.kept, seqs[1:]) && slices.Equal(view.identities, []uint64{unansweredSeq, seqs[0]})
+			})
+			requireCounts(t, r.met, outcomeCounts{historyEvictedMetric: 0})
+			settleLowest()
+			r.awaitRelay(t, r.sessionID, "forget the lowest at its acknowledgement", func(view relayView) bool {
+				return slices.Equal(view.kept, seqs[1:]) && slices.Equal(view.identities, []uint64{unansweredSeq})
+			})
+			r.requireNoForgottenToken(t, seqs[:1])
+			requireCounts(t, r.met, outcomeCounts{historyEvictedMetric: 1})
+
+			const role, key = "record-newest", "legion-outbox:53"
+			newest, newestSeq, receipt := r.storeOwed(t, role, key)
+			newestFrames, settleNewest := listener.leaveOpen(r, t, append(before, items...), []contracts.Envelope{newest})
+			settleNewest()
+			r.awaitRelay(t, r.sessionID, "keep the newest message and forget the lowest left", func(view relayView) bool {
+				return slices.Equal(view.kept, append(slices.Clone(seqs[2:]), newestSeq))
+			})
+			r.requireNoForgottenToken(t, seqs[:2])
+			requireCounts(t, r.met, outcomeCounts{
+				receivedOutcome: kept + 3, handoverReceiptsMetric: 0, doneOutcome: 0, openReceiptsMetric: kept + 3, historyEvictedMetric: 2,
+			})
+
+			naks := seriesValue(t, r.met, nakOutcome)
+			for _, late := range []string{bus.RelayReplyReceived, bus.RelayReplyNak, bus.RelayReplyDone} {
+				r.session.reply(frames[0], late)
+			}
+			r.session.reply(newestFrames[0], bus.RelayReplyDone)
+			r.awaitRelay(t, r.sessionID, "drop the message its client finished", func(view relayView) bool {
+				return slices.Equal(view.kept, seqs[2:])
+			})
+			requireCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 3, nakOutcome: naks, doneOutcome: 1, openReceiptsMetric: kept + 2})
+			requireReceipt(t, r.relayRig, newest, receipt, key, r.sessionID, role)
+
+			other.awaitRelay(t, other.sessionID, "still keep its one unfinished message", otherKeeps)
+			otherNext, _ := other.store(t)
+			other.session.reply(other.next(t, otherNext), bus.RelayReplyDone)
+			other.session.reply(otherFrames[0], bus.RelayReplyDone)
+			other.awaitRelay(t, other.sessionID, "drop the message its client finished", func(view relayView) bool { return len(view.kept) == 0 })
+			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 4, doneOutcome: 3, openReceiptsMetric: kept + 1})
+			r.requireReceiptIDs(t, receipt, otherReceipt)
+
+			r.registerAgain(t)
+			last := r.next(t, unanswered)
+			for _, item := range items[:2] {
+				again := r.next(t, item)
+				r.session.reply(again, bus.RelayReplyReceived)
+				r.session.reply(again, bus.RelayReplyDone)
+			}
+			r.session.reply(last, bus.RelayReplyDone)
+			r.awaitRelay(t, r.sessionID, "complete the message it had not acknowledged", func(view relayView) bool {
+				return !slices.Contains(view.identities, unansweredSeq)
+			})
+			requireCounts(t, r.met, outcomeCounts{
+				receivedOutcome: kept + 4, handoverReceiptsMetric: 1, doneOutcome: 4, openReceiptsMetric: kept + 1, openReceiptsTotalMetric: 0,
+			})
+			r.requireReceiptIDs(t, receipt, otherReceipt)
+			if !listener.edge {
+				r.session.receive(t, kept)
+			}
+			r.relays.setOwned(false)
+			awaitCounts(t, r.met, outcomeCounts{openReceiptsTotalMetric: kept + 1, openReceiptsMetric: 0, historyEvictedMetric: 2})
+		})
+	}
+}

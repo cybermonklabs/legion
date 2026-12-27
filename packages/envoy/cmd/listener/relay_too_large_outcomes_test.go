@@ -26,9 +26,9 @@ var (
 	tooLargeRefusal    = refusalSeries(refusalTooLarge)
 )
 
-func newNoticeOutcomeRig(t *testing.T, window noticeAckWindow) *outcomeRig {
+func newNoticeOutcomeRig(t *testing.T, window noticeAckWindow, edge *edgeGrant) *outcomeRig {
 	t.Helper()
-	rig, _ := newRelayRigUnownedOnFakeClock(t)
+	rig, _ := newRelayRigUnownedOnFakeClockAs(t, edge)
 	window.configure(rig.relays)
 	return outcomeRigOver(rig)
 }
@@ -41,8 +41,13 @@ type tooLargeOutcomeRig struct {
 
 func newTooLargeOutcomeRig(t *testing.T, sessionID string, configure ...func(*outcomeRig)) tooLargeOutcomeRig {
 	t.Helper()
+	return newTooLargeOutcomeRigAs(t, nil, sessionID, configure...)
+}
+
+func newTooLargeOutcomeRigAs(t *testing.T, edge *edgeGrant, sessionID string, configure ...func(*outcomeRig)) tooLargeOutcomeRig {
+	t.Helper()
 	window := newNoticeAckWindow(t)
-	counted := newNoticeOutcomeRig(t, window)
+	counted := newNoticeOutcomeRig(t, window, edge)
 	for _, change := range configure {
 		change(counted)
 	}
@@ -165,7 +170,7 @@ func TestANakedTooLargeNoticeCountsOneNakAndOneRefusalForTwoCopies(t *testing.T)
 // and no nak.
 func TestAHeldNoticesMarkedNakCountsANakAndNoRefusal(t *testing.T) {
 	t.Parallel()
-	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_held", func(counted *outcomeRig) { counted.relays.nakDelay = time.Hour })
+	rig := newTooLargeOutcomeRigAs(t, testEdgeGrant(t, metrics.New()), "ses_too_large_outcome_held", func(counted *outcomeRig) { counted.relays.nakDelay = time.Hour })
 	met := rig.counted.met
 	notice := rig.notice(t)
 	held := &natsgo.Msg{Subject: notice.msg.Reply, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyNak)}
@@ -191,7 +196,7 @@ func TestAHeldNoticesMarkedNakCountsANakAndNoRefusal(t *testing.T) {
 func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 	t.Parallel()
 	window := newNoticeAckWindow(t)
-	rig := newNoticeOutcomeRig(t, window)
+	rig := newNoticeOutcomeRig(t, window, nil)
 	const sessionID = "ses_too_large_outcome_gap"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)

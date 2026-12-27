@@ -198,6 +198,7 @@ const (
 	orderAckedOutOfBand
 	orderPendingFloor
 	orderReceiptResult
+	orderBounded
 )
 
 type orderReceiptOutcome int
@@ -292,6 +293,8 @@ func (e orderEvent) String() string {
 		return "the relay's ack outside a frame's answer (a takeover or an absent CI copy)"
 	case orderPendingFloor:
 		return "a registration's floor past the message, crossed by a later frame"
+	case orderBounded:
+		return "a later message acknowledged at the record's limit"
 	case orderReceiptResult:
 		return "the role receipt's publish result: " + e.result.String()
 	}
@@ -324,6 +327,7 @@ type orderCounts struct {
 	refusal                    string
 	streamRemoved              int
 	openReceiptsTotal          int
+	evicted                    int
 	roleReceipts               int
 	receiptsRefused            int
 	receiptsNotStored          int
@@ -492,6 +496,11 @@ func (o *orderOracle) step(e orderEvent) error {
 		}
 		o.belowFloor = true
 		o.floorRead()
+	case orderBounded:
+		if o.held() && o.acked && !o.completed {
+			o.counts.evicted++
+			o.drop()
+		}
 	case orderReceiptResult:
 		if !o.message.receiptSteps || o.role != orderRoleInFlight {
 			return errors.New("no role receipt is in flight")
@@ -610,7 +619,7 @@ func (o *orderOracle) framed(i int, delivered uint64) error {
 	}
 	frame.sent = o.sendCount
 	send.framed = true
-	send.again = !send.afterNak && (o.sentBefore || frame.delivered > 1 || o.priorDelivered)
+	send.again = !send.afterNak && (o.sentBefore || frame.delivered > 1 || o.priorDelivered || o.dropped)
 	if c.notice {
 		send.attempting = true
 		return nil
@@ -932,7 +941,7 @@ func (o *orderOracle) ack() {
 	if !o.held() {
 		return
 	}
-	o.acked, o.nakPending, o.open = true, false, false
+	o.acked, o.nakPending = true, false
 	if !o.settled {
 		o.settled = true
 		o.settlements++
@@ -1096,7 +1105,7 @@ func (o *orderOracle) receive() {
 	if o.receipt {
 		return
 	}
-	o.receipt, o.open = true, !o.acked
+	o.receipt, o.open = true, true
 	if o.withinBoundary {
 		o.counts.handoverReceipts++
 	} else {
@@ -1113,7 +1122,9 @@ func (o *orderOracle) refuse(reason string) {
 func (o *orderOracle) settle() {
 	o.settled = true
 	o.settlements++
-	o.open = false
+	if o.completed {
+		o.open = false
+	}
 	if o.finished() {
 		o.drop()
 	}
@@ -1232,7 +1243,7 @@ func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 					orderAnswerEvents(client.run(arrive(copies[0]), arrive(copies[1]), finish)),
 				)
 			},
-			want: orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: refusalTooLarge, acks: 2},
+			want: orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: refusalTooLarge, acks: 2, openReceipts: 1},
 		},
 		{
 			name:   "a whole copy framed after the notice's done",

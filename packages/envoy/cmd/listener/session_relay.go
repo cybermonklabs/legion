@@ -212,6 +212,7 @@ type sessionRelays struct {
 	pauseMax          time.Duration
 	receiptWait       time.Duration
 	doneRangesBound   int
+	acknowledgedKept  int
 	floorReadInterval time.Duration
 	clock             clock.Clock
 	nakDelay          time.Duration
@@ -833,6 +834,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		pauseMax:          relayPauseMax,
 		receiptWait:       relayReceiptWait,
 		doneRangesBound:   relayDoneRangesBound,
+		acknowledgedKept:  relayAcknowledgedKept,
 		floorReadInterval: relayFloorReadInterval,
 		handOverWait:      bus.SessionPullDrainWait,
 		loopDone:          make(chan struct{}),

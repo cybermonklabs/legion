@@ -13,13 +13,19 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newReceiptRelayRig(t *testing.T, seam func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error) *relayRig {
 	t.Helper()
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	return newReceiptRelayRigAs(t, nil, seam)
+}
+
+func newReceiptRelayRigAs(t *testing.T, edge *edgeGrant, seam func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error) *relayRig {
+	t.Helper()
+	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, edge)
 	if seam != nil {
 		rig.relays.cfg.publishDeadLetter = seam(rig.relays.cfg.publishDeadLetter)
 	}
@@ -357,20 +363,28 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 	})
 }
 
+// Only an edge's relay socket can withhold a frame from its session, and it answers on the edge's
+// reply family, so a session that marks its own done withheld on an ordinary inbox has completed
+// the message and its sender gets the receipt.
 func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name     string
-		withheld bool
+		name, holder string
+		marked, edge bool
 	}{
-		{"case: a done for a frame the socket withheld", true},
-		{"control: a done for a frame the session took", false},
+		{"case: a done for a frame the socket withheld", "ses_relay_receipt_withheld_case", true, true},
+		{"control: a done for a frame the session took", "ses_relay_receipt_withheld_control", false, false},
+		{"control: a done the session itself marked withheld", "ses_relay_receipt_withheld_own", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
-			rig := newReceiptRelayRig(t, countingPublish(&calls, 0))
-			holder := "ses_relay_receipt_withheld_" + map[bool]string{true: "case", false: "control"}[row.withheld]
+			var edge *edgeGrant
+			if row.edge {
+				edge = testEdgeGrant(t, metrics.New())
+			}
+			rig := newReceiptRelayRigAs(t, edge, countingPublish(&calls, 0))
+			holder := row.holder
 			standIn := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			item, header, id := owedFrame("relay-receipt-withheld", receiptDaemon, holder, "legion-outbox:26", true)
@@ -378,7 +392,7 @@ func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 			frame := standIn.receive(t, 1)[0]
 			done := natsgo.NewMsg(frame.msg.Reply)
 			done.Data = []byte(bus.RelayReplyDone)
-			if row.withheld {
+			if row.marked {
 				done.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
 				done.Header.Set(relayHeaderAnswerReason, withheldProjectNotHeld)
 				done.Header.Set(relayHeaderWithheld, "true")
@@ -387,7 +401,7 @@ func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 				t.Fatalf("answer the frame done: %v", err)
 			}
 			awaitAcked(t, rig.consumers, holder, seq)
-			if row.withheld {
+			if row.edge {
 				if got := calls.Load(); got != 0 {
 					t.Fatalf("the relay published %d receipts for a frame the socket withheld, want none", got)
 				}
@@ -406,7 +420,8 @@ func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 func TestAWithheldRoleMessageCountsItsRefusalAndSendsNoReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_withheld_receipt", "withheld-receipt", "legion-outbox:32"
-	rig := startOutcomeRig(t)
+	rig := newEdgeOutcomeRig(t)
+	rig.relays.setOwned(true)
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	rig.awaitStarted(t, holder)

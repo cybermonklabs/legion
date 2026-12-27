@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -19,6 +20,8 @@ import (
 const relayForgottenTokensKept = 4
 
 const relayDoneRangesBound = 256
+
+const relayAcknowledgedKept = 1024
 
 const relayFloorReadInterval = contracts.SessionHeartbeat
 
@@ -436,7 +439,7 @@ func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentit
 		record.done[identity.key.streamID] = done
 	}
 	done.add(identity.key.seq)
-	m.floorReadDueLocked(record, identity.key.streamID, len(*done)+keptOn(record, identity.key.streamID))
+	m.floorReadDueLocked(record, identity.key.streamID)
 }
 
 func keptOn(record *relayRecord, streamID string) int {
@@ -449,13 +452,15 @@ func keptOn(record *relayRecord, streamID string) int {
 	return kept
 }
 
-func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string, held int) {
-	if m.doneRangesBound == 0 || held <= m.doneRangesBound || record.endFloorRead != nil ||
-		!record.pending.created.IsZero() && record.pending.streamID == streamID {
+func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string) {
+	if m.doneRangesBound == 0 || record.endFloorRead != nil || !record.pending.created.IsZero() && record.pending.streamID == streamID {
 		return
 	}
 	now := m.clk().Now()
 	if !record.floorReadAt.IsZero() && now.Sub(record.floorReadAt) < m.floorReadInterval {
+		return
+	}
+	if len(*record.done[streamID])+keptOn(record, streamID) <= m.doneRangesBound {
 		return
 	}
 	ctx, end := context.WithCancel(m.ctx)
@@ -696,7 +701,7 @@ func recipientStateOf(sessions *session.SessionRegistry, sessionID string) strin
 }
 
 func relayAnswerOf(msg *nats.Msg, reply string) (counted, withheld bool, reason string) {
-	if msg.Header == nil {
+	if msg.Header == nil || !strings.HasPrefix(msg.Subject, bus.RelayReplyPrefix) {
 		return false, false, ""
 	}
 	marked := msg.Header.Get(relayHeaderWithheld) == "true"

@@ -126,6 +126,11 @@ func newOutcomeRig(t *testing.T, sessionOptions ...session.SessionRegistryOption
 	return outcomeRigOver(rig)
 }
 
+func newEdgeOutcomeRig(t *testing.T) *outcomeRig {
+	t.Helper()
+	return outcomeRigOver(newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, testEdgeGrant(t, metrics.New())))
+}
+
 func outcomeRigOver(rig *relayRig) *outcomeRig {
 	met := countOutcomes(rig)
 	fake := clocktest.New(time.Now())
@@ -1541,11 +1546,7 @@ func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 // first reason, and none of the marked naks as the session's nak.
 func TestARepeatedRefusalOfOneMessageCountsOnce(t *testing.T) {
 	t.Parallel()
-	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, metrics.New())
-	if err != nil {
-		t.Fatalf("the edge's grant: %v", err)
-	}
-	rig := outcomeRigOver(newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant))
+	rig := newEdgeOutcomeRig(t)
 	rig.relays.nakDelay = 20 * time.Millisecond
 	rig.relays.setOwned(true)
 	const sessionID = "ses_outcome_refused_again"
@@ -1575,7 +1576,7 @@ func TestARepeatedRefusalOfOneMessageCountsOnce(t *testing.T) {
 // refusals serve the series they served before it.
 func TestAWithheldAnswerForAReasonOutsideTheListCountsAsOther(t *testing.T) {
 	t.Parallel()
-	rig, _, frame := sentFrame(t)
+	rig, _, frame := sentFrameOver(t, newEdgeOutcomeRig(t))
 	served := func() []string {
 		var series []string
 		for line := range strings.Lines(string(rig.met.Text(deliveryRefusalsMetric))) {
@@ -1937,7 +1938,7 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) {
 	t.Parallel()
 	const sessionID, bound = "ses_floor_kept_withheld", 2
-	rig := newOutcomeRig(t)
+	rig := newEdgeOutcomeRig(t)
 	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return nil })
@@ -2301,7 +2302,8 @@ func TestANewEpochOfAnotherReceiverClosesTheSessionsOpenEntries(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := startOutcomeRig(t)
+			rig := newEdgeOutcomeRig(t)
+			rig.relays.setOwned(true)
 			standIn := startSessionStandIn(t, rig.url, row.sessionID, nil)
 			receiver := uuid.NewString()
 			rig.subscribe(t, consumerRegistration(row.sessionID, epoch(receiver)))
@@ -2784,7 +2786,12 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 
 func sentFrame(t *testing.T) (*outcomeRig, *sessionStandIn, relayedFrame) {
 	t.Helper()
-	rig := startOutcomeRig(t)
+	return sentFrameOver(t, newOutcomeRig(t))
+}
+
+func sentFrameOver(t *testing.T, rig *outcomeRig) (*outcomeRig, *sessionStandIn, relayedFrame) {
+	t.Helper()
+	rig.relays.setOwned(true)
 	const sessionID = "ses_outcome_source"
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
@@ -2931,11 +2938,7 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 
 func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 	t.Helper()
-	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, metrics.New())
-	if err != nil {
-		t.Fatalf("the edge's grant: %v", err)
-	}
-	rig := outcomeRigOver(newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant))
+	rig := newEdgeOutcomeRig(t)
 	rig.relays.setOwned(true)
 	const sessionID = "ses_outcome_socket"
 	frames := forwardToSocket(t, rig.relayRig, sessionID, socketOver(t, rig.relayRig, sessionID, []string{"PRIV"}))
@@ -2965,6 +2968,7 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 		{Name: deliveryExpiriesMetric},
 		{Name: handoverReceiptsMetric},
 		{Name: openReceiptsTotalMetric},
+		{Name: historyEvictedMetric},
 		{Name: relayMovesMetric},
 		{Name: openReceiptsMetric},
 		{Name: awaitingReceiptMetric},

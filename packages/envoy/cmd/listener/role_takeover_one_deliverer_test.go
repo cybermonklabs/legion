@@ -606,11 +606,11 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 
 // A role takeover acknowledges the session's message outside any frame's answer once it copied the
 // message to the role's kept lane for the role's new holder, and that acknowledgement settles the
-// message: it closes the open receipt, and once the stream removes the message the removal counts
-// no stream_removed. Where the session naked its copy, no client entry of the message is open, and
-// the floor that the next start reads drops it from the record. Where the session answered received
-// and a new epoch of the same client sent the message again, the client's entry stays open, so that
-// floor keeps it and the session's done through the forgotten reply token counts one completion.
+// message: once the stream removes the message the removal counts no stream_removed. Where the
+// session naked its copy, no client entry of the message is open, and the floor that the next start
+// reads drops it from the record. Where the session answered received and a new epoch of the same
+// client sent the message again, the client's entry and its receipt stay open, so that floor keeps
+// it and the session's done through the forgotten reply token counts one completion.
 // Control: a takeover's acknowledgement that the record does not take leaves the message owed, so
 // its removal counts one stream_removed.
 func TestARoleTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
@@ -650,7 +650,11 @@ func TestARoleTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
 			awaitAcked(t, rig.consumers, row.holder, frame.seq)
 			relayPassedTo(t, rig.relayRig, standIn, row.holder)
 			counted.streamRemoved(t, frame.seq)
-			requireCounts(t, counted.met, outcomeCounts{expirySeries(expiryStreamRemoved): 0, openReceiptsMetric: 0})
+			open := 0.0
+			if row.open {
+				open = 1
+			}
+			requireCounts(t, counted.met, outcomeCounts{expirySeries(expiryStreamRemoved): 0, openReceiptsMetric: open})
 			view := counted.restartedView(t, standIn, row.holder, consumerRegistration(row.holder, "epoch-3"))
 			if held := slices.Contains(view.kept, frame.seq) || slices.Contains(view.identities, frame.seq); held != row.open {
 				t.Fatalf("after the restart's floor read the record holds messages %v and settled %v, want %d held: %t", view.identities, view.kept, frame.seq, row.open)
@@ -660,7 +664,9 @@ func TestARoleTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
 			}
 			standIn.reply(frame, bus.RelayReplyDone)
 			awaitCounts(t, counted.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
-			requireCounts(t, counted.met, outcomeCounts{expirySeries(expiryStreamRemoved): 0, outcomeSeries(outcomeReceived): 3})
+			requireCounts(t, counted.met, outcomeCounts{
+				expirySeries(expiryStreamRemoved): 0, outcomeSeries(outcomeReceived): 3, openReceiptsMetric: 0,
+			})
 		})
 	}
 }

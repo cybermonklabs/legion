@@ -93,12 +93,8 @@ func (s *sessionUser) refusals() []string {
 	return slices.Clone(s.refused)
 }
 
-func startSessionGrantHub(t *testing.T, binary, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+func startGrantServer(t *testing.T, entries ...string) (string, string) {
 	t.Helper()
-	entries := make([]string, len(sessions))
-	for i, user := range sessions {
-		entries[i] = user.entry()
-	}
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
@@ -108,7 +104,16 @@ authorization {
 }
 `, strings.Join(entries, "\n    "))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	listenerURI := asListenerUser(t, uri)
+	return uri, asListenerUser(t, uri)
+}
+
+func startSessionGrantHub(t *testing.T, binary, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+	t.Helper()
+	entries := make([]string, len(sessions))
+	for i, user := range sessions {
+		entries[i] = user.entry()
+	}
+	uri, listenerURI := startGrantServer(t, entries...)
 	listener := startListenerProcess(t, binary, listenerURI, machineID)
 	t.Cleanup(func() {
 		if t.Failed() {
