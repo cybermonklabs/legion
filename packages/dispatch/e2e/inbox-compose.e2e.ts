@@ -26,7 +26,7 @@ import {
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
-import { untilRoutesSeeRequests } from "./held-press";
+import { holdRequests } from "./held-press";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
@@ -610,39 +610,25 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     };
 
     await pickUnknownAlone();
-    const messageRead = /\/api\/v1\/messages\/[^/]+$/;
-    await page.route(messageRead, async (route) => {
-      if (route.request().method() !== "GET") return route.continue();
-      const settleDeadlineMs = 20_000;
-      const deadline = Date.now() + settleDeadlineMs;
-      let response = await route.fetch({ timeout: settleDeadlineMs });
-      try {
-        while (response.ok()) {
-          const read = (await response.json()) as MessageRead;
-          if (read.message.deliveries?.at(-1)?.state !== "pending") break;
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) break;
-          await sleep(Math.min(100, remaining));
-          const timeout = deadline - Date.now();
-          if (timeout <= 0) break;
-          const next = await route.fetch({ timeout }).catch((error: unknown) => {
-            if (error instanceof Error && error.name === "TimeoutError") return response;
-            throw error;
-          });
-          if (next === response) break;
-          await response.dispose();
-          response = next;
-        }
-        await route.fulfill({ response });
-      } finally {
-        await response.dispose();
-      }
-    });
-    await untilRoutesSeeRequests(page);
+    const reads = await holdRequests(page, "GET", /\/api\/v1\/messages\/[^/]+$/);
     const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
     const queuedReadAnswer = nextMessageRead(page);
     await dialog.getByRole("button", { name: "Send" }).click();
     const queuedMessage = (await (await queuedAnswer).json()) as Message;
+    try {
+      await expect
+        .poll(
+          async () => {
+            const answer = await page.request.get(`/api/v1/messages/${queuedMessage.id}`);
+            expect(answer.ok(), `the message read answered ${answer.status()}`).toBe(true);
+            return ((await answer.json()) as MessageRead).message.deliveries?.at(-1)?.state;
+          },
+          { message: "the server never settled the message", timeout: 20_000 }
+        )
+        .not.toBe("pending");
+    } finally {
+      await reads.release();
+    }
     const queuedReadResponse = await queuedReadAnswer;
     expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/messages/${queuedMessage.id}`);
     const queuedRead = (await queuedReadResponse.json()) as MessageRead;
@@ -660,7 +646,6 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
-    await page.unroute(messageRead);
 
     await pickUnknownAlone();
     const failure = `no live session ${unknown.session_id}`;
