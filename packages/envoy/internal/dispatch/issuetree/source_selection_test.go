@@ -1,6 +1,7 @@
 package issuetree
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -22,15 +24,18 @@ type selectionDocument struct{ id, ref string }
 
 type selectionBlock struct{ id, kind, text string }
 
-func selectionFixture(t *testing.T) (pgx.Tx, *StoreSource) {
+func selectionFixture(t *testing.T, database *store.Store) (pgx.Tx, *StoreSource) {
 	t.Helper()
-	database := storetest.Open(t)
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	t.Cleanup(func() {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
+			t.Errorf("roll the row's fixture back: %v", err)
+		}
+	})
 	selectionExec(t, tx, `insert into projects (key,name,default_assignee) values ('TREE','Source selection','alice')`)
 	selectionExec(t, tx, `insert into issues (key,project_key,number,title,created_by,rank)
 		values ('TREE-1','TREE',1,'Source selection','{"kind":"user","id":"alice"}','a')`)
@@ -143,6 +148,7 @@ func selectionPage(t *testing.T, source *StoreSource) displaymodel.IssueTreeRead
 
 func TestStoreSourceCheckParentSelection(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	for _, document := range []struct{ name, slug, role string }{
 		{"ordinary", "notes-md", ""},
 		{"role", "verification-md", "verification"},
@@ -160,7 +166,7 @@ func TestStoreSourceCheckParentSelection(t *testing.T) {
 			{name: "only-hidden", targets: []string{"need-b"}, hideSecond: true},
 		} {
 			t.Run(document.name+"/"+serving.name, func(t *testing.T) {
-				tx, source := selectionFixture(t)
+				tx, source := selectionFixture(t, database)
 				spec := selectionDoc(t, tx, "spec", "", true)
 				selectionIndex(t, tx, spec,
 					selectionBlock{"need-a", "requirement", "First visible requirement.\n"},
@@ -221,6 +227,7 @@ func TestStoreSourceCheckParentSelection(t *testing.T) {
 
 func TestStoreSourceCheckParentMustBeReachable(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	for _, fixture := range []struct {
 		name, outer, inner string
 		hidden             bool
@@ -233,7 +240,7 @@ func TestStoreSourceCheckParentMustBeReachable(t *testing.T) {
 		{name: "hidden-typed", outer: "callout", hidden: true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			tx, source := selectionFixture(t)
+			tx, source := selectionFixture(t, database)
 			spec := selectionDoc(t, tx, "spec", "", true)
 			const markdown = "Outer container.\nInner container.\nRequirement.\n"
 			blocks := []model.ArtifactBlock{
@@ -292,9 +299,10 @@ func TestStoreSourceCheckParentMustBeReachable(t *testing.T) {
 
 func TestStoreSourceSkipsUnprojectableBlocks(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	for _, role := range []string{"", "verification"} {
 		t.Run(fmt.Sprintf("role=%q", role), func(t *testing.T) {
-			tx, source := selectionFixture(t)
+			tx, source := selectionFixture(t, database)
 			spec := selectionDoc(t, tx, "spec", "", true)
 			selectionIndex(t, tx, spec, selectionBlock{"need", "requirement", "Visible requirement.\n"})
 			doc := selectionDoc(t, tx, strings.Repeat("d", 2600-len("TREE-1/")), role, false)
@@ -352,7 +360,8 @@ func TestStoreSourceSkipsUnprojectableBlocks(t *testing.T) {
 
 func TestStoreSourceBlockAddressEligibilityUsesBytes(t *testing.T) {
 	t.Parallel()
-	tx, source := selectionFixture(t)
+	database := storetest.Open(t)
+	tx, source := selectionFixture(t, database)
 	doc := selectionDoc(t, tx, strings.Repeat("d", 1022-len("TREE-1/")), "", false)
 	selectionIndex(t, tx, doc,
 		selectionBlock{"x", "callout", "At the address bound.\n"},
@@ -374,13 +383,14 @@ func TestStoreSourceBlockAddressEligibilityUsesBytes(t *testing.T) {
 
 func TestStoreSourceRefusesPendingDocumentOrder(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	for _, pending := range []struct{ name, sql string }{
 		{"position", `update document_blocks set position=null where artifact_id=$1`},
 		{"index-version", `update document_block_versions set version=null where artifact_id=$1`},
 		{"missing-index", `delete from document_block_versions where artifact_id=$1`},
 	} {
 		t.Run(pending.name, func(t *testing.T) {
-			tx, source := selectionFixture(t)
+			tx, source := selectionFixture(t, database)
 			doc := selectionDoc(t, tx, "notes-md", "", false)
 			selectionIndex(t, tx, doc, selectionBlock{"pending", "check", "The index must finish.\n"})
 			selectionExec(t, tx, pending.sql, doc.id)
@@ -400,7 +410,8 @@ func TestStoreSourceRefusesPendingDocumentOrder(t *testing.T) {
 
 func TestStoreSourceReadsBlockTextAtIndexedVersion(t *testing.T) {
 	t.Parallel()
-	tx, source := selectionFixture(t)
+	database := storetest.Open(t)
+	tx, source := selectionFixture(t, database)
 	doc := selectionDoc(t, tx, "spec", "", true)
 	selectionIndex(t, tx, doc, selectionBlock{"need", "requirement", "The indexed text.\n"})
 	selectionExec(t, tx, `insert into document_block_texts (artifact_id,block_id,version,text)
@@ -450,9 +461,10 @@ func selectionBranch(t *testing.T, source *StoreSource, at Position, visible boo
 
 func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	for _, kind := range []string{"artifact", "block", "comment", "ask", "message"} {
 		t.Run(kind, func(t *testing.T) {
-			tx, source := selectionFixture(t)
+			tx, source := selectionFixture(t, database)
 			owner := Position{Kind: kind}
 			root := Position{Kind: "issue", ID: "TREE-1"}
 			var document selectionDocument
@@ -527,7 +539,7 @@ func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 		})
 	}
 	t.Run("untyped-block-parent", func(t *testing.T) {
-		tx, source := selectionFixture(t)
+		tx, source := selectionFixture(t, database)
 		doc := selectionDoc(t, tx, "notes-md", "", false)
 		const markdown = "Outer owner.\nInner owner.\n"
 		selectionIndexDocument(t, tx, doc, markdown, []model.ArtifactBlock{
@@ -560,6 +572,7 @@ func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 
 func TestStoreSourceRelationalOwnerPrivacy(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	for _, fixture := range []struct {
 		name, change string
 		block        bool
@@ -581,7 +594,7 @@ func TestStoreSourceRelationalOwnerPrivacy(t *testing.T) {
 		{name: "stale-document-row", change: `update graph_nodes set attributes='{"artifact_id":"00000000-0000-4000-8000-000000000099"}' where kind='lens' and id='selection-lens'`},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			tx, _ := selectionFixture(t)
+			tx, _ := selectionFixture(t, database)
 			source := NewStoreSource(tx, "TREE-1", model.Actor{Kind: "user", ID: "alice"},
 				model.Viewer{Person: "alice", Open: true, Sees: []string{"TREE"}})
 			selectionExec(t, tx, `insert into projects (key,name,default_assignee) values ('OTHER','Other project','bob')`)
