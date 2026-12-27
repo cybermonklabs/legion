@@ -118,7 +118,7 @@ func Rewrite(o Options) error {
 		} else if data, err = rewriteFile(s, recPrefix+o.Var, stub, report); err != nil {
 			return err
 		}
-		rewritten = append(rewritten, output{s.base, located(s.path, data)})
+		rewritten = append(rewritten, output{s.base, located(o.Out, s.path, data)})
 	}
 	outputs := make([]output, 0, len(pkgs)+len(rewritten)+1)
 	for _, p := range pkgs {
@@ -170,13 +170,22 @@ func parse(fset *token.FileSet, paths []string) ([]*source, error) {
 }
 
 // located puts a line directive above a rewritten copy, so that the Go runtime, a panic's stack
-// and anything that reads a file beside its own source name the path the caller gave rather than
-// the copy's own. Code that finds its data from runtime.Caller breaks without it: the copy stands
-// in a directory of the rewrite's, and the compiler would record that. The directive is a line
-// comment, so a //go:build constraint below it is still preceded only by blank lines and line
-// comments, and every line of the source keeps the number it had.
-func located(path string, data []byte) []byte {
-	return append([]byte("//line "+path+":1\n"), data...)
+// and anything that reads a file beside its own source name the file the caller gave rather than
+// the copy. Code that finds its data from runtime.Caller breaks without it: the copy stands in a
+// directory of the rewrite's, and that is what the compiler would record.
+//
+// A relative name in the directive is read against the directory of the file that holds it, by the
+// compiler (cmd/compile/internal/syntax, updateBase) as by go/parser, so the name is the source's
+// path relative to the output directory. Where the two paths cannot be compared, one absolute and
+// one not, the source's path goes in as it was given. The directive is a line comment, so a
+// //go:build constraint below it is still preceded only by blank lines and line comments, and
+// every line of the source keeps the number it had.
+func located(out, path string, data []byte) []byte {
+	named := path
+	if rel, err := filepath.Rel(out, path); err == nil {
+		named = rel
+	}
+	return append([]byte("//line "+filepath.ToSlash(named)+":1\n"), data...)
 }
 
 func split(o Options, sources []*source) ([]*pkg, error) {
