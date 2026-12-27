@@ -183,3 +183,21 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
+
+go_test(
+    name = "killed_owner_test",
+    size = "small",
+    srcs = ["killed_owner_test.go"],
+    args = ["-test.timeout=0"],
+    deps = [":testnats"],
+)
+
+go_test(
+    name = "later_start_test",
+    size = "medium",
+    srcs = ["later_start_test.go"],
+    deps = [
+        ":testnats",
+        "//packages/envoy/internal/testwait",
+    ],
+)
