@@ -69,7 +69,7 @@ fn say(reply: &Value) -> std::io::Result<()> {
 }
 
 fn main() -> std::io::Result<()> {
-    say(&json!({"plugin": {"speaks": 2, "name": "toy", "version": "1"}}))?;
+    say(&json!({"plugin": {"speaks": 3, "name": "toy", "version": "1"}}))?;
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request?)?;
         if let Some(asked) = request["answer"]["questions"].as_array() {
@@ -77,7 +77,9 @@ fn main() -> std::io::Result<()> {
             continue;
         }
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
-            say(&json!({"ran": run(unit["unit"].as_str().unwrap_or_default())}))?;
+            let mut ran = run(unit["unit"].as_str().unwrap_or_default());
+            ran["observed_by"] = json!("plug-in");
+            say(&json!({"ran": ran}))?;
         }
         say(&json!({"done": request["run"]["id"]}))?;
     }

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The version of these messages. A plug-in says which one it speaks, and the engine refuses another.
-pub const SPEAKS: u32 = 2;
+pub const SPEAKS: u32 = 3;
 
 /// What was found: `"text"`, `false` where nothing is there, `null` where it is not known.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -388,6 +388,16 @@ pub enum Ended {
     NotRun,
 }
 
+/// Who saw everything that a process did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Observer {
+    /// `"engine"`: the engine watched the process.
+    Engine,
+    /// `"plug-in"`: the plug-in, or the language, knows of no way in which this unit can use something unseen.
+    PlugIn,
+}
+
 /// How a unit ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -415,6 +425,10 @@ pub struct Ran<Q = Question> {
     /// only where this or [`Asks::complete`] is so.
     #[serde(default)]
     pub complete: Complete,
+    /// Who saw everything that the process did, and vouches that no use is missing. A plug-in can say only
+    /// [`Observer::PlugIn`], and the engine says the other. Where it is left out nobody did, and the record is never used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_by: Option<Observer>,
     /// How long it took.
     #[serde(default)]
     pub took_ms: u64,
@@ -493,11 +507,15 @@ pub enum Told {
 pub enum Verdict {
     /// An earlier result is still good, and each output is in its place.
     Keep {
+        /// Who vouches that nothing is missing from its record.
+        observed_by: Observer,
         /// The outputs of that result.
         outputs: BTreeMap<String, Kept>,
     },
     /// An earlier result is still good, but an output is not in its place or has other bytes there. The store has it.
     Restore {
+        /// Who vouches that nothing is missing from its record.
+        observed_by: Observer,
         /// The outputs of that result.
         outputs: BTreeMap<String, Kept>,
     },

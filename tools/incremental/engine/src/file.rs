@@ -4,7 +4,7 @@
 //! lowest first, and texts, each after its length. A file with anything wrong in it is refused whole.
 
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
-use crate::message::{Answer, Complete, Ended, Kept, Question};
+use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::store::{Maker, Record};
 use crate::today::{Back, Found, Key, Layer};
 use crate::world::{Stamp, Stamps, digest};
@@ -371,6 +371,11 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
             },
             |to, why| to.text(why),
         );
+        rest.0.push(match record.observed_by {
+            None => 0,
+            Some(Observer::Engine) => 1,
+            Some(Observer::PlugIn) => 2,
+        });
         rest.count(record.outputs.len());
         for (name, kept) in &record.outputs {
             rest.text(name);
@@ -434,6 +439,12 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
         };
         let word = from.maybe(Reader::string)?;
         let complete = from.maybe(Reader::string)?.map_or(Complete::Yes, Complete::No);
+        let observed_by = match from.byte()? {
+            0 => None,
+            1 => Some(Observer::Engine),
+            2 => Some(Observer::PlugIn),
+            _ => return None,
+        };
         let outputs = from.all(|from| {
             let (name, path, content) = (from.string()?, from.maybe(Reader::string)?, from.string()?);
             Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(path, content))))
@@ -446,7 +457,22 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             return None;
         }
         let maker = maker.clone();
-        Some(Record { id, of, unit, maker, at_ms, standpoint, under, took_ms, ended, word, complete, outputs, notes })
+        Some(Record {
+            id,
+            of,
+            unit,
+            maker,
+            at_ms,
+            standpoint,
+            under,
+            took_ms,
+            ended,
+            word,
+            complete,
+            observed_by,
+            outputs,
+            notes,
+        })
     })
 }
 

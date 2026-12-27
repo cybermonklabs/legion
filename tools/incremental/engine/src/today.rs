@@ -2,7 +2,7 @@
 
 use crate::decide::holds;
 use crate::facts::{Map, NoteNo, Numbers, QuestionNo, Set};
-use crate::message::{Answer, Complete, Full, Given, Handed, Kept, Question};
+use crate::message::{Answer, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
 use crate::world::{World, digest};
@@ -74,6 +74,21 @@ pub struct Today {
     pub counts: Counts,
 }
 
+/// An answer of a layer that holds, to which the plug-in has another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// Who asks, where that matters.
+    pub asker: Option<String>,
+    /// The question.
+    pub question: Question,
+    /// The answer of the layer.
+    pub kept: Answer,
+    /// The answer of the plug-in. Where it is equal, the value is another one.
+    pub now: Answer,
+    /// What the layer rests on, each with the answer that it had and still has.
+    pub rests_on: Vec<Fact>,
+}
+
 /// Where answers come from.
 pub struct Sources<'a> {
     /// Files, variables and programs.
@@ -111,6 +126,47 @@ impl Today {
     /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled.
     pub fn forget(&mut self) {
         self.found.clear();
+    }
+
+    /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
+    /// Such a layer rests on too little: something changed the answer and nothing that it rests on. It is dropped.
+    pub fn check(&mut self, from: &mut Sources) -> Result<(usize, Vec<Difference>)> {
+        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
+        for (asker, question) in self.layers.keys() {
+            of_asker.entry(*asker).or_default().push(*question);
+        }
+        self.forget();
+        for (asker, questions) in &of_asker {
+            self.find(from, *asker, questions)?;
+        }
+        let mut layers = std::mem::take(&mut self.layers);
+        let kept = std::mem::take(&mut self.found);
+        for (asker, questions) in &of_asker {
+            self.find(from, *asker, questions)?;
+        }
+        let mut differences = Vec::new();
+        for key in layers.keys().filter(|key| kept.get(key) != self.found.get(key)) {
+            let answer = |found: Option<&Found>| found.map_or(Answer::Unknown, |found| found.answer.clone());
+            let notes = layers[key].notes.iter().map(|note| from.store.facts.notes.get(*note));
+            differences.push((
+                *key,
+                Difference {
+                    asker: key.0.map(|asker| self.askers.get(asker).clone()),
+                    question: from.store.facts.questions.get(key.1).clone(),
+                    kept: answer(kept.get(key)),
+                    now: answer(self.found.get(key)),
+                    rests_on: notes
+                        .map(|note| (from.store.facts.questions.get(note.question).clone(), note.answer.clone()))
+                        .collect(),
+                },
+            ));
+        }
+        differences.iter().for_each(|(key, _)| drop(layers.remove(key)));
+        let count = layers.len() + differences.len();
+        self.layers = layers;
+        let mut differences: Vec<Difference> = differences.into_iter().map(|(_, difference)| difference).collect();
+        differences.sort_by(|a, b| (&a.question, &a.asker).cmp(&(&b.question, &b.asker)));
+        Ok((count, differences))
     }
 
     /// Takes an answer that somebody else found. False where there is another answer to the same question already.

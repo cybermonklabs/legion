@@ -6,7 +6,9 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive, status};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Before, Complete, Ended, Full, Given, Question, Unit, Verdict, Why};
+use incremental::message::{
+    Answer, Asked, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
+};
 use incremental::plugin::{Plugin, Program};
 use incremental::store::{Maker, Withdrawal};
 use incremental::world::World;
@@ -18,7 +20,7 @@ use std::time::Duration;
 
 /// The plug-in of `tests/programs/plugin.rs`, which behaves like this and can have so many requests open.
 fn program(behaves: &str, takes: usize) -> Vec<OsString> {
-    let greeting = json!({"speaks": 2, "name": "program", "version": "1", "takes": takes, "numbers": takes == 3});
+    let greeting = json!({"speaks": 3, "name": "program", "version": "1", "takes": takes, "numbers": takes == 3});
     vec![env!("CARGO_BIN_EXE_test-plugin").into(), behaves.into(), greeting.to_string().into()]
 }
 
@@ -38,15 +40,15 @@ fn the_toy_runs_what_changed_and_stops_at_an_equal_output() {
     let text = || own("line", "1");
     scratch.write("lines.txt", "one\ntwo\n");
     assert!(toy().iter().all(|(_, end)| *end == End::Ran(Why::NoRecord, None)));
-    assert!(toy().iter().all(|(_, end)| *end == End::Kept));
+    assert!(toy().iter().all(|(_, end)| *end == KEPT));
     scratch.write("lines.txt", "ONE\ntwo\n");
     let ends = toy();
-    assert_eq!(ends[0], ("count".to_owned(), End::Kept), "upper.txt came out equal");
+    assert_eq!(ends[0], ("count".to_owned(), KEPT), "upper.txt came out equal");
     assert!(ran_for(&ends[1].1, &text()) && ran_for(&ends[2].1, &file("lines.txt")), "{ends:?}");
     scratch.write("lines.txt", "ONE\ntwo\nthree\n");
     let ends = toy();
     assert!(ran_for(&ends[0].1, &Question::Output("upper".to_owned(), "text".to_owned())), "{ends:?}");
-    assert_eq!(ends[1], ("first".to_owned(), End::Kept));
+    assert_eq!(ends[1], ("first".to_owned(), KEPT));
     scratch.write("lines.txt", "");
     assert!(matches!(&toy()[1].1, End::Failed(_, word) if word == "lines.txt has no line"));
 }
@@ -159,9 +161,9 @@ fn a_standpoint_spares_the_questions_of_an_asker() {
     runs_then_keeps(&scratch, &mut plugin);
     assert_eq!(of_asker(&plugin), 0, "the standpoint and the answer for all are the same");
     all.set("x y z");
-    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     assert_eq!(of_asker(&plugin), 1, "the answer for all changed, and the one for the asker did not");
-    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     assert_eq!(of_asker(&plugin), 1, "the record has today's answer for all since it was kept");
     let count = || names(&scratch.store_dir().join("records")).len();
     assert_eq!((count(), scratch.store().records("u").len()), (2, 1));
@@ -189,7 +191,7 @@ fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
     scratch.drive(&mut plugin);
     let first = scratch.store().records("u")[0].id.clone();
     all.set("2");
-    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     let again = scratch.store().records("u")[0].clone();
     assert_eq!((again.first(), again.id == first, again.took_ms), (first.as_str(), false, 1));
     scratch.store().withdraw(&Withdrawal::Record { id: first, why: "a doubt".to_owned() }).unwrap();
@@ -290,7 +292,7 @@ fn a_host_that_holds_the_order_itself() {
     let names = json!({"names": [{"own": ["k", "v"]}]});
     let hold = json!({"hold": {"units": [{"unit": "u"}]}});
     scratch.write("out", "made");
-    let ran = json!({"ran": {"unit": "u", "ended": "done", "outputs": {"o": {"path": "out"}}, "shared": ["s"], "complete": true}});
+    let ran = json!({"ran": {"unit": "u", "ended": "done", "outputs": {"o": {"path": "out"}}, "shared": ["s"], "complete": true, "observed_by": "plug-in"}});
     let shared = json!({"shared": {"name": "s", "asked": [[0, "1"]]}});
     let first = host(&[names.clone(), found("1"), hold.clone(), ran, shared, json!("done")]);
     assert_eq!(
@@ -401,7 +403,7 @@ fn the_oldest_record_is_found_by_the_known_answers_where_they_are_all() {
     }
     scratch.write("in", "0");
     let ends = scratch.drive(&mut plugin);
-    assert_eq!(ends["known"], End::Kept);
+    assert_eq!(ends["known"], KEPT);
     assert!(ran_for(&ends["seen"], &file("in")), "only the 16 newest are looked at: {ends:?}");
 }
 
@@ -438,7 +440,7 @@ fn a_file_is_read_again_only_when_its_stamp_changed() {
     let planted = Answer::Found("planted".to_owned());
     assert!(matches!(&ends["u"], End::Ran(Why::Changed { now, .. }, _) if *now == planted), "it was read: {ends:?}");
     scratch.write("in", "1");
-    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept, "the older record holds");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the older record holds");
 }
 
 #[test]
@@ -466,7 +468,7 @@ fn collecting_removes_what_nothing_names_and_no_more() {
     assert_eq!((count("records"), count("objects")), (16, 32));
     scratch.write("in", "2");
     fs::remove_dir_all(scratch.path("out")).unwrap();
-    assert_eq!(scratch.drive(&mut plugin)["u"], End::Restored, "the oldest that stayed");
+    assert_eq!(scratch.drive(&mut plugin)["u"], RESTORED, "the oldest that stayed");
     fs::write(scratch.store_dir().join("records/later"), "incremental records 2 …").unwrap();
     assert!(scratch.store().collect(Duration::ZERO).unwrap_err().to_string().contains("nothing is removed"));
     fs::remove_file(scratch.store_dir().join("records/later")).unwrap();
@@ -559,12 +561,72 @@ fn the_status_says_what_holds_and_changes_nothing() {
     let first = r#"a: Runs(NoRecord), b: Waits("a"), c: Runs(NoRecord), d: Waits("b")"#;
     assert_eq!(now(&mut plugin, &[]), first);
     scratch.drive(&mut plugin);
-    assert_eq!(now(&mut plugin, &[]), "a: Holds, b: Holds, c: Holds, d: Holds");
+    assert_eq!(now(&mut plugin, &[]), "a: Holds(PlugIn), b: Holds(PlugIn), c: Holds(PlugIn), d: Holds(PlugIn)");
     fs::remove_file(scratch.path("c")).unwrap();
-    assert_eq!(now(&mut plugin, &[]), r#"a: Holds, b: Holds, c: Restores, d: Waits("c")"#);
+    assert_eq!(now(&mut plugin, &[]), r#"a: Holds(PlugIn), b: Holds(PlugIn), c: Restores, d: Waits("c")"#);
     assert!(!scratch.path("c").exists());
     scratch.write("in", "2");
     let changed = now(&mut plugin, &["b"]);
     assert!(changed.starts_with("a: Runs(Changed") && changed.ends_with(r#"b: Waits("a")"#), "{changed}");
     assert_eq!(plugin.started.borrow().len(), 4);
+}
+
+#[test]
+fn the_check_finds_an_answer_that_rests_on_too_little() {
+    let scratch = Scratch::new();
+    scratch.write("tests", "a b");
+    scratch.write("body", "1");
+    let (whole, part) = (own("whole", "program"), own("part", "body"));
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked == whole {
+            layer(&scratch.read("tests"), &[file("tests"), file("body")])
+        } else if *asked == part {
+            layer(&scratch.read("body"), std::slice::from_ref(&whole))
+        } else {
+            yes(asked)
+        }
+    };
+    let run = |name: &str| done(name, vec![got(part.clone(), &scratch.read("body"))]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let check = |plugin: &mut Closures| {
+        let mut engine = scratch.engine(plugin);
+        let checked = engine.check().unwrap();
+        engine.close().unwrap();
+        checked
+    };
+    assert_eq!(check(&mut plugin), (2, Vec::new()));
+    scratch.write("body", "2");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the fault of this plug-in");
+    let (count, differences) = check(&mut plugin);
+    assert_eq!((count, differences.len()), (2, 1));
+    let (kept, now) = (Answer::Found("1".to_owned()), Answer::Found("2".to_owned()));
+    assert_eq!((&differences[0].question, &differences[0].kept, &differences[0].now), (&part, &kept, &now));
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &part), "the layer is dropped");
+}
+
+#[test]
+fn a_run_that_nobody_observed_is_never_kept_even_where_the_known_questions_are_all() {
+    let scratch = Scratch::new();
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) => value(json!({"asks": [], "complete": true})),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        ran.observed_by = None;
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["u"], "nobody saw"), "{ends:?}");
+    let says = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        ran.observed_by = Some(Observer::Engine);
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), says);
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 1).unwrap_err();
+    assert!(error.to_string().contains("only the engine can say"), "{error}");
 }

@@ -2,7 +2,7 @@
 
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Why};
+use incremental::message::{Answer, Observer, Why};
 use incremental::plugin::{Plugin, Program};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
@@ -17,6 +17,7 @@ use std::time::Duration;
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [<unit>...] -- <plug-in>...
+       incremental-engine check --store <dir> [--root <dir>] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
@@ -24,12 +25,14 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <
 
 run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing
+check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now
 show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that are older than 30 days or were replaced 16 times, and outputs that no record names
 
-Exit status 0: every unit has a result. 1: a unit has none. 2: the engine could not do its work.";
+Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
+2: the engine could not do its work.";
 
 #[derive(Default)]
 struct Options {
@@ -113,7 +116,7 @@ fn say_status(options: &Options) -> Result<()> {
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     for (unit, now) in status(&mut engine, &options.units)? {
         match now {
-            Now::Holds => println!("holds     {unit}"),
+            Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
             Now::Restores => println!("restores  {unit}"),
             Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
@@ -121,6 +124,27 @@ fn say_status(options: &Options) -> Result<()> {
     }
     drop(engine);
     plugin.end()
+}
+
+fn check(options: &Options) -> Result<bool> {
+    let (world, store) = open(options)?;
+    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    let (count, differences) = engine.check()?;
+    engine.close()?;
+    drop(engine);
+    plugin.end()?;
+    if count == 0 {
+        return Err(Error::new("nothing was checked: the store has no kept answer of this plug-in"));
+    }
+    for one in &differences {
+        let one = json!({
+            "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now, "rests_on": one.rests_on,
+        });
+        println!("{one}");
+    }
+    eprintln!("{count} kept answers were asked again, and {} differ", differences.len());
+    Ok(differences.is_empty())
 }
 
 fn show(options: &Options) -> Result<()> {
@@ -133,7 +157,8 @@ fn show(options: &Options) -> Result<()> {
         let record = json!({
             "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
             "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
-            "word": record.word, "complete": record.complete, "outputs": record.outputs,
+            "word": record.word, "complete": record.complete, "observed_by": record.observed_by,
+            "outputs": record.outputs,
             "asked": notes.collect::<Vec<_>>(),
         });
         println!("{record}");
@@ -144,13 +169,20 @@ fn show(options: &Options) -> Result<()> {
 fn report(ends: &BTreeMap<String, End>) {
     for (unit, end) in ends {
         match end {
-            End::Kept => println!("kept      {unit}"),
-            End::Restored => println!("restored  {unit}"),
+            End::Kept(by) => println!("kept      {unit}: {}", seen(*by)),
+            End::Restored(by) => println!("restored  {unit}: {}", seen(*by)),
             End::Ran(why, None) => println!("ran       {unit}: {}", because(why)),
             End::Ran(why, Some(word)) => println!("ran       {unit} ({word}): {}", because(why)),
             End::Failed(why, word) => println!("failed    {unit}: {word}; it ran, because {}", because(why)),
             End::CannotRun(why) => println!("no run    {unit}: {why}"),
         }
+    }
+}
+
+fn seen(by: Observer) -> &'static str {
+    match by {
+        Observer::Engine => "nothing that it used changed; the engine saw its run",
+        Observer::PlugIn => "nothing that it used changed; the plug-in vouches that this is all",
     }
 }
 
@@ -207,6 +239,7 @@ fn main() -> ExitCode {
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
         Some("run") => run(&options),
         Some("status") => say_status(&options).map(|()| true),
+        Some("check") => check(&options),
         Some("show") => show(&options).map(|()| true),
         Some("host") => serve(&options).map(|()| true),
         Some("withdraw") => withdraw(&options).map(|()| true),

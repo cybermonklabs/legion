@@ -15,7 +15,7 @@ fn say(reply: &Value) {
 }
 
 fn ran(unit: &str, more: Value) {
-    let mut ran = json!({"unit": unit, "ended": "done", "complete": true});
+    let mut ran = json!({"unit": unit, "ended": "done", "complete": true, "observed_by": "plug-in"});
     ran.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
     say(&json!({ "ran": ran }));
 }

@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use incremental::engine::Engine;
 use incremental::facts::{Note, NoteNo, Notes};
-use incremental::message::{Answer, Asks, Complete, Ended, Full, Given, Kept, Question, Unit, Verdict, Why};
+use incremental::message::{Answer, Asks, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why};
 use incremental::store::{Maker, Record, Store, Withdrawal};
 use incremental::world::World;
 use serde_json::{Value, json};
@@ -44,6 +44,7 @@ fn record(store: &mut Store, unit: &str, place: usize, notes: Vec<Notes>) -> Rec
         ended: Ended::Done,
         word: None,
         complete: Complete::Yes,
+        observed_by: Some(Observer::PlugIn),
         outputs: BTreeMap::from([("place".to_owned(), Kept::Text(place.to_string()))]),
         notes: lists.collect(),
     }
@@ -52,7 +53,7 @@ fn record(store: &mut Store, unit: &str, place: usize, notes: Vec<Notes>) -> Rec
 /// Writes a verdict as `cases.json` does.
 fn written(verdict: &Verdict) -> Value {
     match verdict {
-        Verdict::Keep { outputs } => {
+        Verdict::Keep { outputs, .. } => {
             let Kept::Text(place) = &outputs["place"] else { panic!("the place is no text") };
             json!({"reuse": place.parse::<usize>().unwrap()})
         }
@@ -277,7 +278,7 @@ fn generated(seed: u64, units: usize) -> Vec<(Value, Value)> {
             (0..QUESTIONS).map(|question| json!([question.to_string(), today.answer(number % ASKERS, question)]));
         case["found"] = found.collect();
         let place = match &verdict {
-            Verdict::Keep { outputs } => {
+            Verdict::Keep { outputs, .. } => {
                 let records = engine.store().records(&number.to_string());
                 let place = records.iter().position(|record| record.outputs == *outputs);
                 json!({"reuse": place.unwrap()})

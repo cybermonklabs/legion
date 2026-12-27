@@ -3,17 +3,21 @@
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::message::{
-    Answer, Asked, Asks, Before, Complete, Do, Ended, Full, Given, Kept, Output, Question, Ran, Unit, Verdict, Why,
+    Answer, Asked, Asks, Before, Complete, Do, Ended, Full, Given, Kept, Observer, Output, Question, Ran, Unit,
+    Verdict, Why,
 };
 use crate::plugin::{Event, Plugin};
 use crate::store::{Maker, Record, Store, output};
-use crate::today::{AskerNo, Back, Counts, Found, Sources, Today, found};
+use crate::today::{AskerNo, Back, Counts, Difference, Found, Sources, Today, found};
 use crate::world::World;
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Instant, SystemTime};
+
+/// Why a record is not used for which nobody vouches.
+const UNSEEN: &str = "nobody saw all that its run did";
 
 /// Records of units with a standpoint are written together, because each needs an answer for all to all that it asked.
 const PENDING: usize = 256;
@@ -43,7 +47,7 @@ struct Held {
     before: Vec<NoteNo>,
     at: SystemTime,
     number: u64,
-    outputs: Option<BTreeMap<String, Kept>>,
+    kept: Option<(Observer, BTreeMap<String, Kept>)>,
     again: Option<Record>,
 }
 
@@ -175,6 +179,12 @@ impl<'a> Engine<'a> {
         self.today.close(&self.store, &self.maker)
     }
 
+    /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
+    pub fn check(&mut self) -> Result<(usize, Vec<Difference>)> {
+        let (today, mut from) = self.sources();
+        today.check(&mut from)
+    }
+
     /// Whether the plug-in can be asked something now.
     pub fn can_ask(&self) -> bool {
         self.plugin.as_ref().is_none_or(|plugin| self.open.len() < plugin.takes())
@@ -242,12 +252,14 @@ impl<'a> Engine<'a> {
             for candidate in candidates {
                 let (verdict, record) = self.decide(&candidate, &looks, |id| withdrawn.forbids(id));
                 let again = record.and_then(|record| self.again(&candidate, record, &looks, &mut lists));
-                let outputs = match &verdict {
-                    Verdict::Keep { outputs } | Verdict::Restore { outputs } => Some(outputs.clone()),
+                let kept = match &verdict {
+                    Verdict::Keep { observed_by, outputs } | Verdict::Restore { observed_by, outputs } => {
+                        Some((*observed_by, outputs.clone()))
+                    }
                     Verdict::Run(_) | Verdict::CannotRun(_) => None,
                 };
                 let Candidate { unit, asks, before, standpoint, .. } = candidate;
-                let held = Held { standpoint, asks, before, at, number: withdrawn.number, outputs, again };
+                let held = Held { standpoint, asks, before, at, number: withdrawn.number, kept, again };
                 self.held.insert(unit.to_owned(), held);
                 verdicts.push(verdict);
             }
@@ -439,7 +451,7 @@ impl<'a> Engine<'a> {
             },
         });
         let verdict = match decide(entries) {
-            Decision::Reuse(place) => return (self.in_place(&records[place].outputs), Some(&records[place])),
+            Decision::Reuse(place) => return (self.in_place(&records[place]), Some(&records[place])),
             Decision::Run(None) => Verdict::Run(Why::NoRecord),
             Decision::Run(Some(Failure::Excluded(why))) => Verdict::Run(Why::Excluded(why)),
             Decision::Run(Some(Failure::Changed(note))) => {
@@ -458,13 +470,18 @@ impl<'a> Engine<'a> {
         (verdict, None)
     }
 
-    fn in_place(&self, outputs: &BTreeMap<String, Kept>) -> Verdict {
-        let outputs = outputs.clone();
+    fn in_place(&self, record: &Record) -> Verdict {
+        let Some(observed_by) = record.observed_by else { return Verdict::Run(Why::Excluded(UNSEEN.to_owned())) };
+        let outputs = record.outputs.clone();
         let is_there = |kept: &Kept| match kept {
             Kept::Path(path, content) => self.world.has(path, content),
             Kept::Text(_) => true,
         };
-        if outputs.values().all(is_there) { Verdict::Keep { outputs } } else { Verdict::Restore { outputs } }
+        if outputs.values().all(is_there) {
+            Verdict::Keep { observed_by, outputs }
+        } else {
+            Verdict::Restore { observed_by, outputs }
+        }
     }
 
     fn excluded(&self, record: &Record, forbids: impl Fn(&str) -> Option<String>) -> Option<String> {
@@ -479,14 +496,18 @@ impl<'a> Engine<'a> {
         if let Complete::No(why) = &record.complete {
             return Some(format!("its record may miss something: {why}"));
         }
+        if record.observed_by.is_none() {
+            return Some(UNSEEN.to_owned());
+        }
         forbids(record.first())
     }
 
     /// Gives out the result of a unit that [`Engine::hold`] said to keep or to restore: puts each output in its place, and
     /// settles the unit. Where that can no longer be done, the unit has to run.
     pub fn give(&mut self, unit: &str) -> Result<Verdict> {
-        let held = self.held.get(unit).and_then(|held| Some((held.number, held.outputs.clone()?)));
-        let (number, outputs) = held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
+        let held = self.held.get(unit).and_then(|held| Some((held.number, held.kept.clone()?)));
+        let (number, (observed_by, outputs)) =
+            held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
         let withdrawn = || Why::Excluded("something was withdrawn since it was decided".to_owned());
         if self.store.withdrawn()?.number != number {
             return Ok(Verdict::Run(withdrawn()));
@@ -504,7 +525,7 @@ impl<'a> Engine<'a> {
         }
         self.settled.insert(unit.to_owned(), outputs.clone());
         self.pending.extend(self.held.get_mut(unit).and_then(|held| held.again.take()));
-        Ok(Verdict::Keep { outputs })
+        Ok(Verdict::Keep { observed_by, outputs })
     }
 
     /// Asks the plug-in to run these units, which have one asker. Gives the number of the request.
@@ -572,6 +593,11 @@ impl<'a> Engine<'a> {
                 let (unit, ended, word) = (ran.unit.clone(), ran.ended, ran.word.clone());
                 if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
                     return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
+                }
+                if ran.observed_by == Some(Observer::Engine) {
+                    return Err(Error::new(format!(
+                        "of {unit} it says that the engine saw it, which only the engine can say"
+                    )));
                 }
                 let mut outputs = BTreeMap::new();
                 if ended == Ended::Done {
@@ -702,6 +728,7 @@ impl<'a> Engine<'a> {
             ended,
             word,
             complete,
+            observed_by: ran.observed_by,
             outputs,
             notes,
         })

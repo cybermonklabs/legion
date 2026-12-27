@@ -19,7 +19,7 @@ The engine starts your program in the root of the project and talks to it over s
 Your program first says which plug-in it is:
 
 ```json
-{"plugin": {"speaks": 2, "name": "toy", "version": "1"}}
+{"plugin": {"speaks": 3, "name": "toy", "version": "1"}}
 ```
 
 Change `version` when an old record can no longer be compared with a new one.
@@ -58,6 +58,8 @@ You can say more than the answer:
 
 - `{"answer": "one", "rests_on": [{"file": "lines.txt"}], "complete": true}`: the engine keeps the answer, and next time asks only what it rests on.
   Say `complete` only if the list also names the directory or the list that you looked through, and what you looked for and did not find.
+  An answer on which others rest must change whenever something changes that can change one of them.
+  The digest of its value is enough only if the value holds all of that.
 
 - `"value"`: anything that you want back, or `"file"`: the path of a file that holds it.
   The engine keeps it with the answer.
@@ -81,7 +83,7 @@ While the standpoint and the answer for all are the same, the engine asks nothin
 
 ```json
 {"run": {"id": 0, "units": [{"unit": "count", "why": "no_record"}]}}
-{"ran": {"unit": "count", "ended": "done", "outputs": {"count": {"text": "2"}}, "asked": [{"output": ["upper", "text"]}], "complete": true}}
+{"ran": {"unit": "count", "ended": "done", "outputs": {"count": {"text": "2"}}, "asked": [{"output": ["upper", "text"]}], "complete": true, "observed_by": "plug-in"}}
 {"done": 0}
 ```
 
@@ -99,6 +101,10 @@ Your program lives until the engine ends, so it can keep workers warm between re
 - `complete` says that nothing is missing from `asked`.
   Without it, the result is never used again.
   Give a text instead of `true` to say what is missing.
+
+- `observed_by` says who saw everything that the process did.
+  Say `"plug-in"` only if this unit cannot use anything that you do not see: a file that a started program reads, a raw system call, a connection.
+  If you leave it out, nobody vouches for the record and it is never used, even if the known questions are all.
 
 - `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions that belong to no unit alone, such as those of the start-up of one process.
   They count for each unit that names them.
@@ -128,6 +134,9 @@ A unit in the request has the outputs of its newest result, for work that can go
 - `incremental-engine status … -- <plug-in>` says of each unit whether it holds now, and why not.
   It runs nothing.
   A unit behind one that has to run only waits, because nobody knows yet if that one's outputs come out equal.
+
+- `incremental-engine check … -- <plug-in>` asks your program every question that a kept answer spares it, and prints each answer that is another one now.
+  Run it after an edit, while you write a plug-in: it finds an answer that rests on too little.
 
 - `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked.
 

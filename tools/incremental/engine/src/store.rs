@@ -3,7 +3,7 @@
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
-use crate::message::{Answer, Complete, Ended, Kept};
+use crate::message::{Answer, Complete, Ended, Kept, Observer};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -61,6 +61,8 @@ pub struct Record {
     pub word: Option<String>,
     /// Whether the notes are all that it rests on.
     pub complete: Complete,
+    /// Who vouches for that.
+    pub observed_by: Option<Observer>,
     /// Its outputs.
     pub outputs: BTreeMap<String, Kept>,
     /// The questions with the answers that the run got, in lists that records share. The first note is of

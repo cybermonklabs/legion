@@ -1,7 +1,7 @@
 //! The engine drives: it asks for the units, decides about each after what it needs, and runs those that it must.
 
 use crate::engine::{Engine, Heard};
-use crate::message::{Ended, Unit, Verdict, Why};
+use crate::message::{Ended, Observer, Unit, Verdict, Why};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 /// How a unit ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
-    /// An earlier result was given out, and its outputs were in their place.
-    Kept,
+    /// An earlier result was given out, and its outputs were in their place. This one vouches for its record.
+    Kept(Observer),
     /// An earlier result was given out, and an output was put back.
-    Restored,
+    Restored(Observer),
     /// It ran and has a result. The text is how its language says that.
     Ran(Why, Option<String>),
     /// It ran and has no result.
@@ -24,7 +24,7 @@ pub enum End {
 impl End {
     /// Whether the unit has a result.
     pub fn is_good(&self) -> bool {
-        matches!(self, Self::Kept | Self::Restored | Self::Ran(..))
+        matches!(self, Self::Kept(_) | Self::Restored(_) | Self::Ran(..))
     }
 }
 
@@ -37,7 +37,7 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
         let mut ends =
             Drive { engine, jobs: jobs.max(1), ends: BTreeMap::new(), queue: Vec::new(), open: HashMap::new() }
                 .settle(wanted)?;
-        for (unit, end) in ends.iter_mut().filter(|(_, end)| **end == End::Kept) {
+        for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
             if let Some(ran) = before.remove(unit) {
                 *end = ran;
             }
@@ -54,8 +54,8 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// What is so of a unit now, before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Now {
-    /// Its result is still good and in its place.
-    Holds,
+    /// Its result is still good and in its place. This one vouches for its record.
+    Holds(Observer),
     /// Its result is still good, and an output would be put back.
     Restores,
     /// It would run.
@@ -91,11 +91,11 @@ pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String,
         now.extend(waits);
         for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
             let is = match verdict {
-                Verdict::Keep { .. } => match engine.give(&unit.unit)? {
+                Verdict::Keep { observed_by, .. } => match engine.give(&unit.unit)? {
                     Verdict::Run(why) => Now::Runs(why),
                     _ => {
-                        ends.insert(unit.unit.clone(), End::Kept);
-                        Now::Holds
+                        ends.insert(unit.unit.clone(), End::Kept(observed_by));
+                        Now::Holds(observed_by)
                     }
                 },
                 Verdict::Restore { .. } => Now::Restores,
@@ -233,10 +233,13 @@ impl Drive<'_, '_> {
             let end = match &verdict {
                 Verdict::Run(why) => Err(why.clone()),
                 Verdict::CannotRun(why) => Ok(End::CannotRun(why.clone())),
-                Verdict::Keep { .. } | Verdict::Restore { .. } => match self.engine.give(&unit.unit)? {
+                Verdict::Keep { observed_by, .. } => match self.engine.give(&unit.unit)? {
                     Verdict::Run(why) => Err(why),
-                    _ if matches!(verdict, Verdict::Restore { .. }) => Ok(End::Restored),
-                    _ => Ok(End::Kept),
+                    _ => Ok(End::Kept(*observed_by)),
+                },
+                Verdict::Restore { observed_by, .. } => match self.engine.give(&unit.unit)? {
+                    Verdict::Run(why) => Err(why),
+                    _ => Ok(End::Restored(*observed_by)),
                 },
             };
             match end {

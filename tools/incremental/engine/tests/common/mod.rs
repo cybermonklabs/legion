@@ -4,7 +4,9 @@
 use incremental::Result;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Complete, Do, Ended, Full, Given, Handed, Output, Question, Ran, Unit, Why};
+use incremental::message::{
+    Answer, Asked, Complete, Do, Ended, Full, Given, Handed, Observer, Output, Question, Ran, Unit, Why,
+};
 use incremental::plugin::{Event, Plugin};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
@@ -232,6 +234,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         parts: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,
+        observed_by: Some(Observer::PlugIn),
         took_ms: 1,
     }
 }
@@ -244,6 +247,9 @@ pub fn with_path(mut ran: Ran, name: &str, path: &str) -> Ran {
     ran.outputs.insert(name.to_owned(), Output::Path(path.to_owned()));
     ran
 }
+
+pub const KEPT: End = End::Kept(Observer::PlugIn);
+pub const RESTORED: End = End::Restored(Observer::PlugIn);
 
 /// Whether a unit ran because the answer to this question is another one.
 pub fn ran_for(end: &End, question: &Question) -> bool {
@@ -267,5 +273,5 @@ pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
     let first = scratch.drive(plugin);
     assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");
     let second = scratch.drive(plugin);
-    assert!(second.values().all(|end| *end == End::Kept), "{second:?}");
+    assert!(second.values().all(|end| *end == KEPT), "{second:?}");
 }

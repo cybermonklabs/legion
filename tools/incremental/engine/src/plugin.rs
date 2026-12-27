@@ -80,6 +80,7 @@ impl Names {
             parts: parts.collect::<Result<_>>()?,
             shared: ran.shared,
             complete: ran.complete,
+            observed_by: ran.observed_by,
             took_ms: ran.took_ms,
         })
     }
