@@ -2786,6 +2786,7 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 
 func (r *workerAloneRig) seedCoverage() {
 	for _, stmt := range []string{
+		`delete from search_coverage_counts`,
 		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
 		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 			values ('ACME', 'acme/coverage', 'main', false, 1, ` + workerAloneActor + `)`,
@@ -2800,8 +2801,8 @@ func (r *workerAloneRig) seedCoverage() {
 }
 
 func (r *workerAloneRig) checkCoverage() {
-	r.waitSQL(`select exists (select from search_coverage_filled where done_at is not null)`)
-	r.waitFor(coverageFilledLine, func() bool { return r.p.logged(coverageFilledLine) })
+	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
+	r.waitFor(coverageRecountedLine, func() bool { return r.p.logged(coverageRecountedLine) })
 }
 
 func (r *workerAloneRig) seedDisplayTrees() {

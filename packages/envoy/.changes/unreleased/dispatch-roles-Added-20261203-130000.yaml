@@ -25,7 +25,7 @@ body: |-
   connections, which a process opens only where its roles include `worker`; the GitHub
   GraphQL lanes open where their reads run, the bulk lane on `worker` and the targeted lane on
   `api` and `worker`; the health retirement allowance counts in every process. With
-  the delivery resume's lease and the BM25 counts fill's caller counted, `store.LeasePoolSize` is
+  the delivery resume's lease and the word counts' walk's caller counted, `store.LeasePoolSize` is
   47, two more than before, and a process running `all` at the default pool sizes opens up to 139
   connections to Postgres (`store.ConnectionsPerProcess`), two more; envoy-infra's
   `dispatchConnectionsPerPod` is 139 to match. A CI test lane needs 1,143
