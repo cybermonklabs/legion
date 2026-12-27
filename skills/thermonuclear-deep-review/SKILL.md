@@ -48,7 +48,7 @@ Report a blocking defect that you notice elsewhere, but do not search for one.
 4. **Feature leaks.** Trace each feature flag or internal-only check through its callers. Report any path that exposes a feature to users its gate excludes.
 
 5. **Intended breakage.** A high-risk effect is not itself a defect when the PR body names it, says who it affects and explains how to undo it.
-   Report the effect if the PR body omits any of these details. Also report an effect that removes a safeguard or feature gate, unless the approved spec or a person's recorded decision names the removal.
+   Report the effect if the PR body omits any of these details. Also report an effect that removes a safeguard or feature gate, unless a person's recorded decision names the removal.
 
 ## Security Guidelines
 

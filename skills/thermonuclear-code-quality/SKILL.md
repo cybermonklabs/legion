@@ -33,7 +33,7 @@ Never delete by glob in a shared directory such as `$TMPDIR`.
    For a rename, use the path at each commit.
    Use the range start for `<base>`. Without a range, use `git merge-base HEAD origin/<default branch>`.
    In that command, pass `<head>` instead of `HEAD` if the checkout is at a different commit.
-   If you propose a remedy from either of the last two rows, state how it changes ordering or failure behavior.
+   If you propose to delete an unneeded case, or a remedy from either of the last two rows, state how it changes ordering or failure behavior.
 
 5. **Trace each finding.** Quote its line at the reviewed head before you report it.
    For a boundary, type or duplicate-helper claim, find and read the relevant callers (`grep` the symbol).
