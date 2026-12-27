@@ -120,8 +120,7 @@
         "hooks/session-title-hook.ts",
         "hooks/codex-hook.ts",
         "hooks/codex-tool-hook.ts",
-        "bin/envoy-send.ts",
-        "tests/delivery-rank-clients.ts"
+        "bin/envoy-send.ts"
       ]
     },
     "packages/pi-envoy": {
