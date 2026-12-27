@@ -275,9 +275,7 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 	}
 	s := newState(b, base)
 	s.candidates = true
-	if b.seedReads != nil {
-		s.settled = reads
-	}
+	s.settled = reads
 	s.activate(test)
 	s.settle()
 	read := newReader(s)
@@ -294,9 +292,7 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 func (b *binary) prepareTestFixpoints() {
 	seed := b.seed()
 	b.sharedState()
-	if b.seedReads == nil {
-		b.seedReads = b.readsOn(seed, seed.reachable())
-	}
+	b.seedReads = b.readsOn(seed, seed.reachable())
 	b.releaseOriginal()
 }
 
@@ -329,7 +325,9 @@ func (b *binary) readsOn(base *state, bodies []*funcNode) *baseReads {
 		view := &state{p: base.p, bin: b, parent: base, candidates: base.candidates, track: tracks[i]}
 		r.reads[i] = newReader(view).body(bodies[i])
 		for _, site := range b.p.template(bodies[i]).calls {
-			r.owes[i] = view.owedAt(site).any() || r.owes[i]
+			if view.owedAt(site).any() || view.unaccounted(site) != "" {
+				r.owes[i] = true
+			}
 		}
 	})
 	for i, fn := range bodies {

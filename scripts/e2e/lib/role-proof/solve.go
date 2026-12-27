@@ -3,7 +3,6 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 	"go/types"
 	"maps"
@@ -488,16 +487,17 @@ func dispatchable(o *object) bool {
 	return false
 }
 
+func isUnknown(o *object) bool { return o.kind == objUnknown }
+
 type owed struct {
 	site            *callSite
 	noCallee        bool
-	tagged          bool
 	empty, callback string
 	files           []candidateSite
 }
 
 func (o owed) any() bool {
-	return o.tagged || o.empty != "" || o.callback != "" || len(o.files) > 0
+	return o.empty != "" || o.callback != "" || len(o.files) > 0
 }
 
 func (s *state) owedAt(site *callSite) owed {
@@ -505,10 +505,7 @@ func (s *state) owedAt(site *callSite) owed {
 		return owed{}
 	}
 	callees := s.siteCallees(site)
-	holds := func(kind objKind) bool {
-		return slices.ContainsFunc(callees, func(o *object) bool { return o.kind == kind })
-	}
-	o := owed{site: site, noCallee: !slices.ContainsFunc(callees, callable), tagged: site.iface == nil && holds(objType)}
+	o := owed{site: site, noCallee: !slices.ContainsFunc(callees, callable)}
 	switch {
 	case s.isEmptied(site):
 	case o.noCallee:
@@ -526,7 +523,7 @@ func (s *state) owedAt(site *callSite) owed {
 	if sig != nil && !s.isFiled(filing{site, true}) {
 		o.files = append(o.files, candidateSite{site: site, sig: sig, callback: true})
 	}
-	if site.iface == nil && (o.noCallee || holds(objUnknown)) && !s.isFiled(filing{site, false}) {
+	if site.iface == nil && (o.noCallee || slices.ContainsFunc(callees, isUnknown)) && !s.isFiled(filing{site, false}) {
 		if sig := calleeSig(site); sig != nil {
 			o.files = append(o.files, candidateSite{site: site, sig: sig})
 		}
@@ -609,12 +606,21 @@ func (s *state) checkRoles() {
 }
 
 func (s *state) unaccounted(site *callSite) string {
-	o := s.owedAt(site)
-	switch why := cmp.Or(o.empty, o.callback); {
-	case o.tagged:
+	if s.bin.zeroCallee(site) {
+		return ""
+	}
+	callees := s.siteCallees(site)
+	switch {
+	case site.iface == nil && slices.ContainsFunc(callees, func(o *object) bool { return o.kind == objType }):
 		return "callee holds a type tag"
-	case why != "":
-		return why + ", with no recorded reason"
+	case s.isEmptied(site):
+	case s.noCallable(site):
+		return "callee holds no value the walk can see, with no recorded reason"
+	case s.recvUnseen(site):
+		return "receiver holds no dynamic type the walk can see, with no recorded reason"
+	}
+	if s.unseenCallback(site) != nil && s.callbackReason(site) == "" {
+		return "callback holds no value the walk can see, with no recorded reason"
 	}
 	return ""
 }

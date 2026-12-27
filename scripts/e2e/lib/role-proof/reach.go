@@ -587,7 +587,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		switch {
 		case it.defect:
 			always = "a runner defect: " + bodylessReason
-		case byTest:
+		case byTest || seed == s:
 			always = cached(&r.mu, r.counted, countedCall{it.call, it.callback}, func() string { return r.countedTarget(it, s) })
 		default:
 			always = cached(&r.bin.countedMu, r.bin.counted, countedCall{it.call, it.callback}, func() string { return r.countedTarget(it, seed) })
