@@ -117,12 +117,13 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildEnvoyCommand(t, "listener", "-ldflags", "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms")
 	seed, server, uri := startSplitServer(t)
 	process, port := startListener(t, listener, uri, seed)
 	t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
 	conn, errs := connect(t, uri, "")
+	read := map[string]bool{}
 	relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
 	require.NoError(t, err)
 	_, err = conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
@@ -136,17 +137,17 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	require.Contains(t, answer, `"subject":"`+bus.DeliverSubject(liveSession)+`"`, "the registration's answer: %s", answer)
 
 	postListener(t, process, port, "/v1/messages/send", `{"target_session":"`+liveSession+`","message":"example message"}`)
-	sent := nextRelayed(t, process, relayed)
+	sent := nextRelayed(t, process, relayed, read)
 	require.Equal(t, contracts.LegacyAgentSubject(liveSession), sent.Topic)
 	require.Equal(t, "example message", sent.PayloadSummary)
 
 	postListener(t, process, port, "/v1/roles/set", `{"session_id":"`+liveSession+`","role":"`+liveRole+`"}`)
 	postListener(t, process, port, "/v1/messages/publish", `{"topic":"`+contracts.RoleTopicPrefix+liveRole+`","message":"example role message"}`)
-	forwarded := nextRelayed(t, process, relayed)
+	forwarded := nextRelayed(t, process, relayed, read)
 	require.Equal(t, contracts.RoleTopicPrefix+liveRole, forwarded.Topic)
 
 	postListener(t, process, port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
-	team := nextRelayed(t, process, relayed)
+	team := nextRelayed(t, process, relayed, read)
 	require.Equal(t, "notifications.team.deploy-squad", team.Topic)
 	require.Equal(t, "example ad-hoc message", team.PayloadSummary)
 
@@ -157,7 +158,7 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	missedRelay, err := conn.SubscribeSync(bus.DeliverSubject(offline))
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-	missed := nextRelayed(t, process, missedRelay)
+	missed := nextRelayed(t, process, missedRelay, read)
 	require.Equal(t, contracts.LegacyAgentSubject(offline), missed.Topic)
 	require.Equal(t, "example missed message", missed.PayloadSummary)
 
@@ -338,9 +339,9 @@ func startSplitGrantServer(t *testing.T, grant core.Permissions) (string, *relea
 	return startGrantServer(t, grant, core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
 }
 
-func buildEnvoyCommand(t *testing.T, name string) string {
+func buildEnvoyCommand(t *testing.T, name string, flags ...string) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name), Flags: flags})
 }
 
 func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) (string, *releaseServer, string) {
@@ -486,12 +487,17 @@ func postListener(t *testing.T, process *cmdtest.Process, port int, path, body s
 	return answer
 }
 
-func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription) contracts.Envelope {
+func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription, read map[string]bool) contracts.Envelope {
 	t.Helper()
-	item, frame := nextEnvelope(t, process, sub)
-	require.NotEmpty(t, frame.Reply, "the relay frame carries no subject for its receipt")
-	require.NoError(t, frame.Respond([]byte("done")))
-	return item
+	for {
+		item, frame := nextEnvelope(t, process, sub)
+		require.NotEmpty(t, frame.Reply, "the relay frame carries no subject for its receipt")
+		require.NoError(t, frame.Respond([]byte("done")))
+		if !read[item.EventID] {
+			read[item.EventID] = true
+			return item
+		}
+	}
 }
 
 func postListenerHost(t *testing.T, port int, path, body, host string) (int, string) {
