@@ -447,9 +447,8 @@ function checkTrees(file: string): number {
 }
 
 function askedForTrees(entry: HarEntry): boolean {
-  return entry.request.headers.some(
-    ({ name, value }) => name.toLowerCase() === "dispatch-trees" && value === "1"
-  );
+  const first = entry.request.headers.find(({ name }) => name.toLowerCase() === "dispatch-trees");
+  return first?.value === "1";
 }
 
 const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
@@ -1084,10 +1083,25 @@ describe("a read that asked for no display tree", () => {
     return checkTrees(relative(recordings, file));
   }
 
+  const untreed = "event 1 (comment.created) answers payload.body without a display tree";
+
   test("is held to none, and the same read with Dispatch-Trees: 1 is held to one", () => {
     expect(checkRead([])).toBe(0);
-    expect(() => checkRead([{ name: "Dispatch-Trees", value: "1" }])).toThrow(
-      "without a display tree"
-    );
+    expect(() => checkRead([{ name: "Dispatch-Trees", value: "1" }])).toThrow(untreed);
+  });
+
+  test("sent twice, the header's first value decides, as the server's Header.Get reads it", () => {
+    expect(
+      checkRead([
+        { name: "Dispatch-Trees", value: "0" },
+        { name: "dispatch-trees", value: "1" },
+      ])
+    ).toBe(0);
+    expect(() =>
+      checkRead([
+        { name: "dispatch-trees", value: "1" },
+        { name: "Dispatch-Trees", value: "0" },
+      ])
+    ).toThrow(untreed);
   });
 });
