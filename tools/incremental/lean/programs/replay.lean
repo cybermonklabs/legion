@@ -46,7 +46,7 @@ structure World where
   headers : Std.HashMap Name Header
 
 def loadWorld (tool : Tool) (contribs : FilePath) (tree : Std.HashMap Name Captured) : IO World := do
-  let records ← Records.new tool.memo
+  let records ← Records.new tool.memo tool.records
   let mut headers : Std.HashMap Name Header := {}
   let mut loaded := #[]
   for (m, e) in tree do
@@ -132,7 +132,10 @@ structure Outcome where
   /-- Questions that changed, by `Answerer`, with the first of them. -/
   changed : Std.HashMap String Nat := {}
   first? : Option String := none
+  /-- What it took to find what the module sees, before and after; to decide by the rule; and to answer all again. -/
+  seeNs : Nat := 0
   ns : Nat := 0
+  allNs : Nat := 0
 
 def nanos : BaseIO Nat := IO.monoNanosNow
 
@@ -163,18 +166,21 @@ def main (args : List String) : IO UInt32 := do
   IO.eprintln s!"{names.length} modules were decided, {modules.length} of them have a record from before"
   -- whether a question's asker-free answer changed, found once
   let moved ← Std.Mutex.new ({} : Std.HashMap Question Bool)
+  let said ← Std.Mutex.new ({} : Std.HashMap Question (Option Digest × Bool × Nat))
   let githash := man.githash
   let freeMoved (q : Question) : IO Bool := do
     if let some b := (← moved.atomically (m := BaseIO) get)[q]? then return b
-    let b ← if ps.free.contains q.kind.label then pure false else
-      return (← old.records.free githash q) != (← new.records.free githash q)
+    let b ← if ps.free.contains q.kind.label then pure false
+      else pure ((← old.records.free githash q) != (← new.records.free githash q))
     moved.atomically (m := BaseIO) (modify (·.insert q b))
     return b
   let decide (m : Name) (t : Trace) : IO Outcome := do
     let mut o : Outcome := {module := m, asked := t.questions.size}
+    let began ← nanos
     let was ← old.answerer m t.githash
     let now ← new.answerer m t.githash
     let start ← nanos
+    o := {o with seeNs := start - began}
     let same := ps.standpoint was == ps.standpoint now
     o := {o with sameSees := same}
     let mut again := 0
@@ -187,13 +193,16 @@ def main (args : List String) : IO UInt32 := do
     for (q, d) in todo do
       let (now?, _) ← answerFor now q
       unless now? == some d do hold := false
-    o := {o with again, ns := (← nanos) - start}
+    let decided ← nanos
+    o := {o with again, ns := decided - start}
     -- the same with every question asked again
     let mut wrong := #[]
     let mut changed : Std.HashMap String Nat := {}
     let mut first? := none
+    let mut answers := Array.emptyWithCapacity t.questions.size
     for (q, d) in t.questions do
       let (now?, text) ← answerFor now q
+      answers := answers.push (q, now?)
       unless now? == some d do
         changed := changed.insert q.kind.label (changed.getD q.kind.label 0 + 1)
         if first?.isNone then first? := some s!"{q.render}: now {text}"
@@ -203,7 +212,13 @@ def main (args : List String) : IO UInt32 := do
           if was? == some d then wrong := wrong.push q.render
     if hold != changed.isEmpty && wrong.isEmpty then
       wrong := wrong.push "the two ways to decide differ, and no question says why"
-    return {o with wrong, changed, first?}
+    let allNs := (← nanos) - decided
+    -- whether the answers differ between modules
+    said.atomically (m := BaseIO) <| modify fun said => answers.foldl (init := said) fun said (q, a) =>
+      match said[q]? with
+      | none => said.insert q (a, false, 1)
+      | some (b, differs, n) => said.insert q (b, differs || a != b, n + 1)
+    return {o with wrong, changed, first?, allNs}
   let stdin ← IO.getStdin
   let results ← Std.Mutex.new (#[] : Array Outcome)
   let input ← Std.Mutex.new (false : Bool)
@@ -228,8 +243,15 @@ def main (args : List String) : IO UInt32 := do
   for o in results.qsort (Name.quickLt ·.module ·.module) do
     let kinds := ",".intercalate <| (o.changed.toArray.qsort (·.1 < ·.1)).toList.map fun (k, n) => s!"{k}={n}"
     IO.println <| "\t".intercalate [o.module.toString, if o.changed.isEmpty then "keep" else "compile", toString o.asked,
-      toString o.again, toString o.sameSees, toString o.wrong.size, toString (o.ns / 1000), kinds,
+      toString o.again, toString o.sameSees, toString o.wrong.size, toString (o.seeNs / 1000), toString (o.ns / 1000), toString (o.allNs / 1000), kinds,
       (o.first?.getD "").replace "\t" " ", " | ".intercalate (o.wrong.toList.take 3)]
   let distinct := (← moved.atomically (m := BaseIO) get).size
-  IO.eprintln s!"{results.size} modules decided; {distinct} different questions had their asker-free answer looked at; {((← nanos) - t1) / 1000000} ms"
-  return if results.size == modules.length then 0 else 1
+  let said ← said.atomically (m := BaseIO) get
+  let mut differ := (0, 0, 0)
+  let mut lost := 0
+  for (q, _, differs, n) in said do
+    differ := if differs then (differ.1 + 1, differ.2.1 + n, differ.2.2 + n) else (differ.1, differ.2.1, differ.2.2 + n)
+    if ofText? q.kind.label (keyText q) != some q then lost := lost + 1
+  IO.eprintln s!"{results.size} modules decided in {((← nanos) - t1) / 1000000} ms; {said.size} different questions, {distinct} of them had their asker-free answer looked at; {lost} do not come back from their text"
+  IO.eprintln s!"{differ.1} questions have more than one answer among these modules; {differ.2.1} of the {differ.2.2} asks are of such a question"
+  return if results.size == modules.length && lost == 0 then 0 else 1

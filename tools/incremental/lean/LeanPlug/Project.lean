@@ -69,10 +69,10 @@ def Project.load (cache : FilePath) : IO Project := do
   let some compilerDigest := Sha256.ofHex? (← ofExcept "the compiler's digest" <| ← Toolchain.readCompilerDigest lean.sysroot)
     | throw <| IO.userError "the compiler's digest is no SHA-256"
   let index ← ToolchainIndex.load store.root lean.sysroot manifest store.memo
+  let tool ← Tool.new store.memo lean.sysroot man.exact?
   return {
-    ws, store, admission := Admission.ofStart pin, compilerDigest, env
-    tool := ← Tool.new store.memo lean.sysroot man.exact?
-    records := ← Records.new store.memo
+    ws, store, tool, admission := Admission.ofStart pin, compilerDigest, env
+    records := ← Records.new store.memo tool.records
     coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?
     runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
     index, sources := ← IO.mkRef {} }
@@ -103,9 +103,11 @@ def Project.readSources (p : Project) : IO (Std.HashMap Name Source) := do
   let outside := out.fold (init := ({} : Std.HashSet Name)) fun s _ src =>
     src.imports.foldl (init := s) fun s i => if out.contains i.module then s else s.insert i.module
   p.tool.addTo p.records outside.toArray
-  if let some why ← ToolchainIndex.save p.store.root p.index p.store.memo then
-    IO.eprintln why
   return out
+
+/-- Keeps the toolchain's index for the next run, if this one read more of the toolchain than was in it. -/
+def Project.save (p : Project) : IO Unit :=
+  discard <| ToolchainIndex.save p.store.root p.index p.store.memo
 
 def Project.source (p : Project) (m : Name) : IO Source := do
   let some s := (← p.sources.get)[m]? | throw <| IO.userError s!"the project has no module {m}"

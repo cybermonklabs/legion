@@ -20,11 +20,13 @@ structure Tool where
   exact? : String → Option String
   /-- The toolchain modules that are in the index. -/
   indexed : IO.Ref (Std.HashSet Name)
+  /-- Their records, by SHA-256 (`Records.toolchain`). -/
+  records : IO.Ref (Std.HashSet String)
   /-- The entries of the toolchain modules that some set of imports reaches. -/
   reached : IO.Ref (Std.HashMap (Array Name) (NameMap ImportArtifacts))
 
 def Tool.new (memo : Memo) (root : FilePath) (exact? : String → Option String) : BaseIO Tool :=
-  return {memo, root, exact?, indexed := ← IO.mkRef {}, reached := ← IO.mkRef {}}
+  return {memo, root, exact?, indexed := ← IO.mkRef {}, records := ← IO.mkRef {}, reached := ← IO.mkRef {}}
 
 def Tool.libDir (t : Tool) : FilePath := t.root / "lib" / "lean"
 

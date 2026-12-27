@@ -42,11 +42,15 @@ structure Records where
   twice : IO.Ref (Std.HashSet Name)
   /-- The project modules that run code at start-up. -/
   starts : IO.Ref (Std.HashSet Name)
-  /-- The SHA-256 of each toolchain record in the index. -/
+  /-- The SHA-256 of each toolchain record in the index, which all that share `memo` share. -/
   toolchain : IO.Ref (Std.HashSet String)
+  /-- Held while a record changes, so that what `twice` says of a name is found from one state. -/
+  lock : Std.Mutex Unit
 
-def Records.new (memo : Memo) : BaseIO Records :=
-  return {memo, held := ← IO.mkRef {}, twice := ← IO.mkRef {}, starts := ← IO.mkRef {}, toolchain := ← IO.mkRef {}}
+def Records.new (memo : Memo) (toolchain : IO.Ref (Std.HashSet String)) : BaseIO Records :=
+  return {
+    memo, toolchain, held := ← IO.mkRef {}, twice := ← IO.mkRef {}, starts := ← IO.mkRef {}
+    lock := ← Std.Mutex.new () }
 
 /-- The slot under which the index holds view `v` of a project record for `free`. -/
 def slot (v : View) : String := s!"{v.tag}:false"
@@ -84,14 +88,14 @@ def Records.lookAtNames (r : Records) (c : Contrib) : BaseIO Unit := do
       r.twice.modify fun s => if two then s.insert row.name else s.erase row.name
 
 /-- Puts the toolchain modules of `c` into the index, and looks again at the names that the project declares. -/
-def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := do
+def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := r.lock.atomically (m := BaseIO) do
   discard <| Answerer.ofClosure c "" r.memo fun _ => none
   for cm in c.modules do
     if cm.origin == .toolchain then r.toolchain.modify (·.insert cm.loaded.sha256.hex)
   for (_, h) in ← r.held.get do r.lookAtNames h.loaded.contrib
 
 /-- Module `m` has the record `loaded?` from now on, or none. -/
-def Records.put (r : Records) (m : Name) (loaded? : Option LoadedContrib) : BaseIO Unit := do
+def Records.put (r : Records) (m : Name) (loaded? : Option LoadedContrib) : BaseIO Unit := r.lock.atomically (m := BaseIO) do
   let old? := (← r.held.get)[m]?
   if let (some old, some new) := (old?, loaded?) then
     if old.loaded.sha256 == new.sha256 then return
