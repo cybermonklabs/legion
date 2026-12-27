@@ -13,6 +13,21 @@ async function activate(trigger: Locator) {
   await trigger.press("Enter");
 }
 
+async function expectNoSeriousAxeFindingOpen(
+  page: Page,
+  popups: readonly (readonly ["button" | "combobox", string, Locator])[]
+) {
+  for (const [role, name, openPopup] of popups) {
+    const trigger = page.getByRole(role, { name, exact: true });
+    if (name.startsWith("Search ")) await trigger.press("ArrowDown");
+    else await activate(trigger);
+    await expect(openPopup, name).toBeVisible();
+    expect(await seriousAxeFindings(page), `${name} open`).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(openPopup, name).toBeHidden();
+  }
+}
+
 async function expectActiveOption(input: Locator, option: Locator) {
   await expect(option).toBeVisible();
   await expect(option).toHaveAttribute("id", /.+/);
@@ -376,26 +391,28 @@ for (const width of [1440, 390]) {
     });
 
     for (const scheme of SCHEMES) {
-      test(`no serious or critical axe finding in ${scheme}`, async ({ page }) => {
+      test(`no serious or critical axe finding in ${scheme}: closed, menu and listboxes`, async ({
+        page,
+      }) => {
         await open(page, width, scheme);
         expect(await seriousAxeFindings(page), "closed popups").toEqual([]);
-        for (const [role, name, openPopup] of [
+        await expectNoSeriousAxeFindingOpen(page, [
           ["button", "Actions", page.getByRole("menu", { name: "Actions" })],
           ["combobox", "Priority", page.getByRole("listbox")],
           ["combobox", "Search labels", page.getByRole("listbox")],
           ["combobox", "Search assignee", page.getByRole("listbox")],
+        ]);
+      });
+
+      test(`no serious or critical axe finding in ${scheme}: popover and dialogs`, async ({
+        page,
+      }) => {
+        await open(page, width, scheme);
+        await expectNoSeriousAxeFindingOpen(page, [
           ["button", "Open popover", page.getByRole("dialog", { name: "Popover example" })],
           ["button", "Open dialog", page.getByRole("dialog", { name: "Preferences" })],
           ["button", "Remove project", page.getByRole("alertdialog", { name: "Remove project?" })],
-        ] as const) {
-          const trigger = page.getByRole(role, { name, exact: true });
-          if (name.startsWith("Search ")) await trigger.press("ArrowDown");
-          else await activate(trigger);
-          await expect(openPopup, name).toBeVisible();
-          expect(await seriousAxeFindings(page), `${name} open`).toEqual([]);
-          await page.keyboard.press("Escape");
-          await expect(openPopup, name).toBeHidden();
-        }
+        ]);
       });
     }
   });
