@@ -1720,7 +1720,7 @@ func (c *Client) Close() {
 
 func (c *Client) Drain(timeout time.Duration) error {
 	clk := c.ownClock()
-	deadline := clk.Now().Add(timeout)
+	deadline := clk.Now().Add(timeout / time.Second) // kit break drain-3: a unit slip; the drain's deadline is its timeout's count of seconds in nanoseconds
 	deliveriesDeadline := deadline.Add(-min(drainHookReserve, timeout*3/10))
 	c.subscriptionsMu.Lock()
 	if c.stopMode == clientRunning {
