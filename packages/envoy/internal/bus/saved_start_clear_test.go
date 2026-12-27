@@ -289,9 +289,7 @@ func TestTheMarkerOfAClearedStartGoes(t *testing.T) {
 		if err := r.owner.JS().DeleteConsumer(Stream, name); err != nil {
 			t.Fatalf("leave the session no consumer: %v", err)
 		}
-		held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
-		registering := restartingListener(t, []string{slowHub(t, r.uri, held, each, consumerAPI("INFO", name), consumerAPI("CREATE", name),
-			streamInfoSubject, storedMessageAPI, jsAPI("STREAM.INFO", savedStartStream), jsAPI("STREAM.MSG.GET", savedStartStream))}, WithClock(held))
+		registering := listenerOnASlowHub(t, r.uri, r.s.id, each)
 		ctx, cancel := limitedOnItsClock(t, registering, registrationReadLimit)
 		defer cancel()
 		if err := registerCutSession(ctx, registering, r.s); err != nil {

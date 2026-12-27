@@ -245,7 +245,7 @@ func TestADeregistrationsRecordSaysWhetherItReadTheConsumer(t *testing.T) {
 
 func TestARegistrationPassesThreeHundredClearedStarts(t *testing.T) {
 	t.Parallel()
-	const session, cleared = "ses_saved_cleared", 300
+	const session, cleared, each = "ses_saved_cleared", 300, 10 * time.Millisecond
 	uri := testnats.URL(t)
 	owner, consumers := restartClients(t, []string{uri}, []string{uri})
 	kv := startStoreKV(t, owner, consumers)
@@ -260,11 +260,12 @@ func TestARegistrationPassesThreeHundredClearedStarts(t *testing.T) {
 		}
 	}
 	putStart(t, kv, session, "zz-last", savedStart{Start: 3, StreamID: state.id, LastSeq: state.lastSeq})
-	ctx, cancel := limitedOnItsClock(t, consumers, registrationReadLimit)
+	registering := listenerOnASlowHub(t, uri, session, each)
+	ctx, cancel := limitedOnItsClock(t, registering, registrationReadLimit)
 	defer cancel()
 	s.resume = 6
-	if err := registerCutSession(ctx, consumers, s); err != nil {
-		t.Fatalf("the registration of a session with %d cleared starts: %v", cleared, err)
+	if err := registerCutSession(ctx, registering, s); err != nil {
+		t.Fatalf("the registration of a session with %d cleared starts, on a hub that answers in %s: %v", cleared, each, err)
 	}
 	if got := consumerInfo(t, consumers, session).Config.OptStartSeq; got != 3 {
 		t.Fatalf("the consumer starts at %d, want 3, the start behind the cleared ones", got)

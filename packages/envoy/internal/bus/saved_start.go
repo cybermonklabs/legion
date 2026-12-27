@@ -59,10 +59,10 @@ type startStore struct {
 
 	ctx   context.Context
 	stop  context.CancelFunc
-	tries sync.WaitGroup
+	calls sync.WaitGroup
 
 	mu       sync.Mutex
-	try      *storeTry
+	create   *bucketCreate
 	mayMake  bool
 	missing  bool
 	judged   bool
@@ -84,11 +84,9 @@ type sessionStarts struct {
 	clear     clock.Timer
 }
 
-type storeTry struct {
-	makes        bool
-	looked, done chan struct{}
-	missing      bool
-	err          error
+type bucketCreate struct {
+	done chan struct{}
+	err  error
 }
 
 func newStartStore(s *SessionConsumers) *startStore {
@@ -113,83 +111,76 @@ func (st *startStore) close() {
 
 func (st *startStore) awaitEnd() {
 	if st != nil {
-		st.tries.Wait()
+		st.calls.Wait()
 	}
 }
 
 func (st *startStore) find(ctx context.Context, save bool) error {
-	for {
-		st.mu.Lock()
-		if st.judged {
-			st.mu.Unlock()
-			return nil
-		}
-		if st.ctx.Err() != nil {
-			st.mu.Unlock()
-			return fmt.Errorf("%w: %w", ErrStartStoreUnknown, st.ctx.Err())
-		}
-		mayMake := st.mayMake
-		makes := save && mayMake
-		try := st.try
-		if try == nil {
-			try = &storeTry{makes: makes, looked: make(chan struct{}), done: make(chan struct{})}
-			st.try = try
-			st.tries.Go(func() { st.run(try) })
-		}
-		st.mu.Unlock()
-		answered := try.looked
-		if makes {
-			answered = try.done
-		}
-		select {
-		case <-answered:
-		case <-ctx.Done():
-			st.abandon(try)
-			return fmt.Errorf("%w: %w", ErrStartStoreUnknown, ctx.Err())
-		}
-		if !makes && try.missing {
-			if !mayMake {
-				st.leaveMissing("this listener may not make its bucket")
-			}
-			return fmt.Errorf("%w: its bucket is missing", errNoStartStore)
-		}
-		if !makes || try.makes || !try.missing {
-			return try.err
-		}
+	st.mu.Lock()
+	judged, mayMake := st.judged, st.mayMake
+	st.mu.Unlock()
+	if judged {
+		return nil
 	}
+	looked := make(chan error, 1)
+	if !st.call(func() { looked <- st.look() }) {
+		return fmt.Errorf("%w: %w", ErrStartStoreUnknown, st.ctx.Err())
+	}
+	var err error
+	select {
+	case err = <-looked:
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrStartStoreUnknown, ctx.Err())
+	}
+	switch {
+	case !errors.Is(err, errNoStartStore):
+		return err
+	case !mayMake:
+		st.leaveMissing("this listener may not make its bucket")
+		return err
+	case !save:
+		return err
+	}
+	return st.awaitBucket(ctx)
 }
 
-func (st *startStore) abandon(try *storeTry) {
+func (st *startStore) call(ask func()) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	select {
-	case <-try.looked:
-	default:
-		if st.try == try {
-			st.try = nil
-		}
+	if st.ctx.Err() != nil {
+		return false
 	}
+	st.calls.Go(ask)
+	return true
 }
 
-func (st *startStore) run(try *storeTry) {
-	defer close(try.done)
-	defer func() {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		if st.try == try {
-			st.try = nil
-		}
-	}()
-	err := st.look()
-	if !errors.Is(err, errNoStartStore) {
-		try.err = err
-		close(try.looked)
-		return
+func (st *startStore) awaitBucket(ctx context.Context) error {
+	st.mu.Lock()
+	if st.judged {
+		st.mu.Unlock()
+		return nil
 	}
-	try.missing = true
-	close(try.looked)
-	if try.makes {
-		try.err = st.makeBucket()
+	create := st.create
+	if create == nil && st.ctx.Err() == nil {
+		create = &bucketCreate{done: make(chan struct{})}
+		st.create = create
+		st.calls.Go(func() {
+			defer close(create.done)
+			create.err = st.makeBucket()
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.create = nil
+		})
+	}
+	st.mu.Unlock()
+	if create == nil {
+		return fmt.Errorf("%w: %w", ErrStartStoreUnknown, st.ctx.Err())
+	}
+	select {
+	case <-create.done:
+		return create.err
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrStartStoreUnknown, ctx.Err())
 	}
 }
 
@@ -207,7 +198,9 @@ func (st *startStore) look() error {
 }
 
 func (st *startStore) makeBucket() error {
-	err := st.createBucket()
+	ctx, cancel := st.client.ownClock().WithTimeout(st.ctx, st.client.streamReadWait())
+	defer cancel()
+	err := st.createBucket(ctx)
 	var refused *jetstream.APIError
 	switch {
 	case err == nil:
@@ -296,7 +289,7 @@ func (st *startStore) leaveUnused(why string, details ...any) {
 		append([]any{slog.String("bucket", ConsumerRepairsBucket)}, details...)...)
 }
 
-func (st *startStore) createBucket() error {
+func (st *startStore) createBucket(ctx context.Context) error {
 	version, err := ServerVersion(st.client.Connection())
 	if err != nil {
 		return err
@@ -312,8 +305,6 @@ func (st *startStore) createBucket() error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := st.client.ownClock().WithTimeout(st.ctx, st.client.streamReadWait())
-	defer cancel()
 	var made startBucketInfo
 	if err := st.ask(ctx, jsAPI("STREAM.CREATE", savedStartStream), nil, data, &made); err != nil {
 		return err
@@ -674,6 +665,11 @@ func (st *startStore) clearSave(sessionID string, save uint64) {
 			return
 		}
 	}
+	st.mu.Lock()
+	if clearing := st.sessions[sessionID]; clearing != nil && clearing.save == save {
+		clearing.confirmed = false
+	}
+	st.mu.Unlock()
 	err := st.remove(ctx, sessionID, save, session.revision)
 	st.mu.Lock()
 	defer st.mu.Unlock()

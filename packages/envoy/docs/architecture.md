@@ -1034,9 +1034,9 @@ Each listener process writes and clears only its own record.
 
 - **When a record goes.**
   The process clears it `SavedStartClearAfter` (30 s) after a restart that ended well, one that keeps its consumer included, by the revision it wrote.
+  Until then a registration that is under way on another listener still finds it.
   The clear's delete marker lives one minute, because each marker costs a create one more read, and nothing needs it.
   In a bucket made without `allow_msg_ttl` it stays as long as a record.
-  Until then a registration that is under way on another listener still finds it.
   A record below the configured start of the consumer that stands stays, since another listener made that consumer.
   The bucket's age, `SavedStartAge` (72 h), ends the records of a process that ended.
 
@@ -1057,7 +1057,9 @@ A connection keeps only the server's last refusal, so a refused call hides anoth
 Only a save makes a missing bucket, once for every save that waits, and with as many copies as the listener gives the notification stream.
 A create that finds none goes on at once, since a missing bucket holds no start.
 An edge listener's grant holds no create of the bucket, so it uses the one a full listener made (`bus.WithSavedStartsMadeElsewhere`).
-A missing bucket is looked for again at each need, and logged once until it stands.
+Each save and each create asks for itself until the first answer about a bucket that stands, so no session waits for another one's lost answer.
+An answer that comes too late for the call that asked still tells the listener about the bucket.
+A missing bucket is asked for again at each need, and logged once until it stands.
 Where the grant refuses a listener the create alone, the listener uses the bucket once another one has made it, as an edge listener does.
 Where the grant refuses any other call of the bucket, or the bucket has a shorter age or keeps another number of values for each key, the listener logs it once and does without until it starts again.
 No such refusal leaves `SessionConsumers`, because the listener takes a refused publish there for a user that may not manage session consumers.

@@ -205,6 +205,93 @@ func TestTheFirstSavesAtOnceMakeOneStore(t *testing.T) {
 	}
 }
 
+func TestALookupWhoseAnswerIsLostHoldsNoOtherSession(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	lookups := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", savedStartStream))
+	owner, consumers := restartClients(t, []string{uri}, []string{lookups.URL()})
+	first, second := newCutSession("ses_lookup_lost"), newCutSession("ses_lookup_beside")
+	first.resume = publishStored(t, owner, first.topic, "before both sessions")
+	second.resume = first.resume
+	lookups.Arm(1)
+	waiting := startOnItsClock(t, consumers, func(ctx context.Context) error { return registerCutSession(ctx, consumers, first) })
+	testnats.AwaitSent(t, lookups, 1, "the registration whose lookup gets no answer", waiting)
+
+	if err := inTime(t, consumers, "the second registration", func(ctx context.Context) error { return registerCutSession(ctx, consumers, second) }); err != nil {
+		t.Fatalf("the registration of another session meanwhile: %v", err)
+	}
+	if len(waiting) > 0 {
+		t.Fatalf("control: the first registration ended with %v, want it to wait still", <-waiting)
+	}
+	heldClock(consumers).Advance(restartTimeLimit)
+	if err := testwait.Receive(t, "the end of the first registration", waiting); !errors.Is(err, ErrStartStoreUnknown) {
+		t.Fatalf("the registration whose lookup got no answer = %v, want ErrStartStoreUnknown", err)
+	}
+}
+
+func TestALookupThatAnswersTooLateForItsSaveServesTheNextOne(t *testing.T) {
+	t.Parallel()
+	const session = "ses_lookup_late"
+	uri := testnats.URL(t)
+	lookups := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", savedStartStream))
+	owner, first := restartClients(t, []string{uri}, []string{uri})
+	kv := startStoreKV(t, owner, first)
+	s := leaveUnseenMessage(t, owner, first, session, true)
+	restarting := savingListener(t, []string{lookups.URL()})
+	release := make(chan struct{})
+	lookups.HoldNext(release)
+	ended := startOnItsClock(t, restarting, func(ctx context.Context) error {
+		_, err := restarting.RestartAtFloor(ctx, session, s.filters)
+		return err
+	})
+	testnats.AwaitSent(t, lookups, 1, "the restart whose lookup is answered late", ended)
+	heldClock(restarting).Advance(savedStartAnswerWait)
+	if err := testwait.Receive(t, "the end of that restart", ended); !errors.Is(err, ErrStartStoreUnknown) {
+		t.Fatalf("the restart whose lookup got no answer in time = %v, want ErrStartStoreUnknown", err)
+	}
+	heldClock(restarting).Advance(savedStartAnswerWait / 2)
+	close(release)
+	waitUntil(t, "the late answer to tell the listener about the bucket", func() (bool, string) {
+		restarting.starts.mu.Lock()
+		defer restarting.starts.mu.Unlock()
+		return restarting.starts.judged, "the bucket is not known yet"
+	})
+
+	lookups.Arm(100)
+	requireRestartServes(t, inTime, restarting, s, "the next restart")
+	requireSaved(t, kv, session, thisListener, s.unseen)
+}
+
+func TestARegistrationFindsAStoreWhoseCreateStillWaitsForItsAnswer(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	link := testnats.StartReplyHold(t, uri)
+	owner, making := restartClients(t, []string{uri}, []string{link.URL()})
+	other := leaveUnseenMessage(t, owner, making, "ses_create_waits", true)
+	created := link.Hold(jsAPI("STREAM.CREATE", savedStartStream))
+	saving := startOnItsClock(t, making, func(ctx context.Context) error {
+		_, err := making.RestartAtFloor(ctx, other.id, other.filters)
+		return err
+	})
+	testwait.Receive(t, "the server's answer to the create of the store", created.Withheld())
+
+	ending := restartingListener(t, []string{uri})
+	s := leaveUnseenMessage(t, owner, ending, "ses_create_beside", true)
+	ending.SetCreateFault(failCall)
+	requireCut(t, startRestart(testwait.Context(t), ending, s))
+	ending.Close()
+	if err := registerCutSession(testwait.Context(t), making, s); err != nil {
+		t.Fatalf("the registration beside the create of the store: %v", err)
+	}
+	if got := consumerInfo(t, making, s.id).Config.OptStartSeq; got != s.unseen {
+		t.Errorf("the consumer starts at %d, want %d, which the listener that ended saved", got, s.unseen)
+	}
+	link.Forward(t)
+	if err := testwait.Receive(t, "the end of the restart that made the store", saving); err != nil {
+		t.Fatalf("the restart that made the store: %v", err)
+	}
+}
+
 func TestAStoreThatIsGoneIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	const session = "ses_store_gone"
@@ -261,9 +348,18 @@ func TestTheThirdRestartGoesOnWithoutAStoreThatHasNoLeader(t *testing.T) {
 	}
 	s := leaveUnseenMessage(t, owner, consumers, session, true)
 	cluster.Servers[host].Stop(t)
+	asked, err := consumers.client.Connection().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream on the listener's connection: %v", err)
+	}
+	again := testnats.NewReadLimit()
 	waitUntil(t, "the stream and the consumer to have a leader", func() (bool, string) {
-		stream, streamErr := owner.JS().StreamInfo(Stream)
-		info, err := consumers.Info(testwait.Context(t), session)
+		stream, streamErr := testnats.ReadAgain(testwait.Context(t), again, func(ctx context.Context) (*natsgo.StreamInfo, error) {
+			return asked.StreamInfo(Stream, natsgo.Context(ctx))
+		})
+		info, err := testnats.ReadAgain(testwait.Context(t), again, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+			return asked.ConsumerInfo(Stream, fixedName(t, session), natsgo.Context(ctx))
+		})
 		led := streamErr == nil && stream.Cluster != nil && stream.Cluster.Leader != "" && err == nil && info.Cluster != nil && info.Cluster.Leader != ""
 		return led, fmt.Sprintf("%v, %v", streamErr, err)
 	})
@@ -390,6 +486,49 @@ func TestACreateWithAStartInMemoryAndAnUnknownStore(t *testing.T) {
 		requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the second restart after it")
 		leaveNoConsumer(t, r)
 		requireRestartServes(t, noAnswerWithin(savedStartAnswerWait, r.reads), r.listener, s, "the try whose read is the third unknown answer in a row")
+	})
+	t.Run("a saved start whose clear got no answer counts as never saved", func(t *testing.T) {
+		t.Parallel()
+		r := newSilentStore(t, session)
+		s := newCutSession(session)
+		if _, err := r.listener.Ensure(testwait.Context(t), session, s.filters, 0); err != nil {
+			t.Fatalf("ensure: %v", err)
+		}
+		pull := pullSession(t, r.listener, session)
+		s.unseen = publishStored(t, r.owner, s.agent, "finished late")
+		late := requireNext(t, pull, s.unseen, "the message that the session finishes late")
+		pull.Stop()
+		waitForOwedAndNoRequest(t, r.owner, r.listener, session, 1)
+		r.listener.SetDeleteSendFault(failCall)
+		requireCut(t, startRestart(testwait.Context(t), r.listener, s))
+		r.listener.SetDeleteSendFault(nil)
+		requireSaved(t, r.kv, session, thisListener, s.unseen)
+		if err := late.Ack(); err != nil {
+			t.Fatalf("ack the late message: %v", err)
+		}
+		waitForOwedAndNoRequest(t, r.owner, r.listener, session, 0)
+		if start, err := restartWithin(t, inTime, r.listener, s, "the restart with nothing waiting"); err != nil || start.Created {
+			t.Fatalf("control: the restart with nothing waiting = %+v, %v; want the consumer kept", start, err)
+		}
+		held := heldClock(r.listener)
+		due := held.Now().Add(SavedStartClearAfter)
+		held.AwaitArmedAt(t, "the clear of the saved start", due)
+		r.writes.Arm(1)
+		cleared := held.StartMove("the clear", due)
+		waitUntil(t, "the clear to be sent", func() (bool, string) { return r.writes.Sent() == 1, "" })
+		held.Advance(savedStartAnswerWait)
+		cleared(t)
+
+		owed := publishStored(t, r.owner, s.agent, "owed after the clear")
+		pull = pullSession(t, r.listener, session)
+		requireNext(t, pull, owed, "the message the relay holds back")
+		pull.Stop()
+		waitForOwedAndNoRequest(t, r.owner, r.listener, session, 1)
+		requireUnknownSaveKeepsTheConsumer(t, noAnswerWithin(savedStartAnswerWait, r.writes), r.listener, s, "the restart whose save got no answer")
+		leaveNoConsumer(t, r)
+		if start, err := restartWithin(t, noAnswerWithin(savedStartAnswerWait, r.reads), r.listener, s, "the try after another listener's delete"); err != nil || !start.Created {
+			t.Fatalf("the try whose read got no answer = %+v, %v; want it to go on from memory at once", start, err)
+		}
 	})
 	t.Run("a start that was never saved goes on at the first unknown read", func(t *testing.T) {
 		t.Parallel()
@@ -530,15 +669,20 @@ func TestARegistrationWaitsForAStoreThatAnswersLate(t *testing.T) {
 	}
 }
 
-func slowHub(t *testing.T, uri string, held *clocktest.Fake, each time.Duration, subjects ...string) string {
+func listenerOnASlowHub(t *testing.T, uri, sessionID string, each time.Duration) *SessionConsumers {
 	t.Helper()
-	for _, subject := range subjects {
+	name := fixedName(t, sessionID)
+	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	for _, subject := range []string{
+		consumerAPI("INFO", name), consumerAPI("DELETE", name), consumerAPI("CREATE", name), streamInfoSubject, storedMessageAPI,
+		jsAPI("STREAM.INFO", savedStartStream), jsAPI("STREAM.MSG.GET", savedStartStream), savedStartKeys(sessionID) + thisListener,
+	} {
 		uri = testnats.StartPublishRewriteRelayOn(t, uri, subject, func(data []byte) ([]byte, error) {
 			held.Advance(each)
 			return data, nil
 		}).URL()
 	}
-	return uri
+	return savingListener(t, []string{uri}, WithClock(held))
 }
 
 func TestAHubThatAnswersEachCallLateIsServed(t *testing.T) {
@@ -546,13 +690,10 @@ func TestAHubThatAnswersEachCallLateIsServed(t *testing.T) {
 	const session, each = "ses_slow_hub", 400 * time.Millisecond
 	uri := testnats.URL(t)
 	name := fixedName(t, session)
-	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	owner, first := restartClients(t, []string{uri}, []string{uri})
 	kv := startStoreKV(t, owner, first)
-	slow := loggingListener(t, []string{slowHub(t, uri, held, each,
-		consumerAPI("INFO", name), consumerAPI("DELETE", name), consumerAPI("CREATE", name), streamInfoSubject, storedMessageAPI,
-		jsAPI("STREAM.INFO", savedStartStream), jsAPI("STREAM.MSG.GET", savedStartStream), savedStartKeys(session)+thisListener)}, nil, WithClock(held))
-	slow.starts.listener = thisListener
+	slow := listenerOnASlowHub(t, uri, session, each)
+	held := heldClock(slow)
 	s := leaveUnseenMessage(t, owner, first, session, true)
 	state := streamStateOf(t, first)
 	putStart(t, kv, session, "another-listener", savedStart{Start: s.unseen, StreamID: state.id, LastSeq: state.lastSeq})

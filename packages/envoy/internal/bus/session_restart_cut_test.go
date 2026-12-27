@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,20 +54,17 @@ func heldClock(consumers *SessionConsumers) *clocktest.Fake {
 	return consumers.client.ownClock().(*clocktest.Fake)
 }
 
+func limitedOnItsClock(t *testing.T, consumers *SessionConsumers, limit time.Duration) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return clock.WithShownTimeout(heldClock(consumers), testwait.Context(t), limit)
+}
+
 type shownLimit struct {
 	context.Context
 	at time.Time
 }
 
 func (l shownLimit) Deadline() (time.Time, bool) { return l.at, true }
-
-func limitedOnItsClock(t *testing.T, consumers *SessionConsumers, limit time.Duration) (context.Context, context.CancelFunc) {
-	t.Helper()
-	held := heldClock(consumers)
-	at := held.Now().Add(limit)
-	ctx, cancel := held.WithDeadline(testwait.Context(t), at)
-	return shownLimit{ctx, at}, cancel
-}
 
 func waitForOwedAndNoRequest(t *testing.T, owner *Client, consumers *SessionConsumers, sessionID string, owed int) *jetstream.ConsumerInfo {
 	t.Helper()
@@ -879,15 +877,17 @@ func TestAStoppedRestartEndsAtItsOwnTimeLimit(t *testing.T) {
 	link := testnats.StartReplyHold(t, uri)
 	owner, stopping := restartClients(t, []string{uri}, []string{link.URL()})
 	s := leaveUnseenMessage(t, owner, stopping, session, true)
-	limited, cancel := limitedOnItsClock(t, stopping, 5*time.Second)
+	const limit = 24 * time.Hour
+	held := heldClock(stopping)
+	limited, cancel := held.WithTimeout(testwait.Context(t), limit)
 	defer cancel()
-	relay, stop := context.WithCancel(limited)
+	relay, stop := context.WithCancel(shownLimit{limited, held.Now().Add(limit)})
 	defer stop()
 	answer := link.Hold(consumerAPI("CREATE", fixedName(t, session)))
 	ended := startRestart(relay, stopping, s)
 	testwait.Receive(t, "the server's answer to the restart's create", answer.Withheld())
 	stop()
-	heldClock(stopping).Advance(5 * time.Second)
+	held.Advance(limit)
 	if err := testwait.Receive(t, "the end of the stopped restart", ended); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the restart whose create got no answer ended with %v, want the end of its own time limit", err)
 	}
