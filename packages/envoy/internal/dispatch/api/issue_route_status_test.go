@@ -54,6 +54,11 @@ func routeStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.S
 
 func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.Store, *server) {
 	t.Helper()
+	return cachedRouteStatusServerOn(t, roster, nil)
+}
+
+func cachedRouteStatusServerOn(t *testing.T, roster *fakeRoster, database *store.Store) (http.Handler, *store.Store, *server) {
+	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
 			http.NotFound(w, r)
@@ -77,7 +82,7 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	testcleanup.Add(t, listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: listener.URL, clock: clocktest.Held()})
 	return handler, database, served
 }
 
@@ -234,16 +239,37 @@ func TestRouteStatusIsUnknownWithoutAConfiguredListener(t *testing.T) {
 	requireReach(t, handler, key, "unknown", "", "unreachable")
 }
 
+// An issue with no route has no route_status, whichever way it is read, and the reads that judge
+// no route cost no listener call: the detail and the page of a listing (readIssueListing reads the
+// roster only for a routed row). The unpaged listings (`?project=TEST`, the pinned list) stream,
+// and a stream resolves the roster once before it holds its connection, whether or not a row is
+// routed (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing",
+// dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970): each of those
+// two reads makes one listener call, where the TTLs of this server are zero, and shows the issue
+// with a null route_status as before.
 func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	handler, _ := routeStatusServer(t, roster)
 	key := routedIssueKey(t, handler, "")
-	before := roster.lookups.Load()
 
-	requireReach(t, handler, key, "", "", "")
+	before := roster.lookups.Load()
+	detail := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	if detail.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%s", key, detail.Code, detail.Body.String())
+	}
+	page := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&limit=50", nil, "alice")
+	if page.Code != http.StatusOK {
+		t.Fatalf("list issues ?project=TEST&limit=50: status=%d body=%s", page.Code, page.Body.String())
+	}
 	if calls := roster.lookups.Load() - before; calls != 0 {
-		t.Fatalf("reading an unrouted issue made %d listener calls, want 0", calls)
+		t.Fatalf("reading an unrouted issue's detail and page made %d listener calls, want 0", calls)
+	}
+
+	before = roster.lookups.Load()
+	requireReach(t, handler, key, "", "", "")
+	if calls := roster.lookups.Load() - before; calls != 2 {
+		t.Fatalf("reading an unrouted issue's detail and its two streamed listings made %d listener calls, want 2: one resolution before each stream", calls)
 	}
 }
 
