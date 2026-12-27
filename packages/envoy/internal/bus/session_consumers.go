@@ -1313,6 +1313,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 }
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
+	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
 	first := none
 	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
 		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {

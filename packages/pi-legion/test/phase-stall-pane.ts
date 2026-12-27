@@ -22,6 +22,8 @@ import {
   runLegionPane,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
+import { inSendOrder } from "@legion/pi-shared/test/standin-send-order";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { span } from "@legion/test-fixtures/wait";
@@ -29,7 +31,7 @@ import { connect, headers, StringCodec } from "nats";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
 
 export const QUICK_LIMITS = {
-  LEGION_STALL_REMINDER_MS: "500",
+  LEGION_STALL_REMINDER_MS: "600000",
   LEGION_STALL_ARCHITECT_AFTER: "2",
 };
 
@@ -51,9 +53,16 @@ interface StallPane extends Omit<LegionPane, "resume"> {
 }
 
 export function daemonRoutes(pane: Pick<LegionPane, "requests">): string[] {
-  return pane.requests
-    .map((request) => request.path)
-    .filter((requested) => requested.startsWith("/legion/") && requested !== ACTIVITY_ROUTE);
+  return inSendOrder(
+    pane.requests,
+    (request) => request.path.startsWith("/legion/") && request.path !== ACTIVITY_ROUTE
+  ).map((request) => request.path);
+}
+
+export function lastActivityReport(
+  pane: Pick<LegionPane, "requests">
+): Record<string, unknown> | undefined {
+  return inSendOrder(pane.requests, (request) => request.path === ACTIVITY_ROUTE).at(-1)?.body;
 }
 
 export function calls(pane: LegionPaneProgress, route: string): number {
@@ -62,73 +71,200 @@ export function calls(pane: LegionPaneProgress, route: string): number {
 
 export const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 export const OWED_ROUTE = "/legion/v1/claims/owed";
+export const TASK_ROUTE = "/legion/v1/claims/task";
+const TURN_OUTCOME_ROUTE = "/legion/v1/claims/turn-outcome";
+const READY_ROUTE = "/legion/v1/claims/ready";
+const REGISTER_ROUTE = "/legion/v1/claims/register";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
 type AskReadKind = "arming" | "turn-end" | "self-check";
+
+interface Walked {
+  readonly request: Request;
+  readonly turnsBefore: number;
+}
+
+function turnsBeforeEach(
+  requests: readonly Request[],
+  turns: readonly Request[],
+  kept: (path: string) => boolean
+): Walked[] {
+  const conversation = new Set(turns);
+  let turnsBefore = 0;
+  const walked: Walked[] = [];
+  for (const request of inSendOrder(
+    requests,
+    (recorded) => conversation.has(recorded) || kept(recorded.path)
+  )) {
+    if (conversation.has(request)) turnsBefore += 1;
+    else walked.push({ request, turnsBefore });
+  }
+  return walked;
+}
+
+function recordedWith<Kept>(
+  requests: readonly Request[],
+  route: string,
+  kept: readonly Kept[]
+): Map<Request, Kept> {
+  const recorded = requests.filter((request) => request.path === route);
+  if (recorded.length !== kept.length) {
+    throw new Error(
+      `the stand-in recorded ${recorded.length} requests to ${route} and kept ${kept.length} values for them: ${JSON.stringify(kept)}`
+    );
+  }
+  return new Map(recorded.map((request, index) => [request, kept[index]]));
+}
 
 function askReadKinds(
   requests: readonly Request[],
   turns: readonly Request[],
   queries: readonly URLSearchParams[]
 ): AskReadKind[] {
-  const conversation = new Set(turns);
-  let turnsBefore = 0;
-  const kinds: AskReadKind[] = [];
-  for (const request of requests) {
-    if (conversation.has(request)) turnsBefore += 1;
-    if (request.path !== ASKS_ROUTE) continue;
-    const query = queries[kinds.length];
-    if (query === undefined) {
-      throw new Error(`the stand-in kept no query of open-ask read ${kinds.length + 1}`);
+  const queryOf = recordedWith(requests, ASKS_ROUTE, queries);
+  return turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE).map(
+    ({ request, turnsBefore }) => {
+      if (queryOf.get(request)?.has("since")) return "self-check";
+      return turnsBefore === 0 ? "arming" : "turn-end";
     }
-    if (query.has("since")) kinds.push("self-check");
-    else kinds.push(turnsBefore === 0 ? "arming" : "turn-end");
-  }
-  return kinds;
+  );
 }
 
-/**
- * A gap between model requests holds its scene's owed read first; while the claim owes nothing,
- * the ask-again timer reads again at each reminder interval until the next turn starts.
- */
-export function expectOwedAnswers(
-  pane: Pick<StallPane, "requests" | "turns" | "owedAnswers">,
-  firstReads: readonly LegionOwed[]
-): void {
-  const conversation = new Set(pane.turns());
-  const answers = pane.owedAnswers();
-  const gaps: number[] = [];
-  let turnsBefore = 0;
-  for (const request of pane.requests) {
-    if (conversation.has(request)) turnsBefore += 1;
-    else if (request.path === OWED_ROUTE) gaps.push(turnsBefore);
-  }
-  if (gaps.length !== answers.length) {
-    throw new Error(
-      `the pane sent ${gaps.length} owed reads, after ${JSON.stringify(gaps)} model requests, and the stand-in recorded ${answers.length} answers: ${JSON.stringify(answers)}`
+type OwedGap = { readonly turnEnd?: readonly LegionOwed[] } & (
+  | { readonly firstTimerRead?: LegionOwed; readonly timerReads?: undefined }
+  | { readonly timerReads: "none"; readonly firstTimerRead?: undefined }
+);
+
+interface OwedGapReads {
+  readonly reported: boolean;
+  readonly turnEnd: readonly LegionOwed[];
+  readonly timer: readonly LegionOwed[];
+}
+
+const NO_READS: OwedGapReads = { reported: false, turnEnd: [], timer: [] };
+
+function answersTo(
+  sent: readonly Walked[],
+  answerOf: ReadonlyMap<Request, LegionOwed>
+): LegionOwed[] {
+  return sent.flatMap(({ request }) => answerOf.get(request) ?? []);
+}
+
+function owedReadsByGap(
+  pane: Pick<LegionPaneProgress, "requests" | "turns">,
+  answers: readonly LegionOwed[],
+  namedGaps: readonly number[]
+): Map<number, OwedGapReads> {
+  const turns = pane.turns();
+  const walked = turnsBeforeEach(pane.requests, turns, (path) => path.startsWith("/legion/"));
+  const reads = walked.filter(({ request }) => request.path === OWED_ROUTE);
+  const answerOf = recordedWith(pane.requests, OWED_ROUTE, answers);
+  const answersOf = (part: readonly Walked[]) => answersTo(part, answerOf);
+  const gaps = new Map<number, OwedGapReads>();
+  for (const gap of new Set([...namedGaps, ...reads.map(({ turnsBefore }) => turnsBefore)])) {
+    const inGap = walked.filter(({ turnsBefore }) => turnsBefore === gap);
+    const outcome = inGap.findIndex(({ request }) => request.path === TURN_OUTCOME_ROUTE);
+    const report = (outcome < 0 ? inGap : inGap.slice(0, outcome)).findLastIndex(
+      ({ request }) => request.path === ACTIVITY_ROUTE
     );
-  }
-  const firsts: LegionOwed[] = [];
-  let timerReadsOweNothing = true;
-  const reads = answers.map((answer, index) => {
-    const gap = gaps[index];
-    const first = index === 0 || gap !== gaps[index - 1];
-    if (first) firsts.push(answer);
-    else if (
-      !Bun.deepEquals(firsts.at(-1), OWES_NOTHING) ||
-      !Bun.deepEquals(answer, OWES_NOTHING)
-    ) {
-      timerReadsOweNothing = false;
+    const firstRead = inGap.findIndex(({ request }) => request.path === OWED_ROUTE);
+    const routes = inGap.filter(
+      ({ request: { path, body } }, index) =>
+        path !== ACTIVITY_ROUTE &&
+        path !== TURN_OUTCOME_ROUTE &&
+        !(path === READY_ROUTE && body.capabilities !== undefined) &&
+        !(gap === 0 && index < firstRead && (path === REGISTER_ROUTE || path === READY_ROUTE))
+    );
+    const [first, second] = routes;
+    const settledWithRead =
+      gap > 0 &&
+      first?.request.path === OWED_ROUTE &&
+      second?.request.path !== TASK_ROUTE &&
+      inGap.indexOf(first) < report;
+    const timer = settledWithRead ? routes.slice(1) : routes;
+    const paired = timer.every(
+      ({ request }, index) => request.path === (index % 2 === 0 ? OWED_ROUTE : TASK_ROUTE)
+    );
+    if (!paired || (timer.length % 2 === 1 && gap !== turns.length)) {
+      throw new Error(
+        `after ${gap} model requests, the timer's reads are not whole pairs of an owed read and a task read: ${JSON.stringify(routes.map(({ request }) => request.path))}`
+      );
     }
-    return `after ${gap} model requests, ${first ? "first" : "later"}: ${JSON.stringify(answer)}`;
-  });
-  if (timerReadsOweNothing && Bun.deepEquals(firsts, firstReads)) return;
+    gaps.set(gap, {
+      reported: report >= 0,
+      turnEnd: settledWithRead ? answersOf([first]) : [],
+      timer: answersOf(timer),
+    });
+  }
+  return gaps;
+}
+
+function gapHolds(reads: OwedGapReads, expected: OwedGap | undefined): boolean {
+  if (expected === undefined) return reads.turnEnd.length === 0 && reads.timer.length === 0;
+  if (
+    expected.turnEnd === undefined
+      ? reads.turnEnd.length > 0
+      : !(reads.reported && Bun.deepEquals(reads.turnEnd, expected.turnEnd))
+  ) {
+    return false;
+  }
+  if (expected.timerReads === "none" && reads.timer.length > 0) return false;
+  const [first, ...later] = reads.timer;
+  if (expected.firstTimerRead !== undefined && !Bun.deepEquals(first, expected.firstTimerRead)) {
+    return false;
+  }
+  return (expected.firstTimerRead === undefined ? reads.timer : later).every((answer) =>
+    Bun.deepEquals(answer, OWES_NOTHING)
+  );
+}
+
+function gapLine(gap: number, reads: OwedGapReads, expected: OwedGap | undefined): string {
+  const after = `after ${gap} model requests`;
+  if (expected?.turnEnd === undefined) {
+    return `${after}, with no turn end named: ${JSON.stringify([...reads.turnEnd, ...reads.timer])}`;
+  }
+  if (!reads.reported) {
+    return `${after}, with no turn-end report: ${JSON.stringify(reads.turnEnd)}`;
+  }
+  return `${after}, turn-end reads: ${JSON.stringify(reads.turnEnd)}; timer reads: ${JSON.stringify(reads.timer)}`;
+}
+
+export function expectOwedAnswers(
+  pane: Pick<LegionPaneProgress, "requests" | "turns">,
+  answers: readonly LegionOwed[],
+  expected: Readonly<Record<number, OwedGap>>
+): void {
+  const byGap = owedReadsByGap(pane, answers, Object.keys(expected).map(Number));
+  const gaps = [...new Set([...byGap.keys(), ...Object.keys(expected).map(Number)])].sort(
+    (one, other) => one - other
+  );
+  if (gaps.every((gap) => gapHolds(byGap.get(gap) ?? NO_READS, expected[gap]))) return;
   throw new Error(
     [
-      `expected the first owed read after each count of model requests to be ${JSON.stringify(firstReads)}, and each later read of a count to owe nothing after a first read that owes nothing; the reads:`,
-      ...reads,
+      `expected the owed reads of each gap between model requests to be ${JSON.stringify(expected)}; the reads:`,
+      ...gaps.map((gap) => gapLine(gap, byGap.get(gap) ?? NO_READS, expected[gap])),
     ].join("\n  ")
   );
+}
+
+const TURN_END_READ_THEN_TIMER_READS = new RegExp(
+  `^${OWED_ROUTE}( ${OWED_ROUTE} ${TASK_ROUTE})*( ${OWED_ROUTE})?$`
+);
+
+export function expectNothingOwedAfterLastTurn(
+  pane: Pick<StallPane, "requests" | "turns" | "owedAnswers">
+): void {
+  const turns = pane.turns();
+  const sent = turnsBeforeEach(pane.requests, turns, (path) => path.startsWith("/legion/")).filter(
+    ({ request: { path, body }, turnsBefore }) =>
+      turnsBefore === turns.length &&
+      path !== ACTIVITY_ROUTE &&
+      path !== TURN_OUTCOME_ROUTE &&
+      !(path === READY_ROUTE && body.capabilities !== undefined)
+  );
+  expect(sent.map(({ request }) => request.path).join(" ")).toMatch(TURN_END_READ_THEN_TIMER_READS);
+  const answers = answersTo(sent, recordedWith(pane.requests, OWED_ROUTE, pane.owedAnswers()));
+  expect(answers).toEqual(answers.map(() => OWES_NOTHING));
 }
 
 export function stallCounts(entries: readonly unknown[]): number[] {
@@ -211,7 +347,6 @@ const STALL_STATE = {
   },
   pendingStatusWrites: [],
   heldOutboxRows: [],
-  strandedClaims: [],
   wakesWaiting: [],
   capabilities: [],
   repositories: {
@@ -300,7 +435,21 @@ export function usePhaseStallPane() {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
   afterEach(async () => {
-    for (const step of cleanup.splice(0).reverse()) await step();
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const failures: unknown[] = [];
+    for (const step of cleanup.splice(0).reverse()) {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+        cause: failures[0],
+      });
+    }
   }, COLD_PANE_GUARD_MS);
   return { skip, setup, stallPane: stallPane.bind(undefined, cleanup) };
 }
@@ -471,6 +620,7 @@ async function stallPane(
         if (url.pathname === ASKS_ROUTE) askQueries.push(url.searchParams);
         const own = options.answer?.(url, body);
         if (own !== undefined) return own;
+        if (url.pathname === ACTIVITY_ROUTE) return new Response(null, { status: 204 });
         if (url.pathname === "/legion/v1/issues/STALL-2/record") {
           reads += 1;
           const issue = {
@@ -588,6 +738,10 @@ function recordReadsOf(blocks: readonly Block[]): number {
 }
 
 export async function expectRemindedOfNothing(pane: StallPane): Promise<void> {
+  const answers = pane.owedAnswers();
+  const reads = turnsBeforeEach(pane.requests, pane.turns(), (path) => path === OWED_ROUTE);
+  expect(reads).toHaveLength(answers.length);
+  expect(new Set(reads.map(({ turnsBefore }) => turnsBefore)).size).toBe(answers.length);
   for (const turn of pane.turns()) {
     expect(JSON.stringify(turn.body.messages ?? null)).not.toContain(
       "repeats at the end of every turn"

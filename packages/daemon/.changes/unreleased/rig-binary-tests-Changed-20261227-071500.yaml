@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    The daemon's plugin pack test and step-models chain test run the test binary that the
+    skill-scenario rig already builds, in place of one build each.
+time: 2026-12-27T07:15:00Z
+custom:
+    Issue: INFRA-7828

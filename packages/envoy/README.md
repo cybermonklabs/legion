@@ -134,6 +134,7 @@ Build tags select suites that `go test ./...` does not build, including `natsliv
 The `natsgrant` live suite uses an in-process broker.
 The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
 For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+A direct run of a test that starts a container through testcontainers-go, such as `go test -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
@@ -304,6 +305,7 @@ An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its ow
 Run `event-jobs git-facts` from the Envoy image, hourly, with a work volume that the runs keep.
 For each repository in `events.code_repository_list`, the job keeps a bare clone under `git-facts/` in the work directory, and each run fetches the default branch and `refs/pull/<n>/head` of each pull request it reads.
 It stores counts, commit IDs, times and file names, not patches or the text of a line.
+It reads file names from git's NUL-separated output (`-z`), so it stores a name with a double quote, a backslash, a tab or a newline exactly as it is, not in git's quoted form.
 
 A repository's first run, one with no `ok` row in `events.git_runs`, is its backfill.
 It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
@@ -337,12 +339,18 @@ Each run writes these tables:
   When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head.
   The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back.
 
-- `events.git_pair_conflicts` records, for each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository.
-  A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`.
-  A store without that view gets no rows, and the run still succeeds.
+- The scheduled run tests no pair of open pull requests against each other, and writes no `events.git_pair_conflicts` row.
+  Comparing two pull requests on demand, from their recorded heads with `git merge-tree`, is a separate change that is not in place yet.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
-  The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The lines fall in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The row's `line_count_kind` says how the job counted them:
+  - `exact`: the later commit descends from the review's commit, and no merge commit lies between them. The counts are those of `git diff -U0 -w <reviewed> <later>`.
+  - `upper_bound`: any other pair, such as after a rebase, a force-push, a squash, a forward merge or a merged topic branch. The job takes every commit that one of the two commits holds and the other does not, leaves out merge commits, and sums each commit's own diff (`git log --no-merges -p -U0 -w <reviewed>...<later>`).
+    That count includes every fix commit and every reviewed commit the later one dropped, so it is not below the fix, except for a change made inside a merge commit, such as a forward merge's conflict resolution, which it does not count.
+    It also includes rebased copies of reviewed commits and the default-branch commits between the two, so it can be far above the fix.
+  INFRA-9943 is to count the fix exactly for these pairs, from a range-diff against each review's recorded base.
+  The store's `line_count_kind` column is `LowCardinality(String) DEFAULT 'upper_bound'`, so a row from a job version without it reads `upper_bound`.
 
 - `events.git_approvals` records each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`.
   When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`.
@@ -459,7 +467,10 @@ A token sees no private project unless it names it, whatever its project scope.
   New comment reply events name the projects required to read the embedded quote.
   A listener that cannot verify access to an older reply's source still delivers the reply body, but omits the embedded preview and quote.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
-  A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
+  A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build, stored on `notifications.dispatch.server.started` with that same envelope topic.
+  Its payload requires the strings `commit` and `started_at` and permits only two other keys, `emits` and `emits_fields`; each list may be absent, null or an array.
+  Each `emits` entry is a nonempty string, and each `emits_fields` entry matches the existing ECMAScript regex `/^[^:\s]+:[^:\s]+$/` in `DispatchServerStartedPayloadSchema`.
+  Any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
 
