@@ -383,8 +383,10 @@ func startStopOn(server *Server, srv *natsserver.Server, began time.Time) *serve
 	}
 	stop := &serverStop{server: server, began: began, down: make(chan struct{})}
 	go func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
+		measureStop(stop.server.name, func() {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+		})
 		stop.took = time.Since(stop.began)
 		close(stop.down)
 	}()
@@ -393,6 +395,7 @@ func startStopOn(server *Server, srv *natsserver.Server, began time.Time) *serve
 
 func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string, live bool) {
 	t.Helper()
+	fmt.Fprintf(os.Stderr, "\nSTOPTURN servers=%d live=%t unix_ms=%d\n", len(servers), live, time.Now().UnixMilli())
 	pending := slices.DeleteFunc(slices.Clone(servers), func(server *Server) bool { return !server.running() })
 	if len(pending) == 0 {
 		return
