@@ -1274,10 +1274,21 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if live {
 		return nil
 	}
-	if home, err := r.store.IssueSandboxHome(ctx, r.project, issue); err != nil {
+	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
-	} else if home == tree {
+	}
+	if home == tree {
 		return nil
+	}
+	if storedOwnsScopedVolume(u) {
+		kept, err := r.liveOtherSandboxHome(ctx, tree, home)
+		if err != nil {
+			return fmt.Errorf("reconcile orphans: %w", err)
+		}
+		if kept {
+			return nil
+		}
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {

@@ -53,6 +53,11 @@ type MicroVM struct {
 	Metadata                   *MetadataEndpoint
 }
 
+func (m MicroVM) retainingVolume() *MicroVM {
+	m.KeepVolume = true
+	return &m
+}
+
 type MetadataEndpoint struct {
 	WorkloadPool, IdentityProvider, ServiceAccount string
 }

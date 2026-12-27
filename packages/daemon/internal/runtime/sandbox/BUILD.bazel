@@ -1,7 +1,8 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
+# gazelle:build_tags sandbox_retained_role_init
 
 go_library(
     name = "sandbox",
@@ -130,6 +131,7 @@ go_test(
         "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
+        "codex_retention_test.go",
         "codex_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
@@ -240,6 +242,7 @@ go_test(
         "restage_test.go",
         "resume_by_id_test.go",
         "resume_directory_test.go",
+        "retained_role_init_test.go",
         "retire_rules_test.go",
         "reviewer_launch_test.go",
         "rig_test.go",
@@ -391,6 +394,25 @@ go_test_part(
     deadline = 60,
     services = ["postgres"],
     shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "sandbox_retained_role_init_test",
+    size = "small",
+    timeout = "short",
+    of = "sandbox_test",
+    deadline = 60,
+    services = [],
+    tag = "sandbox_retained_role_init",
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
     tools = [
         "git",
         "jj",

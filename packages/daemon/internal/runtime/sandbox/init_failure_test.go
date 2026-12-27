@@ -250,6 +250,56 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		})
 	}
 
+	for _, stale := range []bool{false, true} {
+		t.Run(map[bool]string{false: "scoped disk retries init", true: "scoped disk retries with a stale reset mark"}[stale], func(t *testing.T) {
+			t.Parallel()
+			log := &logBuffer{}
+			g := newRig(t, nil, withOptions(scopedCodexOptions), withLog(log))
+			spec := workerSpec(t)
+			spec.KeepIssueVolume = true
+			old := g.spawn(spec)
+			if err := g.r.Stop(g.ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			before := g.sandbox(name)
+			if before == nil || !ownsScopedVolume(before) {
+				t.Fatal("the fixture did not start with a scoped kept volume")
+			}
+			fail(t, g, status(corev1.PodPending, initFailed))
+			if stale {
+				takeDowns[0].act(t, g, old)
+				if value, marked := mark(g); marked {
+					t.Errorf("suspending a failed scoped pod wrote the destructive reset mark %q", value)
+				}
+				marker := initContainer + " exited 1 in pod " + old.Sandbox.PodUID
+				if _, err := g.r.annotate(g.ctx, g.sandbox(name), map[string]*string{volumeResetAnnotation: &marker}); err != nil {
+					t.Fatal(err)
+				}
+				g.eventually("the Sandboxes informer to see the stale reset mark", func() bool {
+					s, err := g.r.storedSandbox(name)
+					return err == nil && s != nil && s.Annotations[volumeResetAnnotation] == marker
+				})
+				if !g.r.IssueKeepsVolume(testTree, before.CreationTimestamp.AddDate(0, 0, 1)) {
+					t.Error("a stale reset mark hid the scoped issue's retained volume")
+				}
+			}
+			g.clearActions()
+			loc := g.spawn(nextGeneration(spec, 2))
+			keeps(t, g, log, loc, before, old.Sandbox.PodUID, true)
+			after := g.sandbox(name)
+			if !slices.EqualFunc(before.Spec.VolumeClaimTemplates, after.Spec.VolumeClaimTemplates, sameClaimTemplate) ||
+				!ownsScopedVolume(after) {
+				t.Fatal("the replacement changed the scoped claim template")
+			}
+			if disk := podDiskSource(t, g.pod(name).Spec).PersistentVolumeClaim; disk == nil || disk.ClaimName != claimName {
+				t.Fatalf("the replacement mounts %+v, want the same claim %s", disk, claimName)
+			}
+			if value, marked := mark(g); marked {
+				t.Fatalf("the replacement left the destructive reset mark %q", value)
+			}
+		})
+	}
+
 	t.Run("workspace-init ended 3 past its restart grace", func(t *testing.T) {
 		t.Parallel()
 		log := &logBuffer{}
