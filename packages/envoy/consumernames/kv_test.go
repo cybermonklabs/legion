@@ -86,6 +86,10 @@ func (r connRequester) Request(ctx context.Context, msg *natsgo.Msg) (*natsgo.Ms
 	return r.conn.RequestMsgWithContext(ctx, msg)
 }
 
+func (r connRequester) CreateIfAbsent(ctx context.Context, _, _, _ string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	return write(ctx, 0)
+}
+
 func newLiveStore(t *testing.T, uri string, state *StoreState) *liveStore {
 	t.Helper()
 	return newLiveStoreAt(t, uri, state, 1)
@@ -546,6 +550,10 @@ type answeringRequester struct{ reply string }
 
 func (r answeringRequester) Request(context.Context, *natsgo.Msg) (*natsgo.Msg, error) {
 	return &natsgo.Msg{Data: []byte(r.reply)}, nil
+}
+
+func (r answeringRequester) CreateIfAbsent(ctx context.Context, _, _, _ string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	return write(ctx, 0)
 }
 
 func TestTheKVStoreReadsEitherWrongLastSequenceAnswerAsAConflict(t *testing.T) {

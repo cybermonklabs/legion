@@ -29,7 +29,8 @@ func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *test
 	}
 	t.Cleanup(claimant.Close)
 	const role, previous = "resend-another-claim", "ses_previous"
-	subject := bus.TakeoverSubject(role, previous, id.New())
+	attempt := bus.NewTakeoverAttempt(role, previous, id.New())
+	subject := attempt.Subject()
 	claimedAt := time.Now().UnixMilli()
 	theirs := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: claimedAt}
 	mine := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: claimedAt + 1}
@@ -46,7 +47,7 @@ func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *test
 	}
 	proxy.FreezeServerReplies()
 	answered := make(chan error, 1)
-	go func() { answered <- claimant.WriteTakeoverRecord(ctx, subject, mine) }()
+	go func() { answered <- claimant.WriteTakeoverRecord(ctx, attempt, mine) }()
 	testwait.Receive(t, "the claimant's first send to reach the server", sent)
 	if err := claimant.Connection().ForceReconnect(); err != nil {
 		t.Fatal(err)

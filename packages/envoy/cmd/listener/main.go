@@ -917,6 +917,18 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 	return bus.InactiveThresholdFor(max(goneHorizon, sessions.TTL()), reapInterval, sweepInterval)
 }
 
+func listenerUnreadableSeries(github, absenceCensus bool) []bus.UnreadableSeries {
+	series := slices.Concat(bus.ClientUnreadableSeries("listener"), store.UnreadableSeries(), session.SessionRegistryUnreadableSeries(),
+		legionagents.UnreadableSeries(), session.KnownSessionsUnreadableSeries())
+	if github {
+		series = slices.Concat(series, cistore.StoreUnreadableSeries(), mergestate.UnreadableSeries())
+	}
+	if absenceCensus {
+		series = append(series, census.UnreadableSeries()...)
+	}
+	return series
+}
+
 var processStart = time.Now()
 
 func main() {
@@ -1060,7 +1072,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	absence := census.New(met, logger.Slog(), censusConfig, absenceCensusTestOptions()...)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met, listenerUnreadableSeries(webhookCfg.GitHub != nil, censusConfig.Enabled)...)
+	storeFullRefusals := bus.RegisterStoreFullRefusals(met)
+	absence := census.New(met, logger.Slog(), censusConfig, append(absenceCensusTestOptions(), census.WithUnreadableSubjects(unreadableSubjects))...)
 	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	var edge *edgeGrant
 	if len(cfg.EdgeProjects) > 0 {
@@ -1111,8 +1125,7 @@ func main() {
 
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
-	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
-	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
+	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"), bus.WithStoreFullRefusals(storeFullRefusals))
 	start.extra = dialOptions
 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
@@ -1210,7 +1223,7 @@ func main() {
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
 			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 				cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
-				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
+				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID), cistore.WithUnreadableSubjects(unreadableSubjects))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
@@ -1243,7 +1256,7 @@ func main() {
 	var mergeStateReady *mergeStateReadiness
 	if ciStore != nil {
 		mergeState = &mergestate.Listener{
-			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
+			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog(), Unreadable: unreadableSubjects},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
 			Log:         logger.Slog(),
@@ -1259,7 +1272,7 @@ func main() {
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle))
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle), store.WithUnreadableSubjects(unreadableSubjects))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -1313,6 +1326,7 @@ func main() {
 			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
 			session.WithSessionRereadDelay(listenerSessionRereadDelay),
 			session.WithSessionStaleBound(listenerListStaleBound),
+			session.WithSessionUnreadableSubjects(unreadableSubjects),
 		)
 	})
 	if err != nil {
@@ -1340,7 +1354,7 @@ func main() {
 	sessionCacheReadyCancel()
 
 	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
-		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
+		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()), legionagents.WithUnreadableSubjects(unreadableSubjects))
 
 	known, knownErr := session.OpenKnownSessions(
 		starting,
@@ -1352,6 +1366,7 @@ func main() {
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
 		session.WithKnownSessionCensusView(censusConfig.Enabled),
+		session.WithKnownSessionUnreadableSubjects(unreadableSubjects),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",

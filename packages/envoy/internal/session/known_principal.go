@@ -32,7 +32,13 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 		}
 		return KnownSession{}, false, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
 	}
-	if entry.Kind != bus.LeaderPut {
+	switch {
+	case entry.Kind == bus.LeaderAbsent:
+		if err := confirmAbsent(ctx, s.subjectGuard(kv), kv, sessionID, knownReader); err != nil {
+			return KnownSession{}, false, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		}
+		return KnownSession{}, false, nil
+	case entry.Kind != bus.LeaderPut:
 		return KnownSession{}, false, nil
 	}
 	var record KnownSession

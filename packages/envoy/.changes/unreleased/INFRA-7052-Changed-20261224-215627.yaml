@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The topology table's fan-out fence counts take F, the copy-fence versions a partition stores in
+  an hour other than refreshes and takeovers, at 41, the cap in INFRA-8633's code at 77ea9a2164, in
+  place of a reading owed to its deciding run: F × 72 h = 2,952 versions on each partition of
+  `ENVOY_NOTIFICATIONS` and for the router's fence, and F × 48 h = 1,968 for partition 0's
+  control fence in `ENVOY_CONTROL`. Each count stays owed to INFRA-8633 through n, the listener's
+  pod starts, so no byte limit, owed list or row's resolved state changes.
+time: 2026-12-24T21:56:27Z
+custom:
+  Issue: INFRA-7052

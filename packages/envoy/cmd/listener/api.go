@@ -224,7 +224,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
-	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
+	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStoreFull), earlierAttemptInProcess(err)
 	prefix := busUnansweredPrefix
 	switch {
 	case full:

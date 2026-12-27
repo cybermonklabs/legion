@@ -75,9 +75,20 @@ func untilAnswered(ctx context.Context, bucket string, attempt func() ([]byte, u
 	}
 }
 
+// Requester sends a selection store's requests to the stream. CreateIfAbsent is the guard of a
+// write that expects its subject empty (the bus's CreateIfAbsent): it sends write only where the
+// stream's leader finds subject empty, at expected 0 where it lists no message and at a delete or
+// purge marker's sequence over one, and answers an error matching ErrConflict where subject holds a
+// value and one matching ErrWriteUnknown where the stream refused write and subject then holds no
+// value; a subject the leader lists but cannot read sends nothing and answers another error.
 type Requester interface {
 	Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error)
+	CreateIfAbsent(ctx context.Context, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error)
 }
+
+// RecordWriter is the writer label (envoy_unreadable_subject_total's writer) of a selection
+// record's first write, which goes through Requester.CreateIfAbsent.
+const RecordWriter = "consumer_name"
 
 type KVStore struct {
 	bucket  string
@@ -141,7 +152,18 @@ func (s *KVStore) Write(ctx context.Context, logical string, record Record, revi
 	if err != nil {
 		return 0, err
 	}
+	if revision == 0 {
+		return s.create(ctx, logical, data)
+	}
 	return s.put(ctx, logical, data, revision)
+}
+
+func (s *KVStore) create(ctx context.Context, key string, data []byte) (uint64, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	return s.request.CreateIfAbsent(ctx, s.stream(), s.subject(key), RecordWriter, func(ctx context.Context, expected uint64) (uint64, error) {
+		return s.put(ctx, key, data, expected)
+	})
 }
 
 func recordKey(logical string) error {

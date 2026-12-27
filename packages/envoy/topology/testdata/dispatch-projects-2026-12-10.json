@@ -1,0 +1,8 @@
+{
+  "store": "Dispatch's database, table public.projects, read in a read-only transaction",
+  "query": "select now() as read_at, count(*) as projects, count(*) filter (where visibility is distinct from 'public') as not_public, max(length(key)) as longest_key from public.projects;",
+  "readAt": "2026-12-10T12:09:41.685038Z",
+  "projects": 25,
+  "notPublic": 0,
+  "longestKey": 8
+}

@@ -221,7 +221,7 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 		t.Fatalf("store a message to %s: %v", previous, err)
 	}
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.now().UnixMilli(), Next: ack.Sequence + 1}
-	if err := rig.client().WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+	if err := rig.client().WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(role, previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record of %s from %s: %v", role, previous, err)
 	}
 	sweep := newKeptRoleSweep()

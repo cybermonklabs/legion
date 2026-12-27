@@ -127,8 +127,7 @@ func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 	cluster.MoveStreamLeader(t, stream, damaged)
 
 	registry := metrics.New()
-	api := JetStreamAPI{Requests: conn, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api := JetStreamAPI{Requests: conn, Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: stream, Writer: guardWriter})}
 	for call := int64(1); call <= guardCalls; call++ {
 		var wrote []uint64
 		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
@@ -243,13 +242,84 @@ func TestExpectEmptyGuardAnswersKeyExistsForAStoredKey(t *testing.T) {
 func TestExpectEmptyGuardExportsItsSeriesAtZero(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	api := JetStreamAPI{Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries("KV_envoy_guard_series", guardWriter)
-	want := `envoy_unreadable_subject_total{stream="KV_envoy_guard_series",writer="subject_guard_test"} 0`
-	scrape := string(registry.Text("envoy_unreadable_subject_total"))
-	if !slices.Contains(strings.Split(scrape, "\n"), want) {
-		t.Fatalf("a fresh registry exports\n%s\nwant the line %s", scrape, want)
+	api := JetStreamAPI{Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: "KV_envoy_guard_series", Writer: guardWriter})}
+	requireExported := func(when string, want ...string) {
+		t.Helper()
+		scrape := strings.Split(string(registry.Text("envoy_unreadable_subject_total")), "\n")
+		for _, line := range want {
+			if !slices.Contains(scrape, line) {
+				t.Fatalf("%s the registry exports\n%s\nwant the line %s", when, strings.Join(scrape, "\n"), line)
+			}
+		}
 	}
+	registered := `envoy_unreadable_subject_total{stream="KV_envoy_guard_series",writer="subject_guard_test"} 0`
+	requireExported("given the series at its registration,", registered)
+	api.RegisterUnreadableSeries(UnreadableSeries{Stream: "KV_envoy_guard_opened", Writer: guardWriter})
+	requireExported("after a writer's open names another series,", registered, `envoy_unreadable_subject_total{stream="KV_envoy_guard_opened",writer="subject_guard_test"} 0`)
+}
+
+func servedSeries(t *testing.T, registry *metrics.Registry, name string) map[string]float64 {
+	t.Helper()
+	series := map[string]float64{}
+	for _, line := range strings.Split(string(registry.Text(name)), "\n") {
+		labels, ok := strings.CutPrefix(line, name+"{")
+		if !ok {
+			continue
+		}
+		labels, value, _ := strings.Cut(labels, "} ")
+		v, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			t.Fatalf("read %s: %q: %v", name, line, err)
+		}
+		series[labels] = v
+	}
+	return series
+}
+
+func requireGaugeOfCounter(t *testing.T, when string, registry *metrics.Registry, gaugeName, counterName string) {
+	t.Helper()
+	gauge, counter := servedSeries(t, registry, gaugeName), servedSeries(t, registry, counterName)
+	for labels, count := range counter {
+		if value, served := gauge[labels]; !served || value != count {
+			t.Fatalf("%s %s{%s} reads %g, served %t; want it served at the counter's %g", when, gaugeName, labels, value, served, count)
+		}
+	}
+	for labels := range gauge {
+		if _, held := counter[labels]; !held {
+			t.Fatalf("%s %s serves {%s}, a series %s does not hold", when, gaugeName, labels, counterName)
+		}
+	}
+}
+
+// envoy_unreadable_subjects serves each series of envoy_unreadable_subject_total, and no other, at
+// the counter's value: at 0 from the registration that names the series, and equal to the counter
+// after counts. Managed Prometheus keeps the first sample it scrapes of a gauge series, where it
+// drops a counter's.
+func TestExpectEmptyGuardServesItsCountsAsAGauge(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	guarded, handover := UnreadableSeries{Stream: "KV_envoy_guard_gauge", Writer: guardWriter}, UnreadableSeries{Stream: Stream, Writer: handoverRecordWriter}
+	api := JetStreamAPI{Unreadable: RegisterUnreadableSubjects(registry, guarded, handover)}
+	requireGauge := func(when string, want map[UnreadableSeries]int64) {
+		t.Helper()
+		counter := servedSeries(t, registry, "envoy_unreadable_subject_total")
+		for series, count := range want {
+			labels := fmt.Sprintf("stream=%q,writer=%q", series.Stream, series.Writer)
+			if counted, held := counter[labels]; !held || counted != float64(count) {
+				t.Fatalf("%s envoy_unreadable_subject_total{%s} reads %g, held %t; want %d", when, labels, counted, held, count)
+			}
+		}
+		requireGaugeOfCounter(t, when, registry, "envoy_unreadable_subjects", "envoy_unreadable_subject_total")
+	}
+	requireGauge("at its registration,", map[UnreadableSeries]int64{guarded: 0, handover: 0})
+	for range 3 {
+		api.Unreadable.Inc(unreadableLabels(guarded.Stream, guarded.Writer)...)
+	}
+	api.Unreadable.Inc(unreadableLabels(handover.Stream, handover.Writer)...)
+	requireGauge("after counts,", map[UnreadableSeries]int64{guarded: 3, handover: 1})
+	opened := UnreadableSeries{Stream: "KV_envoy_guard_opened", Writer: guardWriter}
+	api.RegisterUnreadableSeries(opened)
+	requireGauge("after a writer's open names another series,", map[UnreadableSeries]int64{guarded: 3, handover: 1, opened: 0})
 }
 
 func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
@@ -359,8 +429,7 @@ func TestExpectEmptyGuardWritesAtZeroWhenTheLastMessageLeavesBetweenReads(t *tes
 	requests := &hookedRequests{conn: conn, after: map[int]func() error{
 		1: func() error { return js.DeleteMsg(stream, stored) },
 	}}
-	api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: stream, Writer: guardWriter})}
 	var wrote []uint64
 	created, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
 	if err != nil {
@@ -394,8 +463,7 @@ func TestExpectEmptyGuardAnswersKeyExistsWhenAWriteRacesTheThirdRead(t *testing.
 			return err
 		},
 	}}
-	api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: stream, Writer: guardWriter})}
 	var wrote []uint64
 	_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
 	if !errors.Is(err, ErrSubjectExists) || len(wrote) > 0 {

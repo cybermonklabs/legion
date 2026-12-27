@@ -60,6 +60,7 @@ go_test(
         "private_projects_live_test.go",
         "private_projects_test.go",
         "privatehub_test.go",
+        "record_store_guard_test.go",
         "role_leases_test.go",
         "room_subjects_test.go",
         "session_fixture_test.go",

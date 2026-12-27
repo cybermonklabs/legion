@@ -22,6 +22,7 @@ go_library(
     name = "topology",
     srcs = [
         "apply.go",
+        "captures.go",
         "check.go",
         "create.go",
         "filestore.go",
@@ -31,6 +32,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -42,7 +44,11 @@ go_test(
     srcs = [
         "create_test.go",
         "export_test.go",
+        "first_creation_test.go",
+        "full_bucket_test.go",
+        "hold_test.go",
         "isolation_test.go",
+        "provision_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "write_wait_test.go",
