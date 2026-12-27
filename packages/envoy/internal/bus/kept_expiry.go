@@ -67,7 +67,7 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
-	if origin := header.Get(native.HeaderOriginSubject); concreteSubject(origin) && originHeaderTrusted(subject) {
+	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && originHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
 	return keep

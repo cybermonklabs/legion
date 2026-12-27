@@ -2058,7 +2058,10 @@ func validSubject(subject string) bool {
 		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
 }
 
-func concreteSubject(subject string) bool {
+// ConcreteSubject reports whether subject is well formed and holds no wildcard. KeepOf takes no other
+// subject as an origin. nats-server lets a client publish on a literal * or >, so the subject that a
+// message arrived on can fail it.
+func ConcreteSubject(subject string) bool {
 	return validSubject(subject) && !strings.ContainsAny(subject, "*>")
 }
 

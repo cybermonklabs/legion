@@ -36,7 +36,10 @@ var laneForwardTimeoutBuild string
 
 var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild", laneForwardTimeoutBuild, roleForwardBound())
 
-const exceptionPublishFailedLine = "listener exception publish failed"
+const (
+	exceptionPublishFailedLine = "listener exception publish failed"
+	roleLaneWildcardLine       = "listener ended a role message published on a subject that holds a wildcard, which no copy of it can name as its origin"
+)
 
 const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
 
@@ -469,6 +472,14 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 
 func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	if strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
+		message.finalize(false)
+		return
+	}
+	if strings.ContainsAny(message.subject, "*>") {
+		applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+			logger.Warn(roleLaneWildcardLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
+				slog.String("source_session", item.SourceSession), slog.String("subject", message.subject))
+		}})
 		message.finalize(false)
 		return
 	}

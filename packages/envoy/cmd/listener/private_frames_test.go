@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -503,19 +504,21 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	}
 }
 
-// TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject publishes a
-// message on a private project's role subject whose own topic is a role of no project. The role lane's
-// forward names the project only in its origin header, by which the relay judges it.
 func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject(t *testing.T) {
 	t.Parallel()
-	const role = "lead-reviewer"
+	const role, sender = "lead-reviewer", "ses_priv_role_sender"
+	with, without := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	for _, row := range []struct {
-		name     string
-		projects []string
-		withheld bool
+		name                    string
+		projects                []string
+		subject                 string
+		reaches, withheld, ends bool
 	}{
-		{"a holder without the project", []string{"INFRA"}, true},
-		{"a holder with the project (control)", []string{"INFRA", "PRIV"}, false},
+		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true},
+		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, reaches: true},
+		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true},
+		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true},
+		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -526,15 +529,29 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 			requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the role's claim")
 			rig.makePrivate(t, "PRIV")
 
-			cfg := wireTestRoleForwarder(t, rig.harness.config)
-			item := listenerCopy(role, "", "for the holder of PRIV's role")
-			coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + "PRIV." + role, Data: marshalListenerEnvelope(t, item)})
-			cfg.roleForwards.settled(t)
+			lane := testnats.Connect(t, rig.url)
+			if _, err := lane.Subscribe(contracts.RoleTopicPrefix+">", coreNATSDeliveryHandler(wireTestRoleForwarder(t, rig.harness.config))); err != nil {
+				t.Fatalf("subscribe the role lane: %v", err)
+			}
+			publish := func(subject, summary string) contracts.Envelope {
+				t.Helper()
+				item := listenerCopy(role, sender, summary)
+				if err := lane.Publish(contracts.RoleTopicPrefix+subject, marshalListenerEnvelope(t, item)); err != nil {
+					t.Fatalf("publish on the role subject %s: %v", subject, err)
+				}
+				return item
+			}
+			skipped := func() int64 {
+				count, _ := bodySeriesValue(metricsBody(t, rig.harness), `test_messages_delivered{delivery_status="skipped"}`)
+				return max(int64(count), 0)
+			}
+			before := skipped()
+			item := publish(row.subject, "for the holder of PRIV's role")
+			next := publish(role, "for the holder of the role")
 
-			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(privIntruder))
-			want := []string{item.EventID, marker.EventID}
-			if row.withheld {
-				want = []string{marker.EventID}
+			want := []string{next.EventID}
+			if row.reaches {
+				want = []string{item.EventID, next.EventID}
 			}
 			var got []string
 			for _, frame := range receiveFrames(t, standIn, len(want)) {
@@ -543,11 +560,15 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 			if !slices.Equal(got, want) {
 				t.Errorf("the holder received %v, want %v", got, want)
 			}
-			if !row.withheld {
-				return
+			if row.withheld {
+				if count := rig.withheld(t, withheldPrivateProject); count != 1 {
+					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, count)
+				}
 			}
-			if count := rig.withheld(t, withheldPrivateProject); count != 1 {
-				t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, count)
+			lines, ended := linesIn(rig.harness.logs.String(), roleLaneWildcardLine, map[string]any{"level": "WARN", "event_id": item.EventID,
+				"source": item.Source, "source_session": sender, "subject": contracts.RoleTopicPrefix + row.subject}), skipped()-before
+			if wantLines := map[bool]int{true: 1}[row.ends]; len(lines) != wantLines || ended != int64(wantLines) {
+				t.Errorf("the lane wrote %d lines of an ended message and counted %d, want %d", len(lines), ended, wantLines)
 			}
 		})
 	}

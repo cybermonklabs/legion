@@ -102,7 +102,7 @@ func RelayFrameSubjects(stored, origin string) (shown, scope string) {
 }
 
 func isRelayScopeSubject(subject string) bool {
-	if !concreteSubject(subject) {
+	if !ConcreteSubject(subject) {
 		return false
 	}
 	if _, ok := contracts.PerSessionFormOf(subject); ok {
