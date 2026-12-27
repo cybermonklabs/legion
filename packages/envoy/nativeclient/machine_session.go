@@ -227,7 +227,7 @@ func (c *contextState) owesSessionWork() bool {
 
 func (c *contextState) earlierOwes() bool {
 	for o := c.predecessor; o != nil; o = o.predecessor {
-		if !o.sessionOver {
+		if o.owesSessionWork() {
 			return true
 		}
 	}
@@ -257,8 +257,6 @@ func (m *Machine) moveScopes(now time.Time) {
 			m.drop(o)
 			m.pumpLatest(n, now)
 			continue
-		default:
-			o.sessionOver = true
 		}
 		i++
 		m.pumpLatest(n, now)

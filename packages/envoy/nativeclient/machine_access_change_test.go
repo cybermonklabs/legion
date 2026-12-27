@@ -323,6 +323,25 @@ func TestAccessChangeTwiceWaitsForTheFirst(t *testing.T) {
 	}
 }
 
+func TestAccessChangeWaitsForALossTheFirstContextLearnsLate(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(9))
+	r.settle()
+	a, b, c := r.ctx, r.sibling, contextID(t, "scope-third")
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+	accessChange(r, a, accessPerson(b))
+	report := one[nativeclient.ReportGap](t, r.tailOK(tail.Request.RequestID, streamB, 4))
+	if report.Context != a || report.Gap.Kind != native.GapKindStreamReplaced {
+		t.Fatalf("report %+v, want the first context's stream_replaced", report)
+	}
+	effects := append(accessChange(r, b, accessPerson(c)), accessRegister(r, c, 21, streamB, 4)...)
+	if got := accessReads(effects, c); len(got) != 0 {
+		t.Fatalf("the last context read %+v while the first one's report was open", got)
+	}
+	w := one[nativeclient.WritePosition](t, r.host(report.Ticket, nativeclient.HostApplied))
+	accessRead(r, r.written(w.Write), c)
+}
+
 func TestAccessChangeANeverConnectedMiddleContextHoldsUpNothing(t *testing.T) {
 	t.Parallel()
 	r, d := accessHeld(t)
@@ -493,6 +512,66 @@ func TestAHeldCopyOutlivesALostConnection(t *testing.T) {
 		r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
 		read := accessRead(r, accessMove(r, r.ctx, accessPerson(r.sibling), 20), r.sibling)
 		accessWant(t, accessDrain(r, accessLater(r, r.sibling, read, 12)), r.sibling, 10, 11, 12)
+	})
+}
+
+func TestNoHeldCopyIsLostToTheLiveBuffersBound(t *testing.T) {
+	t.Parallel()
+	full := func(t *testing.T) *rig {
+		t.Helper()
+		r := newRig(t, activatedAt(9), func(cfg *nativeclient.Config) { cfg.BufferFrames = 1 })
+		r.settle()
+		d := one[nativeclient.Deliver](t, r.live(r.liveCopy(10, 9)))
+		none[nativeclient.Count](t, r.live(r.liveCopy(11, 10)))
+		r.host(d.Ticket, nativeclient.HostWait)
+		return r
+	}
+	t.Run("one change", func(t *testing.T) {
+		t.Parallel()
+		r := full(t)
+		read := accessRead(r, accessMove(r, r.ctx, accessPerson(r.sibling), 20), r.sibling)
+		accessWant(t, accessDrain(r, accessLater(r, r.sibling, read, 12)), r.sibling, 10, 11, 12)
+	})
+	t.Run("two changes", func(t *testing.T) {
+		t.Parallel()
+		r := full(t)
+		last := contextID(t, "scope-third")
+		accessChange(r, r.ctx, accessPerson(r.sibling))
+		read := accessRead(r, accessMove(r, r.sibling, accessPerson(last), 21), last)
+		accessWant(t, accessDrain(r, accessLater(r, last, read, 12)), last, 10, 11, 12)
+	})
+	t.Run("a lost connection, then a change", func(t *testing.T) {
+		t.Parallel()
+		r := full(t)
+		r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+		read := accessRead(r, accessMove(r, r.ctx, accessPerson(r.sibling), 20), r.sibling)
+		accessWant(t, accessDrain(r, accessLater(r, r.sibling, read, 12)), r.sibling, 10, 11, 12)
+	})
+	t.Run("live mail past the bound waits for a read", func(t *testing.T) {
+		t.Parallel()
+		r := full(t)
+		r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+		r.tailOK(r.subscribe(), streamA, 11)
+		past := func(seq uint64) {
+			t.Helper()
+			effects := r.live(r.liveCopy(seq, seq-1))
+			wantCounts(t, effects, nativeclient.CountBufferOverflow)
+			if v := r.view(); len(v.Live) != 0 || !v.Reading {
+				t.Fatalf("view %+v after live copy %d, want it unbuffered and a read wanted", v, seq)
+			}
+		}
+		past(12)
+		again := one[nativeclient.Deliver](t, r.fire(nativeclient.TimerHost, r.now.Add(nativeclient.DefaultRetry)))
+		w := one[nativeclient.WritePosition](t, r.host(again.Ticket, nativeclient.HostApplied))
+		id := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request.RequestID
+		past(13)
+		accessWant(t, accessDrain(r, r.live(r.catchCopy(id, r.mailbox, 12, 10))), r.ctx, 11, 12)
+		effects := r.readDone(id, 12, 12)
+		for _, w := range all[nativeclient.WritePosition](effects) {
+			effects = append(effects, r.written(w.Write)...)
+		}
+		id = one[nativeclient.SendCatchup](t, effects).Request.RequestID
+		accessWant(t, accessDrain(r, r.live(r.catchCopy(id, r.mailbox, 13, 12))), r.ctx, 13)
 	})
 }
 

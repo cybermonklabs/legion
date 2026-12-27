@@ -115,7 +115,9 @@ type fakeBucket struct {
 	writes     []native.NativePosition
 	// found says the last read found a record.
 	found bool
-	gate  chan struct{}
+	// gate and readGate hold the next write and the next read until they close.
+	gate     chan struct{}
+	readGate chan struct{}
 }
 
 // put stores p as another writer would, whatever revision the key holds, and returns the new one.
@@ -152,6 +154,13 @@ func (b *fakeBucket) taken() []string {
 }
 
 func (b *fakeBucket) read() (answer nativeclient.PositionRead) {
+	b.mu.Lock()
+	gate := b.readGate
+	b.readGate = nil
+	b.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	defer func() { b.found = answer.Position != nil }()

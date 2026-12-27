@@ -211,3 +211,69 @@ func TestAccessReturnIgnoresTheEarlierRunsLateWrite(t *testing.T) {
 		t.Fatalf("the host was told the saved place %+v of the new run, want %+v", told[1].source, want)
 	}
 }
+
+func TestAccessReturnStopsAnEarlierRunsConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, first := range []bool{true, false} {
+		t.Run(map[bool]string{true: "of its first write", false: "of a return"}[first], func(t *testing.T) {
+			t.Parallel()
+			var release func()
+			hold := func(b *fakeBucket) {
+				gate := make(chan struct{})
+				release = sync.OnceFunc(func() { close(gate) })
+				t.Cleanup(release)
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				b.readGate = gate
+			}
+			held := func(b *fakeBucket) {
+				t.Helper()
+				testwait.Until(t, "the earlier run's confirmation held at its read", func() (bool, bool) {
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					return b.readGate == nil, b.readGate == nil
+				})
+			}
+			var r *sessionRig
+			if first {
+				r = startPreparedSessionRig(t, nil, nil, func(r *sessionRig) {
+					r.bucket.staleReads = []nativeclient.PositionRead{{}}
+					r.bucket.put(t, *activatedPosition(contextID(t, "scope-o"), 15))
+				})
+				hold(r.bucket)
+				reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
+				answerOn(r, reg, listenerwire.CatchupRegisterResult{
+					Commit: commitOf(r.registerRequest(reg), registrationSeq, 15, t0), MailboxStreamID: streamA, AccountedSeq: 15, AccountedAt: t0,
+				}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
+			} else {
+				r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 15), nil)
+				r.connect(15)
+				r.readDone()
+				accessSessionMove(r, "scope-n")
+				hold(r.bucket)
+				accessSessionMove(r, "scope-o")
+			}
+			held(r.bucket)
+			told := len(accessSources(r))
+			accessSessionMove(r, "scope-n")
+			accessSessionMove(r, "scope-o")
+			r.clock.Advance(2 * sessionPeriods.Heartbeat)
+			testwait.Until(t, "the new run's position confirmed", func() (int, bool) { n := len(accessSources(r)); return n, n > told })
+			ops := len(r.bucket.taken())
+			release()
+			testwait.Until(t, "the earlier run's read answered", func() (int, bool) { n := len(r.bucket.taken()); return n, n > ops })
+			for range 100 {
+				if _, err := r.s.Views(testwait.Context(t)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if late := r.bucket.taken()[ops:]; !slices.Equal(late, []string{"read"}) {
+				t.Fatalf("the earlier run went on with %q after the new run confirmed its position, want its held read alone", late)
+			}
+		})
+	}
+}
+
+func accessSources(r *sessionRig) []savedSourceCall {
+	return slices.DeleteFunc(slices.Clone(r.host.sources.all()), func(c savedSourceCall) bool { return c.context != r.ctx })
+}

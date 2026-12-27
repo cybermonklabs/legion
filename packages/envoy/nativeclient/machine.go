@@ -76,7 +76,9 @@ type Config struct {
 	Retention RetentionRule
 	// BufferFrames and BufferBytes bound each context's unhandled frames. A full live buffer is
 	// discarded and read again; an inherited read keeps an authorized prefix so a larger page
-	// can make durable progress before the next attempt.
+	// can make durable progress before the next attempt. A copy kept over a lost connection, a new
+	// start of the view or a change of scope is never discarded for them: live mail past them waits
+	// in the stream for the next read instead.
 	BufferFrames int
 	BufferBytes  int
 	// RoleBuffer bounds each role mailbox's live buffer and the pages of its ordered role read.
@@ -302,7 +304,6 @@ type contextState struct {
 	successor      *contextState
 	predecessor    *contextState
 	returning      *contextState
-	sessionOver    bool
 	storageExpired bool
 	// retiring is the context's retirement, at a scope change or the session's end.
 	retiring *retirement
@@ -417,6 +418,7 @@ type attempt struct {
 	id     string
 	head   uint64
 	closed bool
+	missed bool
 	result *listenerwire.CatchupFramesResult
 }
 

@@ -145,6 +145,14 @@ func (m *Machine) take(c *contextState, header map[string][]string, data []byte)
 			}
 		}
 	}
+	if len(c.kept.buf) > 0 && f.Kind != native.FrameKindCatchup && m.overBound(&frameBuffer{frames: c.frames + c.kept.frames, bytes: c.bytes + c.kept.bytes}, e.size) {
+		m.count(c, CountBufferOverflow, "")
+		if c.attempt != nil {
+			c.attempt.missed = true
+		}
+		m.startRead(c)
+		return
+	}
 	if m.overBound(&c.frameBuffer, e.size) {
 		if c.inheritedFrame(&f) && slices.ContainsFunc(c.buf, func(e *entry) bool {
 			return e.gap == nil && e.frame.CatchupRequestID == f.CatchupRequestID

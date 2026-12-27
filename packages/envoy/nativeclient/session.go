@@ -102,6 +102,8 @@ var ErrClosed = errors.New("nativeclient: the session is closed")
 // errNotConnected is why a request does not go out while its context has no connection.
 var errNotConnected = errors.New("the context has no connection")
 
+var errWritesStopped = errors.New("the run that made the position write has ended")
+
 // Clock is what a session reads and waits on: Now stamps each input, AfterFunc arms each timer of
 // the machine and each of the session's own periods, and Sleep and WithTimeout bound each dial
 // (natsdial.Clock) and each wait on the connection. A caller implements it with a ClockTimer of
@@ -374,7 +376,7 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 		s.abandon()
 		return nil, err
 	}
-	read, err := s.confirmPosition(ctx, c, l, false)
+	read, err := s.confirmPosition(ctx, c, l, false, c.stopWrites)
 	if err != nil {
 		l.Close()
 		s.abandon()
@@ -515,13 +517,17 @@ func (s *Session) abandon() {
 
 // A direct get may lag the leader. Rewriting its value conditionally confirms it; an absent read
 // cannot be confirmed this way, so its first-write conflict must reconcile the record it finds.
-func (s *Session) confirmPosition(ctx context.Context, c *contextLink, l link, running bool) (positionRead, error) {
+func (s *Session) confirmPosition(ctx context.Context, c *contextLink, l link, running bool, stopped *atomic.Bool) (positionRead, error) {
 	for {
 		rctx, cancel := clock.WithShownTimeout(s.clock, ctx, s.storeAnswer)
 		read, err := l.ReadPosition(rctx)
 		if err != nil || read.Position == nil {
 			cancel()
 			return read, err
+		}
+		if stopped.Load() {
+			cancel()
+			return read, errWritesStopped
 		}
 		stored, err := l.WritePosition(rctx, *read.Position, read.Revision)
 		cancel()
@@ -655,7 +661,7 @@ func (s *Session) ChangeScope(ctx context.Context, token native.TokenAnswer, top
 	if err != nil {
 		return "", err
 	}
-	read, err := s.confirmPosition(ctx, c, l, true)
+	read, err := s.confirmPosition(ctx, c, l, true, c.stopWrites)
 	if err != nil {
 		l.Close()
 		return "", err
@@ -948,8 +954,7 @@ func (s *Session) apply(e Effect) {
 		s.writePosition(e)
 	case StopPositionWrites:
 		if c := s.contexts[e.Context]; c != nil {
-			c.stopWrites.Store(true)
-			c.stopWrites = &atomic.Bool{}
+			c.endWrites()
 		}
 	case ResumeContext:
 		s.resumeContext(e.Context)
@@ -1150,7 +1155,7 @@ func (s *Session) writePosition(e WritePosition) {
 			// The record the first write met is the start's, whatever bytes a replica gives for
 			// it: a position carries no attempt, so a replica catching up can give a record equal
 			// to e's while the leader holds a later one.
-			read, readErr = s.confirmPosition(s.ctx, c, l, true)
+			read, readErr = s.confirmPosition(s.ctx, c, l, true, stopped)
 		case conflict && !held:
 			read, readErr = s.loadPosition(l)
 		}
@@ -1304,12 +1309,18 @@ func (s *Session) linkLost(c *contextLink, gen uint64) {
 	s.scheduleReconnect(c)
 }
 
+func (c *contextLink) endWrites() {
+	c.stopWrites.Store(true)
+	c.stopWrites = &atomic.Bool{}
+}
+
 func (s *Session) resumeContext(cid string) {
 	c := s.contexts[cid]
 	if c == nil {
 		return
 	}
 	c.run++
+	c.endWrites()
 	c.resuming, c.unconfirmed = true, false
 	c.sourceReady, c.sourceTold = make(chan struct{}), false
 	for token, p := range c.pending {
@@ -1329,9 +1340,9 @@ func (s *Session) resumePosition(c *contextLink) {
 		s.step(Subscribed{Now: s.now(), Context: c.id})
 		return
 	}
-	l, run := c.link, c.run
+	l, run, stopped := c.link, c.run, c.stopWrites
 	s.tasks.Go(func() {
-		read, err := s.confirmPosition(s.ctx, c, l, true)
+		read, err := s.confirmPosition(s.ctx, c, l, true, stopped)
 		s.post(func() {
 			if s.contexts[c.id] != c || c.run != run || c.link != l {
 				return

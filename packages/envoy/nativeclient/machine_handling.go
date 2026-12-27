@@ -118,6 +118,9 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		m.endAttempt(c)
 		if a.result != nil {
 			m.finishRead(c, a.result)
+			if a.missed {
+				m.startRead(c)
+			}
 		}
 		return true
 	}
@@ -143,10 +146,6 @@ func (m *Machine) keep(c *contextState, e *entry) {
 	k.buf = slices.Insert(k.buf, at, e)
 	k.frames++
 	k.bytes += e.size
-	for len(k.buf) > 1 && (k.frames > m.bufferFrames || k.bytes > m.bufferBytes) {
-		k.remove(len(k.buf) - 1)
-		m.count(c, CountBufferOverflow, "")
-	}
 }
 
 func (m *Machine) accepted(c *contextState, e *entry) bool {
