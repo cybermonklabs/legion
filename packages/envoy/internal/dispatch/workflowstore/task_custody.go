@@ -415,7 +415,7 @@ func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot, personAt
 	var pending []LaunchEnd
 	for attempt := held; attempt != nil; attempt = w.outsideCustodyPredecessor(attempt) {
 		for _, launch := range attempt.Launches {
-			if launch.Retired && launch.EndResult == "" && launch.EndedAt == nil && (!personAttested || launch.Session == "") {
+			if launch.Retired && launch.EndedAt == nil && (!personAttested || launch.Session == "") {
 				pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
 			}
 		}
@@ -515,7 +515,7 @@ func (w *TaskWorkflow) unregisteredOutsideStopLaunch(end LaunchEnd) *AttemptLaun
 	}
 	for i := range a.Launches {
 		launch := &a.Launches[i]
-		if launch.Number == end.Number && launch.Session == "" && launch.EndedAt == nil && launch.EndResult == "" {
+		if launch.Number == end.Number && launch.Session == "" && launch.EndedAt == nil {
 			return launch
 		}
 	}

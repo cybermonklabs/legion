@@ -1,6 +1,6 @@
 kind: Fixed
 body: >-
-  The executing team can recover a release after a lost response without letting the previous worker start after the release. A replacement waits until the original worker's task scope has ended, even if it runs under a different claim. Upgrades retain the completed planner report when its handoff proves the exact run.
+  The executing team can recover a release after a lost response without letting the previous worker start after the release. A replacement waits until the original worker's task scope has ended, even if it runs under a different claim. A checkout result alone does not prove that a task scope ended. Upgrades retain the completed planner report when its handoff proves the exact run.
 time: 2026-12-26T23:37:23Z
 custom:
   Issue: INFRA-3570

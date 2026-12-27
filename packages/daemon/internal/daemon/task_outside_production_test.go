@@ -39,7 +39,7 @@ func TestOutsideTaskTransferKeepsLaunchAndRelease(t *testing.T) {
 }
 
 func TestOutsideRepairWaitsForPredecessorOnAnotherClaim(t *testing.T) {
-	for _, kind := range []string{"repair", "released", "old producer", "missing local launch", "session save interrupted"} {
+	for _, kind := range []string{"repair", "released", "old producer", "missing local launch", "session save interrupted", "result without scope end", "unknown result without scope end"} {
 		t.Run(kind, func(t *testing.T) { checkOutsideReplacementPredecessor(t, kind) })
 	}
 }
@@ -108,6 +108,10 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 	}
 	first.Current, first.Launches = false, []dispatch.WorkflowLaunch{{Number: 1, Retired: true}}
 	switch kind {
+	case "result without scope end":
+		first.Launches[0].EndResult = "checkout_mismatch"
+	case "unknown result without scope end":
+		first.Launches[0].EndResult = "retained_result"
 	case "missing local launch":
 		if _, err := st.Pool().Exec(ctx, `delete from task_agent_launches where issue=$1 and attempt=$2`,
 			source.Issue, first.ID); err != nil {
@@ -127,7 +131,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 	// Decode a workflow snapshot from the producer at this boundary. An empty
 	// value means that a verified Open ended custody; omission is not proof.
 	switch kind {
-	case "repair", "missing local launch", "session save interrupted":
+	case "repair", "missing local launch", "session save interrupted", "result without scope end", "unknown result without scope end":
 		raw, err := json.Marshal(map[string]string{"custody_previous": first.ID})
 		if err != nil {
 			t.Fatal(err)

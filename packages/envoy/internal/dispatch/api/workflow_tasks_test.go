@@ -669,6 +669,41 @@ func TestManualTaskOpenRequiresExactEndForAnUnregisteredLaunch(t *testing.T) {
 		"/runs/"+next+"/launches/1?task=work", worker, nil), http.StatusOK)
 }
 
+func TestOutsideRetirementResultDoesNotProveScopeEnd(t *testing.T) {
+	for _, result := range []string{report.CheckoutMismatch, "retained_result"} {
+		t.Run(result, func(t *testing.T) {
+			rig, taker, team, take := manualOutsideTask(t)
+			attempt := take()
+			binding := uuid.NewString()
+			launch := "/runs/" + attempt + "/launches/1"
+			wantStatus(t, "prepare without a registered worker", rig.call(t, http.MethodPut, launch, taker.daemon,
+				map[string]any{"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt)}), http.StatusOK)
+			wantStatus(t, "retire without recording scope end", rig.call(t, http.MethodDelete, launch, taker.daemon, nil), http.StatusOK)
+			seedExec(t, rig.database, "restore a retirement result with no scope observation",
+				`update workflow_run_launches set end_result=$3
+				 where issue_key=$1 and run_id=$2::uuid and launch=1 and retired and ended_at is null`,
+				rig.issue.Key, attempt, result)
+			const release = "/tasks/work/release/"
+			person := tourPerson("alice")
+			closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "the person closes the retired grant",
+				rig.call(t, http.MethodPost, release+"close", person, map[string]string{"team_run": team, "attempt": attempt}), http.StatusOK))
+			open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": []any{}}
+			wantStatus(t, "result text cannot establish an exact stop",
+				rig.call(t, http.MethodPost, release+"open", taker.daemon, open), http.StatusConflict)
+			open["verified_team_stop"] = true
+			wantStatus(t, "person attestation without the exact retired binding cannot reopen",
+				rig.call(t, http.MethodPost, release+"open", person, open), http.StatusConflict)
+			want := []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: binding}}
+			if !slices.Equal(closed.StopProofLaunches, want) {
+				t.Fatalf("Close did not return the exact retired launch to verify: %+v", closed.StopProofLaunches)
+			}
+			open["ended"] = closed.StopProofLaunches
+			wantStatus(t, "verified stop of that binding opens the grant without the daemon",
+				rig.call(t, http.MethodPost, release+"open", person, open), http.StatusOK)
+		})
+	}
+}
+
 func TestPersonReopensExactPreparedOutsideLaunchWithoutItsDaemon(t *testing.T) {
 	rig, taker, team, take := manualOutsideTask(t)
 	attempt := take()

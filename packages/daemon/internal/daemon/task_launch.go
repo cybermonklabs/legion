@@ -1173,7 +1173,7 @@ func (w *workflowRuntime) settleOutsideTaskPredecessors(ctx context.Context, sna
 			if found && remote.BindingID != "" && launch.BindingID != remote.BindingID {
 				return fmt.Errorf("outside replacement of %s task %s has a different binding for launch %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
 			}
-			if remote.EndedAt != nil || remote.EndResult != "" || found && launch.ExecutionEndedAt != nil {
+			if remote.EndedAt != nil || found && launch.ExecutionEndedAt != nil {
 				delete(local, key)
 				continue
 			}
