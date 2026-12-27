@@ -250,6 +250,7 @@ import (
  "fmt"
  "maps"
  "math"
+ "math/bits"
  "slices"
  "strconv"
  "strings"
@@ -410,12 +411,29 @@ func jsNumber(raw json.RawMessage) (float64, bool) {
  unsigned := strings.TrimPrefix(number, "-")
  whole, fraction, _ := strings.Cut(unsigned, ".")
  digits := strings.TrimLeft(whole+fraction, "0")
- const pastEveryDouble = 400
- stated, _ := strconv.ParseInt(exponent, 10, 64)
- moved := int64(len(digits) - len(fraction))
- shift := max(min(stated, pastEveryDouble-moved), -pastEveryDouble-moved) + moved
- value, err := strconv.ParseFloat(number[:len(number)-len(unsigned)]+"0."+digits+"e"+strconv.FormatInt(shift, 10), 64)
+ shift := decimalShift(len(digits), len(fraction), exponent)
+ value, err := strconv.ParseFloat(number[:len(number)-len(unsigned)]+"0."+digits+"e"+strconv.Itoa(shift), 64)
  return value, err == nil
+}
+
+func decimalShift(digits, fraction int, exponent string) int {
+ const pastEveryDouble = 400
+ right, left := uint64(digits), uint64(fraction)
+ if stated, negative := strings.CutPrefix(exponent, "-"); negative {
+  left = addExponent(left, stated)
+ } else {
+  right = addExponent(right, strings.TrimPrefix(stated, "+"))
+ }
+ shift := int(min(max(right, left)-min(right, left), pastEveryDouble))
+ if right < left { return -shift }
+ return shift
+}
+
+func addExponent(length uint64, stated string) uint64 {
+ exponent, _ := strconv.ParseUint(stated, 10, 64)
+ sum, carry := bits.Add64(length, exponent, 0)
+ if carry != 0 { return math.MaxUint64 }
+ return sum
 }
 
 // jsString is the JSON string token as JSON.parse reads it, written as WTF-8: a lone surrogate

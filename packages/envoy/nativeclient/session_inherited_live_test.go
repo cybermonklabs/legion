@@ -127,6 +127,7 @@ func inheritedNoNativeReceipts(t *testing.T, r *liveRig, tap *wireTap) {
 // has stored pred's progress from the session's reports, which must be exactly seq.
 func inheritedTailReports(t *testing.T, r *liveRig, tap *wireTap, pred string, seq uint64) {
 	t.Helper()
+	r.settled()
 	r.clock.Advance(sessionPeriods.Heartbeat)
 	var got uint64
 	r.until("tail stores the handled predecessor progress", func() bool {
@@ -236,6 +237,7 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				ownTail = r.writer.TermMarker(liveSession, r.ctx, native.MailboxPredecessor{Seq: r.marker, UnixMs: previous.Time.UnixMilli()})
 				testwait.Receive(t, "the own term marker's republish held", lost.Held())
 				lost.Drop()
+				r.settled()
 				r.clock.Advance(sessionPeriods.Heartbeat)
 			} else {
 				s = r.startWith([]string{proxy.URL()}, "inherited-"+t.Name(), func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
@@ -266,6 +268,9 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 			v = r.awaitView(s, "own read complete", func(v nativeclient.ContextView) bool { return !v.Reading })
 			if late && (v.ReadSeq != ownTail || v.MailboxSeq != r.marker || v.SourceSeq != 1 || v.SourceStreamID != "source-stream" || !v.Activated) {
 				t.Fatalf("own term marker %d changed more than read_seq: %+v", ownTail, v)
+			}
+			if late {
+				r.positionOf(r.ctx, "the own term marker's accounted read", func(p native.NativePosition) bool { return p == wantOwn })
 			}
 			inheritedTailReports(t, r, tap, inheritedP0, seqs[2])
 			if got := inheritedProgress(t, r, inheritedP).Progress; got != seqs[1] {

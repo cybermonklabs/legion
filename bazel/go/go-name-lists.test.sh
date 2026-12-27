@@ -1204,6 +1204,15 @@ check "names daemon_test's skip of TestB, which the part's run no longer covers"
 check "names the part's own skip of TestB, which no other target runs" \
   "$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestB, which no other Go test target of $dir runs")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 2)"
+printf 'package daemon\n\nimport "testing"\n\nfunc Test_B(t *testing.T) {}\n' > "$root/$dir/names_test.go"
+skip='^(TestA|Test_B|TestPackOne|TestPackTwo)$$'
+group1_run='^(TestA|Test_B)$$'
+group1_skip='^(Test B)$$'
+run_check run_skip_white_space
+check "exits 1 once the part's own skip takes Test_B by a space, as go test reads it" "$(is "$status" 1)"
+check "names daemon_test's skip of Test_B, which the part's run no longer covers" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes Test_B, which no other Go test target of $dir runs by its -test.run without skipping it")"
+rm "$root/$dir/names_test.go"
 
 echo "case: rule 3 fails naming a !race test once no plain target runs it"
 defaults
