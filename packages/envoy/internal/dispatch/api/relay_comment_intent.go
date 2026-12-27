@@ -20,7 +20,6 @@ type commentRelay struct {
 	s          *server
 	intent     model.DeliveryIntent
 	comment    model.Comment
-	created    model.Event
 	read       model.CommentDelivery
 	actor      model.Actor
 	superseded bool
@@ -37,11 +36,7 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	created, err := c.s.loadCommentCreatedEvent(ctx, c.s.deps.Store.Pool, comment)
-	if err != nil {
-		return false, err
-	}
-	c.comment, c.created, c.actor = comment, created, comment.Author
+	c.comment, c.actor = comment, comment.Author
 	return true, nil
 }
 
@@ -130,6 +125,10 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	c.comment = comment
+	created, err := c.s.commentFrameEvent(ctx, c.s.deps.Store.Pool, comment)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	resolveFrom := &c.read
 	if c.intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
@@ -151,7 +150,7 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: mentionFrameEvent(c.created, comment),
+		Event: mentionFrameEvent(created, comment),
 		Delivery: map[string]any{
 			"attempt":    renewed.attempt,
 			"mode":       target.Delivery,

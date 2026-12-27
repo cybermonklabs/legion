@@ -519,6 +519,62 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	return event, nil
 }
 
+func (s *server) commentFrameEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
+	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return created, err
+	}
+	sides := []model.Comment{comment}
+	if _, err := hydrateCommentSides(ctx, q, nil, sides); err != nil {
+		return model.Event{}, fmt.Errorf("load the mentions and attempts of comment %s: %w", comment.ID, err)
+	}
+	comment = sides[0]
+	artifactName, err := s.commentArtifactName(ctx, q, comment)
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the document comment %s is anchored in: %w", comment.ID, err)
+	}
+	var thread commentEventThread
+	if comment.ReplyTo != nil {
+		thread.ThreadRootID = *comment.ReplyTo
+	}
+	if comment.AskID != nil {
+		if err := q.QueryRow(ctx, `select question from asks where id = $1`, *comment.AskID).Scan(&thread.AskQuestion); err != nil {
+			return model.Event{}, fmt.Errorf("load the ask comment %s is in the thread of: %w", comment.ID, err)
+		}
+	}
+	payload, err := s.commentEventPayload(ctx, q, &comment, artifactName, thread, model.ReferenceChanges{})
+	if err != nil {
+		return model.Event{}, err
+	}
+	event := ownerOf(comment.IssueKey, comment.ArtifactID).event("comment.created", comment.Author, payload)
+	event.CreatedAt, event.Project = comment.CreatedAt, payload.ProjectKey
+	if comment.IssueKey != nil {
+		if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, *comment.IssueKey).Scan(&event.Project); err != nil {
+			return model.Event{}, fmt.Errorf("load the project of comment %s's issue: %w", comment.ID, err)
+		}
+	}
+	return event, nil
+}
+
+func (s *server) loadMentionRetryEvent(ctx context.Context, q queryer, comment model.Comment, target string) (*int64, int64, error) {
+	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
+	if err == nil {
+		return &created.ID, int64(created.Seq), nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, err
+	}
+	var id *int64
+	var seq int64
+	if err := q.QueryRow(ctx, `
+		select event_id, coalesce(event_seq, 0) from delivery_intents
+		where post_kind = $1 and post_id = $2 and target = $3 and attempt = 1
+	`, model.IntentPostComment, comment.ID, target).Scan(&id, &seq); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, err
+	}
+	return id, seq, nil
+}
+
 func commentEventOwner(comment model.Comment) (column, id string) {
 	switch {
 	case comment.IssueKey != nil:
@@ -636,7 +692,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			return
 		}
 	}
-	created, err := s.loadCommentCreatedEvent(r.Context(), s.deps.Store.Pool, comment)
+	eventID, eventSeq, err := s.loadMentionRetryEvent(r.Context(), s.deps.Store.Pool, comment, target)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -647,7 +703,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
-			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, created, target, claimed)
+			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, target, claimed)
 			return err
 		},
 	); err != nil {
@@ -673,7 +729,7 @@ func intentsOfRetry(committed retriedIntent) []string {
 }
 
 func (s *server) commitMentionRetryIntent(
-	ctx context.Context, tx pgx.Tx, created model.Event, target string, claimed claimedCommentDelivery,
+	ctx context.Context, tx pgx.Tx, eventID *int64, eventSeq int64, target string, claimed claimedCommentDelivery,
 ) (model.CommentDelivery, retriedIntent, error) {
 	attempt := claimed.pending
 	if attempt == nil {
@@ -693,7 +749,7 @@ func (s *server) commitMentionRetryIntent(
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
 		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode),
-	}, &created.ID, int64(created.Seq), claimed.claimedAt)
+	}, eventID, eventSeq, claimed.claimedAt)
 	if err != nil {
 		return model.CommentDelivery{}, retriedIntent{}, err
 	}
