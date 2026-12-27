@@ -1,6 +1,7 @@
 import { BlockList, isIP } from "node:net";
 
-export const SLACK_BOT_TOKEN_SECRET = "LEGION_SLACK_BOT_TOKEN";
+const SLACK_POST_SECRET_NAME_VARIABLE = "SLACK_POST_SECRET_NAME";
+const BROKER_SECRET_NAME = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/;
 
 const SLACK_POST_API_URL_VARIABLE = "SLACK_POST_API_URL";
 
@@ -82,9 +83,10 @@ const SLACK_ERROR_CODES = [
   "two_factor_setup_required",
 ];
 
-const POSTER = `
+function poster(secret: string): string {
+  return `
 const codes = ${JSON.stringify(Object.fromEntries(SLACK_ERROR_CODES.map((code) => [code, true])))};
-const token = process.env.LEGION_SLACK_BOT_TOKEN || "";
+const token = process.env[${JSON.stringify(secret)}] || "";
 const out = (value) => {
   let line = JSON.stringify(value);
   if (token !== "") line = line.split(token).join("[redacted]");
@@ -105,7 +107,7 @@ let sent = false;
 try {
   const input = JSON.parse(await Bun.stdin.text());
   if (token === "") {
-    out({ invalid: "the poster's environment carries no LEGION_SLACK_BOT_TOKEN" });
+    out({ unsent: ${JSON.stringify(`the poster's environment carries no ${secret}`)} });
     await exit();
   }
   const base = (process.env.SLACK_POST_API_URL || "https://slack.com/api").replace(/\\/+$/, "");
@@ -142,10 +144,11 @@ try {
     out({ ts: answer.ts, channel: answer.channel === undefined ? input.channel : answer.channel });
   }
 } catch {
-  out(sent ? { unanswered: true } : { invalid: "a reply the poster could not read" });
+  out(sent ? { unanswered: true } : { unsent: "the poster could not read the reply to post" });
 }
 await exit();
 `;
+}
 
 export interface SlackReply {
   readonly channel: string;
@@ -165,11 +168,10 @@ interface PosterLine {
   readonly refused?: string | null;
   readonly unanswered?: true;
   readonly invalid?: string;
+  readonly unsent?: string;
 }
 
 const MAY_HAVE_POSTED = "the message may have been posted, and posting it again may post it twice";
-
-const AGENT_SECRETS_INJECTION = `agent-secrets: ${SLACK_BOT_TOKEN_SECRET} from `;
 
 const URL_CANDIDATE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s<>|"'`]+/gi;
 const WEB_SCHEME = /^https?:\/\//i;
@@ -264,6 +266,12 @@ function insideCluster(host: string, dispatchHost: string | undefined, fromUrl: 
   return fromUrl && !host.includes(".");
 }
 
+/**
+ * Posts `reply` to Slack with the bot token in the secrets broker secret that
+ * `SLACK_POST_SECRET_NAME` names. The broker's client, `agent-secrets`, releases the token to the
+ * one process that calls Slack, never to the session. When the variable is unset, empty or not a
+ * broker secret name, it asks the broker nothing and throws an error that says nothing was posted.
+ */
 export async function postSlackReply(
   reply: SlackReply,
   options: { readonly env?: Record<string, string | undefined>; readonly timeoutMs?: number } = {}
@@ -273,6 +281,17 @@ export async function postSlackReply(
   if (internal !== undefined) {
     throw new Error(
       `the reply links ${internal}, an address inside the cluster nobody in Slack can open; link Dispatch's dashboard instead (dispatch prints it when DISPATCH_PUBLIC_URL is set); nothing was posted`
+    );
+  }
+  const secret = env[SLACK_POST_SECRET_NAME_VARIABLE];
+  if (secret === undefined || secret === "") {
+    throw new Error(
+      `${SLACK_POST_SECRET_NAME_VARIABLE} is not set: slack_post posts with the secrets broker's Slack bot token that this variable names, and this session's deployment named none; post with the Slack tool your deployment's instructions name; nothing was posted`
+    );
+  }
+  if (!BROKER_SECRET_NAME.test(secret)) {
+    throw new Error(
+      `${SLACK_POST_SECRET_NAME_VARIABLE} must name a secrets broker secret, in capital letters and digits joined by single underscores, such as LEGION_SLACK_BOT_TOKEN; its value is not quoted here, in case it holds a token; nothing was posted`
     );
   }
   const override = env[SLACK_POST_API_URL_VARIABLE];
@@ -293,7 +312,7 @@ export async function postSlackReply(
       ? `slack_post: new message in Slack channel ${reply.channel}`
       : `slack_post: reply in Slack channel ${reply.channel}, thread ${reply.threadTs}`;
   const child = Bun.spawn(
-    [client, SLACK_BOT_TOKEN_SECRET, "--reason", reason, "--wait", "0s", "--", "bun", "-e", POSTER],
+    [client, secret, "--reason", reason, "--wait", "0s", "--", "bun", "-e", poster(secret)],
     {
       env,
       stdin: new Blob([
@@ -311,7 +330,8 @@ export async function postSlackReply(
     child.exited,
   ]).finally(() => clearTimeout(timer));
   const stderrLines = stderr.trim().split("\n").filter(Boolean);
-  const injectedAt = stderrLines.findIndex((line) => line.startsWith(AGENT_SECRETS_INJECTION));
+  const injection = `agent-secrets: ${secret} from `;
+  const injectedAt = stderrLines.findIndex((line) => line.startsWith(injection));
   const beforeInjection =
     injectedAt < 0 ? stderrLines.join(" ") : stderrLines.slice(0, injectedAt).join(" ");
   const line = posterLine(stdout);
@@ -320,7 +340,7 @@ export async function postSlackReply(
     if (child.signalCode === "SIGKILL") {
       if (injectedAt < 0) {
         throw new Error(
-          `the secrets broker did not release ${SLACK_BOT_TOKEN_SECRET} within ${timeoutMs / 1000} s${detail}; nothing was posted`
+          `the secrets broker did not release ${secret} within ${timeoutMs / 1000} s${detail}; nothing was posted`
         );
       }
       throw new Error(`slack_post got no answer within ${timeoutMs / 1000} s: ${MAY_HAVE_POSTED}`);
@@ -328,21 +348,24 @@ export async function postSlackReply(
     if (injectedAt < 0 && stderrLines.at(-1)?.startsWith("agent-secrets:") === true) {
       if (code === 75) {
         throw new Error(
-          `the secrets broker has not granted ${SLACK_BOT_TOKEN_SECRET}: its request is waiting for approval (${beforeInjection}); nothing was posted`
+          `the secrets broker has not granted ${secret}: its request is waiting for approval (${beforeInjection}); nothing was posted`
         );
       }
       if (code === 77) {
         throw new Error(
-          `the secrets broker denied ${SLACK_BOT_TOKEN_SECRET} (${beforeInjection}); nothing was posted`
+          `the secrets broker denied ${secret} (${beforeInjection}); nothing was posted`
         );
       }
       throw new Error(
-        `the secrets broker did not release ${SLACK_BOT_TOKEN_SECRET} (${beforeInjection}); nothing was posted`
+        `the secrets broker did not release ${secret} (${beforeInjection}); nothing was posted`
       );
     }
     throw new Error(
       `slack_post's poster exited ${code} without an answer${detail}: ${MAY_HAVE_POSTED}`
     );
+  }
+  if (line.unsent !== undefined) {
+    throw new Error(`slack_post's poster did not call Slack: ${line.unsent}; nothing was posted`);
   }
   if (line.refused === null) {
     throw new Error(
