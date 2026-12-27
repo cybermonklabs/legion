@@ -11,6 +11,16 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# graph.py of //bazel/casecap imports ratchet_moves, so each package with a target that reads
+# graph.py sees it.
+exports_files(
+    ["ratchet_moves.py"],
+    visibility = [
+        "//bazel/casecap:__pkg__",
+        "//bazel/go:__pkg__",
+    ],
+)
+
 exports_files(
     ["size_ratchet.py"],
     visibility = ["//bazel/casecap:__pkg__"],
@@ -57,6 +67,7 @@ harness_test(
     data = [
         "bazel_patterns.py",
         "change-base.sh",
+        "ratchet_moves.py",
         "size_ratchet.py",
         "size_ratchet_test.py",
     ],
@@ -73,6 +84,7 @@ harness_test(
     data = [
         "bazel_patterns.py",
         "deadline_timeouts_test.py",
+        "ratchet_moves.py",
         "size_ratchet.py",
         "//:.bazelrc",
         "//:.github/workflows/ci.yaml",

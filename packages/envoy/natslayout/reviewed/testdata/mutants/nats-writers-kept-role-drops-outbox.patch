@@ -1,0 +1,14 @@
+# nats-writers-kept-role-drops-outbox: the kept role lane's row leaves Dispatch's outbox out of its writers.
+# package: ./natslayout/reviewed/
+# must fail: TestThePublisherCoverageRowsNameTheStatedWriters
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -89,7 +89,7 @@
+   },
+   {
+     "pattern": "notifications.envoy.kept.role.>",
+-    "writers": ["listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"],
++    "writers": ["listener", "webhook-listener", "dispatch-listener"],
+     "except": [],
+     "class": "may-join",
+     "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },

@@ -47,9 +47,7 @@ func becomeSubreaper() error { return errUnsupportedPlatform }
 
 func readProcess(int) (process, error) { return process{}, errUnsupportedPlatform }
 
-func runOwned(*exec.Cmd, time.Duration, bool) (int, error) { return 1, errUnsupportedPlatform }
-
-func runOwnedResult(*exec.Cmd, time.Duration, bool, *lifetimeResult) (int, error) {
+func runOwned(*exec.Cmd, time.Duration, bool, *lifetimeResult) (int, error) {
 	return 1, errUnsupportedPlatform
 }
 

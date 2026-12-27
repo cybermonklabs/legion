@@ -134,28 +134,16 @@ func readWindowActivity(ctx context.Context, c *apiClient, w *stagingWindowRecor
 }
 
 func (c *apiClient) windowRuns(ctx context.Context, repo string, p windowPush) ([]windowRun, *int, error) {
-	runs := []workflowRun{}
-	var total *int
-	for next := fmt.Sprintf("/repos/%s/actions/runs?branch=%s&head_sha=%s&per_page=100", repo, url.QueryEscape(p.branch()), url.QueryEscape(p.After)); next != ""; {
-		b, headers, err := c.request(ctx, http.MethodGet, next, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		var page struct {
-			Total *int          `json:"total_count"`
-			Runs  []workflowRun `json:"workflow_runs"`
-		}
-		if err := json.Unmarshal(b, &page); err != nil || page.Runs == nil {
-			return nil, nil, fmt.Errorf("the runs at the push of %s: invalid page", p.branch())
-		}
-		if total == nil {
-			total = page.Total
-		}
-		runs = append(runs, page.Runs...)
-		if next, err = nextLink(headers.Get("Link"), c.github); err != nil {
-			return nil, nil, err
-		}
+	read, err := c.readListPages(ctx, listRead{source: "the runs at the push of " + p.branch(), key: "workflow_runs"},
+		fmt.Sprintf("/repos/%s/actions/runs?branch=%s&head_sha=%s", repo, url.QueryEscape(p.branch()), url.QueryEscape(p.After)))
+	if err != nil {
+		return nil, nil, err
 	}
+	runs, err := listDecode[workflowRun](read)
+	if err != nil {
+		return nil, nil, err
+	}
+	total := read.Total
 	out := make([]windowRun, len(runs))
 	for i, run := range runs {
 		out[i].Run = run
@@ -185,29 +173,16 @@ func (c *apiClient) windowRuns(ctx context.Context, repo string, p windowPush) (
 }
 
 func (c *apiClient) windowJobs(ctx context.Context, repo string, run int64) ([]job, *int, error) {
-	jobs := []job{}
-	var total *int
-	for next := fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs?per_page=100", repo, run); next != ""; {
-		b, headers, err := c.request(ctx, http.MethodGet, next, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		var page struct {
-			Total *int  `json:"total_count"`
-			Jobs  []job `json:"jobs"`
-		}
-		if err := json.Unmarshal(b, &page); err != nil || page.Jobs == nil {
-			return nil, nil, fmt.Errorf("run %d's attempt-1 jobs: invalid page", run)
-		}
-		if total == nil {
-			total = page.Total
-		}
-		jobs = append(jobs, page.Jobs...)
-		if next, err = nextLink(headers.Get("Link"), c.github); err != nil {
-			return nil, nil, err
-		}
+	read, err := c.readListPages(ctx, listRead{source: fmt.Sprintf("run %d's attempt-1 jobs", run), key: "jobs"},
+		fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs", repo, run))
+	if err != nil {
+		return nil, nil, err
 	}
-	return jobs, total, nil
+	jobs, err := listDecode[job](read)
+	if err != nil {
+		return nil, nil, err
+	}
+	return jobs, read.Total, nil
 }
 
 func (c *apiClient) windowBEP(ctx context.Context, repo string, a artifact) (stagingCache, error) {

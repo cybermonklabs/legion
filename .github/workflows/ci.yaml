@@ -47,6 +47,10 @@ jobs:
             /opt/ghc \
             /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL
+          if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
+            rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+            echo '::warning::Could not reserve disk space for CI reports.'
+          fi
           df -h /
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -414,6 +418,7 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
+          trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             # Start the client timer inside the step. An earlier cutoff masks GitHub's timeout annotation.
@@ -455,6 +460,11 @@ jobs:
             --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
           # Bazel returns 4 when the build succeeded but no eligible test was found.
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+
+      - name: Release report disk reserve
+        if: always()
+        working-directory: .
+        run: rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')

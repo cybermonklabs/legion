@@ -231,7 +231,7 @@ service_part() {
   local name=$1 services=$2
   shift 2
   RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:$name" service_test - - "$pkg:${name}_inner" "$@"
-  rule "$pkg:${name}_run" sh_test - manual "$pkg:${name}_inner"
+  rule "$pkg:${name}_run" sh_binary - ci-service-inner "$pkg:${name}_inner"
   rule "$pkg:${name}_inner" go_test on "ci-inner,manual" "$pkg:all_files" "$@"
 }
 
@@ -240,8 +240,8 @@ timed_service_part() {
   shift 2
   RULE_SERVICE="$pkg:${name}_service" rule "$pkg:$name" timed_service_test - - "$pkg:${name}_service,$pkg:${name}_inner" \
     900 "\$(rootpath :${name}_service)" "$@"
-  RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:${name}_service" service_test - manual "$pkg:${name}_inner" "$@"
-  rule "$pkg:${name}_run" sh_test - manual "$pkg:${name}_inner"
+  RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:${name}_service" service_test_binary - ci-service-inner "$pkg:${name}_inner" "$@"
+  rule "$pkg:${name}_run" sh_binary - ci-service-inner "$pkg:${name}_inner"
   rule "$pkg:${name}_inner" go_test on "ci-inner,manual" "$pkg:all_files" "$@"
 }
 
@@ -252,6 +252,8 @@ defaults() {
   pack_run='^(TestPackOne|TestPackTwo)$$'
   pack_inner='$(rootpath :daemon_plugin_pack_test_inner)'
   norace_race=auto
+  norace_run='^(TestPlainOnly)$$'
+  norace_skip=
   tools_inner='$(rlocationpath :daemon_tools_test_inner)'
   tools_run='^(TestC)$$'
   service_run='^(TestD)$$'
@@ -273,7 +275,8 @@ graph() {
     rule "$pkg:daemon_plugin_pack_test" sh_test - "deadline:900" "$pkg:daemon_plugin_pack_test_inner,//:package.json" \
       900 "$pack_inner" -test.run "$pack_run"
     rule "$pkg:daemon_plugin_pack_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$pack_run"
-    rule "$pkg:daemon_norace_test" go_test "$norace_race" - "$pkg:all_files" -test.run '^(TestPlainOnly)$$'
+    rule "$pkg:daemon_norace_test" go_test "$norace_race" - "$pkg:all_files" -test.run "$norace_run" \
+      ${norace_skip:+-test.skip} ${norace_skip:+"$norace_skip"}
     rule "$pkg:daemon_smoke_test" sh_test - - "$pkg:daemon_smoke_test_inner,//tools/tagged-tests:tagged-tests" \
       --tagged '$(rootpath //tools/tagged-tests)' smoke "$dir" '$(rootpath :daemon_smoke_test_inner)'
     rule "$pkg:daemon_smoke_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
@@ -1161,6 +1164,11 @@ run_check pack
 check "exits 1" "$(is "$status" 1)"
 check "names the test and the wrapper's public label" \
   "$(contains "$out" "^$dir/agentmodels_omp_test.go declares TestPackTwo, which $pkg:daemon_plugin_pack_test does not name")"
+pack_run='^TestPackOne$$/^one$$|^TestPackTwo$$'
+run_check pack_subtest
+check "a plugin-pack part naming only a subtest fails rule 2: exits 1" "$(is "$status" 1)"
+check "names the test not run whole" \
+  "$(contains "$out" "^$dir/agentmodels_omp_test.go declares TestPackOne, which $pkg:daemon_plugin_pack_test does not name")"
 
 echo "case: rule 4 fails naming a test the race wrapper skips that no part runs"
 defaults
@@ -1198,6 +1206,88 @@ check "exits 1" "$(is "$status" 1)"
 check "names TestB as uncovered" "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB")"
 printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
 
+echo "case: a model test covers only what its selector names"
+cat > "$root/tests/models/manifest.json" <<'JSON'
+{"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestA$/^one$"}],"depths":{"ci":{"legs":[{"name":"quint","stages":["typecheck"]},{"name":"go-tests","stages":["go-tests"]}]}}}]}
+JSON
+defaults
+group1_run='^TestB$$'
+skip='^(TestPackOne|TestPackTwo|TestB)$$|^TestA$$/^two$$'
+run_check model_subtest_mismatch
+check "a model running TestA/one does not cover a skip of TestA/two: exits 1" "$(is "$status" 1)"
+check "names the uncovered subtest" "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA/two")"
+skip='^(TestPackOne|TestPackTwo|TestB)$$|^TestA$$/^one$$'
+run_check model_subtest_match
+check "a model running TestA/one covers a skip of TestA/one: exits 0" "$(is "$status:$out" '0:')"
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+run_check model_subtest_whole
+check "a model running TestA/one does not cover a whole-test skip of TestA: exits 1" "$(is "$status" 1)"
+check "names the uncovered whole test" "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA,")"
+cat > "$root/tests/models/manifest.json" <<'JSON'
+{"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestA$"}],"depths":{"ci":{"legs":[{"name":"quint","stages":["typecheck"]},{"name":"go-tests","stages":["go-tests"]}]}}}]}
+JSON
+skip='^(TestPackOne|TestPackTwo|TestB)$$|^TestA$$/^two$$'
+run_check model_whole_covers_subtest
+check "a model running all of TestA covers a subtest skip: exits 0" "$(is "$status:$out" '0:')"
+printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
+
+echo "case: rule 4 holds a skip to a single covering route and excludes race coverage for !race tests"
+defaults
+group1_run='^TestA$$/^one$$'
+extra="$(part daemon_group2_test on '^TestA$$/^two$$')"$'\n'
+run_check whole_skip_split_subtests
+check "subtest parts do not cover a whole-test skip: exits 1" "$(is "$status" 1)"
+check "names the uncovered whole-test skip" "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA,")"
+check "names no other finding" "$(is "$(grep -c . <<<"$out")" 1)"
+defaults
+group1_run='^TestA$$'
+group1_skip='^TestA$$/^one$$'
+extra="$(part daemon_group2_test auto '^TestA$$' -test.skip '^TestA$$/^one$$')"$'\n'
+run_check both_skip_subtest
+check "race and plain parts that each skip TestA/one leave it uncovered: exits 1" "$(is "$status" 1)"
+check "names both parts' uncovered skips" "$(is "$(grep -c 'its -test.skip takes TestA/one' <<<"$out")" 2)"
+extra="$(part daemon_group2_test auto '^TestA$$' -test.skip '^TestA$$/^(one|two)$$')"$'\n'
+run_check both_skip_list
+check "with a list skip on the second part, only the shared TestA/one fails: exits 1" "$(is "$status" 1)"
+check "names TestA/one on both parts and not TestA/two" \
+  "$(is "$(grep -c 'takes TestA/one' <<<"$out"):$(grep -c 'takes TestA/two' <<<"$out")" '2:0')"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^(one|two)$$'
+group1_run='^TestA$$/^(one|two)$$'
+run_check subtest_list_same
+check "matching subtest lists pass" "$(is "$status:$out" '0:')"
+group1_run='^TestA$$/^one$$'
+extra="$(part daemon_group2_test on '^TestA$$/^two$$')"$'\n'
+run_check subtest_list_split
+check "two parts covering a subtest skip list pass" "$(is "$status:$out" '0:')"
+extra=
+run_check subtest_list_missing
+check "an uncovered alternative of a subtest skip list fails: exits 1" "$(is "$status" 1)"
+check "names only the uncovered subtest" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA/two")" '1:true')"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^one$$'
+group1_run='^TestA$$/^one$$/^deep$$'
+run_check deeper_route_no_cover
+check "a deeper subtest route does not cover a shallower skip: exits 1" "$(is "$status" 1)"
+check "names the uncovered shallower skip" "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA/one")"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^one$$|^TestA$$/^two$$|^TestA$$/^three$$'
+group1_run='^TestA$$/^one$$'
+group1_skip='^TestA$$/^two$$'
+extra="$(part daemon_group2_test on '^TestA$$/^three$$')"$'\n'
+run_check sibling_route_no_cover
+check "a sibling part running TestA/three does not cover a skip of TestA/two: exits 1" "$(is "$status" 1)"
+check "names both skips of TestA/two" "$(is "$(grep -c 'takes TestA/two' <<<"$out")" 2)"
+defaults
+group1_run='^TestA$$'
+group1_skip='^TestA$$/^two$$'
+extra=
+run_check own_route_no_cover
+check "a part cannot cover its own subtest skip: exits 1" "$(is "$status" 1)"
+check "names only the part's own uncovered subtest skip" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestA/two")" '1:true')"
+
 echo "case: rule 4 counts a part's run of a name its own -test.skip takes as no run"
 defaults
 skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
@@ -1223,6 +1313,22 @@ check "names the test and the race builds of its package; the tagged wrapper cov
   "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build (\`//go:build !race\`, or its body reads raceEnabled), the race build of $pkg:daemon_group1_test, $pkg:daemon_norace_test, $pkg:daemon_test runs the package, and no plain target runs it")"
 check "rule 5 reads no second run of the !race test in the race builds, which compile none of it" \
   "$(is "$(grep -c . <<<"$out")" 1)"
+defaults
+norace_run='^TestPlainOnly$$/^one$$'
+run_check norace_subtest
+check "a plain part running only one subtest fails rule 3: exits 1" "$(is "$status" 1)"
+check "names the !race test not run whole" "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build")"
+defaults
+norace_skip='^TestPlainOnly$$/^one$$'
+extra="$(part daemon_race_plain_sub_test on '^TestPlainOnly$$/^one$$')"$'\n'
+run_check norace_skip_race_only
+check "a race part does not cover a plain part's skip of a !race subtest: exits 1" "$(is "$status" 1)"
+check "names the uncovered !race subtest skip" \
+  "$(contains "$out" "^$pkg:daemon_norace_test: its -test.skip takes TestPlainOnly/one")"
+extra="$(part daemon_plain_sub_test auto '^TestPlainOnly$$/^one$$')"$'\n'
+run_check norace_skip_plain_cover
+check "a plain part covers the !race subtest skip: exits 0" "$(is "$status:$out" '0:')"
+extra=
 
 for constraint in '!race && testhooks' 'linux && !race && testhooks'; do
   echo "case: $constraint declares a test that only its plain testhooks part covers"
@@ -1334,6 +1440,13 @@ check "exits 1" "$(is "$status" 1)"
 check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
 
+echo "case: a plain go_test's and a service test's args are tokenized as a wrapper's are"
+defaults
+norace_run="'^TestPlainOnly\$\$'"
+service_run="'^TestD\$\$'"
+run_check quoted_plain_and_service
+check "quoted plain go_test and service_test selectors pass" "$(is "$status:$out" '0:')"
+
 fi
 
 if [[ $group == all || $group == names ]]; then
@@ -1346,6 +1459,66 @@ check "exits 1" "$(is "$status" 1)"
 check "names the name under the wrapper's public label" \
   "$(contains "$out" "^$pkg:daemon_group1_test: its -test.run names TestRenamed, which no _test.go file of $dir")"
 check "names no inner test" "$(is "$(contains "$out" "_inner")" false)"
+
+echo "case: rule 1 reads shell-quoted subtest selectors and still checks every top-level name"
+defaults
+quoted_subtest=$(cat <<'ARG'
+'^TestA$$/^a_rerun'\''s_STEP\.INFO$$'
+ARG
+)
+skip=$(cat <<'ARG'
+'^(TestPackOne|TestPackTwo)$$|^TestA$$/^a_rerun'\''s_STEP\.INFO$$'
+ARG
+)
+group1_run=$quoted_subtest
+run_check quoted_subtest
+check "a quoted apostrophe and escaped dot name TestA" "$(is "$status:$out" '0:')"
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^first$$/^leaf$$|^TestA$$/^second$$'
+group1_run='^TestA$$/^first$$/^leaf$$|^TestA$$/^second$$'
+run_check unquoted_subtest
+check "an unquoted nested selector names TestA and covers its listed subtest skips" "$(is "$status:$out" '0:')"
+skip='^(TestB|TestPackOne|TestPackTwo)$$|^TestA$$/^first$$/^leaf$$|^TestA$$/^second$$'
+run_check subtest_orphan
+check "a slash-selected TestA does not cover TestB's whole-test skip" "$(is "$status" 1)"
+check "names only the test no part selects" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB, which no other Go test target")"
+check "the unselected test is the only finding" "$(is "$(grep -c . <<<"$out")" 1)"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^(one|two)$$'
+group1_run='^(TestA|TestGone)$$/^one$$|^(TestA|TestGone)$$/^two$$'
+run_check subtest_missing_top
+check "a missing top-level alternative exits 1" "$(is "$status" 1)"
+check "names the missing top-level test once, not the subtest path" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_group1_test: its -test.run names TestGone, which no _test.go file of $dir")" '1:true')"
+group1_run="'^TestA"
+run_check subtest_bad_quote
+check "an unterminated argument quote exits 1" "$(is "$status" 1)"
+check "names the public target and the unreadable Bazel argument" \
+  "$(contains "$out" "^$pkg:daemon_group1_test: Bazel cannot tokenize its args:")"
+
+echo "case: Go selectors split slashes and alternatives only outside brackets and parentheses, and skip order matters"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - <<'PY'
+from go_name_lists import select_go_names, selector_levels
+
+for pattern, want in [
+    ("^TestA$/[/|]/(x/y|z)", (("^TestA$", "[/|]", "(x/y|z)"),)),
+    (r"^TestA$/x\/y", (("^TestA$", r"x\/y"),)),
+    ("^TestA$/one", (("^TestA$", "one"),)),
+    ("^TestA$/^(a[|]b|c)$", (("^TestA$", "^(a[|]b|c)$"),)),
+]:
+    assert selector_levels(pattern) == want, (pattern, selector_levels(pattern))
+names = {"TestA", "TestB", "TestC"}
+for run, skip, want in [
+    ("^TestA$/^one$", "^TestA$/^two$", {"TestA"}),
+    (None, "^TestA$/^one$|^TestB$", {"TestA", "TestC"}),
+    (None, "^TestA$/^one$|^TestA$", {"TestA", "TestB", "TestC"}),
+    (None, "^TestA$|^TestA$/^one$", {"TestB", "TestC"}),
+]:
+    assert select_go_names(names, run, skip) == want, (run, skip)
+PY
+) || status=$?
+check "a grouped or escaped slash splits no level, unanchored levels stay unanchored, and skip order follows Go" "$(is "$status:$out" '0:')"
 
 echo "case: rule 1 passes a benchmark part's -test.run ^\$, which names no test, and fails one with no -test.bench"
 defaults
@@ -1823,6 +1996,98 @@ run_check two_parts_control
 check "the control: exits 0 once the second part runs TestB, which the wrapper skips" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
 
+echo "case: rule 5 distinguishes disjoint subtests and skip splits without overlooking overlapping selections"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]3$$/^abort$$'
+group1_run='^TestA$$/^2[.]15[.]3$$/^release$$'
+extra="$(part daemon_group2_test on '^TestA$$/^2[.]15[.]3$$/^abort$$')"$'\n'
+run_check disjoint_subtests
+check "different literal subtests cover their listed skips without duplicate work" "$(is "$status:$out" '0:')"
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]4$$/^release$$'
+extra="$(part daemon_group2_test on '^TestA$$/^2[.]15[.]4$$/^release$$')"$'\n'
+run_check disjoint_subtest_versions
+check "a different literal parent also separates equal leaf names" "$(is "$status:$out" '0:')"
+skip="'^(TestPackOne|TestPackTwo)\$\$|^TestA\$\$/'^a#c\$\$'|^TestA\$\$/'^a#d\$\$"
+group1_run="'^TestA\$\$/'^a#c\$\$"
+extra="$(part daemon_group2_test on "'^TestA\$\$/'^a#d\$\$")"$'\n'
+run_check hash_not_comment
+check "an unquoted # inside a tokenized selector is literal, not a comment" "$(is "$status:$out" '0:')"
+defaults
+skip='^(TestA|TestPackOne|TestPackTwo)$$'
+group1_run='^TestA$$'
+group1_skip='^TestA$$/^two$$'
+extra="$(part daemon_group2_test on '^TestA$$/^two$$')"$'\n'
+run_check skip_partition_pass
+check "whole test minus two beside two alone passes" "$(is "$status:$out" '0:')"
+extra="$(part daemon_group2_test on '^TestA$$/^(one|two)$$')"$'\n'
+run_check skip_partition_overlap_list
+check "whole test minus two beside (one|two) fails: exits 1" "$(is "$status" 1)"
+check "names both overlapping parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+extra="$(part daemon_group2_test on '^TestA$$' -test.skip '^TestA$$/^one$$')"$'\n'
+run_check skip_partition_overlap_both
+check "whole test minus two beside whole test minus one fails: exits 1" "$(is "$status" 1)"
+check "names both overlapping parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+defaults
+group1_run='^TestA$$/^two$$'
+extra="$(part daemon_group2_test on '^TestA$$' -test.skip '^TestA$$/^two$$')"$'\n'
+run_check skip_partition_second
+check "two alone beside whole test minus two passes, whichever part skips" "$(is "$status:$out" '0:')"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^(one|two|three)$$'
+group1_run='^TestA$$/^(one|two)$$'
+extra="$(part daemon_group2_test on '^TestA$$/^(two|three)$$')"$'\n'
+run_check overlap_subtest_lists
+check "two subtest lists sharing two fail: exits 1" "$(is "$status" 1)"
+check "names both overlapping parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]3$$/^abort$$'
+group1_run='^TestA$$/^2[.]15[.]3$$/^release$$'
+for selection in \
+  "'^TestA\$\$/^2\\.15\\.3\$\$/^release\$\$'" \
+  '^TestA$$/^2[.]15[.]3$$/^(release|abort)$$' \
+  '^TestA$$/^2[.]15[.]3$$/^rel' \
+  '^TestA$$/^2[.]15[.]3$$' \
+  '^TestA$$'; do
+  extra="$(part daemon_group2_test on "$selection")"$'\n'
+  run_check overlapping_subtests
+  check "$selection overlaps the first part: exits 1" "$(is "$status" 1)"
+  check "names both overlapping public parts" \
+    "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+done
+extra=
+defaults
+skip='^(TestPackOne|TestPackTwo)$$'
+group1_run='^TestA$$/^2[.]15[.]3$$/^release$$'
+run_check unskipped_subtest_parent
+check "a subtest part still requires the whole runner to skip its subtest" "$(is "$status" 1)"
+check "names the unskipped subtest and the public part" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA/2.15.3/release, which $pkg:daemon_group1_test runs")"
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^one$$'
+group1_run='^TestA$$/^one$$|^TestA$$/^two$$'
+run_check partial_runner_skip
+check "a runner skipping only one of a part's two subtests fails: exits 1" "$(is "$status" 1)"
+check "names only the unskipped subtest" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA/two, which $pkg:daemon_group1_test runs")" '1:true')"
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^one$$|^TestA$$'
+group1_run='^TestA$$'
+run_check skip_order_body_not_skipped
+check "a subtest skip placed before a whole-test skip leaves the body running in Go: exits 1" "$(is "$status" 1)"
+check "names the unskipped whole test" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA, which $pkg:daemon_group1_test runs")"
+defaults
+group1_run='^TestA$$/^one$$'
+group1_skip='^TestA$$/^one$$'
+run_check skipped_subtest_part
+check "a part that skips its selected subtest cannot cover the parent's skip" "$(is "$status" 1)"
+check "names the parent that no remaining part runs" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestA, which no other Go test target")"
+check "the part cannot cover its own skip either" \
+  "$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestA/one, which no other Go test target")"
+check "both orphan skips are reported" "$(is "$(grep -c . <<<"$out")" 2)"
+
 echo "case: rule 5 reads a run by what it does, not by how its flags and gotags are written"
 defaults
 extra="$(part daemon_group2_test on '^(TestA)$$' -test.count=1)"$'\n'
@@ -1947,7 +2212,7 @@ check "names the wrapper skip in the other package" \
 rm "$root/$dir/other_pkg_moves_test.go"
 extra=
 
-echo "case: rule 5 reads a test on two servers as two runs only where each part starts a server the other does not"
+echo "case: rule 5 reads a test on two servers of one package as two runs only where each part starts one the other does not"
 two_servers() {
   extra="$(timed_service_part daemon_pg17_test "$1" -test.run '^(TestB)$$'; service_part daemon_pg18_test "$2" -test.run '^(TestB)$$')"$'\n'
 }
@@ -1962,6 +2227,13 @@ two_servers //bazel/postgres:server //bazel/postgres:server
 run_check same_server
 check "exits 1 where both parts start one server" "$(is "$status" 1)"
 check "names the test and both parts" "$(contains "$out" "$both_run_it")"
+two_servers //bazel/postgres:server //bazel/nats:server
+run_check server_of_another_package
+check "exits 1 where one part starts PostgreSQL and the other NATS" "$(is "$status" 1)"
+check "names the test and both parts" "$(contains "$out" "$both_run_it")"
+two_servers //bazel/postgres:server17,//bazel/nats:server //bazel/postgres:server
+run_check other_server_and_nats
+check "exits 0 where the part on PostgreSQL 17 starts NATS too" "$(is "$status" 0)"
 two_servers //bazel/postgres:server //bazel/postgres:server,//bazel/nats:server
 run_check added_server
 check "exits 1 where one part only adds a server to the other's" "$(is "$status" 1)"

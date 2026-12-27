@@ -140,46 +140,8 @@ func TestAdoptedServerDiscoveryRejectsEmptyLiveArgv(t *testing.T) {
 			name = "empty-argv"
 		}
 		t.Run(name, func(t *testing.T) {
-			cmd := exec.Command("/bin/cat")
-			if empty {
-				cmd.Args = []string{""}
-			}
-			stdout, output, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				stdout.Close()
-				output.Close()
-			})
-			cmd.Stdout = output
-			stdin, err := cmd.StdinPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Start(); err != nil {
-				stdin.Close()
-				t.Fatal(err)
-			}
-			output.Close()
-			t.Cleanup(func() {
-				stdin.Close()
-				cmd.Process.Kill()
-				cmd.Wait()
-			})
-			if err := stdout.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := stdin.Write([]byte{'r'}); err != nil {
-				t.Fatal(err)
-			}
-			var acknowledged [1]byte
-			if _, err := io.ReadFull(stdout, acknowledged[:]); err != nil {
-				t.Fatalf("cat did not acknowledge readiness: %v", err)
-			}
-			if acknowledged[0] != 'r' {
-				t.Fatalf("cat readiness acknowledgment = %q, want %q", acknowledged[:], "r")
-			}
+			running := startFixtureEcho(t, empty)
+			cmd := running.cmd
 			before, err := readProcess(cmd.Process.Pid)
 			if err != nil || before.exited() || before.Parent != os.Getpid() {
 				t.Fatalf("fixture is not a live direct child: %+v (%v)", before, err)
@@ -266,10 +228,8 @@ func TestRegistrationPublisherWaitsForClaimedValidation(t *testing.T) {
 					return err
 				})
 			}()
-			writer, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			writer := openReviewFIFOWriter(t, fifo, sessionWait)
+			var err error
 			var restrictedDirectory *os.File
 			if mode == "cancellation-error" {
 				name := strings.TrimSuffix(processing, ".processing")
@@ -570,22 +530,17 @@ func TestReviewCancellationDuringInitializationStartsNoWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			git := filepath.Join(bin, "git")
-			f.write(git, "#!/bin/sh\nCI_RETIRE_FIXTURE_ROLE=initial-git exec "+shellQuote(exe)+" \"$@\"\n")
-			if err := os.Chmod(git, 0700); err != nil {
-				t.Fatal(err)
-			}
+			f.executable(git, "#!/bin/sh\nCI_RETIRE_FIXTURE_ROLE=initial-git exec "+shellQuote(exe)+" \"$@\"\n")
 			workMarker := filepath.Join(f.root, "work-started")
 			cmd := f.command("inventory", "printf started > "+shellQuote(workMarker), "PATH="+bin+":"+os.Getenv("PATH"))
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
+			running := startFixtureCommand(t, cmd)
 			pid := waitPID(t, filepath.Join(f.root, "initial-git.pid"))
 			if err := cmd.Process.Signal(incoming); err != nil {
 				t.Fatal(err)
 			}
-			waitReviewCommand(t, cmd, &out, 128+int(incoming))
+			running.wait(t, &out, 128+int(incoming))
 			if _, err := os.Lstat(workMarker); !os.IsNotExist(err) {
 				t.Fatalf("work started after initialization cancellation: %v: %s", err, out.String())
 			}
@@ -598,17 +553,9 @@ func TestReviewCancellationDuringInitializationStartsNoWork(t *testing.T) {
 
 func TestReviewSignalBeforeTerminalSetupFailure(t *testing.T) {
 	f := newFixture(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	procDir := filepath.Join(f.root, "proc")
-	if err := os.Mkdir(procDir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	phase := newFixturePhase(f)
 	workMarker := filepath.Join(f.root, "work-started")
-	cmd := f.command("inventory", "printf started > "+shellQuote(workMarker), "CI_RETIRE_FIXTURE_ROLE=settle-cli", "CI_RETIRE_SETTLE_PROC="+procDir)
-	cmd.Path, cmd.Args[0] = exe, exe
+	cmd := phase.command("printf started > " + shellQuote(workMarker))
 	cmd.Args = append(cmd.Args[:2:2], append([]string{"--" + strings.Repeat("invalid", 2048)}, cmd.Args[2:]...)...)
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -621,10 +568,7 @@ func TestReviewSignalBeforeTerminalSetupFailure(t *testing.T) {
 	}
 	var out bytes.Buffer
 	cmd.Stderr = writer
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	running := startFixtureCommand(t, cmd)
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -635,10 +579,7 @@ func TestReviewSignalBeforeTerminalSetupFailure(t *testing.T) {
 	if _, err := io.ReadFull(reader, first[:]); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	waitSignalDelivered(t, filepath.Join(procDir, "signal-delivered"))
+	phase.signal(running, syscall.SIGTERM)
 	if err := reader.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -646,7 +587,7 @@ func TestReviewSignalBeforeTerminalSetupFailure(t *testing.T) {
 	if _, err := io.Copy(&out, reader); err != nil {
 		t.Fatal(err)
 	}
-	waitReviewCommand(t, cmd, &out, 143)
+	running.wait(t, &out, 143)
 	if !strings.Contains(out.String(), "flag provided but not defined") {
 		t.Fatalf("missing terminal flag diagnostic: %s", out.String())
 	}
@@ -663,10 +604,7 @@ func TestReviewDeferredFailurePreservesWork17(t *testing.T) {
 			t.Fatal(err)
 		}
 		git := filepath.Join(bin, "git")
-		f.write(git, "#!/bin/sh\nexit 23\n")
-		if err := os.Chmod(git, 0700); err != nil {
-			t.Fatal(err)
-		}
+		f.executable(git, "#!/bin/sh\nexit 23\n")
 		status, out := f.run("inventory", "exit 17", "PATH="+bin+":"+os.Getenv("PATH"))
 		if status != 17 || !strings.Contains(out, "failed with status 23") {
 			t.Fatalf("deferred probe returned %d: %s", status, out)
@@ -700,53 +638,24 @@ func TestReviewCleanupFailureBeforeSettlementSignal(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			procDir := filepath.Join(f.root, "proc")
-			fifoDir := filepath.Join(procDir, "999999")
-			if err := os.MkdirAll(fifoDir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			fifo := filepath.Join(fifoDir, "stat")
-			if err := syscall.Mkfifo(fifo, 0600); err != nil {
-				t.Fatal(err)
-			}
-			env := []string{"CI_RETIRE_FIXTURE_ROLE=settle-cli", "CI_RETIRE_SETTLE_PROC=" + procDir, "CI_RETIRE_FIXTURE_CLEAN_SETTLE=" + procDir, "CI_RETIRE_FIXTURE_CLEAN_STATUS=19"}
-			bound := 5 * time.Second
+			phase := newFixturePhase(f)
+			fifo := phase.settlementFIFO()
+			env := []string{"CI_RETIRE_FIXTURE_CLEAN_SETTLE=" + phase.procDir, "CI_RETIRE_FIXTURE_CLEAN_STATUS=19"}
 			if test.timeout {
-				env = append(env, "CI_RETIRE_FIXTURE_CLEAN_TIMEOUT=1")
-				bound = expungeCommandWait + 3*time.Second
+				env = append(env, "CI_RETIRE_FIXTURE_CLEAN_TIMEOUT=1", "CI_RETIRE_FIXTURE_EXPUNGE_LIMIT=2s")
 			}
-			cmd := f.command("inventory", rawQuery, env...)
-			cmd.Path, cmd.Args[0] = exe, exe
+			cmd := phase.command(rawQuery, env...)
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = cmd.Process.Kill() })
-			cliPID := waitPID(t, filepath.Join(procDir, "cli.pid"))
-			writer := openReviewFIFOWriter(t, fifo, bound)
+			running := startFixtureCommand(t, cmd)
+			writer := openReviewFIFOWriter(t, fifo, 5*time.Second)
 			cleanupPID := waitPID(t, filepath.Join(f.root, "bazel.pid"))
 			if _, _, state := fixtureStat(cleanupPID); state != "" {
 				t.Fatalf("cleanup was not reaped before settlement signal: %d %s", cleanupPID, state)
 			}
-			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-				t.Fatal(err)
-			}
-			waitSignalDelivered(t, filepath.Join(procDir, "signal-delivered"))
-			if err := os.WriteFile(filepath.Join(procDir, strconv.Itoa(cliPID), "task", "1", "children"), nil, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := writer.WriteString("999999 (done) Z 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\n"); err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.Close(); err != nil {
-				t.Fatal(err)
-			}
-			waitReviewCommand(t, cmd, &out, test.status)
+			phase.signal(running, syscall.SIGTERM)
+			phase.releaseSettlement(writer)
+			running.wait(t, &out, test.status)
 			if !strings.Contains(out.String(), "failed with status "+strconv.Itoa(test.status)) {
 				t.Fatalf("missing command-local cleanup status: %s", out.String())
 			}
@@ -774,59 +683,27 @@ func TestReviewCancellationDuringSettlementIsNotLost(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			procDir := filepath.Join(f.root, "proc")
-			fifoDir := filepath.Join(procDir, "999999")
-			if err := os.MkdirAll(fifoDir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			fifo := filepath.Join(fifoDir, "stat")
-			if err := syscall.Mkfifo(fifo, 0600); err != nil {
-				t.Fatal(err)
-			}
+			phase := newFixturePhase(f)
+			fifo := phase.settlementFIFO()
 			workPIDPath := filepath.Join(f.root, "work.pid")
 			body := "printf '%s\\n' \"$$\" > " + shellQuote(workPIDPath) + "\n" +
-				"cli_pid=$(cat " + shellQuote(filepath.Join(procDir, "cli.pid")) + ")\nprintf '999999\\n' > " + shellQuote(procDir) + "/\"$cli_pid\"/task/1/children\n" +
+				"cli_pid=$(cat " + shellQuote(filepath.Join(phase.procDir, "cli.pid")) + ")\nprintf '999999\\n' > " + shellQuote(phase.procDir) + "/\"$cli_pid\"/task/1/children\n" +
 				"exit " + strconv.Itoa(test.work)
 			if test.refusal {
 				f.git("worktree", "lock", f.workspace)
 			}
-			cmd := f.command("inventory", body, "CI_RETIRE_FIXTURE_ROLE=settle-cli", "CI_RETIRE_SETTLE_PROC="+procDir)
-			cmd.Path, cmd.Args[0] = exe, exe
+			cmd := phase.command(body)
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if cmd.ProcessState == nil {
-					cmd.Process.Kill()
-					cmd.Wait()
-				}
-			})
-			cliPID := waitPID(t, filepath.Join(procDir, "cli.pid"))
+			running := startFixtureCommand(t, cmd)
 			writer := openReviewFIFOWriter(t, fifo, 5*time.Second)
 			workPID := waitPID(t, workPIDPath)
 			if _, _, state := fixtureStat(workPID); state != "" {
 				t.Fatalf("work was not reaped before settlement signal: %d %s", workPID, state)
 			}
-			if err := cmd.Process.Signal(test.incoming); err != nil {
-				t.Fatal(err)
-			}
-			waitSignalDelivered(t, filepath.Join(procDir, "signal-delivered"))
-			if err := os.WriteFile(filepath.Join(procDir, strconv.Itoa(cliPID), "task", "1", "children"), nil, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := writer.WriteString("999999 (done) Z 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\n"); err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.Close(); err != nil {
-				t.Fatal(err)
-			}
-			waitReviewCommand(t, cmd, &out, test.want)
+			phase.signal(running, test.incoming)
+			phase.releaseSettlement(writer)
+			running.wait(t, &out, test.want)
 			if test.refusal {
 				if !strings.Contains(out.String(), "locked or prunable") {
 					t.Fatalf("missing stored refusal diagnostic: %s", out.String())
@@ -853,46 +730,25 @@ func TestReviewCancellationDuringCleanupPreservesWorkStatus(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			procDir := filepath.Join(f.root, "proc")
-			if err := os.Mkdir(procDir, 0700); err != nil {
-				t.Fatal(err)
-			}
+			phase := newFixturePhase(f)
 			fifo := filepath.Join(f.root, "cleanup-release")
-			if err := syscall.Mkfifo(fifo, 0600); err != nil {
-				t.Fatal(err)
-			}
+			makeFixtureFIFO(t, fifo)
 			workPIDPath := filepath.Join(f.root, "work.pid")
 			body := rawQuery + "\nprintf '%s\\n' \"$$\" > " + shellQuote(workPIDPath) + "\nexit " + strconv.Itoa(test.work)
-			cmd := f.command("inventory", body, "CI_RETIRE_FIXTURE_ROLE=settle-cli", "CI_RETIRE_SETTLE_PROC="+procDir, "CI_RETIRE_FIXTURE_CLEAN_FIFO="+fifo)
+			cmd := phase.command(body, "CI_RETIRE_FIXTURE_CLEAN_FIFO="+fifo)
 			if test.cleanup != 0 {
 				cmd.Env = append(cmd.Env, "CI_RETIRE_FIXTURE_CLEAN_STATUS="+strconv.Itoa(test.cleanup))
 			}
-			cmd.Path, cmd.Args[0] = exe, exe
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if cmd.ProcessState == nil {
-					cmd.Process.Kill()
-					cmd.Wait()
-				}
-			})
+			running := startFixtureCommand(t, cmd)
 			writer := openReviewFIFOWriter(t, fifo, 5*time.Second)
 			t.Cleanup(func() { _, _ = writer.Write([]byte{'r'}) })
 			workPID := waitPID(t, workPIDPath)
 			if _, _, state := fixtureStat(workPID); state != "" {
 				t.Fatalf("work was not reaped before cleanup signal: %d %s", workPID, state)
 			}
-			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-				t.Fatal(err)
-			}
-			waitSignalDelivered(t, filepath.Join(procDir, "signal-delivered"))
+			phase.signal(running, syscall.SIGTERM)
 			for _, path := range []string{f.workspace, f.scratch, f.output} {
 				if _, err := os.Stat(path); err != nil {
 					t.Fatalf("cleanup removed %s before release: %v", path, err)
@@ -904,7 +760,7 @@ func TestReviewCancellationDuringCleanupPreservesWorkStatus(t *testing.T) {
 			if err := writer.Close(); err != nil {
 				t.Fatal(err)
 			}
-			waitReviewCommand(t, cmd, &out, test.want)
+			running.wait(t, &out, test.want)
 			if test.cleanup == 0 {
 				f.retired()
 			} else {
@@ -1047,10 +903,8 @@ func TestIncompleteProcessSnapshotNeedsTwoCleanWalks(t *testing.T) {
 	t.Cleanup(func() { sessionProcRoot = previous })
 	go func() { done <- settleSession(999999, nil) }()
 	for i, snapshot := range []string{"0\n", "", ""} {
-		writer, err := os.OpenFile(fifo+strconv.Itoa(i), os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := openReviewFIFOWriter(t, fifo+strconv.Itoa(i), time.Second)
+		var err error
 		select {
 		case err := <-done:
 			writer.Close()
@@ -1083,25 +937,6 @@ func TestIncompleteProcessSnapshotNeedsTwoCleanWalks(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("settlement did not finish after two complete snapshots")
-	}
-}
-
-func waitReviewCommand(t *testing.T, cmd *exec.Cmd, out *bytes.Buffer, want int) {
-	t.Helper()
-	cmd.WaitDelay = time.Second
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	deadline := time.NewTimer(8 * time.Second)
-	defer deadline.Stop()
-	select {
-	case <-done:
-		if got := cmd.ProcessState.ExitCode(); got != want {
-			t.Fatalf("status %d want %d: %s", got, want, out.String())
-		}
-	case <-deadline.C:
-		cmd.Process.Kill()
-		<-done
-		t.Fatalf("review fixture did not settle: %s", out.String())
 	}
 }
 
@@ -1148,6 +983,8 @@ func TestFirstFailureWaitBeforePublication(t *testing.T) {
 }
 
 func TestFirstFailureClosureDrainsSignal(t *testing.T) {
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
 	var outcome lifetimeResult
 	c := &lifetimeCancellation{
 		signals: make(chan os.Signal, 1),
@@ -1158,14 +995,16 @@ func TestFirstFailureClosureDrainsSignal(t *testing.T) {
 	c.signals <- syscall.SIGTERM
 	done := make(chan int, 1)
 	go func() { done <- c.finish() }()
-	<-c.stop
-	c.receiveSignals()
+	go func() {
+		<-c.stop
+		c.receiveSignals()
+	}()
 	select {
 	case got := <-done:
 		if got != 143 || c.status.Load() != 143 {
 			t.Fatalf("closed outcome = %d, forwarding = %d, want 143/143", got, c.status.Load())
 		}
-	case <-time.After(2 * time.Second):
+	case <-deadline.C:
 		t.Fatal("signal receiver did not close")
 	}
 }
