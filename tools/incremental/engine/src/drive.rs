@@ -262,9 +262,10 @@ impl<'a, 'b> Drive<'a, 'b> {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 };
-                // Two units can read from each other, so this counts once.
+                // Whoever lists a directory counts as reading from all that make something below it. That matters only where
+                // the unit would see something else now, and once, because two units can read from each other.
                 let is_read_late = self.plan.reads(&unit.unit).any(|other| !is_before(one, other));
-                if is_read_late && self.twice.insert(unit.unit.clone()) {
+                if is_read_late && !self.twice.contains(&unit.unit) && self.engine.sees_another(&unit.unit) {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 }
@@ -291,6 +292,9 @@ impl<'a, 'b> Drive<'a, 'b> {
         let mut units = Vec::with_capacity(ready.len());
         for unit in ready {
             self.decided.insert(unit.unit.clone(), self.count);
+            if self.settled.contains_key(&unit.unit) {
+                self.twice.insert(unit.unit.clone());
+            }
             match self.plan.bad(&unit).map(|bad| format!("it needs {bad}, which has no result")) {
                 Some(why) => self.end(&unit, End::CannotRun(why))?,
                 None => units.push(unit),

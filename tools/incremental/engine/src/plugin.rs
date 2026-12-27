@@ -278,8 +278,8 @@ impl Program {
             }
         }
         // For a file the questions beside it stand. For all below a directory only the word of the plug-in does, so the
-        // client has to accept that, and the record says it.
-        for path in ran.parts.iter().flat_map(|part| &part.files).filter(|path| self.root.join(path).is_dir()) {
+        // client has to accept that, and the record says it. What is gone by now can have been a directory.
+        for path in ran.parts.iter().flat_map(|part| &part.files).filter(|path| !self.root.join(path).is_file()) {
             let what = Question::Accepted(format!("{PLUG_IN}: it answers for all below {path}"));
             own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
         }

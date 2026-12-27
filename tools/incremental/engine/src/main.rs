@@ -12,6 +12,7 @@ use incremental::{Error, Result, host};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs::File;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -124,6 +125,14 @@ fn open(options: &Options) -> Result<(World, Store)> {
     Ok((World::new(root).accepting(options.watch.accepted.clone()), store))
 }
 
+/// The same, with the project for this engine alone, and as it was before a check that was killed.
+fn enter(options: &Options) -> Result<(World, Store, File)> {
+    let (world, store) = open(options)?;
+    let lock = world.lock()?;
+    store.put_back(world.root())?;
+    Ok((world, store, lock))
+}
+
 /// Starts the plug-in, under the recorder if this run is watched.
 fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program> {
     let starter: Box<dyn Start> = if options.is_watched {
@@ -135,8 +144,7 @@ fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program>
 }
 
 fn run(options: &Options) -> Result<bool> {
-    let (world, mut store) = open(options)?;
-    let _lock = world.lock()?;
+    let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let ends = drive(&mut engine, &options.units, options.jobs)?;
@@ -147,8 +155,7 @@ fn run(options: &Options) -> Result<bool> {
 }
 
 fn say_status(options: &Options) -> Result<()> {
-    let (world, mut store) = open(options)?;
-    let _lock = world.lock()?;
+    let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     for (unit, now) in status(&mut engine, &options.units)? {
@@ -168,7 +175,7 @@ fn check_beside(options: &Options) -> Result<bool> {
     if !options.is_watched || !options.watch.accepted.iter().any(|one| one == PLUG_IN) {
         return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
     }
-    let _lock = open(options)?.0.lock()?;
+    let (_, _, _lock) = enter(options)?;
     let (mut open, mut start) = (|| open(options), |world: &World, store: &mut Store| start(options, world, store));
     let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
     for one in &report.missed {
@@ -193,8 +200,7 @@ fn check(options: &Options) -> Result<bool> {
     if options.beside > 0 {
         return check_beside(options);
     }
-    let (world, mut store) = open(options)?;
-    let _lock = world.lock()?;
+    let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let (answers, differences) = engine.check()?;
@@ -278,8 +284,7 @@ fn because(why: &Why) -> String {
 }
 
 fn serve(options: &Options) -> Result<()> {
-    let (world, mut store) = open(options)?;
-    let _lock = world.lock()?;
+    let (world, mut store, _lock) = enter(options)?;
     let (from, to) = (std::io::stdin().lock(), std::io::stdout().lock());
     if options.plugin.is_empty() {
         return host::serve(&mut Engine::new(world, store, None, options.maker.clone())?, from, to);

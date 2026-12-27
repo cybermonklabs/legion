@@ -77,13 +77,15 @@ pub struct Report {
     pub stopped: Vec<(String, Change, String)>,
 }
 
-/// Puts a file back when it goes away, whatever happened.
-struct Put<'a>(&'a Path, Vec<u8>, fs::Metadata);
+/// Puts a file back when it goes away. The last is where the store has the file, for an engine that is killed before that.
+struct Put<'a>(&'a Path, Vec<u8>, fs::Metadata, PathBuf);
 
 impl Drop for Put<'_> {
     fn drop(&mut self) {
         // The same bytes under the old time: nothing of the project is another one afterwards.
-        let _ = fs::write(self.0, &self.1);
+        if fs::write(self.0, &self.1).is_ok() {
+            let _ = fs::remove_file(&self.3);
+        }
         if let (Ok(time), Ok(file)) = (self.2.modified(), fs::File::options().write(true).open(self.0)) {
             let _ = file.set_modified(time);
         }
@@ -94,7 +96,7 @@ impl Drop for Put<'_> {
 /// engine keeps then is what a new run gives. `open` gives the store and the world anew, and `start` a watched plug-in.
 ///
 /// It writes to the files of the project and puts them back, and it withdraws the records that it finds wrong. Give it a
-/// copy of the project and a store of its own.
+/// copy of the project and a store of its own. Where it is killed, [`Store::put_back`] puts the file back.
 pub fn change_what_the_plug_in_read(
     open: &mut dyn FnMut() -> Result<(World, Store)>,
     start: &mut dyn FnMut(&World, &mut Store) -> Result<Program>,
@@ -129,7 +131,8 @@ pub fn change_what_the_plug_in_read(
             }
             let content = fs::read(&at).on(at.display())?;
             let Some(changed) = change.of(&content) else { continue };
-            let _put = Put(&at, content, there);
+            let original = store.keep_original(&at, &content)?;
+            let _put = Put(&at, content, there, original);
             fs::write(&at, changed).on(at.display())?;
             report.files.insert(file.clone());
             // The plug-in starts anew each time, since it can have read the file only once.
