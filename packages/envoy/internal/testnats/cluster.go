@@ -126,6 +126,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
+	probeStores(t, cluster.Servers)
 	return cluster
 }
 
