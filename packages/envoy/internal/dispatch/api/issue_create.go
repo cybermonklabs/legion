@@ -128,7 +128,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if s.deps.Store != nil {
 		pool = s.deps.Store.Pool
 	}
-	create, err := s.readIssueCreateWithWarnings(r.Context(), pool, caller, input, outage != nil, func(field string, values ...string) {
+	create, err := s.readIssueCreate(r.Context(), pool, caller, input, outage != nil, func(field string, values ...string) {
 		warnOfALoneCR(r, field, values...)
 	})
 	if err != nil {

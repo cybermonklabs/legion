@@ -34,7 +34,7 @@ func (s *server) judgeIssuePatch(ctx context.Context, q queryer, caller ruleCall
 	}
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
-		valid, err := designGatesOf(*body.DesignGates)
+		valid, err := designGatesOf(*body.DesignGates, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -149,7 +149,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		return nil, err
 	}
 	if read.closes && input.ExpectedSeq != nil && *input.ExpectedSeq >= int64(before.LastSeq) {
-		if settles, err := s.closeSettlesAtCall(ctx, q, key, callerProject, closeEdit); err != nil || settles != nil {
+		if settles, err := s.closeSettlesAtCall(ctx, q, key, closeEdit); err != nil || settles != nil {
 			return settles, err
 		}
 	}
@@ -189,7 +189,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		}
 	}
 	if closing {
-		if checks, err := s.closeChecksAtCall(ctx, q, key, callerProject, closeEdit); err != nil || checks != nil {
+		if checks, err := s.closeChecksAtCall(ctx, q, key, closeEdit); err != nil || checks != nil {
 			return checks, err
 		}
 	}
@@ -324,8 +324,8 @@ func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
 		"so only the call decides whether the plan refuses the move")
 }
 
-func (s *server) closeSettlesAtCall(ctx context.Context, q queryer, key, callerProject string, edit *closeBasisEdit) (*ruleAtCall, error) {
-	read, err := s.startCloseCheckRead(ctx, q, key, callerProject, edit)
+func (s *server) closeSettlesAtCall(ctx context.Context, q queryer, key string, edit *closeBasisEdit) (*ruleAtCall, error) {
+	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil || read.refusal != nil {
 		return nil, err
 	}
@@ -338,8 +338,8 @@ func statusChangeSettlesAtCall() *ruleAtCall {
 		"checks expected_sequence, and a saved edit of the named issue moves its sequence")
 }
 
-func (s *server) closeChecksAtCall(ctx context.Context, q queryer, key, callerProject string, edit *closeBasisEdit) (*ruleAtCall, error) {
-	read, err := s.startCloseCheckRead(ctx, q, key, callerProject, edit)
+func (s *server) closeChecksAtCall(ctx context.Context, q queryer, key string, edit *closeBasisEdit) (*ruleAtCall, error) {
+	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil {
 		return nil, err
 	}
@@ -429,7 +429,7 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 		return nil, err
 	}
 	for closing, edit := range change.closingSteps(key, plan.steps) {
-		if checks, err := s.closeChecksAtCall(ctx, q, closing, writer.callerProject, edit); err != nil || checks != nil {
+		if checks, err := s.closeChecksAtCall(ctx, q, closing, edit); err != nil || checks != nil {
 			return checks, err
 		}
 	}
@@ -468,7 +468,7 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		return nil, err
 	}
-	create, err := s.readIssueCreate(ctx, q, writer, input, false)
+	create, err := s.readIssueCreate(ctx, q, writer, input, false, nil)
 	if err != nil || create.existing != "" {
 		return nil, err
 	}

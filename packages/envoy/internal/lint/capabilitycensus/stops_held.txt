@@ -1561,7 +1561,7 @@ readfirst POST /api/v1/comments/{id}/reject	api.server.reopenCommentAs api.serve
 readfirst POST /api/v1/comments/{id}/reopen	api.server.reopenCommentAs api.server.requireCommentReads or api.server.commentActionAs api.server.requireCommentReads	1
 readfirst POST /api/v1/comments/{id}/resolve	api.server.reopenCommentAs api.server.requireCommentReads or api.server.commentActionAs api.server.requireCommentReads	1
 readfirst POST /api/v1/results/{id}/retract	api.server.retractCheckResultAs api.server.requireCallerReads	1
-readfirst PUT /api/v1/asks/{id}/asked-of	api.server.handAskOn api.server.requireAskReads	1
+readfirst PUT /api/v1/asks/{id}/asked-of	api.server.handAskOn api.server.requireCallerReads	1
 readfirst PUT /api/v2/asks/{id}/state	api.server.putAskStateV2 api.server.requireReadAskV2	1
 readfirst PUT /api/v2/comments/{id}/body	api.server.putCommentBodyV2 api.server.requireReadCommentV2	1
 readfirst PUT /api/v2/comments/{id}/state	api.server.putCommentStateV2 api.server.requireReadCommentV2	1

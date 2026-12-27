@@ -555,7 +555,7 @@ func prepareCapabilityCloseTrace(t *testing.T, rig capabilityMatrixRig, row unse
 			response := twin.serve(rig.class.request(t, http.MethodGet, "/api/v1/issues/"+parent, nil))
 			requireTaken(t, "read the close trace's proposed parent", response, http.StatusOK)
 			proposed := decodeBody[model.Issue](t, response)
-			switch row.code {
+			switch row.refusal {
 			case "PARENT_TOO_DEEP":
 				var depth int
 				if err := twin.database.Pool.QueryRow(t.Context(), `

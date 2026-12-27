@@ -227,12 +227,12 @@ type closeCheckRead struct {
 	refusal      error
 }
 
-func (s *server) readCloseChecks(ctx context.Context, key, callerProject string, edit *closeBasisEdit) (*closeCheckRead, error) {
+func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
 	}
-	read, err := s.startCloseCheckRead(ctx, pool, key, callerProject, edit)
+	read, err := s.startCloseCheckRead(ctx, pool, key, edit)
 	if err != nil || read == nil || read.basisRefused || read.inputs.artifact == "" {
 		return read, err
 	}
@@ -252,7 +252,7 @@ func (s *server) readCloseChecks(ctx context.Context, key, callerProject string,
 	return read, nil
 }
 
-func (s *server) startCloseCheckRead(ctx context.Context, q queryer, key, callerProject string, edit *closeBasisEdit) (*closeCheckRead, error) {
+func (s *server) startCloseCheckRead(ctx context.Context, q queryer, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
 	if _, open, err := issueStatus(ctx, key, pooledOwnerRead(q)); err != nil || !open {
 		return nil, err
 	}
@@ -419,7 +419,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		ctx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
 	}
 	for key, edit := range run.change.closingSteps(run.key, steps) {
-		read, err := run.server.readCloseChecks(ctx, key, run.writer.callerProject, edit)
+		read, err := run.server.readCloseChecks(ctx, key, edit)
 		if err != nil {
 			return err
 		}
@@ -455,7 +455,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		}
 		_, err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
 		if errors.Is(err, errStaleCloseChecks) {
-			read, err = s.readCloseChecks(ctx, step.key, run.writer.callerProject, read.edit)
+			read, err = s.readCloseChecks(ctx, step.key, read.edit)
 			if err == nil && read != nil {
 				err = read.refusal
 			}

@@ -500,9 +500,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * holds no part of it and ends nothing. Stored refusals replay unchanged only where the read
  * rules above permit them. On the pre-read kept-answer branch alone, the stored
  * `Dispatch-Token-Expires` is omitted so the current caller's expiry header stands; the
- * read-check refusal path normalizes `Vary` as the stored replay does. Other replay-header
- * behavior is unchanged. A write without the header is run as it always was, with no replay
- * (the IETF `Idempotency-Key` draft; Google AIP-155).
+ * read-check refusal path normalizes `Vary` as the stored replay does. A write without the
+ * header is run as it always was, with no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 

@@ -103,7 +103,6 @@ Each item below names a status and code, then its meaning.
   For the rest of those keys' 24-hour window, a repeat for a missing id can therefore receive the route's missing-row answer instead of a legacy stored refusal made before the row was read.
   Only on the pre-read kept-answer branch, Dispatch leaves out the stored `Dispatch-Token-Expires`, preserving the current caller's expiry header instead.
   The read-check refusal path merges `Vary` members into the same single, deduplicated value as a stored replay.
-  These two header adjustments leave ordinary keyed replay unchanged.
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
   The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see.

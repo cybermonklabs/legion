@@ -110,16 +110,12 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 }
 
 func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issueDesignGate, error) {
-	return designGatesWithWarnings(published, func(field string, values ...string) {
+	return designGatesOf(published, func(field string, values ...string) {
 		warnOfALoneCR(r, field, values...)
 	})
 }
 
-func designGatesOf(published []issueDesignGateInput) ([]issueDesignGate, error) {
-	return designGatesWithWarnings(published, nil)
-}
-
-func designGatesWithWarnings(published []issueDesignGateInput, warn func(string, ...string)) ([]issueDesignGate, error) {
+func designGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]issueDesignGate, error) {
 	gates := make([]issueDesignGate, 0, len(published))
 	for _, entry := range published {
 		gates = append(gates, issueDesignGate(entry))

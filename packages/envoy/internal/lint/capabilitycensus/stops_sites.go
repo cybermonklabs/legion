@@ -490,7 +490,6 @@ var rowIndependent = map[string]string{
 	"api.askCloserActsAsPerson":       "it reads the supplied actor's kind and person-scope and person-pod flags, the caller's class and scopes",
 	"api.personPodDecisionRefusal":    "it refuses a person's pod's token a person's own decision, the caller's class",
 	"api.server.callerHoldsScope":     "it reads whether the request's credential holds a scope, the caller's scopes",
-	"api.allowedLogin":                "reads only people for the login the body names (signedIn: select exists(select 1 from people where email = $1)), no row of the ask or its project",
 	"api.validateAskQuestion":         "it refuses a blank ask question by the body's text, the request's shape",
 	"api.validateAskOptions":          "it refuses too many, blank or repeated option labels by the body's text, the request's shape",
 	"api.normalizeAskUrgency":         "it refuses an urgency the body names that is none of low, med, high and blocking, the request's shape",

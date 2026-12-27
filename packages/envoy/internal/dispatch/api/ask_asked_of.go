@@ -30,6 +30,9 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if !s.requireHandOnReadsV1(w, r, input.AskedOf) {
+		return
+	}
 	answer, ok := s.handAskOn(w, r, actor, askID, input.AskedOf, nil)
 	if !ok {
 		return
@@ -37,18 +40,46 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(answer, wantsDisplayTrees(r)))
 }
 
+func (s *server) requireHandOnReadsV1(w http.ResponseWriter, r *http.Request, named string) bool {
+	if err := personPodDecisionRefusal(personPodRequest(r), "handing the ask to another person"); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if err := askedOfRefusal(named); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	readable, err := s.callerReadsRow(r, caller, projectPathAsk)
+	if err == nil && !readable {
+		if _, scoped := s.callerProject(r); scoped {
+			err = s.hiddenRowRefusal(r, pgx.ErrNoRows)
+		} else if err = namedPersonRefusal(r.Context(), s.deps.Store.Pool, named); err == nil {
+			err = pgx.ErrNoRows
+		}
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	markReadCheckPassed(r.Context())
+	return true
+}
+
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	if err := personPodDecisionRefusal(personPodRequest(r), "handing the ask to another person"); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	if err := askedOfRefusal(named); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if !s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathAsk, func() error {
-		return namedPersonRefusal(r.Context(), s.deps.Store.Pool, named)
-	}) {
 		return model.Ask{}, false
 	}
 	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, func() (string, error) {

@@ -32,11 +32,7 @@ type issueCreate struct {
 	dueDate                      *string
 }
 
-func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWriter, input createIssueInput, outage bool) (issueCreate, error) {
-	return s.readIssueCreateWithWarnings(ctx, q, caller, input, outage, nil)
-}
-
-func (s *server) readIssueCreateWithWarnings(ctx context.Context, q queryer, caller issueWriter, input createIssueInput, outage bool, warn func(string, ...string)) (issueCreate, error) {
+func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWriter, input createIssueInput, outage bool, warn func(string, ...string)) (issueCreate, error) {
 	var create issueCreate
 	var err error
 	if create.waits, err = resolveIssueWaits(input.waits); err != nil {
