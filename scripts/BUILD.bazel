@@ -88,6 +88,7 @@ tool_harness_test(
     size = "small",
     src = "e2e/epoch-gate-two-daemons.sh",
     data = [
+        "//bazel/postgres:legion_schema",
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -99,6 +100,7 @@ tool_harness_test(
     env = {
         "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+        "LEGION_EPOCH_SCHEMA": "$(rlocationpath //bazel/postgres:legion_schema)",
     },
     services = ["postgres"],
     tools = [
@@ -295,6 +297,85 @@ test_suite(
     tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],
 )
 
+DELIVERY_INTENTS_CASES = [
+    "mention-session",
+    "mention-session-killed",
+    "mention-role",
+    "mention-role-moved",
+    "message-direct",
+    "message-direct-during-registration",
+    "message-direct-killed",
+    "broadcast",
+    "broadcast-killed",
+    "order-burst",
+    "order-burst-killed",
+    "rolled-back",
+    "killed-before-the-commit",
+]
+
+# keep
+bun_build(
+    name = "delivery_intents_driver_bundle",
+    srcs = ["e2e/dispatch-delivery-intents.ts"],
+    command = [
+        "bun",
+        "build",
+        "e2e/dispatch-delivery-intents.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/dispatch-delivery-intents.js",
+    ],
+    out_dir = "bundle",
+)
+
+# keep
+[
+    with_tools_test(
+        name = "dispatch_delivery_intents_" + case.replace("-", "_") + "_test",
+        size = "small",
+        args = ["scripts/e2e/dispatch-delivery-intents.sh"],
+        data = [
+            "e2e/dispatch-delivery-intents.sh",
+            ":delivery_intents_driver_bundle",
+            "//:bazel_pins",
+            "//packages/envoy:delivery_intents_binaries",
+            "//scripts/e2e/lib:reads_delivery_intents",
+        ],
+        deadline = 60,
+        env = {
+            "DELIVERY_INTENTS_E2E_BINARIES": "$(rlocationpath //packages/envoy:delivery_intents_binaries)",
+            "DELIVERY_INTENTS_E2E_CASE": case,
+            "DELIVERY_INTENTS_E2E_DECLARED_CASES": " ".join(DELIVERY_INTENTS_CASES),
+            "DELIVERY_INTENTS_E2E_DRIVER": "$(rlocationpath :delivery_intents_driver_bundle)/dispatch-delivery-intents.js",
+        },
+        services = ["postgres"],
+        tags = ["resources:memory:4400"],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "bun",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for case in DELIVERY_INTENTS_CASES
+]
+
+test_suite(
+    name = "dispatch_delivery_intents_test",
+    tests = [":dispatch_delivery_intents_" + case.replace("-", "_") + "_test" for case in DELIVERY_INTENTS_CASES],
+)
+
+tool_harness_test(
+    name = "daemon_dispatch_skew_test",
+    size = "small",
+    src = "daemon-dispatch-skew.test.sh",
+    data = [
+        "e2e/daemon-dispatch-skew.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["git"],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",
@@ -342,6 +423,20 @@ bun_test(
     srcs = ["semantic-line-breaks.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.test.ts"],
     data = ["semantic-line-breaks.ts"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_plugin_start_memory_combine_sets",
+    size = "small",
+    srcs = ["plugin-start-memory/combine-sets.test.ts"],
+    bun_args = ["scripts/plugin-start-memory/combine-sets.test.ts"],
+    data = [
+        "plugin-start-memory/plugin-start-memory.ts",
+        "plugin-start-memory/probe.ts",
+        "//packages/test-fixtures:srcs",
+    ],
     directory = "",
     script = None,
 )
@@ -430,6 +525,20 @@ bun_test(
         "e2e/README.md",
         "markdown-tree.ts",
         ":e2e_files",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_results_many_heads_receipts",
+    size = "small",
+    srcs = ["e2e/results-many-heads-receipts.test.ts"],
+    bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
+    data = [
+        ":e2e_files",
+        "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:all_files",
     ],
     directory = "",
@@ -526,6 +635,9 @@ exports_files(
     [
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
+        "e2e/docs/daemon-go-job.md",
+        "e2e/docs/results-many-heads.md",
+        "e2e/docs/verification-results.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

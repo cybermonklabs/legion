@@ -59,6 +59,7 @@ go_library(
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
+        "@com_github_distribution_reference//:reference",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cloudwatch",
@@ -166,6 +167,7 @@ go_test(
         "//packages/envoy/internal/roleservice/jsstore",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire/native",
@@ -209,8 +211,8 @@ go_tagged_test(
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
+        "dispatch_script_postgres",
         "dispatch_script_shells",
         "jq",
-        "postgresql16_server",
     ],
 )

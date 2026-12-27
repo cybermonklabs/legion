@@ -28,12 +28,13 @@ import (
 
 const redeliveryPace = time.Second
 
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter, unreadable *metrics.Counter) (*redeliver.Sweeper, error) {
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
+	conditional *githubapp.ConditionalReads, unreadable *metrics.Counter) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateCounter(counted)}
+	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional)}
 	var scope string
 	if appID > 0 {
 		options, scope = append(options, githubapp.WithAppIDScope(appID)), githubapp.AppIDScope(appID)

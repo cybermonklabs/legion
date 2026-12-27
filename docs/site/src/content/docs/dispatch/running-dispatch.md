@@ -351,10 +351,10 @@ with Docker, Bun, and Go installed:
    It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
    PostgreSQL 18 is the version Dispatch's tests and dev databases run.
    It starts or reuses that container when it is already there.
-   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
-   A migration creates each of the three extensions.
-   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
+   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
    The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
    So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch` or reports `max_prepared_transactions` below 10, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
@@ -417,13 +417,10 @@ Sign in, then open **Settings**:
   together. Saving checks that the GitHub App can read the repository.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
-  Three job names are optional and feed `GET /api/v2/delivery/pipeline`
-  ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)):
-  the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the
-  pipeline has no such step, and the route then answers no timing for it), and the PR-checks
-  workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
-  list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
-  [Delivery](/legion/dispatch/delivery/) page shows the same form.
+  Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
+  (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job,
+  which only reports the other jobs' result. Saving checks that the GitHub App can read the
+  repository. [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.
   Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
   Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
   Saving keeps the stored rows and resets the freshness line until the next five-minute pass.
@@ -818,8 +815,9 @@ reading lists the App's installations, reads first the ones in a counter's last 
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
 suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
-text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
-one REST core call, and one more when the server lists the installation's repositories again: at
+text, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
+one REST core request; an unchanged answer returned as `304` costs no rate-limit point.
+It sends one more request when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
@@ -1709,9 +1707,7 @@ Dispatch serves two versions of its API side by side. `/api/v2`, from the first 
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET /api/v2/delivery/measures`,
-`GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
-`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`

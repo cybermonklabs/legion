@@ -34,6 +34,7 @@ go_test(
         "//tests/models:role_epoch_model",  # keep
     ],
     shards = 26,  # keep
+    shared_inner = True,  # keep
     tags = [
         "cpu:5",
         "resources:memory:6000",

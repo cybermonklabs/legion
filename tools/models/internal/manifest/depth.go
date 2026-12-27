@@ -186,6 +186,13 @@ func (v validator) depths(value any, facts modelFacts) error {
 		if d.has("faults") && d.has("exhaustive") {
 			return v.error(field+".faults", "a depth with exhaustive runs each fault as a patch, so it takes no fault module")
 		}
+		items, _ := d.get("legs").([]any)
+		if d.obj("simulate").has("sharded_samples") && !slices.ContainsFunc(items, func(item any) bool {
+			leg, _ := item.(object)
+			return Part(leg.text("part")).sharded()
+		}) {
+			return v.error(field+".simulate.sharded_samples", "no part shards the samples")
+		}
 		if d.has("faults") && !d.has("simulate") {
 			return v.error(field+".faults", "a fault module runs with the depth's simulate seed and bounds, and this depth has no simulate")
 		}
@@ -346,11 +353,11 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 	var err error
 	var ints []string
 	if stage == "simulate" {
-		required := "samples steps"
+		required, optional := "samples steps", "main module trace_module timeout"
 		if depth == "ci" {
-			required = "seed " + required
+			required, optional = "seed "+required, optional+" sharded_samples"
 		}
-		bounds, err = v.fields(value, field, required, "main module trace_module timeout")
+		bounds, err = v.fields(value, field, required, optional)
 		if err != nil {
 			return err
 		}
@@ -361,6 +368,9 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 			return v.error(field+".seed", "expected a nonnegative integer string")
 		}
 		ints = []string{"samples", "steps"}
+		if bounds.has("sharded_samples") {
+			ints = append(ints, "sharded_samples")
+		}
 	} else {
 		optional := "main module temporal_module timeout timeouts view"
 		if depth == "ci" {

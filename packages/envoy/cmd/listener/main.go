@@ -270,9 +270,13 @@ func knownSessionMoveHook(known *session.KnownSessions, logger *logging.Logger) 
 	}
 }
 
-func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+func rebuildCannotRepair(err error) bool {
 	var missing *bucketsMissingError
-	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() || errors.As(err, &missing) {
+	return errors.Is(err, errRoleLaneInactive) || errors.As(err, &missing)
+}
+
+func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+	if err == nil || rebuildCannotRepair(err) || !client.Connected() {
 		return false
 	}
 	if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) ||
@@ -409,7 +413,7 @@ func runSelfHealthMonitor(
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
 						if readsDisconnected() {
 							disconnectedFailures = 1
-						} else if errors.Is(err, errRoleLaneInactive) {
+						} else if rebuildCannotRepair(err) {
 							terminalFailures = 0
 						}
 					}
@@ -456,13 +460,19 @@ func checkRoleLane(lane *bus.Client) error {
 	return errRoleLaneInactive
 }
 
-func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error, reread func()) error {
 	roleLaneErr := checkRoleLane(roleLane)
 	for _, c := range caches {
 		if c.bucketMissing() {
 			continue
 		}
 		if err := c.cache.Ping(); err != nil {
+			if reread != nil && errors.Is(err, nats.ErrStreamNotFound) {
+				reread()
+				if c.bucketMissing() {
+					continue
+				}
+			}
 			return fmt.Errorf("%s kv: %w", c.name, err)
 		}
 		if c.cache.NeedsRead() {
@@ -475,6 +485,16 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 		}
 	}
 	return roleLaneErr
+}
+
+func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	if err := checkSelfHealth(caches, roleLane, durable, func() {
+		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	}); err != nil {
+		return err
+	}
+	return missing.err()
 }
 
 func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
@@ -1720,7 +1740,16 @@ func main() {
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	probeDurable := func() error {
-		err := durableProbe(monitorCtx, client, consumer)
+		err := durableProbe(monitorCtx, client, consumer, func(info *nats.ConsumerInfo, at time.Time) {
+			if relays.owned.Load() {
+				return
+			}
+			subject := info.Config.DeliverSubject
+			acquisition := bindings.acquire()
+			acquisition.read(info, at, subject)
+			acquisition.bound(subject)
+			relays.setOwned(true)
+		})
 		if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) {
 			relays.setOwned(false)
 		}
@@ -1735,11 +1764,7 @@ func main() {
 			logger,
 			func() error {
 				observeBeforeHealthCheck(stopping)
-				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
-				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
-					return err
-				}
-				return missing.err()
+				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)

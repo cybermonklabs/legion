@@ -937,6 +937,7 @@
           "simulate": {
             "seed": "0x51a7",
             "samples": 10000,
+            "sharded_samples": 12000,
             "steps": 40,
             "trace_module": "agentsessionSim"
           },
@@ -1010,12 +1011,6 @@
                 "NoStartAfterCancel"
               ]
             },
-            { "name": "hold-one", "part": "hold" },
-            { "name": "hold-two", "part": "hold" },
-            { "name": "hold-three", "part": "hold" },
-            { "name": "hold-four", "part": "hold" },
-            { "name": "hold-five", "part": "hold" },
-            { "name": "hold-six", "part": "hold" },
             {
               "name": "witness-one",
               "part": "witness",
@@ -1033,6 +1028,7 @@
             },
             { "name": "witness-four", "part": "witness", "members": ["cancelKilledRunning"] },
             { "name": "witness-five", "part": "witness", "members": ["notStartedReported"] },
+            { "name": "witness-six", "part": "witness" },
             {
               "name": "fault-fence",
               "part": "faults",

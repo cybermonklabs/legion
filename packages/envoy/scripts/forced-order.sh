@@ -27,7 +27,7 @@ go_seconds() {
 
 usage() {
   echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix> | -tests <test>/<subtest path>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
-  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
+  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <empty dir>" >&2
   exit 2
 }
 
@@ -113,7 +113,13 @@ if [ -n "$preparing" ]; then
   [ $# -eq 0 ] || usage
   [ -z "$output" ] && [ -z "$build_only" ] && [ -z "$binaries" ] || usage
   [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
-  prepare="$(cd "$prepare" && pwd)"
+  IFS= read -r -d '' resolved < <(realpath -ez -- "$prepare") ||
+    die "-prepare '$prepare': cannot resolve directory"
+  prepare="$resolved"
+  # Refuse existing destinations before any write can follow a link.
+  first_entry="$(find "$prepare" -mindepth 1 -maxdepth 1 -print -quit)" ||
+    die "-prepare '$prepare': cannot read directory"
+  [ -z "$first_entry" ] || die "-prepare '$prepare' must be empty"
 else
   [ $# -ge 1 ] || usage
 fi
@@ -124,8 +130,13 @@ fi
 if [ -n "$binaries" ]; then
   [ -z "$server" ] && [ ${#drops[@]} -eq 0 ] && [ -n "$race" ] ||
     die "-binaries runs test binaries built already: -server, -drop and -norace belong to the -build-only run that built them"
-  if [[ $binaries != /* ]] && [ -n "${TEST_SRCDIR:-}" ]; then
-    binaries="$TEST_SRCDIR/_main/$binaries"
+  if [ -n "${TEST_SRCDIR:-}" ]; then
+    if [[ $binaries != /* ]]; then
+      binaries="$TEST_SRCDIR/_main/$binaries"
+    fi
+    export TMPDIR="${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}"
+    GO_TEST_TIMEOUT="${GO_TEST_TIMEOUT:-${TEST_TIMEOUT:?Bazel sets TEST_TIMEOUT}s}"
+    unset RUNNER_TEMP
   fi
   binaries="$(cd "$binaries" && pwd)" || die "-binaries $binaries names no directory"
   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
@@ -150,10 +161,8 @@ fi
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
-[ -f go.mod ] || die "$module holds no go.mod"
-workfile=""
+[ -n "$binaries" ] || [ -f go.mod ] || die "$module holds no go.mod"
 cleanup() {
-  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
   rm -rf -- "$work"
 }
 if [ -n "$preparing" ]; then
