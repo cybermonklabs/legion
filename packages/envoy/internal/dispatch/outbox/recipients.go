@@ -106,7 +106,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		if !slices.Contains(event.destinations, dest.subject) && !slices.Contains(event.outcome.reached, dest.subject) {
 			continue
 		}
-		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Place: index + 1}
+		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread, Place: index + 1}
 		if dest.role == "" {
 			session, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
 			if !ok {
@@ -157,6 +157,7 @@ func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
 		if row.Reason == model.RecipientReasonRoute && !d.hasIntents && suppressesCurrentRoute(event.Payload, &id, d) {
 			continue
 		}
+		added := len(d.list)
 		switch {
 		case row.Kind == model.RecipientKindRole:
 			d.addRole(row.Addressee, label, id, row.Reason)
@@ -164,6 +165,9 @@ func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
 			d.addWorkingSession(row.Addressee, label, id, row.Reason)
 		default:
 			d.addSession(row.Addressee, label, id, row.Reason)
+		}
+		if len(d.list) > added {
+			d.list[added].followsThread = row.Follows
 		}
 	}
 }
