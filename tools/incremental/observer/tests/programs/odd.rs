@@ -338,6 +338,10 @@ fn main() {
             std::fs::rename(s(2), s(3)).unwrap();
             show(&format!("{}/l", s(3)));
         }
+        "list-then-take" => {
+            println!("{}", std::fs::read_dir(s(1)).unwrap().count());
+            std::fs::remove_file(format!("{}/a", s(1))).unwrap();
+        }
         "list-with-own" => {
             std::fs::write(format!("{}/own", s(1)), "x").unwrap();
             println!("{}", std::fs::read_dir(s(1)).unwrap().count());
@@ -424,6 +428,13 @@ fn main() {
         "fxattr" => unsafe {
             let (f, mut b) = (must(open(c(s(1)).as_ptr(), O_RDONLY) as _, "open"), [0u8; 64]);
             println!("{}", fgetxattr(f, c"user.x".as_ptr(), b.as_mut_ptr().cast(), 64));
+        },
+        "pidfd-own" => unsafe {
+            let child = Command::new("/usr/bin/true").spawn().unwrap();
+            for pid in [getpid(), child.id() as i32] {
+                println!("{}", syscall(SYS_pidfd_open, pid, 0) >= 0);
+            }
+            { child }.wait().unwrap();
         },
         "alive" => unsafe { println!("{}", kill(s(1).parse().unwrap(), 0)) },
         "sendmsg" | "sendmmsg" => send_list(s(0), s(1)),

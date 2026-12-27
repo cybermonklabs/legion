@@ -329,6 +329,9 @@ fn cases() -> Vec<Case> {
             .setup(file("s/a", "old"))
             .change(remove("s/own"))
             .leaves(),
+        odd("a directory entry that the work took away itself", &["list-then-take", "{d}/s"], changed("names in s"))
+            .setup(both(file("s/a", "old"), file("s/b", "old")))
+            .leaves(),
         odd("read, then deleted: the content counts", &["read-then-unlink", "{d}/a"], Want::Same)
             .setup(old())
             .change(old())
@@ -486,7 +489,11 @@ fn cases() -> Vec<Case> {
     all.push(odd("a server that no bind named", &["listen-only"], Want::Same));
     all.push(odd("another root", &["chroot", "{d}/s"], gap("namespace: ")).setup(file("s/x", "old")));
     all.push(odd("a write into another process", &["vm-write", &me, "4096"], gap("process: it takes hold")));
-    all.push(odd("a hold on another process by number", &["raw", "pidfd_open", &me], gap("call: call 434")));
+    all.push(odd(
+        "a hold on another process by number",
+        &["raw", "pidfd_open", &me],
+        gap("process: it asks for a process"),
+    ));
     let mut own_net =
         odd("a server of its own, in a network of its own", &["netns-own"], gap("a question about the network"));
     own_net.lacks = Some("network: ");
@@ -524,6 +531,8 @@ fn cases() -> Vec<Case> {
         .setup(many)
         .change(file("s/no0-0-0", "new")),
     );
+    // The Go runtime asks for each process that it starts, and for its own, by number.
+    all.push(odd("its own process and its own child by number", &["pidfd-own"], Want::Same));
     if Path::new("/usr/bin/strace").exists() {
         let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", ODD, "read", "{d}/a"];
         let mut strace = case("a read under strace", &line, changed("file a")).setup(old()).change(new());
@@ -730,7 +739,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_utimes SYS_setxattr SYS_removexattr SYS_utimensat SYS_futimesat SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_connect
     SYS_sendto SYS_sendmsg SYS_sendmmsg SYS_bind SYS_listen SYS_socket SYS_uname SYS_sched_getaffinity SYS_sysinfo
     SYS_seccomp SYS_io_uring_setup SYS_mount SYS_umount2 SYS_pivot_root SYS_chroot SYS_move_mount SYS_fsmount SYS_flock
-    SYS_fork SYS_vfork SYS_clone SYS_clone3 SYS_fcntl SYS_getcwd SYS_ioctl SYS_kill SYS_ptrace SYS_process_vm_readv SYS_process_vm_writev
+    SYS_fork SYS_vfork SYS_clone SYS_clone3 SYS_fcntl SYS_getcwd SYS_ioctl SYS_kill SYS_pidfd_open SYS_ptrace SYS_process_vm_readv SYS_process_vm_writev
 };
 
 #[test]
