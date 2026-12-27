@@ -6,7 +6,7 @@ import { api } from "../../api/client";
 import type { SearchResponse } from "../../api/types";
 import type { SearchRequest } from "./search-filters";
 
-export const KEYSTROKE_DEBOUNCE_MS = 150;
+export const KEYSTROKE_DEBOUNCE_MS = 10;
 export const MEANING_PAUSE_MS = 500;
 
 export interface TieredSearch {
