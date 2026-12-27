@@ -80,6 +80,7 @@ var (
 		"build": regexp.MustCompile(`\n +bazel build ((?:.*\\\n)*.*)\n`),
 		"test":  regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
 	}
+	sandboxLine = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ (.+) \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
 )
 
 // ciOptions gives each option of the bazel command, build or test, of CI's jobs beside the file that holds
@@ -87,6 +88,7 @@ var (
 func ciOptions(files map[string]string, command string) (options [][2]string, unread []string) {
 	type option struct{ file, text string }
 	configs := map[string][]option{}
+	var sandboxLines []string
 	// take reads the words after a command, or those of the job's own command where direct is set.
 	take := func(file, config string, texts []string, direct bool) {
 		for i, text := range texts {
@@ -108,6 +110,9 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 	}
 	rc := func(file, text string) {
 		for _, line := range words(text) {
+			if joined := strings.Join(line, " "); file != ".bazelrc" && strings.Contains(joined, "LEGION_TEST_SANDBOX") {
+				sandboxLines = append(sandboxLines, joined)
+			}
 			if m := rcCommand.FindStringSubmatch(line[0]); m != nil {
 				if m[1] != "test" || command == "test" {
 					take(file, m[2], line[1:], false)
@@ -138,6 +143,10 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 		}
 		if !strings.Contains(file, "/workflows/") {
 			continue
+		}
+		if m := sandboxLine.FindStringSubmatch(text); command == "build" && m != nil && strings.Count(text, "sandbox_line") == 3 && len(sandboxLines) == 1 &&
+			regexp.MustCompile(m[1]).MatchString(strings.Replace(sandboxLines[0], "%sn", "0123456789ab", 1)) {
+			text = strings.Replace(text, `"${sandbox_line#test }"`, strings.TrimPrefix(sandboxLines[0], "test "), 1)
 		}
 		lists, calls := flagsList.FindAllStringSubmatch(text, -1), ciCommands[command].FindAllStringSubmatch(text, -1)
 		for _, m := range slices.Concat(lists, patternsWord.FindAllStringSubmatch(text, -1), calls) {
@@ -218,27 +227,30 @@ func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
 }
 
 func TestCIsBazelBuildHasTheAnalysisOptionsOfItsBazelTest(t *testing.T) {
-	files := readCIFiles(t)
-	of := map[string][]string{}
-	for command := range ciCommands {
-		options, unread := ciOptions(files, command)
-		for _, form := range unread {
-			t.Errorf("this test cannot tell which option bazel %s gets from %s", command, form)
-		}
-		var env []string
-		runUnder := ""
-		for _, o := range options {
-			switch name, _, _ := strings.Cut(o[1], "="); name {
-			case "--test_env":
-				env = append(env, o[1])
-			case "--run_under":
-				runUnder = o[1]
+	for _, workflow := range []string{".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml"} {
+		files := readCIFiles(t)
+		maps.DeleteFunc(files, func(name, _ string) bool { return strings.Contains(name, "/workflows/") && name != workflow })
+		of := map[string][]string{}
+		for command := range ciCommands {
+			options, unread := ciOptions(files, command)
+			for _, form := range unread {
+				t.Errorf("this test cannot tell which option bazel %s gets from %s", command, form)
 			}
+			var env []string
+			runUnder := ""
+			for _, o := range options {
+				switch name, _, _ := strings.Cut(o[1], "="); name {
+				case "--test_env":
+					env = append(env, o[1])
+				case "--run_under":
+					runUnder = o[1]
+				}
+			}
+			of[command] = append(env, runUnder)
 		}
-		of[command] = append(env, runUnder)
-	}
-	if !slices.Equal(of["build"], of["test"]) {
-		t.Errorf("bazel build has %q\nand bazel test has %q\nwant the same in one order, or Bazel discards the build's analysis at bazel test: put each in a build: config that .bazelrc's test lines and the build step both name", of["build"], of["test"])
+		if !slices.Equal(of["build"], of["test"]) {
+			t.Errorf("in %s, bazel build has %q\nand bazel test has %q\nwant the same in one order, or Bazel discards the build's analysis at bazel test: put each in a build: config that .bazelrc's test lines and the build step both name", workflow, of["build"], of["test"])
+		}
 	}
 }
 

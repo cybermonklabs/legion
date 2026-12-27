@@ -440,11 +440,17 @@ jobs:
             printf '//...\n' > "$selected"
           fi
           patterns="--target_pattern_file=$selected"
+          # setup-bazel can come from an older commit than this workflow, so take the option from the rc it wrote.
+          sandbox_line=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc" || true)
+          if [[ ! "$sandbox_line" =~ ^test\ --test_env=LEGION_TEST_SANDBOX=linux-sandbox-[0-9a-f]{12}$ ]]; then
+            echo "::error::$HOME/.bazelrc needs exactly one test line with --test_env=LEGION_TEST_SANDBOX=linux-sandbox-<12 hex digits>, which setup-bazel writes."
+            exit 1
+          fi
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
           bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
-            --config=test-env --config=ci-test-env \
+            --config=test-env "${sandbox_line#test }" --config=ci-test-env \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
           status=0
