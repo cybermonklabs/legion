@@ -442,36 +442,37 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	word := url.QueryEscape(projectAccessWord)
 
 	type targetCase struct {
+		name           string
 		target         string
 		everyVaultItem bool
 		excludesVault  bool
 	}
 	present := []targetCase{
-		{target: "/api/v1/search?q=" + word, everyVaultItem: true},
-		{target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true},
-		{target: "/api/v1/search?q=" + word + "&keywords_only=true"},
-		{target: "/api/v1/search?q=" + word + "&project=VAULT"},
-		{target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},
-		{target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true},
-		{target: "/api/v1/search?q=" + word + "&status=triage"},
-		{target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
-		{target: "/api/v1/search?q=VAULT-1"},
-		{target: "/api/v1/search?q=1"},
-		{target: "/api/v1/search/results?q=" + word},
-		{target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
-		{target: "/api/v2/search-results?q=" + word, everyVaultItem: true},
-		{target: "/api/v2/search-results?q=" + word + "&keywords_only=true"},
-		{target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
-		{target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
-		{target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
-		{target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"},
+		{name: "/api/v1/search the word", target: "/api/v1/search?q=" + word, everyVaultItem: true},
+		{name: "/api/v1/search conditions alone, keywords only", target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true},
+		{name: "/api/v1/search the word, keywords only", target: "/api/v1/search?q=" + word + "&keywords_only=true"},
+		{name: "/api/v1/search within VAULT", target: "/api/v1/search?q=" + word + "&project=VAULT"},
+		{name: "/api/v1/search within VAULT, keywords only", target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},
+		{name: "/api/v1/search within OPEN", target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true},
+		{name: "/api/v1/search the word in triage", target: "/api/v1/search?q=" + word + "&status=triage"},
+		{name: "/api/v1/search asks and messages alone", target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
+		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1"},
+		{name: "/api/v1/search a bare number", target: "/api/v1/search?q=1"},
+		{name: "/api/v1/search/results the word", target: "/api/v1/search/results?q=" + word},
+		{name: "/api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
+		{name: "/api/v2/search-results the word", target: "/api/v2/search-results?q=" + word, everyVaultItem: true},
+		{name: "/api/v2/search-results the word, keywords only", target: "/api/v2/search-results?q=" + word + "&keywords_only=true"},
+		{name: "/api/v2/search-results within VAULT", target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
+		{name: "/api/v2/search-results within OPEN and VAULT", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
+		{name: "/api/v2/search-results within OPEN and VAULT, keywords only", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
+		{name: "/api/v2/search-results in a window of time", target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"},
 	}
 	past := []targetCase{
-		{target: "/api/v1/search/results?q=" + word, everyVaultItem: true},
-		{target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
-		{target: "/api/v1/search/results?q=" + word + "&project=VAULT"},
-		{target: "/api/v1/search/results?q=" + word + "&status=triage"},
-		{target: "/api/v1/search/results?q=VAULT-1"},
+		{name: "at the cut: /api/v1/search/results the word", target: "/api/v1/search/results?q=" + word, everyVaultItem: true},
+		{name: "at the cut: /api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
+		{name: "at the cut: /api/v1/search/results within VAULT", target: "/api/v1/search/results?q=" + word + "&project=VAULT"},
+		{name: "at the cut: /api/v1/search/results the word in triage", target: "/api/v1/search/results?q=" + word + "&status=triage"},
+		{name: "at the cut: /api/v1/search/results VAULT's issue key", target: "/api/v1/search/results?q=VAULT-1"},
 	}
 	type read struct {
 		targetCase
@@ -487,7 +488,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		reads = append(reads, read{targetCase: target, absentTarget: absentTarget})
 	}
 	for _, read := range reads {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			never := absent.search(t, read.absentTarget, "bob")
 			for _, reader := range []string{"bob", "token"} {
 				got := held.search(t, read.target, reader)
