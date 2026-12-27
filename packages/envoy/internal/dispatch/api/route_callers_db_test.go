@@ -63,7 +63,8 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		case want.Status == http.StatusNotFound && want.Code == mount.codeName(apicode.IssueNotFound):
 			decision = decisionDaemonPerson
 		}
-		if browser, refused := mount.refusesAlicesBrowser(base); daemonRule(rule.Kind) && decision != "" && refused {
+		if browser, refused := mount.refusesAlicesBrowser(base); decision != "" && refused &&
+			(daemonRule(rule.Kind) || rule.Kind == callerIssuePlan && slices.Contains(callerIssuePlanMounts, mount.name())) {
 			return decision, want.reply().refusedAs(browser), true
 		}
 	case "none-unkeyed":
@@ -494,15 +495,23 @@ func daemonRule(kind callerKind) bool {
 
 func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
 	t.Parallel()
-	var daemon []string
+	var daemon, plans []string
 	for _, mount := range callerMounts(t) {
-		if daemonRule(mount.rule().Kind) {
+		kind := mount.rule().Kind
+		switch {
+		case daemonRule(kind):
 			daemon = append(daemon, mount.name())
+		case kind == callerIssuePlan:
+			plans = append(plans, mount.name())
 		}
 	}
 	slices.Sort(daemon)
 	if listed := slices.Sorted(slices.Values(callerDaemonMounts)); !slices.Equal(listed, daemon) {
 		t.Errorf("callerDaemonMounts names %v, and the routes whose rule is a Legion daemon's are %v", listed, daemon)
+	}
+	slices.Sort(plans)
+	if listed := slices.Sorted(slices.Values(callerIssuePlanMounts)); !slices.Equal(listed, plans) {
+		t.Errorf("callerIssuePlanMounts names %v, and the routes whose rule is callerIssuePlan are %v", listed, plans)
 	}
 }
 

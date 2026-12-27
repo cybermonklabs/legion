@@ -24,7 +24,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 	var producer *workflowstore.TaskAttempt
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if !a.Current || workflowstore.PlanTask(a.Definition).Checking() && a.Definition.Merges == nil {
+		if (!a.Current && !a.PassStands) || workflowstore.PlanTask(a.Definition).Checking() && a.Definition.Merges == nil {
 			continue
 		}
 		if pull := workflowstore.ResultPullRequest(a); pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repo) {
