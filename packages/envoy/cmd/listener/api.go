@@ -1353,7 +1353,7 @@ func sessionQueryIDs(selector string) (ids []string, ok bool) {
 	return ids, true
 }
 
-func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, private *privateProjects) http.HandlerFunc {
+func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, private *privateProjects) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -1400,7 +1400,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 		titleFilter := query.Get("title")
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
+		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
@@ -3641,7 +3641,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known))
-	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories, d.privateProjects))
+	v1.Handle("/v1/sessions", sessionsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, d.privateProjects))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))

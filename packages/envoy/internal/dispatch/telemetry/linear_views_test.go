@@ -140,9 +140,7 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 //     either quadratic view in place fails under 2,000,000,000 with ClickHouse's memory limit
 //     (code 241), as production's refresh did.
 func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = linearViewsClickHouseMemory
-	store := telemetrytest.Start(t, options)
+	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	store.MigrateSchema(t)
 	holdTimelineRefreshes(t, store)
 	admin := store.Client(telemetrytest.Admin)
@@ -206,11 +204,6 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 	}
 	t.Logf("events.issue_timeline of CLM-1: %d bytes at its peak", memory)
 }
-
-// linearViewsClickHouseMemory is the claims case's ClickHouse container, 4 GiB, its server capped at
-// 80% of it (3.2 GiB): above the refresh's 2,000,000,000-byte limit and the server's own 540 to
-// 760 MiB beside it (volumeClickHouseMemory), so the controls stop at their query's limit.
-const linearViewsClickHouseMemory = 4 << 30
 
 func viewBeside(t *testing.T, store *telemetrytest.Store, view, file, suffix string) string {
 	t.Helper()
