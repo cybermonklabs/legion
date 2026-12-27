@@ -170,7 +170,7 @@ def main() -> int:
     arm("sorry-count-removed", 2, [f"UNKNOWN Unknown: generated {generated}: a row is"],
         substitute(text, rf"(^{header}\nsha256 = [^\n]*\n)sorry = \d+\n", r"\1"))
     arm("go-version-changed", 1, ["DIFFERS go: recorded go1.26.11", "DIFFERS goose go:", "DIFFERS proofgen go:"],
-        substitute(text, r'^go = "[^"]+"', 'go = "1.26.11"'))
+        substitute(text, r'^\[generators\]\ngo = "[^"]+"', '[generators]\ngo = "1.26.11"'))
     arm("generator-revision-changed", 1, ["DIFFERS goose revision:", "DIFFERS proofgen revision:"],
         substitute(text, r'^perennial = "[^"]+"', f'perennial = "{ZERO[:40]}"'))
     # Without it Goose gives schemaText no initial value and says nothing.
