@@ -35,22 +35,23 @@ function pagedRead(
 }
 
 /** The read that drew a count, as the run's record names it: its elapsed_ms at B, and when it
- *  started relative to A's commit of the count, negative for a read that started before it. */
+ *  started relative to B's notice of the count, negative for a read that started before it. */
 export interface DrawingRead {
   readonly elapsedMs: number;
-  readonly startAfterCommitMs: number;
+  readonly startAfterNoticeMs: number;
 }
 
 /** The read that drew `drawnCount`: of B's access lines of a GET of `issue` itself (in `logSlice`)
- *  whose read ended at or after A's commit of the count (`committedAtMs`) and by the page's drawing
+ *  whose read ended at or after B's notice of the count (`noticedAtMs`) and by the page's drawing
  *  (`drawnAtMs`, with 1 ms for the end's rounding), whatever its start, and whose answer the page
- *  recorded as `drawnCount`, the one that ended last. A read's start is its line's time less its
- *  elapsed_ms. The access log writes the path without its query, so the read is told from the
+ *  recorded as `drawnCount`, the one that ended last. A's own `committed_at` bounds nothing here: A
+ *  stamps it once its commit has returned, which can be after the page drew. A read's start is its
+ *  line's time less its elapsed_ms. The access log writes the path without its query, so the read is told from the
  *  issue's other routes by its exact path. */
 export function findDrawingRead(
   logSlice: string,
   issue: string,
-  committedAtMs: number,
+  noticedAtMs: number,
   drawnAtMs: number,
   drawnCount: number,
   pageReads: readonly PageIssueRead[]
@@ -64,7 +65,7 @@ export function findDrawingRead(
     const endedAtMs = Date.parse(logField(line, "time"));
     if (
       !Number.isFinite(elapsedMs) ||
-      endedAtMs < committedAtMs ||
+      endedAtMs < noticedAtMs ||
       endedAtMs > drawnAtMs + 1 ||
       endedAtMs <= latestEndMs
     ) {
@@ -73,7 +74,7 @@ export function findDrawingRead(
     const startedAtMs = endedAtMs - elapsedMs;
     if (pagedRead(startedAtMs, endedAtMs, pageReads)?.count !== drawnCount) continue;
     latestEndMs = endedAtMs;
-    drawing = { elapsedMs, startAfterCommitMs: startedAtMs - committedAtMs };
+    drawing = { elapsedMs, startAfterNoticeMs: startedAtMs - noticedAtMs };
   }
   return drawing;
 }

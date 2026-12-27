@@ -157,7 +157,7 @@ function flushDrives(
 
 const SCHEDULER_INTERVAL_MS = 1_000;
 
-const REQUEST_WINDOW_FLOOR_MS = 2_000;
+const REQUEST_WINDOW_FLOOR_MS = Number(process.env.DISPATCH_E2E_REQUEST_WINDOW_MS ?? 2_000);
 
 const LATE_REQUEST_MS = 100;
 

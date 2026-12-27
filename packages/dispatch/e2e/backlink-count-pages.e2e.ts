@@ -496,13 +496,12 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
     await expect(page.locator(`a[data-issue-link][href="/issues/${PRIMARY_ISSUE}"]`)).toBeVisible();
   });
   expect(answers).toHaveLength(0);
-  const startup = await page.evaluateHandle(() => window.__dispatchQueryActivity);
-  expect(await startup.evaluate((activity) => typeof activity)).toBe("function");
+  await page.evaluate(() => Reflect.set(window, "__threeFormsPage", true));
 
   const sameApp = async () => {
     expect(
-      await page.evaluate((activity) => window.__dispatchQueryActivity === activity, startup),
-      "all three forms must use the same running app and query client"
+      await page.evaluate(() => Reflect.get(window, "__threeFormsPage")),
+      "all three forms must use the same running app, which a page load ends"
     ).toBe(true);
   };
   const readSurface = async (

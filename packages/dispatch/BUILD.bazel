@@ -223,6 +223,15 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "backlink_count_read_time_test",
+    size = "small",
+    srcs = ["e2e/backlink-count-read-time.test.ts"],
+    bun_args = ["e2e/backlink-count-read-time.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",

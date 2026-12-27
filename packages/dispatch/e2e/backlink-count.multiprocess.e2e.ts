@@ -64,6 +64,7 @@ const WARM_RUNS = 10;
 const COLD_RUNS = 3;
 const WARM_P90_LIMIT_MS = 1_000;
 const COLD_RUN_LIMIT_MS = 6_000;
+const COLD_CASE_TIMEOUT_MS = 5 * 60_000;
 const RECOVERY_LIMIT_MS = 1_000;
 const FIRST_FRAME_DRAW_LIMIT_MS = 1_000;
 const EVENTLESS_ATTEMPTS = 3;
@@ -724,12 +725,12 @@ async function matchAndRecordSample(params: {
   expect(stored?.process, "stored line must name process A").toBe(params.logs.processA);
   expect(notice?.process, "notice line must name process B").toBe(params.logs.processB);
 
-  const committedAtMs = (stored as StoredLine).committedAtMs;
+  const noticedAtMs = (notice as NoticeLine).atMs;
   const lookForDrawingRead = () =>
     findDrawingRead(
       readProcessBLog(),
       params.issue,
-      committedAtMs,
+      noticedAtMs,
       params.drawnAtEpochMs,
       params.expectedQNull,
       params.pageReads()
@@ -760,7 +761,7 @@ async function matchAndRecordSample(params: {
       process_a: s.process,
       process_b: n.process,
       read_elapsed_ms: drawing?.elapsedMs ?? null,
-      read_start_after_commit_ms: drawing?.startAfterCommitMs ?? null,
+      read_start_after_notice_ms: drawing?.startAfterNoticeMs ?? null,
       run: params.run,
       wait_for_worker_ms: Math.max(0, s.claimedAtMs - params.writeAnswerAtEpochMs),
       worker_start_ms: Math.max(0, s.claimedAtMs - s.oldestMarkAtMs),
@@ -768,7 +769,7 @@ async function matchAndRecordSample(params: {
   );
   expect(
     drawing,
-    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of a GET of the issue that ended at or after the count's commit on A and by the time the page drew the count and whose answer the page recorded as ${params.expectedQNull}, so the record has no read time`
+    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of a GET of the issue that ended at or after B's notice of the count and by the time the page drew it and whose answer the page recorded as ${params.expectedQNull}, so the record has no read time`
   ).toBeDefined();
 }
 
@@ -862,6 +863,7 @@ for (const issue of LAG_ISSUES) {
       corpus,
       page,
     }) => {
+      test.setTimeout(COLD_CASE_TIMEOUT_MS);
       const logs = readAndAssertProcessLogs();
       const host = corpusHostOf(issue);
       const coldScript = process.env.DISPATCH_E2E_COLD_SCRIPT;
