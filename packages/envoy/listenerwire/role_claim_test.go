@@ -17,13 +17,15 @@ type roleClaimVector struct {
 	JSON    string          `json:"json"`
 	Decoded json.RawMessage `json:"decoded"`
 	Refused bool            `json:"refused"`
+	Written bool            `json:"written"`
 }
 
 // Every request and answer of role-claim.json, which src/role-claim.test.ts decodes with the zod
 // schemas the Go types are generated from, gets the same verdict here: a refused body is refused,
-// and any other decodes to the row's value, read back through encoding/json. So a missing
-// handled_position or expiry_floor that decoded as 0, or a missing client_instance_id that
-// decoded as the empty-id holder, fails its row.
+// and any other decodes to the row's value, read back through the type's encoder, whose text for a
+// row a writer writes is the row's own. So a missing handled_position, expiry_floor or
+// retry_after_ms that decoded as 0, a missing client_instance_id that decoded as the empty-id
+// holder, or an answer encoded without its reason or its effect_unknown, fails its row.
 func TestRoleClaimVectorsDecodeAsInTypeScript(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../../contracts/fixtures/role-claim.json")
@@ -37,17 +39,14 @@ func TestRoleClaimVectorsDecodeAsInTypeScript(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the role claim vectors: %v", err)
 	}
-	requireRoleClaimVerdicts(t, "request", fixture.Requests, func(body []byte) (any, error) {
-		return listenerwire.DecodeRoleClaimRequest(body)
-	})
-	requireRoleClaimVerdicts(t, "answer", fixture.Answers, func(body []byte) (any, error) {
-		return listenerwire.DecodeRoleClaimAnswer(body)
-	})
+	requireRoleClaimVerdicts(t, "request", fixture.Requests, listenerwire.DecodeRoleClaimRequest, listenerwire.EncodeRoleClaimRequest)
+	requireRoleClaimVerdicts(t, "answer", fixture.Answers, listenerwire.DecodeRoleClaimAnswer, listenerwire.EncodeRoleClaimAnswer)
 }
 
-func requireRoleClaimVerdicts(t *testing.T, kind string, vectors []roleClaimVector, decode func([]byte) (any, error)) {
+func requireRoleClaimVerdicts[T any](t *testing.T, kind string, vectors []roleClaimVector, decode func([]byte) (T, error), encode func(T) ([]byte, error)) {
 	t.Helper()
 	refused, decoded := 0, 0
+	unwritten := map[string]bool{}
 	for _, vector := range vectors {
 		got, err := decode([]byte(vector.JSON))
 		if vector.Refused {
@@ -65,9 +64,18 @@ func requireRoleClaimVerdicts(t *testing.T, kind string, vectors []roleClaimVect
 			t.Errorf("the %s %q is refused: %v; want it decoded, as TypeScript decodes it", kind, vector.Name, err)
 			continue
 		}
-		encoded, err := json.Marshal(got)
+		encoded, err := encode(got)
 		if err != nil {
 			t.Fatalf("encode the %s %q: %v", kind, vector.Name, err)
+		}
+		form := reflect.TypeOf(got).Name()
+		if vector.Written {
+			unwritten[form] = false
+			if string(encoded) != vector.JSON {
+				t.Errorf("the %s %q is written as %s, want its exact text %s", kind, vector.Name, encoded, vector.JSON)
+			}
+		} else if _, seen := unwritten[form]; !seen {
+			unwritten[form] = true
 		}
 		if !sameJSON(t, encoded, vector.Decoded) {
 			t.Errorf("the %s %q decodes as %s, want %s, as TypeScript decodes it", kind, vector.Name, encoded, vector.Decoded)
@@ -75,6 +83,31 @@ func requireRoleClaimVerdicts(t *testing.T, kind string, vectors []roleClaimVect
 	}
 	if refused == 0 || decoded == 0 {
 		t.Fatalf("role-claim.json holds %d %ss that decode and %d that are refused, want some of each", decoded, kind, refused)
+	}
+	for form, missing := range unwritten {
+		if missing {
+			t.Errorf("no row of role-claim.json is the exact text of a %s", form)
+		}
+	}
+}
+
+// A writer that leaves out what a reader needs is told so, and writes nothing.
+func TestARoleClaimNoReaderTakesIsNotEncoded(t *testing.T) {
+	t.Parallel()
+	holder := listenerwire.RoleClaimHolder{Session: "ses_infra_holder"}
+	for name, answer := range map[string]listenerwire.RoleClaimAnswer{
+		"no answer":                       nil,
+		"a grant whose projects are nil":  listenerwire.RoleClaimGrant{Protocol: listenerwire.RoleClaimProtocol, Outcome: listenerwire.RoleClaimOutcomeGranted, Holder: holder, HolderGeneration: 1},
+		"a grant with another outcome":    listenerwire.RoleClaimGrant{Protocol: listenerwire.RoleClaimProtocol, Outcome: "grant", Holder: holder, HolderGeneration: 1, Projects: map[string]listenerwire.RoleClaimProject{}},
+		"a refusal with no reason":        listenerwire.RoleClaimRefusal{Protocol: listenerwire.RoleClaimProtocol, Outcome: listenerwire.RoleClaimOutcomeRefused},
+		"an unavailable with no interval": listenerwire.RoleClaimUnavailable{Protocol: listenerwire.RoleClaimProtocol, Outcome: listenerwire.RoleClaimOutcomeUnavailable},
+	} {
+		if raw, err := listenerwire.EncodeRoleClaimAnswer(answer); err == nil {
+			t.Errorf("%s is encoded as %s, want an error", name, raw)
+		}
+	}
+	if raw, err := listenerwire.EncodeRoleClaimRequest(listenerwire.RoleClaimRequest{Protocol: listenerwire.RoleClaimProtocol, Role: "controller"}); err == nil {
+		t.Errorf("a claim with no control id is encoded as %s, want an error", raw)
 	}
 }
 

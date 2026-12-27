@@ -15,33 +15,96 @@ import (
 // A request without client_instance_id is refused, never read as the session's connections that
 // name no process, which the empty string is.
 func DecodeRoleClaimRequest(raw []byte) (RoleClaimRequest, error) {
-	var request RoleClaimRequest
-	if err := decodeRoleClaim(raw, &request); err != nil {
-		return RoleClaimRequest{}, fmt.Errorf("role claim request: %w", err)
-	}
-	if err := request.validate(); err != nil {
+	request, err := readRoleClaim[RoleClaimRequest](raw)
+	if err != nil {
 		return RoleClaimRequest{}, fmt.Errorf("role claim request: %w", err)
 	}
 	return request, nil
 }
 
-// DecodeRoleClaimAnswer reads raw as the answer to a granted role claim (RoleClaimAnswer) with
-// every refusal of RoleClaimAnswerSchema in packages/contracts, at every depth: a project without
-// handled_position or expiry_floor is refused, never read as position 0, and a holder without
-// client_instance_id is refused, never read as the session's connections that name no process.
+// EncodeRoleClaimRequest writes request as JSON, and refuses one that DecodeRoleClaimRequest would.
+func EncodeRoleClaimRequest(request RoleClaimRequest) ([]byte, error) {
+	return writeRoleClaim(request, DecodeRoleClaimRequest)
+}
+
+// DecodeRoleClaimAnswer reads raw as the answer to a role claim (RoleClaimAnswer) with every
+// refusal of RoleClaimAnswerSchema in packages/contracts, at every depth: a project without
+// handled_position or expiry_floor is refused, never read as position 0, a holder without
+// client_instance_id is refused, never read as the session's connections that name no process, and
+// an unavailable answer without retry_after_ms or effect_unknown is refused, never read as 0 or
+// false. An answer whose outcome is a word of no form reads as a RoleClaimRefusal whose Reason is
+// RoleClaimUnknownOutcome and that word, whatever else the body holds.
 func DecodeRoleClaimAnswer(raw []byte) (RoleClaimAnswer, error) {
-	var answer RoleClaimAnswer
-	if err := decodeRoleClaim(raw, &answer); err != nil {
-		return RoleClaimAnswer{}, fmt.Errorf("role claim answer: %w", err)
-	}
-	if err := answer.validate(); err != nil {
-		return RoleClaimAnswer{}, fmt.Errorf("role claim answer: %w", err)
+	answer, err := decodeRoleClaimAnswer(raw)
+	if err != nil {
+		return nil, fmt.Errorf("role claim answer: %w", err)
 	}
 	return answer, nil
 }
 
-func decodeRoleClaim(raw []byte, value any) error {
-	return roleClaimValue(raw, reflect.ValueOf(value).Elem(), "")
+// EncodeRoleClaimAnswer writes answer as JSON, and refuses one that DecodeRoleClaimAnswer would,
+// such as a grant whose Projects is nil, and one whose Outcome is not its form's.
+func EncodeRoleClaimAnswer(answer RoleClaimAnswer) ([]byte, error) {
+	return writeRoleClaim(answer, DecodeRoleClaimAnswer)
+}
+
+func decodeRoleClaimAnswer(raw []byte) (RoleClaimAnswer, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil || members == nil {
+		return nil, fmt.Errorf("%s is not a JSON object", roleClaimPath("", ""))
+	}
+	var outcome string
+	if err := roleClaimRequired(members, "outcome", &outcome); err != nil {
+		return nil, err
+	}
+	if outcome == "" {
+		return nil, fmt.Errorf("outcome must not be empty")
+	}
+	if answer, known, err := decodeRoleClaimForm(outcome, raw); known {
+		return answer, err
+	}
+	var protocol int
+	if err := roleClaimRequired(members, "protocol", &protocol); err != nil {
+		return nil, err
+	}
+	refusal := RoleClaimRefusal{
+		Protocol: protocol,
+		Outcome:  RoleClaimOutcomeRefused,
+		Reason:   RoleClaimUnknownOutcome + outcome,
+	}
+	return refusal, refusal.validate()
+}
+
+type roleClaimBody interface{ validate() error }
+
+func readRoleClaim[T roleClaimBody](raw []byte) (T, error) {
+	var read T
+	if err := roleClaimValue(raw, reflect.ValueOf(&read).Elem(), ""); err != nil {
+		return read, err
+	}
+	return read, read.validate()
+}
+
+func writeRoleClaim[T roleClaimBody](body T, decode func([]byte) (T, error)) ([]byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode a role claim: %w", err)
+	}
+	if _, err := decode(raw); err != nil {
+		return nil, fmt.Errorf("encode a role claim: %w", err)
+	}
+	if err := body.validate(); err != nil {
+		return nil, fmt.Errorf("encode a role claim: %w", err)
+	}
+	return raw, nil
+}
+
+func roleClaimRequired(members map[string]json.RawMessage, key string, value any) error {
+	member, present := members[key]
+	if !present {
+		return fmt.Errorf("%s is required", key)
+	}
+	return roleClaimMember(member, reflect.ValueOf(value).Elem(), key)
 }
 
 func roleClaimValue(raw json.RawMessage, value reflect.Value, path string) error {

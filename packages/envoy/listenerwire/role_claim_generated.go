@@ -6,10 +6,51 @@ package listenerwire
 
 import "fmt"
 
+// The words of a role claim's request and answer, as packages/contracts/src/role-claim.ts gives
+// them: the protocol both carry, the outcome of each form of the answer, the reason of a refusal
+// where another live process of the same session holds the role, and what the reason of a refusal
+// starts with where the reader did not know the answer's outcome.
+const (
+	RoleClaimProtocol             = 1
+	RoleClaimOutcomeGranted       = "granted"
+	RoleClaimOutcomeRefused       = "refused"
+	RoleClaimOutcomeUnavailable   = "unavailable"
+	RoleClaimHeldByAnotherProcess = "held_by_another_process"
+	RoleClaimUnknownOutcome       = "unknown_outcome:"
+)
+
+// RoleClaimAnswer is RoleClaimAnswerSchema of packages/contracts/src/role-claim.ts, one of
+// RoleClaimGrant, RoleClaimRefusal, RoleClaimUnavailable, told apart by Outcome.
+type RoleClaimAnswer interface {
+	validate() error
+	roleClaimAnswer()
+}
+
+func (RoleClaimGrant) roleClaimAnswer() {}
+
+func (RoleClaimRefusal) roleClaimAnswer() {}
+
+func (RoleClaimUnavailable) roleClaimAnswer() {}
+
+func decodeRoleClaimForm(outcome string, raw []byte) (answer RoleClaimAnswer, known bool, err error) {
+	switch outcome {
+	case RoleClaimOutcomeGranted:
+		answer, err = readRoleClaim[RoleClaimGrant](raw)
+	case RoleClaimOutcomeRefused:
+		answer, err = readRoleClaim[RoleClaimRefusal](raw)
+	case RoleClaimOutcomeUnavailable:
+		answer, err = readRoleClaim[RoleClaimUnavailable](raw)
+	default:
+		return nil, false, nil
+	}
+	return answer, true, err
+}
+
 // RoleClaimRequest is RoleClaimRequestSchema of packages/contracts/src/role-claim.ts, whose
 // comment says what each field means. A field whose tag has no omitempty is required.
 type RoleClaimRequest struct {
 	Protocol          int     `json:"protocol"`
+	ControlID         string  `json:"control_id"`
 	Role              string  `json:"role"`
 	ClientInstanceID  string  `json:"client_instance_id"`
 	Soft              bool    `json:"soft"`
@@ -20,6 +61,9 @@ func (v RoleClaimRequest) validate() error {
 	if v.Protocol != 1 {
 		return fmt.Errorf("protocol must be 1")
 	}
+	if v.ControlID == "" {
+		return fmt.Errorf("control_id must not be empty")
+	}
 	if v.Role == "" {
 		return fmt.Errorf("role must not be empty")
 	}
@@ -29,19 +73,23 @@ func (v RoleClaimRequest) validate() error {
 	return nil
 }
 
-// RoleClaimAnswer is RoleClaimAnswerSchema of packages/contracts/src/role-claim.ts, whose
+// RoleClaimGrant is RoleClaimGrantSchema of packages/contracts/src/role-claim.ts, whose
 // comment says what each field means. A field whose tag has no omitempty is required.
-type RoleClaimAnswer struct {
+type RoleClaimGrant struct {
 	Protocol         int                         `json:"protocol"`
+	Outcome          string                      `json:"outcome"`
 	Holder           RoleClaimHolder             `json:"holder"`
 	HolderGeneration uint64                      `json:"holder_generation"`
 	HolderEpoch      uint64                      `json:"holder_epoch"`
 	Projects         map[string]RoleClaimProject `json:"projects"`
 }
 
-func (v RoleClaimAnswer) validate() error {
+func (v RoleClaimGrant) validate() error {
 	if v.Protocol != 1 {
 		return fmt.Errorf("protocol must be 1")
+	}
+	if v.Outcome != "granted" {
+		return fmt.Errorf("outcome must be granted")
 	}
 	if err := v.Holder.validate(); err != nil {
 		return fmt.Errorf("holder: %w", err)
@@ -62,6 +110,56 @@ func (v RoleClaimAnswer) validate() error {
 	}
 	if v.HolderGeneration == 0 && v.HolderEpoch == 0 {
 		return fmt.Errorf("holder_generation or holder_epoch must be at least 1")
+	}
+	return nil
+}
+
+// RoleClaimRefusal is RoleClaimRefusalSchema of packages/contracts/src/role-claim.ts, whose
+// comment says what each field means. A field whose tag has no omitempty is required.
+type RoleClaimRefusal struct {
+	Protocol int    `json:"protocol"`
+	Outcome  string `json:"outcome"`
+	Reason   string `json:"reason"`
+}
+
+func (v RoleClaimRefusal) validate() error {
+	if v.Protocol != 1 {
+		return fmt.Errorf("protocol must be 1")
+	}
+	if v.Outcome != "refused" {
+		return fmt.Errorf("outcome must be refused")
+	}
+	if v.Reason == "" {
+		return fmt.Errorf("reason must not be empty")
+	}
+	return nil
+}
+
+// RoleClaimUnavailable is RoleClaimUnavailableSchema of packages/contracts/src/role-claim.ts, whose
+// comment says what each field means. A field whose tag has no omitempty is required.
+type RoleClaimUnavailable struct {
+	Protocol      int     `json:"protocol"`
+	Outcome       string  `json:"outcome"`
+	RetryAfterMs  uint64  `json:"retry_after_ms"`
+	Reason        *string `json:"reason,omitempty"`
+	EffectUnknown bool    `json:"effect_unknown"`
+}
+
+func (v RoleClaimUnavailable) validate() error {
+	if v.Protocol != 1 {
+		return fmt.Errorf("protocol must be 1")
+	}
+	if v.Outcome != "unavailable" {
+		return fmt.Errorf("outcome must be unavailable")
+	}
+	if v.RetryAfterMs == 0 {
+		return fmt.Errorf("retry_after_ms must be at least 1")
+	}
+	if v.RetryAfterMs > 9007199254740991 {
+		return fmt.Errorf("retry_after_ms must be at most 9007199254740991")
+	}
+	if v.Reason != nil && *v.Reason == "" {
+		return fmt.Errorf("reason must not be empty")
 	}
 	return nil
 }

@@ -9,7 +9,6 @@ import {
   AGENT_INPUT_OUTSIDE,
   AGENT_INPUT_REFUSAL_CASES,
   AGENT_INPUT_REFUSED,
-  UNOPENED_REASON,
   AGENT_INPUT_SEGMENT,
   AGENT_INPUT_VERSION,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
@@ -54,6 +53,7 @@ import {
   GITHUB_MERGE_STATE_PREFIX,
   JETSTREAM_DIRECT_GET_PREFIX,
   KV_STREAM_PREFIX,
+  UNOPENED_REASON,
 } from "../src/envoy-native-subjects";
 import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
 import { goNamedValues, goRegexp, goWordList } from "./gen-go-words";

@@ -1,21 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import type { z } from "zod";
 import vectors from "../fixtures/role-claim.json";
-import { RoleClaimAnswerSchema, RoleClaimRequestSchema } from "./role-claim";
+import { decodeRoleClaimAnswer, decodeRoleClaimRequest } from "./role-claim";
 
 type Vector = {
   readonly name: string;
   readonly json: string;
   readonly decoded?: unknown;
   readonly refused?: boolean;
+  /** Whether `json` is the text a writer gives the value, member for member. */
+  readonly written?: boolean;
 };
 
-const shapes: readonly [string, readonly Vector[], z.ZodType][] = [
-  ["request", vectors.requests, RoleClaimRequestSchema],
-  ["answer", vectors.answers, RoleClaimAnswerSchema],
+const shapes: readonly [string, readonly Vector[], (body: string | Uint8Array) => unknown][] = [
+  ["request", vectors.requests, decodeRoleClaimRequest],
+  ["answer", vectors.answers, decodeRoleClaimAnswer],
 ];
 
-for (const [kind, rows, schema] of shapes) {
+for (const [kind, rows, decode] of shapes) {
   describe(`each role claim ${kind} of fixtures/role-claim.json`, () => {
     test("holds rows that decode and rows that are refused, each row one or the other", () => {
       expect(rows.some((row) => row.refused === true)).toBe(true);
@@ -27,14 +28,19 @@ for (const [kind, rows, schema] of shapes) {
 
     for (const row of rows) {
       test(row.refused === true ? `refuses ${row.name}` : `decodes ${row.name}`, () => {
-        const read = schema.safeParse(JSON.parse(row.json));
+        const body = new TextEncoder().encode(row.json);
         if (row.refused === true) {
-          expect(read.success).toBe(false);
+          expect(() => decode(body)).toThrow();
           return;
         }
-        expect(read.error).toBeUndefined();
-        expect(read.data).toStrictEqual(row.decoded);
+        expect(decode(body)).toStrictEqual(row.decoded);
+        if (row.written === true) expect(JSON.stringify(row.decoded)).toBe(row.json);
       });
     }
   });
 }
+
+test("a role claim answer that is no JSON or no UTF-8 is refused", () => {
+  expect(() => decodeRoleClaimAnswer("granted")).toThrow(SyntaxError);
+  expect(() => decodeRoleClaimAnswer(new Uint8Array([0xff]))).toThrow(TypeError);
+});

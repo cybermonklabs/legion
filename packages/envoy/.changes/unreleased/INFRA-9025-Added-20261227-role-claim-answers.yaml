@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `listenerwire.DecodeRoleClaimAnswer` reads every answer to a role claim as a `RoleClaimGrant`, a
+  `RoleClaimRefusal` or a `RoleClaimUnavailable`, with the same verdicts as the TypeScript reader.
+  `EncodeRoleClaimRequest` and `EncodeRoleClaimAnswer` write them, and refuse what no reader takes.
+time: 2026-12-27T10:05:00Z
+custom:
+  Issue: INFRA-9025
