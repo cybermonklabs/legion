@@ -166,11 +166,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 			wait, counted.openWait)
 	}
 
-	held := make(chan error, 1)
-	go func() { held <- counted.WaitForCacheReady(t.Context()) }()
-	if err := testwait.Receive(t, "WaitForCacheReady over a bucket that is not open to answer while the store's clock is held", held); err != nil {
-		t.Fatalf("WaitForCacheReady over a bucket that is not open, with the store's clock held: %v, want nil", err)
-	}
+	cacheReady(t, "WaitForCacheReady over a bucket that is not open to answer while the store's clock is held", counted)
 
 	conn := lateGrantConn(t, grant.URL, seed)
 	logs := &lockedWriter{}
