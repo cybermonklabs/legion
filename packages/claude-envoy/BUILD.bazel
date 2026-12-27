@@ -139,7 +139,11 @@ _ALONE = [
 
 _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
-_ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
+_ANSWERS_TESTS = [
+    "tests/answers-hook.test.ts",
+    "tests/answers-hook-device-login.test.ts",
+    "tests/answers-hook-unwritable-outcome.test.ts",
+]
 
 _ARTIFACT_TESTS = [
     "tests/build-out.test.ts",
