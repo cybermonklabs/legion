@@ -152,8 +152,10 @@ fn raw(call: &str, one: &str, two: &str) {
             println!("{}", std::io::Error::last_os_error());
             std::process::exit(3);
         }
-        // What was made is used, by a call that nobody hides together with this one.
-        syscall(SYS_statx, here, a, AT_SYMLINK_NOFOLLOW, 0x7ff, out);
+        // What was made is used, by another call. A call that only looks is alone, or that one would hide it.
+        if !two.is_empty() {
+            syscall(SYS_statx, here, a, AT_SYMLINK_NOFOLLOW, 0x7ff, out);
+        }
     }
 }
 
@@ -352,7 +354,37 @@ fn main() {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             println!("{:?}", std::net::TcpStream::connect(l.local_addr().unwrap()).map(drop));
         }
-        "netlink" => unsafe { println!("{}", socket(AF_NETLINK, SOCK_RAW, 0) >= 0) },
+        "getifaddrs" => unsafe {
+            let mut first: *mut ifaddrs = std::ptr::null_mut();
+            println!("{}", getifaddrs(&raw mut first));
+        },
+        // Asks for the routes, which are no interfaces.
+        "netlink" | "netlink-list" => unsafe {
+            let s1 = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+            let mut head: nlmsghdr = std::mem::zeroed();
+            head.nlmsg_len = 28;
+            head.nlmsg_type = RTM_GETROUTE;
+            head.nlmsg_flags = (NLM_F_REQUEST | NLM_F_DUMP) as u16;
+            let mut request = [0u8; 28];
+            std::ptr::copy_nonoverlapping((&raw const head).cast(), request.as_mut_ptr(), 16);
+            let mut to: sockaddr_nl = std::mem::zeroed();
+            to.nl_family = AF_NETLINK as _;
+            if s(0) == "netlink" {
+                println!("{}", sendto(s1, request.as_ptr().cast(), 28, 0, (&raw const to).cast(), 12));
+            } else {
+                let mut part = iovec { iov_base: request.as_mut_ptr().cast(), iov_len: 28 };
+                let mut message: msghdr = std::mem::zeroed();
+                (message.msg_iov, message.msg_iovlen) = (&raw mut part, 1);
+                println!("{}", sendmsg(s1, &raw const message, 0));
+            }
+        },
+        // Wants to be told when an interface changes.
+        "netlink-news" => unsafe {
+            let mut at: sockaddr_nl = std::mem::zeroed();
+            (at.nl_family, at.nl_groups) = (AF_NETLINK as _, 1);
+            println!("{}", bind(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE), (&raw const at).cast(), 12));
+        },
+        "netlink-other" => unsafe { println!("{}", socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT)) },
         "int80" => int80(s(1)),
         "uring" => uring(s(1)),
         "xattr" => unsafe {

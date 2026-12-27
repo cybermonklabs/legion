@@ -13,6 +13,8 @@ use std::path::Path;
 
 /// What belongs to no unit.
 pub const SHARED: usize = 0;
+/// What the first process did itself outside the units, where the client answers for that ([`crate::PLUG_IN`]).
+pub const APART: usize = 1;
 
 /// The path at which a process says where a unit begins and ends.
 #[derive(Clone, Debug)]
@@ -125,30 +127,36 @@ struct Unit {
 /// Every span of one watched process.
 pub struct Spans {
     mark: Option<Mark>,
-    /// [`SHARED`], and then one for each begin mark.
+    /// [`SHARED`], [`APART`], and then one for each begin mark.
     pub targets: Vec<Target>,
     /// The spans that are open, by the process that marked them.
     open: HashMap<i32, Vec<usize>>,
     /// A thread's process and the parents of that. It is forgotten at each mark, because the kernel uses numbers again.
     chains: HashMap<i32, Vec<i32>>,
     units: HashMap<String, Unit>,
-    lists: Vec<String>,
-    taken: usize,
+    /// The first process, where the client answers for what it does outside the units.
+    apart: Option<i32>,
+    /// The lists that together hold all that was shared: the name of each, and where it begins and ends.
+    lists: Vec<(String, usize, usize)>,
+    /// How many lists there were, with those that went into a longer one.
+    named: usize,
     /// What the names of its lists begin with.
     name: String,
 }
 
 impl Spans {
-    /// `name` tells the lists of this process from those of every other.
-    pub fn new(mark: Option<&Path>, name: String) -> Self {
+    /// `name` tells the lists of this process from those of every other. `apart` is the first process, where the client
+    /// answers for what it does outside the units.
+    pub fn new(mark: Option<&Path>, apart: Option<i32>, name: String) -> Self {
         Self {
             mark: mark.map(Mark::new),
-            targets: vec![Target::default()],
+            targets: vec![Target::default(), Target::default()],
             open: HashMap::new(),
             chains: HashMap::new(),
             units: HashMap::new(),
+            apart,
             lists: Vec::new(),
-            taken: 0,
+            named: 0,
             name,
         }
     }
@@ -187,7 +195,7 @@ impl Spans {
 
     /// Whose use it is what this thread does now.
     pub fn target(&mut self, tid: i32) -> usize {
-        if self.open.values().all(Vec::is_empty) {
+        if self.apart.is_none() && self.open.values().all(Vec::is_empty) {
             return SHARED;
         }
         let chain = self.chains.entry(tid).or_insert_with(|| mem::parents(tid));
@@ -195,9 +203,10 @@ impl Spans {
         let target = match (open.next(), open.next()) {
             // More than one unit is open in one tree: nothing is guessed, and it counts for each of them.
             (Some(one), None) => *one,
+            (None, _) if chain.first().is_some_and(|who| Some(*who) == self.apart) => APART,
             _ => SHARED,
         };
-        if target != SHARED {
+        if target != SHARED && target != APART {
             let who = *chain.first().unwrap_or(&tid);
             for one in self.units.values_mut().filter(|one| one.target == target) {
                 one.processes.insert(who);
@@ -221,26 +230,57 @@ impl Spans {
             Some(one) if one.ended => Ok(one.target),
             Some(_) => Err("mark: its end mark is missing".to_owned()),
             // A process that marks nothing shares all that it used.
-            None if self.units.is_empty() => Ok(SHARED),
-            None => Err("mark: its begin mark is missing, and another unit of its process has one".to_owned()),
+            None if self.units.is_empty() && self.apart.is_none() => Ok(SHARED),
+            None => Err("mark: its begin mark is missing".to_owned()),
         }
     }
 
-    /// Makes one more list of what is shared and in no list yet. Gives it, and the names of all lists until now.
+    /// Makes one more list of what is shared and in no list yet. Gives it, and the names of the lists that together hold all
+    /// that was shared until now.
+    ///
+    /// A list that is not much longer than what is new goes into the new one. So there are few lists however many units
+    /// there were, and each use is in few lists over all.
     pub fn cut(&mut self) -> (Option<(String, Vec<Item>)>, Vec<String>) {
-        let new = self.targets[SHARED].items[self.taken..].to_vec();
-        self.taken += new.len();
-        let new = (!new.is_empty()).then(|| {
-            self.lists.push(format!("{} {}", self.name, self.lists.len()));
-            (self.lists[self.lists.len() - 1].clone(), new)
+        let end = self.targets[SHARED].items.len();
+        let mut from = self.lists.last().map_or(0, |(_, _, end)| *end);
+        let new = (from < end).then(|| {
+            while let Some((_, start, stop)) = self.lists.last()
+                && stop - start <= 2 * (end - from)
+            {
+                from = *start;
+                self.lists.pop();
+            }
+            let name = format!("{} {}", self.name, self.named);
+            self.named += 1;
+            self.lists.push((name.clone(), from, end));
+            (name, self.targets[SHARED].items[from..end].to_vec())
         });
-        (new, self.lists.clone())
+        (new, self.lists.iter().map(|(name, _, _)| name.clone()).collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn few_lists_hold_all_that_is_shared() {
+        let mut spans = Spans::new(None, None, "process".to_owned());
+        let mut given: HashMap<String, Vec<Item>> = HashMap::new();
+        let mut handed = 0;
+        for place in 0..1000 {
+            spans.targets[SHARED].note(Item::Path(place, FILE));
+            let (new, names) = spans.cut();
+            let (name, items) = new.expect("something is new");
+            handed += items.len();
+            assert!(given.insert(name, items).is_none(), "each list has a name of its own");
+            let held: Vec<&Item> = names.iter().flat_map(|name| &given[name]).collect();
+            assert_eq!(held, spans.targets[SHARED].items.iter().collect::<Vec<_>>());
+            assert!(names.len() <= 12, "{} lists for {} uses", names.len(), place + 1);
+        }
+        assert!(handed < 20_000, "{handed} uses were handed over for 1000");
+        assert!(spans.cut().0.is_none(), "nothing is new");
+    }
 
     #[test]
     fn a_mark_names_its_unit() {

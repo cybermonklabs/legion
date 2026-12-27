@@ -169,3 +169,15 @@ fn a_record_without_the_watching_is_never_whole() {
     assert_eq!(ended, 0);
     assert!(all(&seen).iter().all(|(ask, _)| !matches!(ask, Ask::File(path) if path == "in.txt")));
 }
+
+#[test]
+fn a_fact_of_the_machine_that_the_client_accepts_is_named_and_not_asked() {
+    let scratch = Scratch::new("accepted-fact");
+    let mut settings = settings(&scratch.at);
+    settings.accepted = vec!["host: uname".to_owned()];
+    let (_, seen) = run(&scratch.at, &settings, "uname > /dev/null");
+    let facts = all(&seen);
+    assert_eq!(asked(&facts, &Ask::Host("uname".to_owned())), None);
+    assert!(asked(&facts, &Ask::Host("limits".to_owned())).is_some(), "only what it named is accepted");
+    assert!(seen.accepted.contains(&"host: uname".to_owned()), "{:?}", seen.accepted);
+}

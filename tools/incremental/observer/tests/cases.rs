@@ -373,8 +373,12 @@ fn cases() -> Vec<Case> {
         odd("a lock that waits", &["lock-wait", "{d}/l"], Want::Same).setup(file("l", "")),
         odd("a try for a lock of its own", &["lock-try", "{d}/l"], Want::Same).change(remove("l")).leaves(),
         has(odd("the working directory", &["cwd"], Want::Same), r#"{"file":"."}"#),
-        odd("the network interfaces, by ioctl", &["interfaces"], gap("host: the network interfaces")),
-        odd("the network interfaces", &["netlink"], gap("host: the network interfaces")),
+        has(odd("the network interfaces, by ioctl", &["interfaces"], Want::Same), r#"{"host":"interfaces"}"#),
+        has(odd("the network interfaces, by netlink", &["getifaddrs"], Want::Same), r#"{"host":"interfaces"}"#),
+        odd("the routes of the network", &["netlink"], gap("host: a question about the network")),
+        odd("the same in a list of messages", &["netlink-list"], gap("host: a question about the network")),
+        odd("news of the kernel about the network", &["netlink-news"], gap("host: what the kernel tells")),
+        odd("a netlink socket of another kind", &["netlink-other"], gap("network: a socket of the family 16")),
         odd("hold of another process", &["attach", &me], gap("process: it takes hold")),
         odd("the memory of another process", &["vm-read", &me, "4096"], gap("process: it takes hold")),
         odd("another process in /proc", &["read", &format!("/proc/{me}/cmdline")], gap("process: it reads cmdline")),
@@ -456,7 +460,8 @@ fn cases() -> Vec<Case> {
     all.push(odd("another root", &["chroot", "{d}/s"], gap("namespace: ")).setup(file("s/x", "old")));
     all.push(odd("a write into another process", &["vm-write", &me, "4096"], gap("process: it takes hold")));
     all.push(odd("a hold on another process by number", &["raw", "pidfd_open", &me], gap("call: call 434")));
-    let mut own_net = odd("a server of its own, in a network of its own", &["netns-own"], gap("network interfaces"));
+    let mut own_net =
+        odd("a server of its own, in a network of its own", &["netns-own"], gap("a question about the network"));
     own_net.lacks = Some("network: ");
     let mut pipe = odd("a pipe on standard input", &["fd", "0"], gap("descriptor 0"));
     pipe.input = Input::Pipe;
@@ -635,7 +640,9 @@ fn a_record_knows_each_input() {
     for way in ways() {
         let all = cases();
         let (bad, refused) = run_all(&all, way, None, false);
-        println!("{way}: {} cases, {} refused by the kernel: {refused:?}", all.len(), refused.len());
+        let left_out = all.iter().filter(|case| case.traces && way == "trace").count();
+        let ran = all.len() - left_out - refused.len();
+        println!("{way}: {ran} cases ran, {left_out} can not under a tracer, the kernel refused {refused:?}");
         assert!(bad.is_empty(), "{way}: {} of {} cases:\n{}", bad.len(), all.len(), bad.join("\n"));
     }
 }
@@ -686,7 +693,11 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 println!("{way}: {name} not tried: {why}");
                 continue;
             }
-            let (bad, _) = run_all(&cases(), way, Some(call), true);
+            // The cases that name this call come first, since one of them is the likely one to notice.
+            let mut all = cases();
+            let short = name.trim_start_matches("SYS_").trim_end_matches("64");
+            all.sort_by_key(|case| !case.command.iter().any(|word| word.contains(short)));
+            let (bad, _) = run_all(&all, way, Some(call), true);
             match bad.first() {
                 Some(first) => println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first)),
                 None => unseen.push(format!("{way}: {name}")),

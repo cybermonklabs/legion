@@ -1,5 +1,6 @@
 //! Reads of a process that waits in a call: its memory, its working directory, its descriptors.
 
+use crate::answer::errno;
 use libc::*;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
@@ -176,30 +177,42 @@ pub fn sockaddr(tid: i32, at: u64, len: usize) -> Result<Vec<u8>, i32> {
     Ok(b)
 }
 
+/// Whether a process has the network that the recorder has.
+pub fn has_our_network(tid: i32) -> bool {
+    let ours = link("/proc/self/ns/net");
+    ours.is_ok() && ours == link(&format!("/proc/{tid}/ns/net"))
+}
+
+/// Whether a descriptor is a netlink socket.
+pub fn is_netlink(tid: i32, fd: i32) -> bool {
+    socket_name(tid, fd).is_ok_and(|name| name == b"NETLINK")
+}
+
 /// The kernel's number for a socket, the same for every process that holds it.
 pub fn socket_inode(tid: i32, fd: i32) -> Option<u64> {
     let l = fd_path(tid, fd).ok()?;
     std::str::from_utf8(&l).ok()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
 }
 
-/// TCP or UDP, by the name the kernel gives a socket's file (lsof asks the same way).
-pub fn socket_protocol(tid: i32, fd: i32) -> Result<i32, i32> {
-    let p = std::ffi::CString::new(format!("/proc/{tid}/fd/{fd}")).unwrap();
-    let mut b = [0u8; 32];
-    let n = unsafe { getxattr(p.as_ptr(), c"system.sockprotoname".as_ptr(), b.as_mut_ptr().cast(), b.len()) };
-    if n < 0 {
+/// The name that the kernel gives the protocol of a socket (lsof asks the same way).
+fn socket_name(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
+    let path = std::ffi::CString::new(format!("/proc/{tid}/fd/{fd}")).map_err(|_| EINVAL)?;
+    let mut name = [0u8; 32];
+    let size =
+        unsafe { getxattr(path.as_ptr(), c"system.sockprotoname".as_ptr(), name.as_mut_ptr().cast(), name.len()) };
+    if size < 0 {
         return Err(errno());
     }
-    match b[..n as usize].split(|c| *c == 0).next().unwrap_or(b"") {
+    Ok(name[..size as usize].split(|byte| *byte == 0).next().unwrap_or(b"").to_vec())
+}
+
+/// TCP or UDP.
+pub fn socket_protocol(tid: i32, fd: i32) -> Result<i32, i32> {
+    match &socket_name(tid, fd)?[..] {
         b"TCP" | b"TCPv6" => Ok(IPPROTO_TCP),
         b"UDP" | b"UDPv6" => Ok(IPPROTO_UDP),
         _ => Err(EPROTONOSUPPORT),
     }
-}
-
-/// The errno of the last call.
-fn errno() -> i32 {
-    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
 fn status(pid: i32, key: &str) -> Option<i32> {

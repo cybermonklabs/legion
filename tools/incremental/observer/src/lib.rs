@@ -42,8 +42,15 @@ pub const NEVER_SEEN: &[&str] = &[
     "the time of a file whose content is the same, and the time of a directory",
     "who connects to a port that the work opens",
     "how much time and memory the work used",
+    "where the root is: a path below it is named from there",
+    "a question to the kernel that a netlink socket sends with `write`, or with `send` and no address",
     "which of the given variables were read, so every given variable counts",
 ];
+
+/// The gap that a client accepts where the first process is not the work but the program that hands it out: what that very
+/// process does outside the units, such as what it reads to find out which units there are. The client answers for it, and
+/// each record says so. What the first process starts is still seen.
+pub const PLUG_IN: &str = "plug-in";
 
 /// The variable in which the work is told where its marks are.
 pub const MARK: &str = "INCREMENTAL_MARK";
@@ -105,9 +112,9 @@ pub struct Settings {
     /// The variables that the work is given. Each counts for every unit of the process, because no recorder sees which of
     /// them were read. A variable that the process has and that is not named here is a gap.
     pub variables: Vec<String>,
-    /// The gaps that the client accepts, by their kind (`host`) or by kind and the start of their text
-    /// (`host: /work: how much space`). An accepted gap does not make a record incomplete and is not compared; every
-    /// record that has one names it.
+    /// The gaps that the client accepts, and the facts of the machine that it does not want compared: by their kind
+    /// (`host`), by the fact (`host: cpus`), or by the start of their text (`host: /work: how much space`). An accepted
+    /// one does not make a record incomplete, and every record that has one names it. See also [`PLUG_IN`].
     pub accepted: Vec<String>,
     /// The path at which the work says where a unit begins and ends: it looks at `<mark>/begin/<unit>` and
     /// `<mark>/end/<unit>`, with the unit's name in the form of [`Mark::name`]. Nothing is ever there.
@@ -205,8 +212,10 @@ pub fn start(
     // An orphan of the work is given to this process, so that the chain of its parents never breaks.
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
     let mut process = child::start(command, dir, env, filter.as_ref(), way == Way::Notify, piped)?;
-    let name = format!("the process {}", process.pid);
-    let world = Arc::new(World::new(settings.clone(), env, name));
+    // The kernel uses its numbers again, and a client can keep the lists of several processes.
+    static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
+    let world = Arc::new(World::new(settings.clone(), env, process.pid, name));
     world.given(env);
     let (mut watching, mut tracing) = (None, None);
     match way {

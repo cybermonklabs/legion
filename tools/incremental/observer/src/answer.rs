@@ -19,7 +19,7 @@ pub const REFUSED: &str = "not readable";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
-pub const HOST: &[&str] = &["uname", "cpus", "memory", "identity", "limits"];
+pub const HOST: &[&str] = &["uname", "cpus", "memory", "identity", "limits", "interfaces"];
 
 /// The identity of a file's content for as long as nothing writes to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -228,6 +228,44 @@ pub fn variable(name: &str) -> Got {
     }
 }
 
+/// The network interfaces: the name of each, its kind, whether it is up, and its addresses.
+fn interfaces() -> Option<String> {
+    let mut first: *mut ifaddrs = std::ptr::null_mut();
+    if unsafe { getifaddrs(&raw mut first) } != 0 {
+        return None;
+    }
+    let mut found = std::collections::BTreeSet::new();
+    let mut at = first;
+    while !at.is_null() {
+        // SAFETY: the list is whole until it is freed below, and each address is as long as its family says.
+        let one = unsafe { &*at };
+        let name = text(unsafe { CStr::from_ptr(one.ifa_name) }.to_bytes());
+        let flags = one.ifa_flags as c_int;
+        let kind = match flags {
+            _ if flags & IFF_LOOPBACK != 0 => "loopback",
+            _ if flags & IFF_POINTOPOINT != 0 => "point to point",
+            _ => "broadcast",
+        };
+        let is_up = if flags & IFF_UP != 0 { "up" } else { "down" };
+        let family = if one.ifa_addr.is_null() { 0 } else { i32::from(unsafe { (*one.ifa_addr).sa_family }) };
+        let address = match family {
+            AF_INET => {
+                let address = unsafe { &*one.ifa_addr.cast::<sockaddr_in>() };
+                std::net::Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)).to_string()
+            }
+            AF_INET6 => {
+                let address = unsafe { &*one.ifa_addr.cast::<sockaddr_in6>() };
+                std::net::Ipv6Addr::from(address.sin6_addr.s6_addr).to_string()
+            }
+            _ => String::new(),
+        };
+        found.insert(format!("{name} {kind} {is_up} {address}").trim_end().to_owned());
+        at = one.ifa_next;
+    }
+    unsafe { freeifaddrs(first) };
+    Some(found.into_iter().collect::<Vec<_>>().join(", "))
+}
+
 /// A fact of the machine. Each name in [`HOST`] has the same answer while the machine and the process are the same.
 pub fn host(what: &str) -> Got {
     let found = unsafe {
@@ -280,6 +318,7 @@ pub fn host(what: &str) -> Got {
                 })
                 .collect::<Vec<String>>()
                 .join(", "),
+            "interfaces" => return interfaces().map_or(Got::Unknown, Got::Found),
             _ => return Got::Unknown,
         }
     };

@@ -182,3 +182,29 @@ fn what_was_shared_and_one_unit_changed_is_an_input_of_the_next() {
     assert!(files(&two.asked).contains(&"s.txt".to_owned()), "{:?}", files(&two.asked));
     worker.end();
 }
+
+#[test]
+fn a_client_can_answer_for_what_the_first_process_does_outside_the_units() {
+    let orders = ["read a.txt", "begin one", "read b.txt", "end one", "child c.txt", "wait", "begin two", "end two"];
+    for accepts in [false, true] {
+        let (scratch, mut settings) = ready(if accepts { "apart" } else { "not-apart" });
+        if accepts {
+            settings.accepted = vec![observer::PLUG_IN.to_owned()];
+        }
+        let mut worker = start(&settings, &scratch.at);
+        for order in orders {
+            worker.ask(order);
+        }
+        let mut lists = Lists::default();
+        let one = worker.watched.seen("one", &[]);
+        assert_eq!(files(&lists.all(&one)).contains(&"a.txt".to_owned()), !accepts);
+        assert!(files(&one.asked).contains(&"b.txt".to_owned()), "what it does in a unit is that unit's");
+        let two = lists.all(&worker.watched.seen("two", &[]));
+        assert!(files(&two).contains(&"c.txt".to_owned()), "what it starts is still seen: {:?}", files(&two));
+        assert_eq!(one.accepted.iter().any(|what| what.starts_with("plug-in: ")), accepts, "{:?}", one.accepted);
+        // Then a unit that marks nothing has no record, since what it did could be what the client answers for.
+        let three = worker.watched.seen("three", &[]);
+        assert!(three.gaps.iter().any(|gap| gap.contains("begin mark")), "{:?}", three.gaps);
+        worker.end();
+    }
+}

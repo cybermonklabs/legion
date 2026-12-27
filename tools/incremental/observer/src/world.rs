@@ -13,7 +13,7 @@
 
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
-use crate::span::{FILE, Item, LINK, Mark, NAMES, SHARED, Spans};
+use crate::span::{APART, FILE, Item, LINK, Mark, NAMES, SHARED, Spans};
 use crate::{Ask, Fact, Got, Seen, Settings, mem, net};
 use libc::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -116,15 +116,16 @@ pub struct World {
 }
 
 impl World {
-    /// A world for one process, under what the client said. `name` tells its shared lists from another process's.
-    pub fn new(settings: Settings, env: &[(String, OsString)], name: String) -> Self {
+    /// A world for one process, which is `first`, under what the client said. `name` tells its shared lists from another process's.
+    pub fn new(settings: Settings, env: &[(String, OsString)], first: i32, name: String) -> Self {
+        let apart = settings.accepted.iter().any(|one| one == crate::PLUG_IN).then_some(first);
         let value = |name: &String| match env.iter().find(|(other, _)| other == name) {
             None => Got::Absent,
             Some((_, value)) => value.clone().into_string().map_or(Got::Unknown, Got::Found),
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
         let state = State {
-            spans: Spans::new(settings.mark.as_deref(), name),
+            spans: Spans::new(settings.mark.as_deref(), apart, name),
             answers: Vec::new(),
             places: HashMap::new(),
             by_file: HashMap::new(),
@@ -973,10 +974,22 @@ impl World {
                 with(args[0], args[1], &|path| self.change(tid, path, true));
             }
             SYS_connect => self.peer(call, args[1], args[2]),
-            SYS_sendto => self.peer(call, args[4], args[5]),
+            SYS_sendto => {
+                if mem::sockaddr(tid, args[4], 2).is_ok_and(|family| family == (AF_NETLINK as u16).to_ne_bytes()) {
+                    self.netlink(call, args[1]);
+                } else {
+                    self.peer(call, args[4], args[5]);
+                }
+            }
             SYS_sendmsg => self.messages(call, args[1], 1, 56),
             SYS_sendmmsg => self.messages(call, args[1], args[2].min(1024), 64),
             SYS_bind => match mem::sockaddr(tid, args[1], args[2] as usize) {
+                // The third word of the address says of what the kernel is to tell without being asked.
+                Ok(address) if address.starts_with(&(AF_NETLINK as u16).to_ne_bytes()) => {
+                    if address.get(8..12).is_some_and(|groups| groups != [0; 4]) {
+                        self.gap(tid, "host", "what the kernel tells over netlink when something changes".to_owned());
+                    }
+                }
                 Ok(address) => {
                     let peer = parse_peer(&address, tid);
                     if let Some(Peer::Unix(path)) = &peer {
@@ -988,9 +1001,8 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_listen => self.bound(call, None), // a socket that no bind named: the kernel picks its address
-            SYS_socket if args[0] == AF_NETLINK as u64 => {
-                self.gap(tid, "host", "the network interfaces, over netlink".to_owned());
-            }
+            // What is asked over it is seen when it is sent.
+            SYS_socket if args[0] == AF_NETLINK as u64 && args[2] == NETLINK_ROUTE as u64 => {}
             SYS_socket => self.gap(tid, "network", format!("a socket of the family {}", args[0])),
             SYS_uname => self.host(tid, "uname"),
             SYS_sched_getaffinity => self.host(tid, "cpus"),
@@ -1014,7 +1026,8 @@ impl World {
                 Ok(path) => self.look(tid, &path),
                 Err(error) => self.unread(call, error),
             },
-            SYS_ioctl => self.gap(tid, "host", "the network interfaces, over ioctl".to_owned()),
+            SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
+            SYS_ioctl => self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1])),
             SYS_kill => {
                 let who = args[0] as i32;
                 let is_own = self.state().processes.contains(&who) || mem::alive(who) && mem::in_tree(who);
@@ -1044,7 +1057,39 @@ impl World {
         state.bound.extend(peer.map(|peer| (peer, target)));
     }
 
+    /// The network interfaces are asked for. A network of the work's own is another one than the engine can ask about.
+    fn interfaces(&self, tid: i32) {
+        if mem::has_our_network(tid) {
+            self.host(tid, "interfaces");
+        } else {
+            self.gap(tid, "host", "the network interfaces of a network of its own".to_owned());
+        }
+    }
+
+    /// A request goes to the kernel over a netlink socket. Its kind is in the second half of its first eight bytes.
+    fn netlink(&self, call: &Call, at: u64) {
+        match mem::words::<1>(call.tid, at).map(|[head]| (head >> 32) as u16) {
+            Ok(RTM_GETLINK | RTM_GETADDR) => self.interfaces(call.tid),
+            Ok(kind) => {
+                self.gap(call.tid, "host", format!("a question about the network, netlink request {kind}"));
+            }
+            Err(error) => self.unread(call, error),
+        }
+    }
+
     fn messages(&self, call: &Call, at: u64, many: u64, step: u64) {
+        if mem::is_netlink(call.tid, call.args[0] as i32) {
+            for which in 0..many {
+                // The third word of a message says where its parts are, and the first word of a part where that is.
+                let part =
+                    mem::words::<3>(call.tid, at + which * step).and_then(|[_, _, parts]| mem::words(call.tid, parts));
+                match part {
+                    Ok([part]) => self.netlink(call, part),
+                    Err(error) => self.unread(call, error),
+                }
+            }
+            return;
+        }
         for which in 0..many {
             match mem::words::<2>(call.tid, at + which * step) {
                 Ok([0, _]) => {}
@@ -1115,7 +1160,9 @@ impl World {
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
-                    facts.push((Ask::Host((*what).to_owned()), answer::host(what)));
+                    if !self.accepts("host", what) {
+                        facts.push((Ask::Host((*what).to_owned()), answer::host(what)));
+                    }
                     continue;
                 }
                 Item::Variable(name) => {
@@ -1220,8 +1267,19 @@ impl World {
         let target = *span.as_ref().unwrap_or(&SHARED);
         let own = if target == SHARED { Vec::new() } else { state.spans.targets[target].items.clone() };
         let is_blind = !state.canary;
-        drop(state);
         let mut seen = Seen { names, ..Seen::default() };
+        // A fact of the machine that the client accepts is not asked again, so the record has to name it.
+        for item in state.spans.targets[SHARED].items.iter().chain(&own) {
+            if let Item::Host(what) = item
+                && self.accepts("host", what)
+            {
+                seen.accepted.push(format!("host: {what}"));
+            }
+        }
+        if !state.spans.targets[APART].items.is_empty() || !state.spans.targets[APART].gaps.is_empty() {
+            seen.accepted.push(format!("{}: what its own process used outside the units", crate::PLUG_IN));
+        }
+        drop(state);
         if is_blind {
             let what = "recorder: it did not see the one look that only it knows of, so nothing that it says holds";
             seen.gaps.push(what.to_owned());
@@ -1252,13 +1310,16 @@ impl World {
             *gaps.entry(("moved", what)).or_default() += 1;
         }
         for ((kind, what), times) in gaps {
-            let text = if times > 1 { format!("{kind}: {what} ({times} times)") } else { format!("{kind}: {what}") };
             if self.accepts(kind, &what) {
-                seen.accepted.push(text);
+                seen.accepted.push(format!("{kind}: {what}"));
+            } else if times > 1 {
+                seen.gaps.push(format!("{kind}: {what} ({times} times)"));
             } else {
-                seen.gaps.push(text);
+                seen.gaps.push(format!("{kind}: {what}"));
             }
         }
+        seen.accepted.sort_unstable();
+        seen.accepted.dedup();
         seen
     }
 }
@@ -1300,6 +1361,9 @@ const OF_ITSELF: &[&[u8]] = &[
     b"task",
     b"wchan",
 ];
+
+/// The questions by `ioctl` that ask for a name, an address, whether an interface is up, or its number.
+const INTERFACES: &[u64] = &[0x8910, 0x8912, 0x8913, 0x8915, 0x8933];
 
 const KNOWN_DEVICES: &[&[u8]] = &[
     b"/dev/null",
