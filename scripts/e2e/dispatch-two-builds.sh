@@ -133,7 +133,7 @@ pass
 
 report_drain() {
   note "the last read of $target_key's references: $(printf '%s' "${references_found:-}" | tr '\n' ' ')"
-  note "rows still owed this build's grammar: $(psql "$database_url" -X -tAc \
+  note "rows still owed this build's grammar: $(psql_env database_url -X -tAc \
     'select count(*) from refs_grammar_owed' 2>&1 | tr -d '\n')"
 }
 

@@ -9,7 +9,7 @@
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-
+import { URGENCY_LABELS } from "../web/src/components/list/urgency-words";
 import {
   ASK_APPROVAL_WORDS,
   ASK_FORM_WORDS,
@@ -20,7 +20,6 @@ import {
   DECISION_LINE_WORDS,
   DECISION_STATE_WORDS,
 } from "../web/src/features/decision-card/decision-card-words";
-import { URGENCY_LABELS } from "../web/src/features/inbox/ask-urgency";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   AUTHOR_TEXT_ATTRIBUTE,
@@ -68,6 +67,7 @@ import {
   olderOf,
   phaseLink,
   ROLE_WORDS,
+  roleWordsOf,
   roundsTrack,
   shellPollsOf,
   shellRoutesOf,
@@ -305,7 +305,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
         .map(
           (role) =>
             new RegExp(
-              `^${literal(role.role)}\\b[\\s\\S]*\\b${ROLE_WORDS[role.state] ?? "in another state"}$`,
+              `^${literal(role.role)}\\b[\\s\\S]*\\b${roleWordsOf({ state: role.state, in_turn: role.inTurn })}$`,
               "i"
             )
         )

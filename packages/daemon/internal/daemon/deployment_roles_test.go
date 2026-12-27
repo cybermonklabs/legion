@@ -56,6 +56,9 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	})
 
 	r.d.stop()
+	if _, err := r.st.Pool().Exec(context.Background(), wayBackOf(t, "_unowned_release_removed.up.sql"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("the way back of the release tables' removal, which a way back past it runs first: %v", err)
+	}
 	if _, err := r.st.Pool().Exec(context.Background(), wayBackOf(t, deploymentRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("the way back of the deployment's roles on the store whose issue of the release before ran to done: %v", err)
 	}

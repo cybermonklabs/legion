@@ -23,7 +23,7 @@ const (
 	repositoryImplementerLine = "repository-implementer-line: this repository's own guidance"
 )
 
-func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *testing.T) {
+func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFilesAndRoles(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
@@ -46,7 +46,8 @@ func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *t
 	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 		servingRoleFile(planFuzzer, func() string { return planFuzzerFile }),
 		servingRoleFile(claim.RoleImplementer, func() string { return "# The implementer here\n\n" + repositoryImplementerLine + "\n" }),
-		bootingOnLegionYAML(map[string]any{"role_prompt_files": files}))
+		bootingOnLegionYAML(map[string]any{"role_prompt_files": files,
+			"roles": map[string]any{"prober": map[string]any{"type": "testing", "prompt_file": filepath.Join(named, "prober.md")}}}))
 
 	if status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf("implementer", string(planFuzzer))), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan `implementer fuzzer` = %d %s, want 200", r.key, status, body)
