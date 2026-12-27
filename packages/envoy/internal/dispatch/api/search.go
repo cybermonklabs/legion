@@ -330,10 +330,10 @@ const searchProtectionLateralSQL = `  left join lateral (
     select a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[]
       from public.artifacts a where r.kind = 'document' and a.id = r.artifact_id
     union all
-    select c.project_key, c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties
+    select c.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
       from public.comments c where r.kind = 'comment' and c.id = hit_key.id
     union all
-    select k.project_key, k.owner, k.parties, '{}'::text[], false, '{}'::text[]
+    select k.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
       from public.asks k where r.kind = 'ask' and k.id = hit_key.id
     union all
     select m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties

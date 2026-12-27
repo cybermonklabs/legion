@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -164,8 +165,8 @@ func TestASourceAtTheEndOfAChainIsFilledFromTheFirstOn(t *testing.T) {
 			if _, err := holder.Exec(t.Context(), `select from `+table+` where id = `+chainRow(held)+` for update`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.FillSources(t.Context(), named); !ReadSQLState(err).Is("55P03") {
-				t.Fatalf("fill past a held row = %v, want its lock timeout", err)
+			if _, err := database.FillSources(t.Context(), named); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable, "25P04") {
+				t.Fatalf("fill past a held row = %v, want the end of its wait", err)
 			}
 			if filled, _ := chainKeys(t, database, table); filled != held-1 {
 				t.Fatalf("the first try filled %d rows, want the %d before the held one", filled, held-1)

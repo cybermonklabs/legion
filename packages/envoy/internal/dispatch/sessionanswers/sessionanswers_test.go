@@ -636,13 +636,14 @@ var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fi
 // every snapshot in the database sees the insert committed and its commit is flushed, so a server
 // with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches its pages), or
 // a snapshot older than the seed in this database, such as an autovacuum worker's, leaves none
-// marked. So the seed is written frozen: COPY FREEZE, which writes only into a table its own
-// transaction created or truncated, marks each page all-visible as it fills it, whatever any
-// snapshot or the WAL flush says. The VACUUM then truncates the empty pages COPY's bulk extension
-// leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
-// the statistics. The test reads its window's start off its own clock once the tests run, which
-// moves it by far less than the hour between two rows. Every connection the Fill takes goes back
-// to the store's pool before it returns, its transaction committed or rolled back.
+// marked. So the seed is written frozen, by a COPY FREEZE into a table its own transaction
+// truncated, and VACUUM marks a page of frozen rows whatever any snapshot or the WAL flush says.
+// COPY's bulk extension leaves empty pages past the last row, as many as the server's buffer
+// settings make it, and a plain VACUUM truncates them only from a sixteenth of the table on. The
+// VACUUM FULL writes the table without them, and ANALYZE gathers the statistics. The test reads its
+// window's start off its own clock once the tests run, which moves it by far less than the hour
+// between two rows. Every connection the Fill takes goes back to the store's pool before it
+// returns, its transaction committed or rolled back.
 func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
@@ -677,8 +678,10 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	if err := seed.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the seed: %w", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze message_deliveries`); err != nil {
-		return fmt.Errorf("vacuum deliveries: %w", err)
+	for _, maintenance := range []string{`vacuum full message_deliveries`, `vacuum analyze message_deliveries`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
+			return fmt.Errorf("%s: %w", maintenance, err)
+		}
 	}
 	return nil
 }

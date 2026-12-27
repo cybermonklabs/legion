@@ -95,6 +95,20 @@ func TestTheKeyFillChangesNothingElse(t *testing.T) {
 	})
 }
 
+// waitForTheirFill names the tables whose old rows can meet a parent without keys when tables are written in their
+// order: a parent's first key passes to the rows of a table only once the fill of that table has started.
+func waitForTheirFill(tables []string) map[string]bool {
+	waiting := map[string]bool{}
+	for at, table := range tables {
+		waiting[table] = slices.ContainsFunc(RowSecurityClasses[table].edges(), func(edge RowSecurityParent) bool {
+			return waiting[edge.Table] || slices.Contains(tables[at:], edge.Table)
+		})
+	}
+	return waiting
+}
+
+// TestAnUnfilledRowTakesTheOldWritersUpdates: no fill has started. The update gives a row its keys where its parents
+// have theirs, and the fill gives the rest theirs without losing what the update wrote.
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Run("legacy-message-update", oldWriterUpdatesUnfilledMessage)
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
@@ -106,6 +120,9 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 		before := rowSecurityContentRows(t, database, fixture.Tables)
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
+		waiting := waitForTheirFill(fixture.Tables)
+		requireRowSecurityExpectedKeys(t, database, slices.DeleteFunc(slices.Clone(fixture.Tables), func(table string) bool { return waiting[table] }))
+		fillRowSecurityKeys(t, database)
 		requireRowSecurityExpectedKeys(t, database, fixture.Tables)
 		fixture.Verify(t, database, "old-write")
 	})

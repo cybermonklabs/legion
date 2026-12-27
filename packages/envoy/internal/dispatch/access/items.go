@@ -18,6 +18,13 @@ func OwnedRowClause(projectExpr, partiesExpr, viewerParam string) string {
 		else coalesce(`+PartyClause(partiesExpr, viewerParam)+`, false) end)`)
 }
 
+// StoredProjectClause passes a comment or an ask by the project its row stores. A row whose keys the key fill has not
+// written yet stores none, and passes an open viewer alone.
+func StoredProjectClause(projectExpr, viewerParam string) string {
+	return clause("StoredProjectClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
+		else (`+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+`) end)`)
+}
+
 func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) string {
 	return clause("ConversationFilePostClause", `(case when `+projectExpr+` is null then `+sessionExpr+` is not null
 		else `+ProjectClause(projectExpr, viewerParam)+` end)`)

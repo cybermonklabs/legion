@@ -9,12 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -139,113 +137,6 @@ func TestTheReportIsMainsForEachCredentialWhileEveryProjectIsPublic(t *testing.T
 	}
 }
 
-func TestAnAuthorOnlyCommentOrAskCountsForItsAuthorAlone(t *testing.T) {
-	t.Parallel()
-	const (
-		comment     = "19000000-0000-4000-8000-000000000001"
-		ask         = "19000000-0000-4000-8000-000000000002"
-		commentTwin = "19000000-0000-4000-8000-000000000003"
-		askTwin     = "19000000-0000-4000-8000-000000000004"
-	)
-	reserve := func(t *testing.T, q querier) {
-		mustExec(t, q, `update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1 or kind = 'ask' and id = $2`, comment, ask)
-	}
-	for _, source := range []struct {
-		name    string
-		reserve func(t *testing.T, database *store.Store)
-	}{
-		{"its node says so", func(t *testing.T, database *store.Store) { reserve(t, database.Pool) }},
-		{"its node says so and no fill has reached its rows", func(t *testing.T, database *store.Store) {
-			withTableTriggersOff(t, database, "graph_nodes", func(q querier) { reserve(t, q) })
-			var stamped int
-			if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from comments where reader_person is not null)
-				+ (select count(*) from asks where reader_person is not null)
-				+ (select count(*) from embeddings where reader_person is not null)`).Scan(&stamped); err != nil || stamped != 0 {
-				t.Fatalf("%d rows carry a reader (%v), want none", stamped, err)
-			}
-		}},
-		{"only its row says so", func(t *testing.T, database *store.Store) {
-			mustExec(t, database.Pool, `update comments set reader_person = 'alice' where id = $1`, comment)
-			mustExec(t, database.Pool, `update asks set reader_person = 'alice' where id = $1`, ask)
-		}},
-	} {
-		for _, visibility := range []string{"public", "private"} {
-			t.Run(source.name+", in a "+visibility+" project", func(t *testing.T) {
-				t.Parallel()
-				database := storetest.Open(t)
-				q := database.Pool
-				seedIssue(t, database, "RESERVED", "RESERVED-1", "An issue every caller reads")
-				embedRowAs(t, q, "issue", "RESERVED-1", configuredIdentity)
-				mustExec(t, q, `update projects set visibility = $1 where key = 'RESERVED'`, visibility)
-				fillCounts(t, database)
-				requests := openRequestStore(t, database)
-				others := map[string]store.Viewer{
-					"a full member":          {Sees: []string{"RESERVED"}, Person: "bob", Open: true},
-					"the shared agent token": {Sees: []string{"RESERVED"}, Open: true},
-					"a limited member":       {Sees: []string{"RESERVED"}, Person: "carol"},
-				}
-				write := func(commentID, askID string, states ...string) {
-					mustExec(t, q, `insert into comments (id, issue_key, author, body)
-						values ($1, 'RESERVED-1', '{"kind":"user","id":"alice"}', 'Words of alice')`, commentID)
-					mustExec(t, q, `insert into asks (id, issue_key, author, question)
-						values ($1, 'RESERVED-1', '{"kind":"user","id":"alice"}', 'A question of alice?')`, askID)
-					mustExec(t, q, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-						select kind, id, kind, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-						from (values ('comment', $1::text), ('ask', $2::text)) item (kind, id)`, commentID, askID)
-					for kind, item := range map[string]string{"comment_block": "comment/" + commentID, "ask_part": "ask/" + askID} {
-						for _, state := range states {
-							enqueueWindow(t, q, kind, item, state, "Words of alice, "+state, "b1")
-						}
-					}
-				}
-				window := func(commentID, askID, state, set string, args ...any) {
-					updateRow(t, q, "comment_block", "comment/"+commentID+"#"+state, set, args...)
-					updateRow(t, q, "ask_part", "ask/"+askID+"#"+state, set, args...)
-				}
-				seeded := databaseNow(t, database)
-				younger, older := seeded.Add(-2*24*time.Hour), seeded.Add(-9*24*time.Hour)
-				write(commentTwin, askTwin, "pending")
-				window(commentTwin, askTwin, "pending", `pending_since = $3`, younger)
-				write(comment, ask, "pending", "failed", "current")
-				window(comment, ask, "pending", `pending_since = $3`, older)
-				window(comment, ask, "failed", `dead = true, confirmed_failures = 10, dead_model = $3`, configuredIdentity)
-				window(comment, ask, "current", `embedding = $3::vector, model = $4, embedded_hash = content_hash, embedded_at = now()`,
-					embed.Literal(oneVector()), configuredIdentity)
-
-				require := func(stage string, viewer store.Viewer, want model.SearchCoverageCounts, oldest time.Time) {
-					t.Helper()
-					started := databaseNow(t, database)
-					report := coverageAs(t, requests, viewer)
-					finished := databaseNow(t, database)
-					total := model.SearchCoverageCounts{Items: 2*want.Items + 1, Current: 2*want.Current + 1, Failed: 2 * want.Failed, Lacking: 2 * want.Lacking}
-					for _, row := range []struct {
-						kind      string
-						got, want model.SearchCoverageCounts
-					}{
-						{"comment_block", report.Kinds.CommentBlock, want}, {"ask_part", report.Kinds.AskPart, want}, {"total", report.Total, total},
-					} {
-						requireAgedFrom(t, stage+", "+row.kind, row.got.OldestLackingSeconds, oldest, started, finished)
-						if row.got.OldestLackingSeconds = nil; row.got != row.want {
-							t.Errorf("%s, %s = %+v, want %+v", stage, row.kind, row.got, row.want)
-						}
-					}
-				}
-				everyItem := model.SearchCoverageCounts{Items: 4, Current: 1, Failed: 1, Lacking: 2}
-				twinAlone := model.SearchCoverageCounts{Items: 1, Lacking: 1}
-				author := store.Viewer{Sees: []string{"RESERVED"}, Person: "alice", Open: true}
-				for name, viewer := range others {
-					require(name+" before the items are reserved", viewer, everyItem, older)
-				}
-				source.reserve(t, database)
-				for name, viewer := range others {
-					require(name+" once they are reserved for alice", viewer, twinAlone, younger)
-				}
-				require("alice once they are reserved for her", author, everyItem, older)
-			})
-		}
-	}
-}
-
 func TestAPrivateProjectHoldsTheReportToTheCallersRows(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -352,7 +243,7 @@ func TestTheKeptCountsFactsReadNoRowInTheUsualCase(t *testing.T) {
 		}
 		return scans, rows
 	}
-	indexes := []string{"projects_private", "graph_nodes_author_items", "comments_reader_person", "asks_reader_person"}
+	indexes := []string{"projects_private"}
 	tables := []string{"graph_nodes", "comments", "asks"}
 	type read struct{ scans, rows int64 }
 	before := map[string]read{}
@@ -368,70 +259,6 @@ func TestTheKeptCountsFactsReadNoRowInTheUsualCase(t *testing.T) {
 		scans, rows = scans-before[relation].scans, rows-before[relation].rows
 		if rows != 0 || slices.Contains(indexes, relation) != (scans > 0) {
 			t.Errorf("the kept counts' read scanned %s %d times and read %d of its rows, want each partial index scanned, no table scanned and no row read", relation, scans, rows)
-		}
-	}
-}
-
-// EXPLAIN shows the boolean helper's call, not its inner plan. Count table rows and index entries
-// together so choosing a different index cannot conceal an unkeyed read.
-func sourceRowsRead(t *testing.T, tx pgx.Tx) (rows int64) {
-	t.Helper()
-	if err := tx.QueryRow(t.Context(), `
-		with sources as (select unnest(array['comments', 'asks', 'graph_nodes'])::regclass as source)
-		select coalesce(sum(pg_stat_get_xact_tuples_returned(relation) + pg_stat_get_xact_tuples_fetched(relation)), 0)::bigint
-		from (select source::oid as relation from sources
-		      union all select i.indexrelid from pg_index i join sources on sources.source = i.indrelid) relations`).Scan(&rows); err != nil {
-		t.Fatalf("count the source rows the transaction read: %v", err)
-	}
-	return rows
-}
-
-func TestTheSourceCheckOfAWindowReadsItsOwnItemAlone(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "MANY", "MANY-1", "An issue with many reserved items")
-	const reserved = 500
-	const items = `(select n, md5(kind || n)::uuid as id, n % 2 = 0 as reserved from generate_series(1, 2 * $1::int) n)`
-	withTriggersOff(t, database, func(q querier) {
-		mustExec(t, q, `insert into comments (id, issue_key, author, body, reader_person)
-			select id, 'MANY-1', '{"kind":"user","id":"alice"}', 'A comment', case when reserved then 'alice' end
-			from (values ('comment')) kinds (kind), lateral `+items+` item`, reserved)
-		mustExec(t, q, `insert into asks (id, issue_key, author, question, reader_person)
-			select id, 'MANY-1', '{"kind":"user","id":"alice"}', 'A question?', case when reserved then 'alice' end
-			from (values ('ask')) kinds (kind), lateral `+items+` item`, reserved)
-		mustExec(t, q, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select kind, id::text, kind, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-			from (values ('comment'), ('ask')) kinds (kind), lateral `+items+` item`, reserved)
-	})
-	for _, statistics := range []string{"none", "analyzed"} {
-		if statistics == "analyzed" {
-			for _, table := range []string{"comments", "asks", "graph_nodes"} {
-				mustMaintain(t, database.Pool, "analyze "+table)
-			}
-		}
-		tx := beginSnapshot(t, database)
-		becomeCaller(t, tx, store.Viewer{Sees: []string{"MANY"}, Person: "bob", Open: true})
-		for _, window := range []struct {
-			kind, item string
-			number     int
-			visible    bool
-		}{
-			{"comment_block", "comment", 1, true}, {"comment_block", "comment", 2, false},
-			{"ask_part", "ask", 1, true}, {"ask_part", "ask", 2, false},
-		} {
-			before := sourceRowsRead(t, tx)
-			var visible bool
-			if err := tx.QueryRow(t.Context(), `select public.dispatch_search_coverage_author_visible($1, $2::text || '/' || md5($2::text || $3::text)::uuid || '#b1')`,
-				window.kind, window.item, fmt.Sprint(window.number)).Scan(&visible); err != nil {
-				t.Fatalf("check %s %d: %v", window.item, window.number, err)
-			}
-			if visible != window.visible {
-				t.Errorf("statistics %s: %s %d visible=%t, want %t", statistics, window.item, window.number, visible, window.visible)
-			}
-			if read := sourceRowsRead(t, tx) - before; read > 8 || !window.visible && read == 0 {
-				t.Errorf("statistics %s: the check of %s %d read %d source rows and index entries beside %d reserved items of each kind, want its own item's alone",
-					statistics, window.item, window.number, read, reserved)
-			}
 		}
 	}
 }
@@ -482,16 +309,9 @@ func TestCoverageHelpersReturnNoHiddenIdentityToTheRequestRole(t *testing.T) {
 		values ($1, 'HIDDEN-1', jsonb_build_object('kind', 'user', 'id', $2::text), 'Hidden comment')`, comment, author)
 	mustExec(t, database.Pool, `insert into asks (id, issue_key, author, question)
 		values ($1, 'HIDDEN-1', jsonb_build_object('kind', 'user', 'id', $2::text), 'Hidden ask?')`, ask, author)
-	withTableTriggersOff(t, database, "graph_nodes", func(q querier) {
-		mustExec(t, q, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select kind, id, kind, 'author', 'live', now(), jsonb_build_object('kind', 'user', 'id', $3::text), 0
-			from (values ('comment', $1::text), ('ask', $2::text)) item (kind, id)`, comment, ask, author)
-	})
 	fillCounts(t, database)
 
-	for _, function := range []string{
-		"dispatch_search_coverage(text)", "dispatch_search_coverage_facts()", "dispatch_search_coverage_author_visible(text,text)",
-	} {
+	for _, function := range []string{"dispatch_search_coverage(text)", "dispatch_search_coverage_facts()"} {
 		var definer, stable, pinned, request, limited, public bool
 		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's',
 			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
@@ -518,40 +338,18 @@ func TestCoverageHelpersReturnNoHiddenIdentityToTheRequestRole(t *testing.T) {
 		t.Fatalf("reader=%q hidden rows=%d (%v), want dispatch_app and no hidden row", role, hidden, err)
 	}
 	rows, err := tx.Query(t.Context(), `select row_to_json(f)::text from public.dispatch_search_coverage_facts() f
-		union all select row_to_json(c)::text from public.dispatch_search_coverage($1) c
-		union all select to_jsonb(public.dispatch_search_coverage_author_visible('comment_block', $2))::text
-		union all select to_jsonb(public.dispatch_search_coverage_author_visible('ask_part', $3))::text`,
-		configuredIdentity, "comment/"+comment+"#b1", "ask/"+ask+"#b1")
+		union all select row_to_json(c)::text from public.dispatch_search_coverage($1) c`,
+		configuredIdentity)
 	if err != nil {
 		t.Fatal(err)
 	}
 	output, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(output) != 3 {
-		t.Fatalf("request-role helper output %v (%v), want the facts and two boolean decisions, with no kept counts", output, err)
+	if err != nil || len(output) != 1 {
+		t.Fatalf("request-role helper output %v (%v), want the facts alone, with no kept counts", output, err)
 	}
 	for _, identity := range []string{comment, ask, author} {
 		if strings.Contains(strings.Join(output, "\n"), identity) {
 			t.Errorf("request-role helper output enumerates a hidden identity %q: %v", identity, output)
 		}
-	}
-	for _, viewer := range []store.Viewer{{Sees: []string{"SHOWN"}, Person: "bob", Open: true}, {Sees: []string{"HIDDEN"}, Person: author, Open: true}} {
-		inSavepoint(t, tx, func(savepoint pgx.Tx) {
-			if err := store.SetViewer(t.Context(), savepoint, viewer); err != nil {
-				t.Fatal(err)
-			}
-			var commentVisible, askVisible, invalidVisible bool
-			if err := savepoint.QueryRow(t.Context(), `select
-				public.dispatch_search_coverage_author_visible('comment_block', $1),
-				public.dispatch_search_coverage_author_visible('ask_part', $2),
-				public.dispatch_search_coverage_author_visible('not-a-window-kind', $1)`,
-				"comment/"+comment+"#b1", "ask/"+ask+"#b1").
-				Scan(&commentVisible, &askVisible, &invalidVisible); err != nil {
-				t.Fatal(err)
-			}
-			want := viewer.Person == author
-			if commentVisible != want || askVisible != want || invalidVisible {
-				t.Errorf("viewer %q: comment=%t ask=%t invalid=%t, want %t %t false", viewer.Person, commentVisible, askVisible, invalidVisible, want, want)
-			}
-		})
 	}
 }

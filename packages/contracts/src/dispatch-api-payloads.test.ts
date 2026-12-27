@@ -17,6 +17,7 @@ import {
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
+  WrittenThreadFollowerEventPayloadSchema,
 } from "./dispatch-api";
 import { ChangedReferenceSchema } from "./dispatch-api-refs";
 
@@ -176,6 +177,20 @@ describe("an ask event reads the same with and without the document of its quest
       const { scope_artifact_id: _, ...rest } = scoped.data as Record<string, unknown>;
       expect(rest).toEqual(unscoped.data as Record<string, unknown>);
     });
+  }
+});
+
+test("a follower event reads without the id of a follower that its reader may not see", () => {
+  const by = { kind: "user", id: "alice" };
+  for (const { schema, payload } of [
+    { schema: WrittenAskFollowerEventPayloadSchema, payload: { ask_id: "ask-1", by } },
+    { schema: WrittenThreadFollowerEventPayloadSchema, payload: { comment_id: "comment-1", by } },
+  ]) {
+    const hidden: unknown = schema.parse(payload);
+    expect(hidden).toEqual(payload);
+    const named: unknown = schema.parse({ ...payload, session_id: "session-follower" });
+    expect(named).toEqual({ ...payload, session_id: "session-follower" });
+    expect(schema.safeParse({ ...payload, session_id: null }).success).toBe(false);
   }
 });
 

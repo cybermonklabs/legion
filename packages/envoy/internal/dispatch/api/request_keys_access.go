@@ -124,7 +124,7 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 			return true
 		}
 	}
-	if route, mounted := mountedRoute(r.Context()); mounted && relation == "projects" {
+	if mounted && relation == "projects" {
 		rule, err := s.keyedMetadataRule(r, *route, viewer)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
@@ -165,18 +165,17 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 			return false
 		}
 	}
-	if !visible {
-		if route, mounted := mountedRoute(r.Context()); mounted {
-			if _, hidden := s.seenTargetOf(*route, handler); hidden != nil {
-				hidden(w, r)
-				return false
-			}
+	if visible {
+		return true
+	}
+	if mounted {
+		if _, hidden := s.seenTargetOf(*route, handler); hidden != nil {
+			hidden(w, r)
+			return false
 		}
 	}
-	if !visible {
-		s.writeKeyedPathMissing(w, r)
-	}
-	return visible
+	s.writeKeyedPathMissing(w, r)
+	return false
 }
 
 func (s *server) keyedRemovedArtifactReplay(r *http.Request) (bool, error) {

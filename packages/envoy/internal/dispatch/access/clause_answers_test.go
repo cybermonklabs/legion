@@ -35,6 +35,7 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"IssueProjectClause over no issue":                        IssueProjectClause("'NOPE-1'", "$1"),
 		"ItemOwnerClause over no owner":                           ItemOwnerClause("null::text", "null::uuid", "$1"),
 		"ItemOwnerClause over a missing document":                 ItemOwnerClause("null::text", "'00000000-0000-4000-8000-000000000000'::uuid", "$1"),
+		"StoredProjectClause over a row without keys":             StoredProjectClause("null::text", "$1"),
 		"MessageClause over a message on no issue and of no node": MessageClause("message_row", "$1"),
 		"MessageClause over a message on a missing issue":         MessageClause("missing_issue_row", "$1"),
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),

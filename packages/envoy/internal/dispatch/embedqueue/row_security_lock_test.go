@@ -50,8 +50,7 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 					withTableTriggersOff(t, database, "embeddings", func(q querier) {
 						mustExec(t, q, `update embeddings set project_key = null, owner = null, parties = null,
 							target_project_keys = null, target_owner_required = null, target_parties = null,
-							reader_person = null, copied_project_keys = null, copied_owner_required = null,
-							copied_parties = null, copied_reader_people = null
+							copied_project_keys = null, copied_owner_required = null, copied_parties = null
 							where kind = 'ask_part' and id = $1`, embeddingID)
 					})
 				}
@@ -267,15 +266,11 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 					select a.project_key = $3 and a.issue_key = $4 and a.urgency = $5
 					       and e.project_key = $3
 					       and e.project_key is not distinct from a.project_key
-					       and e.owner is not distinct from a.owner
-					       and e.parties is not distinct from a.parties
-					       and e.reader_person is not distinct from a.reader_person
 					       and e.target_project_keys = '{}'::text[]
 					       and e.target_owner_required = false and e.target_parties = '{}'::text[],
-					       jsonb_build_object('ask', jsonb_build_object('project', a.project_key, 'owner', a.owner,
-					           'parties', a.parties, 'reader', a.reader_person, 'urgency', a.urgency, 'issue', a.issue_key),
+					       jsonb_build_object('ask', jsonb_build_object('project', a.project_key, 'urgency', a.urgency, 'issue', a.issue_key),
 					           'embedding', jsonb_build_object('project', e.project_key, 'owner', e.owner,
-					           'parties', e.parties, 'reader', e.reader_person, 'target_projects', e.target_project_keys,
+					           'parties', e.parties, 'target_projects', e.target_project_keys,
 					           'target_owner_required', e.target_owner_required, 'target_parties', e.target_parties))::text
 					from asks a join embeddings e on e.kind = 'ask_part' and e.id = $2 where a.id = $1`,
 					askID, embeddingID, wantProject, wantIssue, wantUrgency).Scan(&current, &protection); err != nil {

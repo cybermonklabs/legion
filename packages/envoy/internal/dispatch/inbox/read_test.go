@@ -309,6 +309,10 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		select $1, gen_random_uuid(), 'comment', 'CORE', $2, now() - (n || ' seconds')::interval,
 		       case when n % 4 = 0 then now() - interval '1 day' else now() end
 		from generate_series(1, 2000) n`, alice, s.issue)
+	// Autovacuum may have analyzed some of these tables and not others by now. Over such a mix the
+	// planner can join every open ask to every thread, which outlasts the statement timeout.
+	exec(t, s.db, `analyze asks, ask_blocks, ask_block_state, ask_followers, events, graph_nodes, graph_tuples,
+		issues, projects, artifacts, comments, messages, user_threads`)
 	recorded := &statements{}
 	shared := storetest.Traced(t, s.db.Pool, recorded, nil)
 	single := storetest.Reopened(t, s.db, func(config *pgxpool.Config) {

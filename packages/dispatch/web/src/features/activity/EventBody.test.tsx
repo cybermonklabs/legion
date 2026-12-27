@@ -49,6 +49,32 @@ test("EventBody renders Markdown event content", async () => {
   }
 });
 
+test.each([
+  ["ask.follower_added", "An agent follows an ask"],
+  ["ask.follower_removed", "An agent unfollowed an ask"],
+  ["thread.follower_added", "An agent follows a thread"],
+  ["thread.follower_removed", "An agent left a thread"],
+] as const)("EventBody renders a %s whose follower the reader may not see", (type, sentence) => {
+  const by = { id: "alice", kind: "user" } as const;
+  const view = render(
+    <EventBody
+      event={
+        {
+          ...markdownMessage,
+          payload: { ask_id: "ask-1", by, comment_id: "comment-1" },
+          type,
+        } as DispatchEvent
+      }
+    />
+  );
+
+  try {
+    expect(view.container.textContent).toBe(sentence);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("EventBody renders unsupported raw HTML as literal text", async () => {
   const view = render(
     <EventBody

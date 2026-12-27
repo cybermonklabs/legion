@@ -351,8 +351,8 @@ const (
 	catalogueIssues  = `insert into public.issues (key, project_key, number, title, created_by, rank, parent_key) values
 		('CAT-1', 'CAT', 1, 'catalogue parent', '{"kind":"user","id":"a"}', 'r000001', null),
 		('CAT-2', 'CAT', 2, 'catalogue child', '{"kind":"user","id":"a"}', 'r000002', 'CAT-1') on conflict do nothing`
-	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank) values
-		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003') on conflict do nothing`
+	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank, search) values
+		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003', 'catalogueword') on conflict do nothing`
 	catalogueIssueComponents = `insert into public.issue_components (issue_key, mode, project_key) values ('CAT-1', 'explicit', 'CAT') on conflict do nothing`
 	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
 	catalogueComponents      = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
