@@ -24,15 +24,7 @@ on direct dependencies alone, so a dep that imports the package reaches its file
 """
 
 load(":inner_archive.bzl", "go_archive", "inner_archive")
-load(":record.bzl", "RECORD_FLAG")
-
-def _as_written_impl(_settings, _attr):
-    return {RECORD_FLAG: False}
-
-# A host go reads the files a person wrote. Under //bazel/go:record a package's sources are the
-# recorder's rewritten copies, which are no source files and stand in a directory of their target's,
-# so without this the tree a test builds would hold no file of that package at all.
-_as_written = transition(implementation = _as_written_impl, inputs = [], outputs = [RECORD_FLAG])
+load(":record.bzl", "AS_WRITTEN", "AS_WRITTEN_ATTRS")
 
 def _go_srcs_impl(ctx):
     external = {importpath: True for importpath in ctx.attr.external_importpaths}
@@ -67,15 +59,14 @@ go_srcs = rule(
     attrs = {
         "deps": attr.label_list(
             aspects = [inner_archive],
-            cfg = _as_written,
+            cfg = AS_WRITTEN,
             mandatory = True,
             doc = "The Go targets whose sources are read, including wrapped go_test public labels.",
         ),
         "external_importpaths": attr.string_list(
             doc = "The import paths of packages of other modules that deps build with, whose sources are also read.",
         ),
-        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
-    },
+    } | AS_WRITTEN_ATTRS,
     doc = "The repository's Go sources a host go build of deps reads, and those of the packages of " +
           "other modules external_importpaths names, compiling nothing.",
 )

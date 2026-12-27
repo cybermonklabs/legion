@@ -1,6 +1,7 @@
 """Generate the broker reference from the Go packages that implement it."""
 
 load("@rules_go//go:def.bzl", "GoArchive")
+load("//bazel/go:record.bzl", "AS_WRITTEN", "AS_WRITTEN_ATTRS")
 
 _ENVOY = "packages/envoy/"
 
@@ -38,12 +39,12 @@ done < "$3"
 cipher_reference = rule(
     implementation = _cipher_reference_impl,
     attrs = {
-        "deps": attr.label_list(mandatory = True, providers = [GoArchive], doc = "Go commands whose first-party packages refgen parses."),
+        "deps": attr.label_list(cfg = AS_WRITTEN, mandatory = True, providers = [GoArchive], doc = "Go commands whose first-party packages refgen parses."),
         "srcs": attr.label_list(allow_files = [".go"], doc = "Non-test Go files read outside the commands' compile graph."),
         "_refgen": attr.label(
             default = "//packages/envoy/cmd/cipher-refgen",
             cfg = "exec",
             executable = True,
         ),
-    },
+    } | AS_WRITTEN_ATTRS,
 )
