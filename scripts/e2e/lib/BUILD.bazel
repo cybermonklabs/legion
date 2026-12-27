@@ -21,6 +21,20 @@ tool_harness_test(
 )
 
 bun_test(
+    name = "bun_test_copy_checkout",
+    size = "small",
+    srcs = ["copy-checkout.test.ts"],
+    bun_args = ["scripts/e2e/lib/copy-checkout.test.ts"],
+    data = [
+        "copy-checkout.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tools = ["git"],
+)
+
+bun_test(
     name = "bun_test_daemon_go_job_patch",
     size = "small",
     srcs = ["daemon-go-job-patch.test.ts"],
@@ -666,6 +680,11 @@ filegroup(
 
 exports_files(
     ["dispatch-results-rig.ts"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["copy-checkout.sh"],
     visibility = ["//scripts:__pkg__"],
 )
 

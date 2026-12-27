@@ -748,13 +748,12 @@ func working(t *testing.T, h *harness, token claim.Token, issue string) {
 	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: machine.Claim().Session}); err != nil {
 		t.Fatalf("ready %s: %v", token, err)
 	}
+	hasConnection(h, token)
 	id := "outbox:" + string(token)
 	if err := machine.Handle(context.Background(), supervise.RequestDeliver{Claim: token, Task: "the task", ID: id, Generation: generation}); err != nil {
 		t.Fatalf("deliver to %s: %v", token, err)
 	}
-	if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: token, DeliveryID: id}); err != nil {
-		t.Fatalf("start the turn on %s: %v", token, err)
-	}
+	startsTaskTurn(t, machine, token, id)
 }
 
 func issueGeneration(t *testing.T, h *harness, issue string) uint64 {

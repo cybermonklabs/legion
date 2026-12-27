@@ -27,7 +27,8 @@
         "ghostwispr",
         "dispatch",
         "dispatch-repair",
-        "legion-daemon"
+        "legion-daemon",
+        "legion-task"
       ]
     },
     "source_event_id": { "type": "string", "minLength": 1 },

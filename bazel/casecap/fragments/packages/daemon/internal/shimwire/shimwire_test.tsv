@@ -19,7 +19,6 @@
 ["TestALineOverThePlainFrameLimitIsRefusedByName"]	300
 ["TestALineSurvivesEveryByteOffsetSplitOfAMultiByteCharacter"]	300
 ["TestALineThatIsNotAJSONObjectIsRefused"]	300
-["TestAPromptResultDecodesTheBinarysOwnLineWhole"]	300
 ["TestAReadOfUnpushedWorkRefusesItsMalformedForms"]	300
 ["TestAReadsScopeIsEveryHeadOnlyWhereItReadEveryHead"]	300
 ["TestAReassembledPayloadThatIsNotAFrameIsRefusedByName"]	300
@@ -59,13 +58,10 @@
 ["TestMemoryKillAReportWithNoCauseIsTheGuardsOwn"]	300
 ["TestMemoryKillValidateRefusesACauseItDoesNotKnow"]	300
 ["TestMemoryKillValidateTakesTheGuardAgentCause"]	300
-["TestPromptResultRetainsItsCompletionStatus"]	300
 ["TestSplitLeakCheckRefusesWhatTheLauncherWouldRefuse"]	300
 ["TestSplitRefusesAFrameOverTheReassemblyLimit"]	300
 ["TestSplitRefusesAFrameThatFitsOneLine"]	300
 ["TestTheAgentLoadsThePreloadOnlyWhereTheLauncherNamesIt"]	300
-["TestTheDedupeIsSafeForTheShimsTwoPumps"]	300
-["TestTheDeliveryDedupeReproducesTheShimsBehaviour"]	300
 ["TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms"]	300
 ["TestTheLeakCheckTagShape"]	300
 ["TestTheToolCallFramesDecodeTheCallTheyName"]	300

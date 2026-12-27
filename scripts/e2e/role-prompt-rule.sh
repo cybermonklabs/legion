@@ -30,6 +30,7 @@ if [ ! -x "$LEGION_OMP_PATH" ]; then
   exit 1
 fi
 if [ "$arm" = check ]; then
+  export LEGION_E2E_REPO_ROOT="$root"
   # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
   . "$root/scripts/e2e/lib/live-daemon-proof.sh"
   live_daemon_proof 'role prompt rule' role-prompt-rule \
@@ -62,7 +63,7 @@ driver=pass
   . "$root/scripts/e2e/lib/live-daemon-proof.sh"
   root=$copy
   unset LEGION_E2E_DRIVER
-  LEGION_E2E_CHECKOUT_ROOT=$copy live_daemon_proof "role prompt rule $arm" "role-prompt-rule-$arm" \
+  LEGION_E2E_CHECKOUT_ROOT=$copy LEGION_E2E_REPO_ROOT=$copy live_daemon_proof "role prompt rule $arm" "role-prompt-rule-$arm" \
     TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive "$control_evidence"
 ) || driver=fail
 grep -E '^(ok|FAIL) step[0-9]' "$control_evidence/proof.log" | tee -a "$control_evidence/control.log" || true

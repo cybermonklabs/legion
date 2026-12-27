@@ -27,7 +27,7 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 	}{{"input ended", true}, {"input open", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t))
-			p.blockOnAPrompt()
+			p.blockOnATask()
 			if tc.inputEnds {
 				_ = p.stdin.Close()
 			}
@@ -47,7 +47,7 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.T) {
 	t.Parallel()
 	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t), productBoundsEnv)
-	p.blockOnAPrompt()
+	p.blockOnATask()
 	p.send(shimwire.GetState{ID: "s1"})
 	_ = p.stdin.Close()
 	state, left := p.exit("its input ending")
@@ -157,9 +157,9 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	}
 }
 
-func (p *claudeBridgeProcess) blockOnAPrompt() {
+func (p *claudeBridgeProcess) blockOnATask() {
 	p.t.Helper()
-	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: strings.Repeat("x", 256<<10)})
+	p.task("t1", strings.Repeat("x", 256<<10))
 	stdin, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/0", p.claudePID()), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		p.t.Fatalf("open Claude Code's stdin: %v", err)

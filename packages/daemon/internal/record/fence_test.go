@@ -21,9 +21,9 @@ const fenceSeed = `insert into issues (key, tree, project, title, phase, generat
 	('A-1', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1),
 	('B-1', 'B', 'TEST', 'b', 'implementing', 1, 'in_progress', 'B', 1);
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
-	('claim-a', 'TEST', 'A', 'A-1', 'implementer', 1, 'session-a', '', 'working', 0, 0, 0, 0),
-	('claim-b', 'TEST', 'B', 'B-1', 'implementer', 1, 'session-b', '', 'working', 0, 0, 0, 0);
+	launch_failures, uncertain_streak) values
+	('claim-a', 'TEST', 'A', 'A-1', 'implementer', 1, 'session-a', '', 'working', 0, 0),
+	('claim-b', 'TEST', 'B', 'B-1', 'implementer', 1, 'session-b', '', 'working', 0, 0);
 insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
 	blocked_attempts, check_runs, generation, snapshot, head_counted) values
 	('A-1', 'acme/widgets', 1, 'A-1', 'a', now(), '[]', 0, 0, '[]', 1, '', ''),

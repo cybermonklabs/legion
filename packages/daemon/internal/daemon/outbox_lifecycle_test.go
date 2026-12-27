@@ -159,8 +159,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
+	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
@@ -176,8 +175,14 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		}
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
-		t.Fatalf("start the planning turn: %v", err)
+	for _, ev := range []supervise.Event{
+		supervise.StreamCardTaken{Claim: planner, EventID: tasksOf(sup).eventOf(machine.Claim().Pending.ID)},
+		supervise.StreamTurnStart{Claim: planner},
+		workedAnswered(planner, generation),
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take the planning task and start its turn: handle %T: %v", ev, err)
+		}
 	}
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
@@ -264,16 +269,19 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 	endTurn(ctx, t, machine, planner)
 	const question = "Why does the plan keep the old API?"
-	prompted := len(conn.Prompts())
+	published := len(tasksOf(sup).to(planner))
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: planner, Task: question}); err != nil {
 		t.Fatalf("deliver the architect's question: %v", err)
 	}
-	testwait.Eventually(t, "the architect's question to reach the planner", func() bool { return len(conn.Prompts()) > prompted })
-	if sent := conn.Prompts()[prompted]; sent.Message != question {
+	testwait.Eventually(t, "the architect's question to reach the planner", func() bool { return len(tasksOf(sup).to(planner)) > published })
+	sent := tasksOf(sup).to(planner)[published]
+	if sent.Message != question {
 		t.Fatalf("the planner was sent %q, want the architect's question", sent.Message)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner, DeliveryID: machine.Claim().Pending.ID}); err != nil {
-		t.Fatalf("answer the architect's question: %v", err)
+	for _, ev := range tookAndWorked(planner, machine.Claim().Generation, sent.EventID)[:3] {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("answer the architect's question: handle %T: %v", ev, err)
+		}
 	}
 	endTurn(ctx, t, machine, planner)
 	result, err := complete(t, ctx, pool, "handoff:planner:after", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan-2", HandoffVersion: 2},
@@ -402,7 +410,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	boot := func(role claim.Role, task string, p phase.Phase) (*supervise.Machine, *fake.Conn) {
+	boot := func(role claim.Role, task string, p phase.Phase) (*supervise.Machine, claim.Token) {
 		t.Helper()
 		token, err := claim.NewToken("legion", issue.Key, role)
 		if err != nil {
@@ -412,8 +420,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn := fake.NewConn()
-		sup.deps.Conns.(*fake.Conns).Register(token, conn)
+		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
 			t.Fatalf("spawn the %s: %v", role, err)
 		}
@@ -432,13 +439,19 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 				t.Fatalf("deliver the %s's task: %v", role, err)
 			}
 			testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", machine.Wait)
-			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-				t.Fatalf("start the %s's turn: %v", role, err)
+			for _, ev := range []supervise.Event{
+				supervise.StreamCardTaken{Claim: token, EventID: tasksOf(sup).eventOf(machine.Claim().Pending.ID)},
+				supervise.StreamTurnStart{Claim: token},
+				workedAnswered(token, generation),
+			} {
+				if err := machine.Handle(ctx, ev); err != nil {
+					t.Fatalf("take the %s's task and start its turn: handle %T: %v", role, ev, err)
+				}
 			}
 		}
-		return machine, conn
+		return machine, token
 	}
-	implementer, implementerConn := boot(claim.RoleImplementer, "", "")
+	implementer, implementerToken := boot(claim.RoleImplementer, "", "")
 	tester, _ := boot(claim.RoleTester, "Continue Workflow. Issue: LEGION-208. Phase: testing.", phase.Testing)
 	before := tester.Claim()
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
@@ -462,8 +475,8 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	moveBackTasks := func() int {
 		t.Helper()
 		count := 0
-		for _, prompt := range implementerConn.Prompts() {
-			if strings.Contains(prompt.Message, "Phase: implementing.") && strings.Contains(prompt.Message, reason) {
+		for _, task := range tasksOf(sup).to(implementerToken) {
+			if strings.Contains(task.Message, "Phase: implementing.") && strings.Contains(task.Message, reason) {
 				count++
 			}
 		}
@@ -524,8 +537,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
+	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
@@ -558,8 +570,8 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	boot()
 	relaunched := machine.Claim()
-	if relaunched.State != supervise.StateReady || relaunched.Session != "ses-plan" || relaunched.Generation == launched.Generation || relaunched.Pending != nil || len(conn.Prompts()) != 0 {
-		t.Fatalf("the relaunched planner is %+v with %d prompts, want ready on its session in a new launch, handed nothing", relaunched, len(conn.Prompts()))
+	if relaunched.State != supervise.StateReady || relaunched.Session != "ses-plan" || relaunched.Generation == launched.Generation || relaunched.Pending != nil || len(tasksOf(sup).to(planner)) != 0 {
+		t.Fatalf("the relaunched planner is %+v with %d tasks published, want ready on its session in a new launch, handed nothing", relaunched, len(tasksOf(sup).to(planner)))
 	}
 
 	rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")}, fake.SpawnResult{Err: errors.New("the pod did not start")})
@@ -574,7 +586,6 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
 		Failure: &record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: failed.Failure,
 			LaunchFailures: record.FailureBudget{Count: 2, Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
-			PromptFailures: record.FailureBudget{Limit: 2}, PromptRetires: record.FailureBudget{Limit: 2},
 			Death: failed.LastDeathCause, StartFailure: failed.LastStartFailure}}
 	if failed.LastDeathCause == "" || failed.LastStartFailure == "" {
 		t.Fatalf("the failed planner recorded death %q and start failure %q; want both, since the record below is what carries them to the architect",
@@ -785,15 +796,16 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
 		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 			if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-					t.Fatalf("start the turn: %v", err)
+				for _, ev := range tookAndWorked(token, machine.Claim().Generation, tasksOf(sup).eventOf(p.ID))[:3] {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("take the task and start its turn: handle %T: %v", ev, err)
+					}
 				}
 				return
 			}
@@ -835,11 +847,11 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the outbox: %v", err)
 		}
-		takeTask()
 	}
 	run()
 	endTurn(ctx, t, machine, token)
 	run()
+	takeTask()
 
 	rt.FailStop(nil)
 	run()
@@ -886,8 +898,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	now := time.Now().UTC()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
@@ -924,8 +935,9 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if pending := machine.Claim().Pending; pending.Generation != 2 {
 		t.Fatalf("the task being served names generation %d, want the new run's 2", pending.Generation)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: machine.Claim().Pending.ID}); err != nil {
-		t.Fatalf("start the new task's turn: %v", err)
+	machine.Wait()
+	if err := machine.Handle(ctx, supervise.StreamCardTaken{Claim: token, EventID: tasksOf(sup).eventOf(machine.Claim().Pending.ID)}); err != nil {
+		t.Fatalf("take the new task: %v", err)
 	}
 	if pending := machine.Claim().Pending; pending == nil || pending.ConfirmedAt.IsZero() || pending.Generation != 2 {
 		t.Fatalf("the confirmed delivery is %+v, want the new run's task: a completion now is generation 2's", pending)
@@ -1236,11 +1248,10 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
-			wantPrompt := replacing.Task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
-			conn := fake.NewConn()
+			wantTask := replacing.Task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 			ready := func() {
 				t.Helper()
-				sup.deps.Conns.(*fake.Conns).Register(token, conn)
+				sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 				generation := machine.Claim().Generation
 				for _, event := range []supervise.Event{
 					supervise.StreamHello{Claim: token, Generation: generation},
@@ -1253,10 +1264,10 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 					}
 					testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				}
-				prompts := conn.Prompts()
-				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
-					!strings.HasSuffix(prompts[0].Message, wantPrompt) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
-					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, prompts)
+				tasks := tasksOf(sup).to(token)
+				if len(tasks) != 1 || tasks[0].DeliveryID != "outbox:93" ||
+					!strings.HasSuffix(tasks[0].Message, wantTask) || strings.Contains(tasks[0].Message, "Task: t-pr-b.") {
+					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, tasks)
 				}
 				stored, found, err := sup.deps.Store.ReadClaim(ctx, token)
 				if err != nil || !found || stored.Pending == nil || stored.Pending.ID != "outbox:93" ||
@@ -1312,8 +1323,8 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			if !tc.readyBeforeTask {
 				ready()
 			}
-			if prompts := conn.Prompts(); len(prompts) != 1 {
-				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, prompts)
+			if tasks := tasksOf(sup).to(token); len(tasks) != 1 {
+				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, tasks)
 			}
 		})
 	}
@@ -1414,13 +1425,12 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 			if !found {
 				t.Fatalf("the restarted daemon has no machine for %s", token)
 			}
-			conn := fake.NewConn()
-			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 			if err := relaunched(t, machine); err != nil {
 				t.Fatal(err)
 			}
-			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != held.ID || !strings.Contains(prompts[0].Message, legacy) {
-				t.Fatalf("after reboot the claim whose delivery binds to its task received %+v, want the unnamed %s with that task's text", prompts, held.ID)
+			if tasks := tasksOf(sup).to(token); len(tasks) != 1 || tasks[0].DeliveryID != held.ID || !strings.Contains(tasks[0].Message, legacy) {
+				t.Fatalf("after reboot the claim whose delivery binds to its task received %+v, want the unnamed %s with that task's text", tasks, held.ID)
 			}
 			if got, found, err := st.ReadClaim(ctx, token); err != nil || !found || got.Pending == nil || got.Pending.ID != held.ID {
 				t.Fatalf("after reboot the claim whose delivery binds to its task holds %+v (found %t, error %v), want the unnamed %s", got.Pending, found, err, held.ID)
@@ -1490,8 +1500,7 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 			if !found {
 				t.Fatalf("the restarted daemon has no machine for the shared claim %s", token)
 			}
-			conn := fake.NewConn()
-			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 			if err := relaunched(t, machine); err != nil {
 				t.Fatal(err)
 			}
@@ -1500,8 +1509,8 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 			}
 
 			if tc.heldTask != "b" {
-				if got := conn.Prompts(); len(got) != 0 || machine.Claim().Pending != nil {
-					t.Fatalf("retry after A was cancelled sent %+v and kept %+v; want no prompt or pending delivery of A",
+				if got := tasksOf(sup).to(token); len(got) != 0 || machine.Claim().Pending != nil {
+					t.Fatalf("retry after A was cancelled sent %+v and kept %+v; want no task or pending delivery of A",
 						got, machine.Claim().Pending)
 				}
 				if stored, found, err := st.ReadClaim(ctx, token); err != nil || !found || stored.Pending != nil {
@@ -1514,11 +1523,11 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 				}
 				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			}
-			prompts := conn.Prompts()
-			if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:82" ||
-				!strings.Contains(prompts[0].Message, bNow) || strings.Contains(prompts[0].Message, bWas) ||
-				strings.Contains(prompts[0].Message, aText) {
-				t.Fatalf("after reboot the shared claim received %+v, want only outbox:82 with B's current text", prompts)
+			tasks := tasksOf(sup).to(token)
+			if len(tasks) != 1 || tasks[0].DeliveryID != "outbox:82" ||
+				!strings.Contains(tasks[0].Message, bNow) || strings.Contains(tasks[0].Message, bWas) ||
+				strings.Contains(tasks[0].Message, aText) {
+				t.Fatalf("after reboot the shared claim received %+v, want only outbox:82 with B's current text", tasks)
 			}
 			got, found, err := st.ReadClaim(ctx, token)
 			if err != nil || !found || got.Pending == nil || got.Pending.ID != "outbox:82" ||

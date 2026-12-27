@@ -57,9 +57,7 @@ function held(): { readonly promise: Promise<void>; readonly resolve: () => void
   return Promise.withResolvers<void>()
 }
 
-const BOUND_MS = 300
-
-async function boundClaim() {
+async function claimWithHeldReady() {
   const session = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
   const stateDirectory = scratchState()
   const configDir = scratchState()
@@ -71,10 +69,16 @@ async function boundClaim() {
       "utf8",
     ),
   )
-  const daemonFetch = (async (input: string | URL | Request) =>
-    new URL(input.toString()).pathname.endsWith("/claims/register")
-      ? Response.json(registered)
-      : new Response(null, { status: 204 })) as typeof fetch
+  const readyPosted = held()
+  const readyAnswer = held()
+  const daemonFetch = (async (input: string | URL | Request) => {
+    if (new URL(input.toString()).pathname.endsWith("/claims/register")) {
+      return Response.json(registered)
+    }
+    readyPosted.resolve()
+    await readyAnswer.promise
+    return new Response(null, { status: 204 })
+  }) as typeof fetch
   const booting = new AbortController()
   const deleting = held()
   const calls: string[] = []
@@ -103,8 +107,6 @@ async function boundClaim() {
     signal: booting.signal,
     log: () => undefined,
     stop: () => undefined,
-    onFirstTurn: () => undefined,
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(BOUND_MS) },
     pollMs: 5,
   })
   return {
@@ -112,6 +114,8 @@ async function boundClaim() {
     stateDirectory,
     booting,
     deleting,
+    readyPosted,
+    readyAnswer,
     calls,
     channel,
     claim,
@@ -119,16 +123,25 @@ async function boundClaim() {
   }
 }
 
-test("the Legion claim's bound firing during shutdown() sends no claim and writes no role record", async () => {
-  jest.useFakeTimers()
-  const { session, stateDirectory, booting, deleting, calls, channel, claim } = await boundClaim()
+test("ready answering during shutdown sends no Legion role claim and writes no role record", async () => {
+  const {
+    session,
+    stateDirectory,
+    booting,
+    deleting,
+    calls,
+    channel,
+    claim,
+    readyPosted,
+    readyAnswer,
+  } = await claimWithHeldReady()
   let stopping: Promise<void> | undefined
   try {
-    await claim.booted
+    await readyPosted.promise
     booting.abort()
     stopping = channel.shutdown()
     await turnsUntil("the stop's DELETE", () => calls.includes(`unregister ${session}`))
-    jest.advanceTimersByTime(BOUND_MS)
+    readyAnswer.resolve()
     await claim.claimed
     await settled()
 
@@ -137,17 +150,29 @@ test("the Legion claim's bound firing during shutdown() sends no claim and write
   } finally {
     booting.abort()
     deleting.resolve()
+    readyAnswer.resolve()
     await stopping
     await channel.shutdown()
-    jest.useRealTimers()
   }
 })
 
-test("control: the Legion claim's bound firing with no stop begun sends the claim and writes the role record", async () => {
-  const { session, stateDirectory, booting, deleting, calls, channel, claim, claimToken } =
-    await boundClaim()
+test("control: ready answering without a stop sends the Legion role claim and writes its record", async () => {
+  const {
+    session,
+    stateDirectory,
+    booting,
+    deleting,
+    calls,
+    channel,
+    claim,
+    claimToken,
+    readyAnswer,
+    readyPosted,
+  } = await claimWithHeldReady()
   try {
-    await claim.booted
+    await readyPosted.promise
+    expect(calls.filter((call) => call.startsWith("setRole"))).toEqual([])
+    readyAnswer.resolve()
     await claim.claimed
 
     expect(calls.filter((call) => call.startsWith("setRole"))).toEqual([
@@ -160,6 +185,7 @@ test("control: the Legion claim's bound firing with no stop begun sends the clai
   } finally {
     booting.abort()
     deleting.resolve()
+    readyAnswer.resolve()
     await channel.shutdown()
   }
 })

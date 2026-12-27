@@ -29,8 +29,8 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{
 			"prompt",
-			`{"type":"prompt","id":"r2","deliveryId":"d1","message":"work"}`,
-			Prompt{ID: "r2", DeliveryID: "d1", Message: "work"},
+			`{"type":"prompt","id":"r2","message":"work"}`,
+			Prompt{ID: "r2", Message: "work"},
 		},
 		{
 			"response",
@@ -45,7 +45,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{
 			"busy refusal response",
 			`{"type":"response","id":"r2","command":"prompt","success":false,"error":"` + agentBusyMessage + `","code":"session_busy"}`,
-			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: CodeSessionBusy},
+			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: "session_busy"},
 		},
 		{
 			"get_state response",
@@ -84,33 +84,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			Response{ID: "r9", Command: TypeHandoff, Success: false, Error: "Cannot hand off while a response is in progress"},
 		},
 		{"agent_start", `{"type":"agent_start"}`, AgentStart{}},
-		{"replayed agent_start", `{"type":"agent_start","deliveryId":"d1"}`, AgentStart{DeliveryID: "d1"}},
 		{"agent_end", `{"type":"agent_end"}`, AgentEnd{}},
-		{
-			"prompt_result",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true},
-		},
-		{
-			"prompt_result of a turn that ended in a provider error",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,` +
-				`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Error: &PromptError{
-				Message: "429 Too Many Requests", Provider: "anthropic", Model: "claude-opus-4-5",
-				HTTPStatus: 429, Retryable: true,
-			}},
-		},
-		{
-			"prompt_result of a prompt that ran no turn",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"error":{"message":"no model","retryable":false}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: "no model"}},
-		},
-		{
-			"prompt_result of a prompt refused because the agent was busy",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,` +
-				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: agentBusyMessage, Code: CodeSessionBusy}},
-		},
 		{"shutdown", `{"type":"shutdown"}`, Shutdown{}},
 		{
 			"read-unpushed",
@@ -247,140 +221,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 	}
 	if state.IsStreaming != nil {
 		t.Fatalf("StateData.IsStreaming = %v, want nil for an answer that omits it", *state.IsStreaming)
-	}
-}
-
-func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		line string
-		want PromptResult
-	}{
-		{
-			"a turn that completed",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"completed","sessionSettled":false}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "completed"},
-		},
-		{
-			"a turn that ended in a provider error",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error",` +
-				`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
-				`"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
-				Message: "429 Too Many Requests", Provider: "anthropic", Model: "claude-opus-4-5",
-				HTTPStatus: 429, Retryable: true,
-			}},
-		},
-		{
-			"a prompt that failed before any turn",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"status":"error",` +
-				`"error":{"message":"no model","retryable":false},"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Status: "error", Error: &PromptError{Message: "no model"}},
-		},
-		{
-			"a prompt refused because the agent was busy",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"status":"error","sessionSettled":false,` +
-				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Status: "error", Error: &PromptError{Message: agentBusyMessage, Code: "session_busy"}},
-		},
-		{
-			"a turn the provider's content filter refused",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error",` +
-				`"error":{"message":"Output blocked by content filtering policy","provider":"anthropic","model":"claude-opus-4-5","retryable":false},` +
-				`"sessionSettled":true}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
-				Message: "Output blocked by content filtering policy", Provider: "anthropic", Model: "claude-opus-4-5",
-			}},
-		},
-		{
-			"a turn OpenAI refused for cyber policy, relayed as a 503",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
-				`"error":{"message":"503 cyber_policy: This content was flagged for possible cybersecurity risk.","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
-				Message: "503 cyber_policy: This content was flagged for possible cybersecurity risk.", Provider: "openai",
-				Model: "gpt-5.5", HTTPStatus: 503, Code: "cyber_policy",
-			}},
-		},
-		{
-			"a turn the session's cost cap stopped",
-			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
-				`"error":{"message":"Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.","retryable":false,"code":"cost_cap"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "error", Error: &PromptError{
-				Message: "Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.",
-				Code:    "cost_cap",
-			}},
-		},
-		{
-			"a result of no request of the daemon's",
-			`{"type":"prompt_result","agentInvoked":true,"status":"aborted","sessionSettled":true}`,
-			PromptResult{AgentInvoked: true, Status: "aborted"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := Decode([]byte(tc.line))
-			if err != nil {
-				t.Fatalf("Decode(%s): %v", tc.line, err)
-			}
-			if !reflect.DeepEqual(decoded, tc.want) {
-				t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.want)
-			}
-			result := decoded.(PromptResult)
-			reason := ""
-			if result.Error != nil {
-				reason = result.Error.Message
-			}
-			if result.Reason() != reason {
-				t.Fatalf("Reason() = %q, want %q", result.Reason(), reason)
-			}
-			if want := tc.want.Error; want != nil {
-				got := result.Error
-				if got == nil {
-					t.Fatalf("Decode(%s) dropped the whole error object", tc.line)
-				}
-				for _, member := range []struct {
-					name      string
-					got, want any
-				}{
-					{"message", got.Message, want.Message},
-					{"provider", got.Provider, want.Provider},
-					{"model", got.Model, want.Model},
-					{"httpStatus", got.HTTPStatus, want.HTTPStatus},
-					{"retryable", got.Retryable, want.Retryable},
-					{"code", got.Code, want.Code},
-				} {
-					if member.got != member.want {
-						t.Errorf("error %s = %v, want %v", member.name, member.got, member.want)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestPromptResultRetainsItsCompletionStatus(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{"completed", "aborted", "error", ""} {
-		t.Run(status, func(t *testing.T) {
-			line := `{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true`
-			if status != "" {
-				line += `,"status":"` + status + `"`
-			}
-			frame, err := Decode([]byte(line + `}`))
-			if err != nil {
-				t.Fatalf("decode %q: %v", status, err)
-			}
-			encoded, err := json.Marshal(frame)
-			if err != nil {
-				t.Fatalf("encode %q: %v", status, err)
-			}
-			var fields map[string]any
-			if err := json.Unmarshal(encoded, &fields); err != nil {
-				t.Fatal(err)
-			}
-			if got, _ := fields["status"].(string); got != status {
-				t.Fatalf("status after decoding and encoding = %q, want %q", got, status)
-			}
-		})
 	}
 }
 

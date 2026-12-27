@@ -32,6 +32,7 @@ import {
 import type { PiApi } from "./pi-types";
 import type { SessionActivityPhase } from "./session-activity";
 import type { StallLimits } from "./stall-limits";
+import { takeTaskInput } from "./task-input";
 
 export type EnvoyPublish = (
   input: PublishInput
@@ -87,6 +88,7 @@ export interface PhaseReminder {
   ) => void;
   readonly inputStarted: (text: string) => Promise<void>;
   readonly turnCarried: () => string | undefined;
+  readonly cardTaken: (key: string) => void;
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
   readonly continuationDropped: () => boolean;
   readonly settleClosed: (turn: TurnEnd) => Promise<boolean>;
@@ -170,8 +172,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   let reportKey: string | undefined;
   let generation = 0;
   let turnRunning = false;
-  let carrying: { readonly id: string; readonly text: string; readonly seen: boolean } | undefined;
+  let carrying:
+    | { readonly id: string; readonly text: string; readonly seen: boolean; readonly release: () => void }
+    | undefined;
   let turnCarries: string | undefined;
+  let releaseRefusedTask: (() => void) | undefined;
   let standingWake: { readonly id: string; readonly at?: number } | undefined;
   let continued = false;
   let pendingContinuation:
@@ -507,6 +512,15 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     lastText: string,
     deliveryId: string | undefined
   ): Promise<void> => {
+    const session = deps.claim()?.sessionID;
+    const release =
+      deliveryId === undefined || session === undefined
+        ? undefined
+        : takeTaskInput(session, deliveryId, "recovery");
+    if (deliveryId !== undefined && release === undefined) {
+      armReminder(lastText, deps.limits.reminderMs);
+      return;
+    }
     const before = stall;
     if (counted !== undefined) advance({ kind: "reminded" });
     const after = stall;
@@ -520,11 +534,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         { error: messageFor(error) }
       );
       uncountReminder(after, before);
+      release?.();
       if (carrying?.text === text) carrying = undefined;
       if (deliveryId !== undefined) await tellAnswer("forget", deliveryId);
       if (generation === sentAt) armReminder(lastText, deps.limits.reminderMs);
     };
-    if (deliveryId !== undefined) carrying = { id: deliveryId, text, seen: false };
+    if (deliveryId !== undefined && release !== undefined) {
+      carrying = { id: deliveryId, text, seen: false, release };
+    }
     let reasked = false;
     try {
       await deps.sendReminder(
@@ -616,12 +633,15 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     turnRunning = false;
     pendingContinuation = undefined;
     generation += 1;
+    const release = releaseRefusedTask;
+    releaseRefusedTask = undefined;
     const declaredWait: RemindingCheck | undefined =
       declaredThisTurn === standing && waitStands()
         ? { reminds: true, work: "", quiet: true }
         : undefined;
     declaredThisTurn = undefined;
     if (turn.kind === "refused") {
+      release?.();
       advance(turn);
       continued = false;
       if (stall.state !== "awaiting-update") {
@@ -709,6 +729,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       turnRunning = true;
       if (carrying?.seen === true) {
         const id = carrying.id;
+        releaseRefusedTask = carrying.release;
         carrying = undefined;
         turnCarries = id;
         void tellAnswer("carried", id);
@@ -754,6 +775,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         return;
       }
       const id = carrying.id;
+      releaseRefusedTask = carrying.release;
       carrying = undefined;
       turnCarries = id;
       await tellAnswer("carried", id);
@@ -762,6 +784,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       const taken = turnCarries;
       turnCarries = undefined;
       return taken;
+    },
+    cardTaken: (key) => {
+      turnCarries = key;
     },
     settle: async (turn) => {
       const reminder = await settleTurn(turn);
@@ -792,6 +817,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       generation += 1;
       carrying = undefined;
       turnCarries = undefined;
+      releaseRefusedTask = undefined;
     },
     phaseWake: () => {
       if (armed === undefined || armed.generation !== generation) {

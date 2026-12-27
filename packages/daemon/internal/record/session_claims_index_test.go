@@ -40,9 +40,9 @@ func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			state, launch_failures, uncertain_streak)
 			select 'claim-' || n, 'LEGION', 'LEGION-' || (n / 100), 'LEGION-' || (n / 100), 'architect', 0, 'ses-' || n, '',
-				'working', 0, 0, 0, 0
+				'working', 0, 0
 			from generate_series(0, 9999) as n`)
 		must(t, err)
 	})
@@ -68,9 +68,9 @@ func TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes(t *testing.T)
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			state, launch_failures, uncertain_streak)
 			select 'claim-' || n, 'LEGION', 'LEGION-' || (n / 100), 'LEGION-' || (n / 100), 'architect', 0, 'ses-' || n, '',
-				'working', 0, 0, 0, 0
+				'working', 0, 0
 			from generate_series(0, 9999) as n`)
 		must(t, err)
 		_, err = tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim)

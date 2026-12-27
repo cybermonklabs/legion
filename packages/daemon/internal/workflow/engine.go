@@ -58,6 +58,7 @@ type Config struct {
 	BasePushed           func(repo, branch, before, after string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
+	RoleGranted          func(token claim.Token, session string, epoch uint64)
 	BootRelaunches       func(token claim.Token) bool
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
 	Hooks                []Hook

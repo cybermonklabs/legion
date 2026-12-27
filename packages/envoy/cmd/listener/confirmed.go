@@ -152,6 +152,7 @@ func (s *roleSend) settle(outcome sendOutcome) {
 func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution, epochOf string) {
 	s.record.holder = s.holder
 	answered := s.item
+	answered.DedupeKey = callerRoleDedupeKey(answered.Source, answered.DedupeKey)
 	if shown.Holder == "" || shown.Holder != epochOf {
 		answered.HolderEpoch = nil
 	}
@@ -222,6 +223,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 }
 
 func (s *roleSend) noHolder(result roles.Resolution) {
+	s.item.DedupeKey = callerRoleDedupeKey(s.item.Source, s.item.DedupeKey)
 	if s.connectedOnly {
 		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
 			fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
@@ -607,4 +609,11 @@ func (s *roleSend) forwarded() contracts.Envelope {
 	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
 	forwarded.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
 	return forwarded
+}
+
+func callerRoleDedupeKey(source, key string) string {
+	if source == legionTaskSource {
+		return strings.TrimPrefix(key, legionTaskDedupePrefix)
+	}
+	return key
 }

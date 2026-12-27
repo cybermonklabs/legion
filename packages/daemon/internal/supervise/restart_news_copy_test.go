@@ -2,26 +2,37 @@ package supervise
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 )
 
-func TestARestartTakesTheTurnOfAnAcknowledgedNewsPromptForItsTask(t *testing.T) {
+func TestARestartKeepsANewsPublicationAndItsTakeCreditsWhatItCarried(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
 	h.must(newsStart("outbox:46", 46))
 	sent := h.wantPrompts(1)[0]
+	if stored, ok := h.store.delivery(testToken); !ok || stored.EventID == "" || !bytes.Equal(stored.Carried, []byte(queuedNews)) {
+		t.Fatalf("stored delivery after the publication = %+v (held %t), want its message's event id and the news it carried", stored, ok)
+	}
 
 	h.restart()
-	h.conn.SetStreaming(true)
-	h.must(RequestReady{Claim: testToken, Generation: h.generation(), Session: session})
-
+	h.connect()
 	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
+
 	h.wantState(StateWorking)
 	stored, ok := h.store.delivery(testToken)
 	if !ok || stored.ID != sent.DeliveryID || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, []byte(queuedNews)) {
-		t.Fatalf("stored delivery after the booted daemon's question = %+v (held %t), want %s confirmed by the turn the agent is in, "+
-			"carrying the news its acknowledged prompt carried", stored, ok, sent.DeliveryID)
+		t.Fatalf("stored delivery after the take = %+v (held %t), want %s taken, crediting the news its message carried",
+			stored, ok, sent.DeliveryID)
 	}
+	h.must(StreamTurnEnd{Claim: testToken})
+	log := h.store.deliveryLog()
+	if ran, retired := slices.Index(log, "ran "+sent.DeliveryID), slices.Index(log, "retire "+sent.DeliveryID); ran < 0 || retired < ran {
+		t.Fatalf("delivery writes %v, want the clean end to mark %s ran, making its credit final, before retiring it", log, sent.DeliveryID)
+	}
+	h.wantPrompts(1)
 }

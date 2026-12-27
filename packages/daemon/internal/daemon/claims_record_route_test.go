@@ -305,11 +305,11 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 	}
 	if _, err := r.pool.Exec(ctx, `insert into claims
 		(token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause,
-		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		 launch_failures, uncertain_streak)
 		values
-		('carried-over','legion','LEGION-99012','LEGION-99011','tester',1,'','','queued','carried failure','died',0,0,0,0),
-		('ended-over','legion','LEGION-99013','LEGION-99013','tester',1,'','','queued','ended failure','died',0,0,0,0),
-		('operator-over','legion','LEGION-99015','LEGION-99014','tester',1,'','','queued','operator failure','died',0,0,0,0)`); err != nil {
+		('carried-over','legion','LEGION-99012','LEGION-99011','tester',1,'','','queued','carried failure','died',0,0),
+		('ended-over','legion','LEGION-99013','LEGION-99013','tester',1,'','','queued','ended failure','died',0,0),
+		('operator-over','legion','LEGION-99015','LEGION-99014','tester',1,'','','queued','operator failure','died',0,0)`); err != nil {
 		t.Fatal(err)
 	}
 	var over int

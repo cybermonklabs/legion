@@ -10,6 +10,9 @@ func framesThrough(r *rig, n int, last string) []map[string]any {
 	var frames []map[string]any
 	for seen := 0; seen < n; {
 		frame := r.nextRaw()
+		if cardFrame(frame) {
+			continue
+		}
 		frames = append(frames, frame)
 		if frame["type"] == last {
 			seen++
@@ -64,7 +67,7 @@ func holdsSetModel(t *testing.T, frames []map[string]any, want string) {
 func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
+	r.task("t1", backgroundTurn)
 	frames := framesThrough(r, 2, "agent_end")
 	holdsSetModel(t, frames, "anthropic/claude-sonnet-4-5")
 	answers := answersOf(frames)
@@ -81,8 +84,8 @@ func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
 func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "replay refusal-turn.jsonl")
-	frames := framesThrough(r, 1, "prompt_result")
+	r.task("t1", "replay refusal-turn.jsonl")
+	frames := framesThrough(r, 1, "agent_end")
 	holdsSetModel(t, frames, "anthropic/claude-sonnet-4-5")
 	if answers := answersOf(frames); len(answers) != 1 || answers[0] != "anthropic/claude-sonnet-4-5" {
 		t.Errorf("the message_end frames name %q, want one naming anthropic/claude-sonnet-4-5 and none naming <synthetic>", answers)
@@ -94,8 +97,8 @@ func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 			continue
 		}
 		failures++
-		if _, named := message["model"]; named {
-			t.Errorf("the result's error message_end %v names a model, want none", frame)
+		if message["provider"] != "anthropic" || message["model"] != "claude-sonnet-4-5" {
+			t.Errorf("the result's error message_end %v, want it naming anthropic's claude-sonnet-4-5", frame)
 		}
 	}
 	if failures != 1 {
@@ -106,8 +109,8 @@ func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 func TestASubagentLineEndsNoResponse(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "replay subagent-turn.jsonl")
-	frames := framesThrough(r, 1, "prompt_result")
+	r.task("t1", "replay subagent-turn.jsonl")
+	frames := framesThrough(r, 1, "agent_end")
 	holdsSetModel(t, frames, "anthropic/claude-model")
 	answers := answersOf(frames)
 	if len(answers) != 4 {
@@ -123,8 +126,8 @@ func TestASubagentLineEndsNoResponse(t *testing.T) {
 func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundDuringPrompt)
-	if answers := answersOf(framesThrough(r, 1, "prompt_result")); len(answers) != 2 {
+	r.task("t1", backgroundDuringPrompt)
+	if answers := answersOf(framesThrough(r, 1, "agent_end")); len(answers) != 2 {
 		t.Errorf("%d message_end frames name a model, want 2, one for each response: %q", len(answers), answers)
 	}
 }
@@ -132,6 +135,6 @@ func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
 func TestACommandsInitBeforeAnyTurnNamesTheSetModel(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "replay command-init-first.jsonl")
-	holdsSetModel(t, framesThrough(r, 1, "prompt_result"), "anthropic/claude-command-stand-in")
+	r.task("t1", "replay command-init-first.jsonl")
+	holdsSetModel(t, framesThrough(r, 1, "agent_end"), "anthropic/claude-command-stand-in")
 }

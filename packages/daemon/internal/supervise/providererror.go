@@ -23,20 +23,11 @@ func promptRetryDelay(attempt int) time.Duration {
 	return min(promptRetryFirst<<min(max(attempt-1, 0), 5), promptRetryMax)
 }
 
-func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
-	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
-	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
-		line:   "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
-		attrs:  []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
-		turn:   "this claim's turn",
-		next:   fmt.Sprintf("the daemon keeps the task and sends it again every %s at most", promptRetryMax),
-		before: func(ctx context.Context) error { return m.takeBackPending(ctx, taskRead) },
-	})
-	if err != nil || failed {
-		return err
-	}
-	return m.providerErrorClears(ctx, cause, false)
+// applyUnpromptedTurnOutcome is the entry the committed turn outcome uses: the window decides the
+// take-back, and the clean-turn test is made here rather than by the caller.
+func (m *Machine) applyUnpromptedTurnOutcome(ctx context.Context, r RequestTurnOutcome, back askBack) error {
+	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
+	return m.unpromptedTurnEnded(ctx, r, beforeClean, back)
 }
 
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome, beforeClean bool, back askBack) error {
@@ -49,12 +40,12 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome,
 			"background job's result), so the daemon sends no task again for it",
 	}
 	if back != askBackNone {
-		turn.line = "supervise: a turn that carried a task the plugin was answered ended in a provider error; the task is kept and sent again"
-		turn.next = fmt.Sprintf("the last of them carried a task its plugin was answered, which the daemon keeps and sends again every %s at most", promptRetryMax)
-		turn.before = func(ctx context.Context) error { return m.takeBackAsked(ctx, back) }
+		turn.line = "supervise: a turn that carried a task the plugin was answered ended in a provider error; the task is kept and published again"
+		turn.before = func(ctx context.Context) error {
+			return m.takeBackAsked(ctx, back, classifyProviderError(r.HTTPStatus, r.Code).cause)
+		}
 	}
 	cause, failed, err := m.providerErrorTurnEnded(ctx, turn)
-	m.turnOutcomeFailed = failed
 	if err != nil || failed {
 		return err
 	}
@@ -88,9 +79,6 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err
 		}
-	}
-	if err := m.chargePrompt(ctx, runtime.OutcomeProviderError); err != nil {
-		return class.cause, false, err
 	}
 	if class.fails == "" {
 		return class.cause, false, nil
@@ -192,7 +180,7 @@ func (m *Machine) replaceable(p *Delivery) bool {
 	if !p.ConfirmedAt.IsZero() || m.send != nil {
 		return false
 	}
-	return m.waitsForProviderError(p.ID) || (relaunchTask(p.ID) && !m.awaitsResult())
+	return m.waitsForProviderError(p.ID) || (relaunchTask(p.ID) && !m.publicationStands(p))
 }
 
 func (m *Machine) replaceOwedTask(ctx context.Context) (bool, error) {

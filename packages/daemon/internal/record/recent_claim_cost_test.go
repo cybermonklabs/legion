@@ -25,8 +25,8 @@ func TestRecentClaimIssuesUsesCallersPlannerCost(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims
-		(token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ('recent-live', 'legion', 'LEGION-9000', 'LEGION-9000', 'tester', 0, '', '', 'idle', 0,0,0,0)`); err != nil {
+		(token, project, tree, issue, role, generation, session, session_file, state, launch_failures, uncertain_streak)
+		values ('recent-live', 'legion', 'LEGION-9000', 'LEGION-9000', 'tester', 0, '', '', 'idle', 0,0)`); err != nil {
 		t.Fatal(err)
 	}
 	inTx(t, st, func(tx pgx.Tx) {

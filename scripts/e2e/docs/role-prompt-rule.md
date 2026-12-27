@@ -29,6 +29,7 @@ The driver, `TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive`, boots 
 The root architect, planner, child architect, implementer, tester, reviewer, merger and daemon controller run under real `legion worker-shim` processes.
 The operator controller runs through `legion controller start` at the driver's pseudo-terminal.
 The proof starts its own JetStream broker on a loopback address of the run's own.
+Each daemon-launched pane takes the tasks the daemon publishes to its role as Envoy cards from this checkout's Envoy listener, on a `natsd` of the driver's own (`paneEnvoy`); the daemon's notices go to the whole-daemon harness's `noticeListener`.
 
 For each process, the driver reads its own `/proc/<pid>/cmdline`, not the shim's arguments, and opens the file named by `--append-system-prompt`.
 It compares that file with an independent composition snapshot plus the launch's repository, addressing and deployment parts.
@@ -43,9 +44,9 @@ The control builds and runs the driver from that copy.
 The control passes only when `step8-every-composition-prints-its-composed-size` fails at `composition-ran` and names `unran-proof-role`.
 It fails where the mutation finds no line to change, where the driver passes, and where the driver fails at any other step or assertion.
 
-The run uses the whole-daemon harness's Dispatch board, a GitHub stand-in with no repository role file, a real NATS broker, placeholder App credentials and model stand-ins.
+The run uses the whole-daemon harness's Dispatch board, a GitHub stand-in with no repository role file, a real NATS broker, a real Envoy listener for the panes' tasks, placeholder App credentials and model stand-ins.
 The controller's project lookup returns no default repository.
 Seeded worker start tasks must finish delivery before the proof sends its own tasks.
-`ROLE_PROMPT_RULE_EVIDENCE_DIR` keeps the transcript, broker and daemon logs, and driver output.
+`ROLE_PROMPT_RULE_EVIDENCE_DIR` keeps the transcript, broker, Envoy listener, `natsd` and daemon logs, and driver output.
 Work directories and compiled binaries use `TMPDIR`.
 The entry script prints `role prompt rule e2e: PASS` only after all eight steps pass.

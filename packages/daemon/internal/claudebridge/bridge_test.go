@@ -470,8 +470,11 @@ func fakeClaude() int {
 			providerFailed(529)
 			continue
 		case strings.HasPrefix(body, "wait "):
-			released(strings.TrimPrefix(body, "wait "))
-			assistant(text("done"))
+			gate, model, _ := strings.Cut(strings.TrimPrefix(body, "wait "), " ")
+			released(gate)
+			emit(map[string]any{"type": "assistant", "message": map[string]any{
+				"role": "assistant", "model": model, "content": []map[string]any{text("done")},
+			}})
 		default:
 			assistant(text("done"))
 		}
@@ -628,6 +631,7 @@ type rig struct {
 	gate    string
 	done    chan int
 	stopped context.CancelFunc
+	tasks   *inboxClient
 }
 
 func newRig(t *testing.T, args ...string) *rig {
@@ -667,6 +671,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stopped = cancel
+	testDone := t.Context().Done()
 	go func() {
 		scanner := bufio.NewScanner(outR)
 		scanner.Buffer(nil, 1<<20)
@@ -676,7 +681,10 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 				t.Errorf("the bridge wrote a line that is not JSON: %q", scanner.Text())
 				continue
 			}
-			r.frames <- frame
+			select {
+			case r.frames <- frame:
+			case <-testDone:
+			}
 		}
 	}()
 	go func() {
@@ -740,7 +748,7 @@ func (r *rig) nextWithSummaries() map[string]any {
 func (r *rig) next() map[string]any {
 	r.t.Helper()
 	for {
-		if frame := r.nextWithSummaries(); frame["type"] != "tool_execution_start" {
+		if frame := r.nextWithSummaries(); frame["type"] != "tool_execution_start" && !cardFrame(frame) {
 			return frame
 		}
 	}
@@ -749,7 +757,13 @@ func (r *rig) next() map[string]any {
 func answerFrame(frame map[string]any) bool {
 	message, _ := frame["message"].(map[string]any)
 	_, named := message["model"]
-	return frame["type"] == "message_end" && named
+	_, ended := message["stopReason"]
+	return frame["type"] == "message_end" && named && !ended
+}
+
+func cardFrame(frame map[string]any) bool {
+	message, _ := frame["message"].(map[string]any)
+	return frame["type"] == "message_end" && message["role"] == "custom" && message["customType"] == "envoy-message"
 }
 
 func namesAModel(frame map[string]any) bool {
@@ -776,7 +790,7 @@ func (r *rig) quiet() {
 	for {
 		select {
 		case frame := <-r.frames:
-			if !namesAModel(frame) {
+			if !namesAModel(frame) && !cardFrame(frame) {
 				r.t.Fatalf("got %v, want no frame", frame)
 			}
 		case <-deadline:
@@ -888,27 +902,34 @@ func (c *inboxClient) noAnswer() {
 	}
 }
 
-func (r *rig) prompt(id, message string) {
+func (r *rig) task(id, message string) {
 	r.t.Helper()
-	r.send(shimwire.Prompt{ID: id, DeliveryID: "d-" + id, Message: message})
-	r.expect("response", map[string]any{"id": id, "command": "prompt", "success": true})
+	if r.tasks == nil {
+		r.tasks = r.dialInbox()
+	}
+	r.tasks.deliver(id, message)
 }
 
 func (r *rig) state(id string) bool {
 	r.t.Helper()
+	return r.stateData(id)["isStreaming"].(bool)
+}
+
+func (r *rig) stateData(id string) map[string]any {
+	r.t.Helper()
 	r.send(shimwire.GetState{ID: id})
 	frame := r.expect("response", map[string]any{"id": id, "command": "get_state", "success": true})
-	return frame["data"].(map[string]any)["isStreaming"].(bool)
+	return frame["data"].(map[string]any)
 }
 
 const sessionID = "11111111-2222-4333-8444-555555555555"
 
-func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
+func TestAFreshSessionIsSeededBeforeTheFirstTask(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--session-id", sessionID)
 	r.send(shimwire.NegotiateProtocol{ID: "n1", ProtocolVersion: 2})
 	r.expect("response", map[string]any{"id": "n1", "command": "negotiate_protocol", "success": true})
-	r.prompt("p1", "say hello WAITING")
+	r.task("t1", "say hello WAITING")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	lines := strings.Split(r.recorded(), "\n")
@@ -919,7 +940,7 @@ func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
 		}
 	}
 	if len(inputs) < 2 || !strings.Contains(inputs[0], `"text":"/rename Legion implementer · ACME-7"`) || !strings.Contains(inputs[1], "say hello") {
-		t.Fatalf("Claude Code read %q, want the seed and then the prompt", inputs)
+		t.Fatalf("Claude Code read %q, want the seed and then the task", inputs)
 	}
 	if path := inboxPathOf(t, r); !strings.HasSuffix(path, "/inbox.sock") {
 		t.Errorf("Claude Code was told the inbox %q", path)
@@ -929,7 +950,7 @@ func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
 func TestAResumedSessionIsNotSeeded(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "say WAITING for CI")
+	r.task("t1", "say WAITING for CI")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	if strings.Contains(r.recorded(), "/rename") {
@@ -940,10 +961,11 @@ func TestAResumedSessionIsNotSeeded(t *testing.T) {
 func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
+	r.logged("initialize control response: success")
 	if r.state("g1") {
 		t.Fatal("isStreaming before any turn")
 	}
-	r.prompt("p1", "handoff ok")
+	r.task("t1", "handoff ok")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	if strings.Count(r.recorded(), `"type":"user"`) != 1 {
@@ -951,31 +973,25 @@ func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 	}
 }
 
-func TestAPromptDuringATurnIsRefusedBusy(t *testing.T) {
+func TestGetStateSaysStreamingDuringATurn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundDuringPrompt)
+	r.task("t1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
 	if !r.state("g1") {
 		t.Error("isStreaming during the turn is false")
 	}
-	r.prompt("p2", "say again")
-	refusal := r.expect("response", map[string]any{"id": "p2", "command": "prompt", "success": false})
-	if refusal["error"] != busyWords || refusal["code"] != shimwire.CodeSessionBusy {
-		t.Errorf("the refusal %q with code %v is not the bridge's busy refusal %q with code %q", refusal["error"],
-			refusal["code"], busyWords, shimwire.CodeSessionBusy)
-	}
 	r.open()
 	r.expect("agent_end", nil)
-	if strings.Contains(r.recorded(), "say again") {
-		t.Errorf("Claude Code read the refused prompt: %s", r.recorded())
+	if r.state("g2") {
+		t.Error("isStreaming after the turn's end is true")
 	}
 }
 
 func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "fail WAITING on the provider")
+	r.task("t1", "fail WAITING on the provider")
 	r.expect("agent_start", nil)
 	frame := r.expect("message_end", nil)
 	message, _ := frame["message"].(map[string]any)
@@ -989,59 +1005,10 @@ func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 	r.expect("agent_end", nil)
 }
 
-func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		script  string
-		errored bool
-		status  any
-	}{
-		{name: "a provider failure with a status", script: "api-error-529 WAITING on the provider",
-			errored: true, status: float64(529)},
-		{name: "a content filter's refusal, which names none", script: "refusal WAITING on the provider",
-			errored: true, status: nil},
-		{name: "a turn a tool failed in", script: "fail WAITING on the provider"},
-		{name: "a turn Claude Code's own limit ended", script: "max-turns"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRig(t, "-p", "--resume", sessionID)
-			r.prompt("p1", tc.script)
-			r.expect("agent_start", nil)
-			r.expect("message_end", nil)
-			r.expect("agent_end", nil)
-			frame := r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-			if frame["status"] != "error" {
-				t.Fatalf("the failed turn's status is %v, want error", frame["status"])
-			}
-			failure, _ := frame["error"].(map[string]any)
-			if !tc.errored {
-				if failure != nil {
-					t.Fatalf("the turn's prompt_result carries %v, want no error object: the daemon retires the task on it", failure)
-				}
-				return
-			}
-			if failure == nil {
-				t.Fatalf("the failed turn's prompt_result is %v, want an error object", frame)
-			}
-			if got, _ := failure["message"].(string); !strings.Contains(got, "API Error: 529 overloaded") {
-				t.Errorf("the error's message %q is not Claude Code's own words", got)
-			}
-			if failure["retryable"] != false {
-				t.Errorf("retryable = %v, want false", failure["retryable"])
-			}
-			if failure["httpStatus"] != tc.status {
-				t.Errorf("httpStatus = %v, want %v", failure["httpStatus"], tc.status)
-			}
-		})
-	}
-}
-
 func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "wait r1")
+	r.task("t1", "wait r1")
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "say WAITING on the CI")
@@ -1051,7 +1018,6 @@ func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 		t.Fatalf("the inbox answered %+v", answer)
 	}
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true, "status": "completed"})
 	if recorded := r.recorded(); !strings.Contains(recorded, `"text":"say WAITING on the CI"`) {
 		t.Fatalf("the delivery was not a user message: %s", recorded)
 	}
@@ -1089,7 +1055,7 @@ func TestTheInboxAnswersOnceClaudeCodeTakesTheDelivery(t *testing.T) {
 func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "wait r1")
+	r.task("t1", "wait r1")
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "wait d1")
@@ -1108,14 +1074,13 @@ func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
 	}
 	r.release("d2")
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.quiet()
 }
 
 func TestADeliveryClaudeCodeNeverTakesIsAnsweredWithAnError(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "wait r1")
+	r.task("t1", "wait r1")
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "die")
@@ -1130,10 +1095,10 @@ func TestADeliveryClaudeCodeNeverTakesIsAnsweredWithAnError(t *testing.T) {
 	}
 }
 
-func TestAPromptsEchoAnswersNoDelivery(t *testing.T) {
+func TestAnEchoAnswersOnlyItsOwnDelivery(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "held same")
+	r.task("t1", "held same")
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "held same")
@@ -1155,18 +1120,21 @@ const (
 func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
+	r.task("t1", backgroundTurn)
 	r.open()
 	var types []string
 	for ends := 0; ends < 2; {
 		frame := r.nextWithSummaries()
+		if cardFrame(frame) {
+			continue
+		}
 		typ, _ := frame["type"].(string)
 		types = append(types, typ)
 		if typ == "agent_end" {
 			ends++
 		}
 	}
-	want := []string{"agent_start", "tool_execution_start", "agent_end", "prompt_result", "agent_start", "agent_end"}
+	want := []string{"agent_start", "tool_execution_start", "agent_end", "agent_start", "agent_end"}
 	if !slices.Equal(types, want) {
 		t.Fatalf("the daemon saw %q, want %q", types, want)
 	}
@@ -1175,21 +1143,24 @@ func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 
 func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	t.Parallel()
-	framesUntilResult := func(r *rig) []map[string]any {
+	framesUntilEnd := func(r *rig) []map[string]any {
 		var frames []map[string]any
 		for {
 			frame := r.nextRaw()
+			if cardFrame(frame) {
+				continue
+			}
 			frames = append(frames, frame)
-			if frame["type"] == "prompt_result" {
+			if frame["type"] == "agent_end" {
 				return frames
 			}
 		}
 	}
 
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
+	r.task("t1", backgroundTurn)
 	answers := 0
-	for _, frame := range framesUntilResult(r) {
+	for _, frame := range framesUntilEnd(r) {
 		if frame["type"] != "message_end" {
 			continue
 		}
@@ -1204,9 +1175,9 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	}
 
 	changed := newRig(t, "-p", "--resume", sessionID)
-	changed.prompt("p1", "models claude-first-1 claude-second-2")
+	changed.task("t1", "models claude-first-1 claude-second-2")
 	var named []any
-	for _, frame := range framesUntilResult(changed) {
+	for _, frame := range framesUntilEnd(changed) {
 		if answerFrame(frame) {
 			message, _ := frame["message"].(map[string]any)
 			named = append(named, message["model"])
@@ -1217,9 +1188,9 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	}
 
 	parent := newRig(t, "-p", "--resume", sessionID)
-	parent.prompt("p1", "subagent claude-sonnet-5 claude-haiku-4-5")
+	parent.task("t1", "subagent claude-sonnet-5 claude-haiku-4-5")
 	named = nil
-	for _, frame := range framesUntilResult(parent) {
+	for _, frame := range framesUntilEnd(parent) {
 		if answerFrame(frame) {
 			message, _ := frame["message"].(map[string]any)
 			named = append(named, message["model"])
@@ -1230,20 +1201,55 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	}
 
 	failed := newRig(t, "-p", "--resume", sessionID)
-	failed.prompt("p1", "replay api-error-429.jsonl")
+	failed.task("t1", "replay api-error-429.jsonl")
 	failed.open()
-	for _, frame := range framesUntilResult(failed) {
-		message, _ := frame["message"].(map[string]any)
-		if frame["type"] == "message_end" && message["model"] != nil {
-			t.Fatalf("the turn no model answered wrote %v, want no message_end naming a model", frame)
+	var ends []map[string]any
+	for _, frame := range framesUntilEnd(failed) {
+		if frame["type"] == "message_end" {
+			message, _ := frame["message"].(map[string]any)
+			ends = append(ends, message)
 		}
 	}
+	if len(ends) != 1 || ends[0]["stopReason"] != "error" ||
+		ends[0]["provider"] != "anthropic" || ends[0]["model"] != "claude-sonnet-4-5" {
+		t.Fatalf("the first refusal wrote ends %v, want only the error naming anthropic's claude-sonnet-4-5 from init", ends)
+	}
+}
+
+func TestAnOwnFailureNamesTheLastAnswersModelAndAnotherTurnsNone(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.task("t1", "models claude-own-1")
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+
+	r.task("t2", "fail the step")
+	r.expect("agent_start", nil)
+	own := r.expect("message_end", nil)
+	message, _ := own["message"].(map[string]any)
+	if message["stopReason"] != "error" || message["provider"] != "anthropic" || message["model"] != "claude-own-1" {
+		t.Fatalf("the own failure's end = %v, want stopReason error naming anthropic's claude-own-1", own)
+	}
+	r.expect("agent_end", nil)
+
+	r.task("t3", "background-first failure runs completed")
+	r.expect("agent_start", nil)
+	r.release("background")
+	foreign := r.expect("message_end", nil)
+	message, _ = foreign["message"].(map[string]any)
+	if message["stopReason"] != "error" {
+		t.Fatalf("the background failure's end = %v, want stopReason error", foreign)
+	}
+	if _, named := message["model"]; named {
+		t.Fatalf("the background failure's end %v names a model, want none", foreign)
+	}
+	r.release("own")
+	r.expect("agent_end", nil)
 }
 
 func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundDuringPrompt)
+	r.task("t1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
 	for i := range 2 {
 		frame := r.nextWithSummaries()
@@ -1254,42 +1260,15 @@ func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
 	r.quiet()
 	r.open()
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.quiet()
-}
-
-func TestAPromptDuringAClaudeStartedTurnIsRefusedBusy(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
-	r.expect("agent_start", nil)
-	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-	r.expect("agent_start", nil)
-	if !r.state("g1") {
-		t.Error("isStreaming during the turn Claude Code started is false")
-	}
-	r.prompt("p2", "say again")
-	refusal := r.expect("response", map[string]any{"id": "p2", "command": "prompt", "success": false})
-	if refusal["error"] != busyWords || refusal["code"] != shimwire.CodeSessionBusy {
-		t.Errorf("the refusal %q with code %v is not the bridge's busy refusal %q with code %q", refusal["error"],
-			refusal["code"], busyWords, shimwire.CodeSessionBusy)
-	}
-	r.open()
-	r.expect("agent_end", nil)
-	r.quiet()
-	if strings.Contains(r.recorded(), "say again") {
-		t.Errorf("Claude Code read the refused prompt: %s", r.recorded())
-	}
 }
 
 func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
+	r.task("t1", backgroundTurn)
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev9", "say the CI is green")
@@ -1311,6 +1290,71 @@ func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
 	}
 }
 
+func (r *rig) turnFrames() []string {
+	r.t.Helper()
+	var frames []string
+	for {
+		frame := r.nextWithSummaries()
+		switch {
+		case frame["type"] == "tool_execution_start":
+			continue
+		case cardFrame(frame):
+			message, _ := frame["message"].(map[string]any)
+			details, _ := message["details"].(map[string]any)
+			frames = append(frames, fmt.Sprintf("card %v", details["event_id"]))
+		default:
+			frames = append(frames, fmt.Sprint(frame["type"]))
+		}
+		if frame["type"] == "agent_end" {
+			return frames
+		}
+	}
+}
+
+func TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt(t *testing.T) {
+	t.Run("a delivery that starts a turn", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		inbox := r.dialInbox()
+		inbox.deliver("0123456789abcdef0123456789abcdef", "say WAITING on the CI")
+		if got, want := r.turnFrames(), []string{"agent_start", "card 0123456789abcdef0123456789abcdef", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames = %q, want %q", got, want)
+		}
+		if answer := inbox.answer(); !answer.OK {
+			t.Fatalf("the inbox answered %+v, want the delivery taken", answer)
+		}
+	})
+	t.Run("deliveries queued as a turn's next steps", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		inbox := r.dialInbox()
+		inbox.deliver("first", "wait r1")
+		r.expect("agent_start", nil)
+		inbox.deliver("second", "say WAITING still")
+		r.logged("Envoy delivery second waits for the next step")
+		r.release("r1")
+		if got, want := r.turnFrames(), []string{"card first", "card second", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames = %q, want %q", got, want)
+		}
+	})
+	t.Run("a delivery after the last step of a turn Claude Code started", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		r.task("t1", backgroundTurn)
+		r.expect("agent_start", nil)
+		r.expect("agent_end", nil)
+		r.expect("agent_start", nil)
+		inbox := r.dialInbox()
+		inbox.deliver("later", "say the CI is green")
+		r.logged("Envoy delivery later waits for the next step")
+		r.quiet()
+		r.open()
+		if got, want := r.turnFrames(), []string{"agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames of the turn Claude Code started = %q, want its end alone: the delivery is no step of it", got)
+		}
+		if got, want := r.turnFrames(), []string{"agent_start", "card later", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames of the next turn = %q, want %q", got, want)
+		}
+	})
+}
+
 const (
 	commandBlock           = "replay command-block.jsonl"
 	commandBlockInTurn     = "replay command-block-in-turn.jsonl"
@@ -1321,10 +1365,9 @@ const (
 func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", commandBlock)
+	r.task("t1", commandBlock)
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.quiet()
 	r.open()
 	r.quiet()
@@ -1335,7 +1378,7 @@ func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", commandBlockInTurn)
+	r.task("t1", commandBlockInTurn)
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "say the CI is green")
@@ -1347,7 +1390,6 @@ func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 		t.Fatalf("the inbox answered %+v, want the delivery taken by the step the turn's own result started", answer)
 	}
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.quiet()
 	r.logged("ignoring the success result of the command Claude Code is running")
 }
@@ -1361,62 +1403,39 @@ func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
 		t.Run(torn.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, "-p", "--resume", sessionID)
-			r.prompt("p1", torn.stream)
+			r.task("t1", torn.stream)
 			r.expect("agent_start", nil)
 			r.expect("agent_end", nil)
-			r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 			r.open()
 			r.quiet()
-			r.prompt("p2", "say the torn block cost nothing")
+			r.task("t2", "say the torn block cost nothing")
 			r.expect("agent_start", nil)
 			r.expect("agent_end", nil)
-			r.expect("prompt_result", map[string]any{"id": "p2", "agentInvoked": true})
 		})
 	}
 }
 
 func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
 	t.Parallel()
-	t.Run("an Envoy delivery arrives inside the block", func(t *testing.T) {
-		t.Parallel()
-		r := newRig(t, "-p", "--resume", sessionID)
-		r.prompt("p1", commandBlockUnfinished)
-		r.expect("agent_start", nil)
-		r.expect("agent_end", nil)
-		r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-		r.logged("ignoring the init of the command Claude Code is running")
-		inbox := r.dialInbox()
-		inbox.deliver("ev1", "held h1")
-		r.expect("agent_start", nil)
-		inbox.noAnswer()
-		r.open()
-		inbox.noAnswer()
-		r.quiet()
-		r.logged("ignoring the success result of the command Claude Code is running")
-		r.release("h1")
-		if answer := inbox.answer(); answer != (InboxAnswer{ID: "ev1", OK: true}) {
-			t.Fatalf("the inbox answered %+v, want the delivery taken by the turn begun inside the block", answer)
-		}
-		r.expect("agent_end", nil)
-		r.quiet()
-	})
-	t.Run("the daemon's prompt arrives inside the block", func(t *testing.T) {
-		t.Parallel()
-		r := newRig(t, "-p", "--resume", sessionID)
-		r.prompt("p1", commandBlockUnfinished)
-		r.expect("agent_start", nil)
-		r.expect("agent_end", nil)
-		r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-		r.logged("ignoring the init of the command Claude Code is running")
-		r.prompt("p2", "held h2")
-		r.expect("agent_start", nil)
-		r.open()
-		r.quiet()
-		r.logged("ignoring the success result of the command Claude Code is running")
-		r.release("h2")
-		r.expect("agent_end", nil)
-		r.expect("prompt_result", map[string]any{"id": "p2", "agentInvoked": true})
-	})
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.task("t1", commandBlockUnfinished)
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+	r.logged("ignoring the init of the command Claude Code is running")
+	inbox := r.dialInbox()
+	inbox.deliver("ev1", "held h1")
+	r.expect("agent_start", nil)
+	inbox.noAnswer()
+	r.open()
+	inbox.noAnswer()
+	r.quiet()
+	r.logged("ignoring the success result of the command Claude Code is running")
+	r.release("h1")
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "ev1", OK: true}) {
+		t.Fatalf("the inbox answered %+v, want the delivery taken by the turn begun inside the block", answer)
+	}
+	r.expect("agent_end", nil)
+	r.quiet()
 }
 
 func TestADeliveryWithPicturesIsSentAsItsBlocks(t *testing.T) {
@@ -1441,7 +1460,7 @@ func TestADeliveryWithPicturesIsSentAsItsBlocks(t *testing.T) {
 func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--resume", sessionID)
-	r.prompt("p1", "say WAITING for CI")
+	r.task("t1", "say WAITING for CI")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	path := inboxPathOf(t, r)
@@ -1691,20 +1710,29 @@ func inboxPathOf(t *testing.T, r *rig) string {
 func TestUnknownRequestsAreRefusedByName(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.send(shimwire.Raw{Type: "steer", JSON: []byte(`{"type":"steer","id":"s1","message":"x"}`)})
-	frame := r.expect("response", map[string]any{"id": "s1", "command": "steer", "success": false})
-	if !strings.Contains(frame["error"].(string), "does not support steer") {
-		t.Errorf("the refusal is %q", frame["error"])
+	for _, request := range []struct{ command, line string }{
+		{"steer", `{"type":"steer","id":"s1","message":"x"}`},
+		{"prompt", `{"type":"prompt","id":"s1","deliveryId":"d1","message":"say WAITING"}`},
+	} {
+		r.send(shimwire.Raw{Type: request.command, JSON: []byte(request.line)})
+		frame := r.expect("response", map[string]any{"id": "s1", "command": request.command, "success": false})
+		if !strings.Contains(frame["error"].(string), "does not support "+request.command) {
+			t.Errorf("the refusal of %s is %q", request.command, frame["error"])
+		}
+		if code, coded := frame["code"]; coded {
+			t.Errorf("the refusal of %s, a command the bridge does not support, carries code %v, want none", request.command, code)
+		}
 	}
-	if code, coded := frame["code"]; coded {
-		t.Errorf("the refusal of a command the bridge does not support carries code %v, want none: it is no busy answer", code)
+	r.quiet()
+	if strings.Contains(r.recorded(), "say WAITING") {
+		t.Errorf("Claude Code read the refused prompt: %s", r.recorded())
 	}
 }
 
 func TestTheShimClosingInputEndsClaudeCode(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "-p", "--resume", sessionID)
-	r.prompt("p1", "say WAITING")
+	r.task("t1", "say WAITING")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	_ = r.daemon.Close()

@@ -72,7 +72,7 @@ func (s recordingStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, 
 	if err != nil {
 		return false, err
 	}
-	s.written(c)
+	supervise.AfterTurnCommit(ctx, func(context.Context) { s.written(c) })
 	return over, nil
 }
 
@@ -81,7 +81,7 @@ func (s recordingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 	if err != nil {
 		return false, err
 	}
-	s.written(c)
+	supervise.AfterTurnCommit(ctx, func(context.Context) { s.written(c) })
 	return over, nil
 }
 
@@ -90,7 +90,7 @@ func (s recordingStore) RetireDelivery(ctx context.Context, c supervise.Claim, d
 	if err != nil {
 		return false, err
 	}
-	s.written(c)
+	supervise.AfterTurnCommit(ctx, func(context.Context) { s.written(c) })
 	return over, nil
 }
 

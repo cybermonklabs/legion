@@ -91,7 +91,7 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 	}
 	now := machine.Claim()
 	if now.Generation != c.Generation {
-		s.refuseStaleGeneration(w, r, "grant", BootToken{Claim: c.Token, Generation: c.Generation}, now.Generation)
+		s.refuseStaleGeneration(w, r, "grant", c.Token, c.Generation, now.Generation)
 		return
 	}
 	if s.refuseIfStaleClaimFailure(w, r, now) {

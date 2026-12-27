@@ -145,6 +145,31 @@ func TestANoticeTheListenerCouldNotForwardIsQueuedAgain(t *testing.T) {
 	}
 }
 
+func TestANoticeTheReleaseBeforePublishedWithPromptBudgetsIsQueuedAgain(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	clock := time.Now()
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{}, supervisor: sup, project: "legion",
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+	budget := func(count, limit int) map[string]int { return map[string]int{"count": count, "limit": limit} }
+	earlier := map[string]any{"kind": "worker-died", "role": "implementer", "phase": "implementing",
+		"failure": map[string]any{"cause": "died", "launchFailures": budget(0, 3), "deaths": budget(1, 3), "promptFailures": budget(0, 3), "promptRetires": budget(0, 2)}}
+	key := keptNoticeKey(t, pool, 7, clock.Add(-time.Minute))
+	report := laneReport{"evt-exception", "delivery_failed", architectTopic(t, "LEGION-1"), "worker-died on LEGION-2", earlier, key, "ses_live"}
+
+	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("rehold: %v", err)
+	}
+	got := queuedNotices(t, pool)
+	if len(got) != 1 || !strings.Contains(got[0], `"resend_of": 7`) || !strings.Contains(got[0], `"deaths": {"count": 1, "limit": 3}`) || strings.Contains(got[0], "prompt") {
+		t.Fatalf("queued %v; want the notice the release before published queued again once, copying row 7, with its deaths and no prompt budget", got)
+	}
+}
+
 func TestAReheldNoticeIsPublishedByItsLaneWithoutASweep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

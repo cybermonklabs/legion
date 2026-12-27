@@ -41,8 +41,8 @@ func putAgentClaim(t *testing.T, tx pgx.Tx, c agentClaim) {
 		state = supervise.StateIdle
 	}
 	if _, err := tx.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		locator, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'LEGION', $2, $3, $4, $5, '', '', $6, $7, 0, 0, 0, 0)`,
+		locator, state, launch_failures, uncertain_streak)
+		values ($1, 'LEGION', $2, $3, $4, $5, '', '', $6, $7, 0, 0)`,
 		string(c.token), c.tree, c.issue, string(c.role), int64(c.generation), locator, string(state)); err != nil {
 		t.Fatalf("record the claim %s: %v", c.token, err)
 	}

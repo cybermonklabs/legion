@@ -392,4 +392,13 @@ describe("dedupeKeyNamesItsEvent", () => {
       expect(dedupeKeyNamesItsEvent(envelope)).toBe(names);
     }
   );
+
+  test("only a listener-stamped task uses its reserved delivery key", () => {
+    for (const prefix of ["legion-task:", "envoy.role.forward.legion-task:"]) {
+      const dedupe_key = `${prefix}outbox:17`;
+      expect(dedupeKeyNamesItsEvent({ source: "legion-task", dedupe_key })).toBe(true);
+      expect(dedupeKeyNamesItsEvent({ source: "agent", dedupe_key })).toBe(false);
+      expect(dedupeKeyNamesItsEvent({ source: "legion-task", dedupe_key: prefix })).toBe(false);
+    }
+  });
 });

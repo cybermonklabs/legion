@@ -1518,13 +1518,6 @@ export const LegionClaimTaskResponse = z
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
-const legionWatchedWorkflow = z.object({
-  owner: nonEmptyString,
-  repo: nonEmptyString,
-  workflow: nonEmptyString,
-  events: z.array(nonEmptyString).min(1),
-});
-
 const legionRepositorySkillFile = z.object({
   path: nonEmptyString,
   content: z.string(),
@@ -1537,7 +1530,6 @@ export const LegionControllerRegisterResponse = z.object({
   generation: z.number().int().positive(),
   secret: nonEmptyString,
   replaces: nonEmptyString.optional(),
-  watchedWorkflows: z.array(legionWatchedWorkflow.partial()).optional(),
   repositorySkills: z.array(legionRepositorySkillFile).optional(),
 });
 
@@ -1549,7 +1541,6 @@ export const LegionControllerSecretResponse = z.object({
   repositoryRole: z.string().optional(),
   repositorySkills: z.array(legionRepositorySkillFile).optional(),
   designGateSteps: z.array(legionDesignStep),
-  watchedWorkflows: z.array(legionWatchedWorkflow),
 });
 
 export const LegionControllerCredentialResponse = z.object({
@@ -1638,8 +1629,6 @@ export const LegionOperatorClaimResponse = z.object({
   budgets: z.object({
     launchFailures: z.number().int().nonnegative(),
     deaths: z.number().int().nonnegative(),
-    promptFailures: z.number().int().nonnegative(),
-    promptRetires: z.number().int().nonnegative(),
   }),
   uncertainStreak: z.number().int().nonnegative(),
   pending: legionDeliveryView.optional(),
@@ -2207,6 +2196,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "lastPause.endedBy|0.kind",
     "lastPause.endedBy|1.kind",
     "lastPause.endedBy|0.session",
+    "projectRelease.result.claims[].role",
     "intakeGiveUps",
     "intakeGiveUps.consumers",
     "intakeGiveUps.consumers[].name",

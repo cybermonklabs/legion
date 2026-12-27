@@ -13,6 +13,7 @@ if [ ! -x "$LEGION_OMP_PATH" ]; then
   echo "FAIL setup: LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an executable file" >&2
   exit 1
 fi
+export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 live_daemon_proof 'claim compaction' claim-compaction \

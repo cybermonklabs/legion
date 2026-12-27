@@ -161,6 +161,11 @@ A fact passes through one pipeline:
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
   The daemon writes the rules of that submission into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
 
+- A review whose submission reached the daemon (`recorded_at`) before the reviewer's entry was first raised decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
+  One that reached it after that raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
+  A step started again within its entry, as a relaunch on another role profile starts it, raises nothing.
+  `recorded_at` moves to a retry's time only where no earlier post can have landed (`attempted_at` is null).
+
 - A CI settlement relays conclusions to the workers and moves no issue's phase.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
@@ -194,13 +199,17 @@ A fact passes through one pipeline:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to; catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch.
 
-- `worker_silence_minutes` makes the daemon send the silent agent no task.
-  An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
-  So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
-  At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
-  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
-  An `owner-step` notice is an Envoy notice and carries no floor.
-  `worker_silence_minutes` bounds only the controller tick's `silent` list and the stalled-tree measure; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
+- The daemon sends each pending task to the claim's role through Envoy. A turn in progress does not hold that send.
+  The card names the delivery ID. An explicit resend can use a new key without changing that ID.
+  The daemon confirms a card when the session takes its recorded event ID. The task settles when that turn ends, or stays owed on a provider refusal.
+  A plugin can recover the same pending task through `POST /legion/v1/claims/task` after Envoy refuses it. A lost publish reply is not a refusal.
+  Each receiving host prevents the other path from starting another turn for a task it has accepted. A recovery answer holds the Envoy send until the host confirms it or reports that it did not reach the agent.
+  The daemon sends no task because a worker is silent. An idle plugin can also ask for its phase's resume task or its architect's owner step.
+- The task floor is the `envoy-task-delivery` daemon API contract. The daemon accepts registration below the floor, but does not give that session a task.
+  At boot the daemon gives an idle older plugin's claim its owed task and moves the claim onto a compatible plugin when its relaunch can install one.
+  A Claude Code worker under Kubernetes keeps its task owed when only the worker image can move it onto a compatible plugin.
+  An `owner-step` notice is not a pending task and carries no floor.
+  `worker_silence_minutes` bounds the controller tick's `silent` list and the stalled-tree measure. `worker_background_hours` bounds only the tick's naming of a worker whose background work is still running.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
@@ -267,14 +276,15 @@ A fact passes through one pipeline:
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
-  Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
-  A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
-  The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
-  The worker lane's five-minute tick also asks each machine to write its owed results that way, so an idle machine writes one within minutes of the store's recovery.
-  A machine keeps an owed result at most a day; after that it logs the result as dropped and never writes it.
-  The result carries an id that every write of it repeats, and the transaction that queues it records the id in `worker_event_ids` and queues nothing when the id is already there, so a write whose commit reply was lost and is made again queues one row.
-  The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
-  Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
+  Worker launches, task send intents, card takes, ends, accepted role notices and send-backs go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+  A task records its intent before Envoy publication.
+  The worker lane counts delivery only when the session takes the matching card, not when the listener stores it.
+  When a publish times out and the store does not record that result, the claim's machine keeps it across rebuilds, but not across daemon restarts.
+  A retry can write the result with the delivery update that records the timeout, or after that update is stored.
+  The worker lane's five-minute tick also retries owed results, including for idle claims.
+  After one day, the machine logs the owed result as dropped instead of writing it.
+  Each attempt uses the same result ID. The outbox records it in `worker_event_ids` in the same transaction as the event, and a repeat queues no second event.
+  The tick deletes IDs after a week, longer than a machine keeps owed results.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.

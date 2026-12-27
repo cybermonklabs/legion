@@ -244,8 +244,9 @@ func (c *liveSession) reconnect(inTurn bool) {
 	sh := dialShimUntilAcked(t, address, lastLaunch(t, c.p.rt, c.token).BootToken)
 	sh.inTurn.Store(inTurn)
 	c.sh = sh
-	role := c.role
+	role, tasks, closed := c.role, c.tasks, make(chan struct{})
 	sh.serve(func() {
+		defer close(closed)
 		for {
 			line, err := sh.lines.ReadBytes('\n')
 			if err != nil {
@@ -262,13 +263,25 @@ func (c *liveSession) reconnect(inTurn bool) {
 				streaming := sh.inTurn.Load()
 				data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 				_ = sh.writer.WriteFrame(shimwire.Response{ID: got.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-			case shimwire.Prompt:
-				message := got.Message
+			}
+		}
+	})
+	sh.serve(func() {
+		for {
+			select {
+			case task, held := <-tasks:
+				if !held {
+					return
+				}
+				message := task.Message
 				if len(message) > 200 {
 					message = message[:200]
 				}
-				t.Logf("the %s was prompted after the restart: %q", role, message)
-				_ = sh.writer.WriteFrame(shimwire.Response{ID: got.ID, Command: shimwire.TypePrompt, Success: true})
+				t.Logf("the %s's session was handed the task %s, which it does not take: %q", role, task.DeliveryID, message)
+			case <-closed:
+				return
+			case <-sh.stopping:
+				return
 			}
 		}
 	})

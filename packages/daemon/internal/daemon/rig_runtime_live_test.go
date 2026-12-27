@@ -130,18 +130,6 @@ type rigRelay struct {
 	mu    sync.Mutex
 	links []*relayLink
 	seq   int
-	ends  atomic.Pointer[relayEnds]
-}
-
-type relayEnds struct {
-	claim   claim.Token
-	drop    chan relayDrop
-	carried []time.Time
-}
-
-type relayDrop struct {
-	at   time.Time
-	conn string
 }
 
 type relayConn struct {
@@ -304,56 +292,14 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 				c.rec.toShim = append(c.rec.toShim, frame)
 				r.mu.Unlock()
 			}
-			if toShim || !r.dropsEnd(c, line) {
-				if _, werr := to.Write(line); werr != nil {
-					return
-				}
+			if _, werr := to.Write(line); werr != nil {
+				return
 			}
 		}
 		if err != nil {
 			return
 		}
 	}
-}
-
-func (r *rigRelay) dropTurnEnd(t testing.TB, token claim.Token) <-chan relayDrop {
-	t.Helper()
-	drop := make(chan relayDrop, 1)
-	ends := &relayEnds{claim: token, drop: drop}
-	if !r.ends.CompareAndSwap(nil, ends) {
-		t.Fatalf("the relay already has a drop armed, for %s; it arms one", r.ends.Load().claim)
-	}
-	return drop
-}
-
-func (r *rigRelay) endsCarried(token claim.Token) []time.Time {
-	ends := r.ends.Load()
-	if ends == nil || ends.claim != token {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(ends.carried)
-}
-
-func (r *rigRelay) dropsEnd(c *relayLink, line []byte) bool {
-	ends := r.ends.Load()
-	if ends == nil || c.rec.claim != ends.claim {
-		return false
-	}
-	frame := relayFrameOf(line)
-	if frame.typ != shimwire.TypeAgentEnd {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ends.drop == nil {
-		ends.carried = append(ends.carried, frame.at)
-		return false
-	}
-	ends.drop <- relayDrop{at: frame.at, conn: c.rec.label()}
-	ends.drop = nil
-	return true
 }
 
 func relayFrameOf(line []byte) relayFrame {

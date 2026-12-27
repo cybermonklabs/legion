@@ -44,8 +44,8 @@ func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $4, $5, 1, 'ses', '/sessions/ses.jsonl', $6, 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $4, $5, 1, 'ses', '/sessions/ses.jsonl', $6, 0, 0)`,
 		string(token), project, tree, issue, string(role), state); err != nil {
 		t.Fatalf("seed the claim %s: %v", token, err)
 	}

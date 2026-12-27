@@ -488,8 +488,8 @@ func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T
 			want claim.Token
 		}{{claim.RoleTester, second}, {claim.RoleReviewer, own}} {
 			_, err := tx.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-				values ($1, 'legion', 'LEGION-1', 'LEGION-1', $2, 1, 'numbered-session', '/sessions/numbered-session.jsonl', 'ready', 0, 0, 0, 0)
+				state, launch_failures, uncertain_streak)
+				values ($1, 'legion', 'LEGION-1', 'LEGION-1', $2, 1, 'numbered-session', '/sessions/numbered-session.jsonl', 'ready', 0, 0)
 				on conflict (token) do update set role = excluded.role`, second, tc.role)
 			must(t, err)
 			if got, err := CheckWorker(t.Context(), records, tx, "LEGION-1", "LEGION", check); err != nil || got != tc.want {

@@ -6,7 +6,7 @@ import (
 )
 
 const ClaimColumns = `token, project, tree, issue, role, generation, session, session_file, state, failure,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak`
+	launch_failures, uncertain_streak`
 
 const WithoutAutovacuum = `do $$
 declare
@@ -26,7 +26,7 @@ func visible(closed string) string {
 select format('legion-infra-infra-%s-%s', i, role), 'infra', 'INFRA-' || root, 'INFRA-' || i, role, 1, 'ses-' || n, '',
 	case when not live then '` + closed + `' when i % 2 = 0 then 'queued'
 		else (array['idle', 'idle', 'idle', 'working', 'launching'])[n % 5 + 1] end,
-	repeat(md5(n::text), 28), 0, 0, 0, 0
+	repeat(md5(n::text), 28), 0, 0
 from generate_series(0, 18641) as n,
 	lateral (select n / 5 + 1 as i) as a,
 	lateral (select case when i <= 800 then 1
@@ -56,7 +56,7 @@ select 'BULK-' || n, 'BULK-' || n, 'BULK', 'bulk issue', 'done', 1, 'done', lpad
 from generate_series(1, %[1]d) as n;
 insert into claims (`+ClaimColumns+`)
 select format('legion-%%s-bulk-%%s-planner', p, n), p, 'BULK-' || n, 'BULK-' || n, 'planner', 1, 'ses-bulk-' || n, '', 'queued',
-	repeat(md5(n::text), 28), 0, 0, 0, 0
+	repeat(md5(n::text), 28), 0, 0
 from generate_series(1, %[1]d) as n,
 	lateral (select case when n <= %[2]d then '%[3]s' else 'bulk' end as p) as o`, count, own, project)
 }

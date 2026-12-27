@@ -29,21 +29,15 @@ func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterThe
 	r.meet(claim.RoleArchitect)
 	r.resumedInItsSession(claim.RoleImplementer)
 
-	prompt := implementer.receive()
+	task := implementer.receive()
 	line := "Working copy: branch " + claim.IssueBranch(r.key) + ", directory " + r.issueDir() + "."
-	if !strings.Contains(prompt.Message, line) || !strings.Contains(prompt.Message, "Issue: "+r.key+". Phase: implementing.") {
-		t.Fatalf("the implementer was sent %q, want its task of implementing %s naming the issue's own working copy, %q", prompt.Message, r.key, line)
+	if !strings.Contains(task.Message, line) || !strings.Contains(task.Message, "Issue: "+r.key+". Phase: implementing.") {
+		t.Fatalf("the implementer was sent %q, want its task of implementing %s naming the issue's own working copy, %q", task.Message, r.key, line)
 	}
-	if !strings.Contains(prompt.Message, "`legion working-copy --branch "+claim.IssueBranch(r.key)+" ") {
-		t.Fatalf("the implementer was sent %q, want its task to prepare the issue's branch with `legion working-copy`", prompt.Message)
+	if !strings.Contains(task.Message, "`legion working-copy --branch "+claim.IssueBranch(r.key)+" ") {
+		t.Fatalf("the implementer was sent %q, want its task to prepare the issue's branch with `legion working-copy`", task.Message)
 	}
-	for _, method := range []string{"AdoptWorkingCopy", "StartAtBranch"} {
-		if calls := r.rt.CallsOf(method); len(calls) != 0 {
-			t.Fatalf("the daemon asked the runtime %d times to %s before or with the implementer's task (%+v), want none: a delivery changes no working copy",
-				len(calls), method, calls)
-		}
-	}
-	step, _ := taskStepOf(prompt)
+	step, _ := taskStepOf(task)
 	r.startChange(implementer, step)
 	if after := r.workspaceState(); after != before {
 		t.Fatalf("the issue's workspace after the task's delivery is %+v, want it as the implementer left it before the move, %+v", after, before)

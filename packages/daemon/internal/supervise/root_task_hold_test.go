@@ -27,6 +27,7 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	t.Parallel()
 	restored := restoredRootTask()
 	h := newBareHarness(t)
+	restored.PluginContract = h.deps.PluginContract
 	h.token = rootToken
 	hears := false
 	h.deps.RootHears = func(_ context.Context, c Claim, d Delivery) (bool, error) {
@@ -42,7 +43,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
 	h.conns.Register(rootToken, h.conn)
-	h.conn.SetStreaming(true)
 	h.start(restored)
 
 	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
@@ -56,7 +56,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending delivery = %+v after a turn the agent started itself, want it unconfirmed", p)
 	}
-	h.conn.SetStreaming(false)
 	h.must(StreamTurnEnd{Claim: rootToken})
 	if p := h.m.Claim().Pending; p == nil || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending delivery after the turn ended = %+v, want the held task still waiting: a task nobody sent is never retired", p)
@@ -65,8 +64,8 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 
 	hears = true
 	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
-	if sent := h.wantPrompts(1)[0]; sent.Message != "a person decided on the tree" {
-		t.Fatalf("prompt = %+v, want the task held while the root had nobody to hear it", sent)
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != restored.Pending.ID || sent.Message != restored.Pending.Task {
+		t.Fatalf("published %+v, want the task held while the root had nobody to hear it", sent)
 	}
 }
 

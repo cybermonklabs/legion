@@ -17,12 +17,6 @@ var (
 	_ runtime.Conns = (*Conns)(nil)
 )
 
-type Prompt struct {
-	DeliveryID string
-	SendID     string
-	Message    string
-}
-
 type WorkspaceWorkRead struct {
 	Issue       string
 	Timeout     time.Duration
@@ -37,7 +31,6 @@ type Compaction struct {
 type Conn struct {
 	seq           uint64
 	mu            sync.Mutex
-	prompts       []Prompt
 	compactions   []Compaction
 	compactGate   chan struct{}
 	compactsHeld  int
@@ -50,7 +43,6 @@ type Conn struct {
 	tokenReads    int
 	shutdowns     int
 	state         runtime.ConnState
-	unresulted    string
 	failures      map[string]error
 }
 
@@ -68,26 +60,6 @@ func (c *Conn) registered(seq uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.seq = seq
-}
-
-func (c *Conn) Prompt(_ context.Context, send runtime.Send, message string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	deliveryID := send.Delivery
-	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, SendID: send.ID, Message: message})
-	if err := c.failures["Prompt"]; err != nil {
-		return err
-	}
-	c.unresulted = deliveryID
-	return nil
-}
-
-func (c *Conn) TakePromptResult() (string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delivery := c.unresulted
-	c.unresulted = ""
-	return delivery, delivery != ""
 }
 
 func (c *Conn) GetState(_ context.Context) (runtime.ConnState, error) {
@@ -250,12 +222,6 @@ func (c *Conn) ModelTotals(_ context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("fake: the shim was asked for its model totals, and the double counts none")
 }
 
-func (c *Conn) Prompts() []Prompt {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]Prompt(nil), c.prompts...)
-}
-
 func (c *Conn) Enrollments() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -267,18 +233,6 @@ func (c *Conn) SetStreaming(streaming bool) {
 	defer c.mu.Unlock()
 	c.state.IsStreaming = streaming
 }
-
-func (c *Conn) FailPrompt(err error) { c.fail("Prompt", err) }
-
-func (c *Conn) RefusePrompt(reason string) {
-	c.fail("Prompt", promptRefusal{reason: reason})
-}
-
-type promptRefusal struct{ reason string }
-
-func (r promptRefusal) Error() string         { return r.reason + ": " + runtime.ErrPromptRefused.Error() }
-func (r promptRefusal) Is(target error) bool  { return target == runtime.ErrPromptRefused }
-func (r promptRefusal) RefusalReason() string { return r.reason }
 
 func (c *Conn) FailGetState(err error) { c.fail("GetState", err) }
 

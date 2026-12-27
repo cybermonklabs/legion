@@ -35,7 +35,7 @@ export function defaultCallBoundMs(role: string | undefined): number {
     : DEFAULT_STALL_LIMITS.callBoundMs;
 }
 
-export function integerSetting(
+function integerSetting(
   env: Record<string, string | undefined>,
   log: StallLimitsLog,
   name: string,

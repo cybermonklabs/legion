@@ -368,7 +368,8 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	r.run.Run(bare, "git", "update-ref", "refs/heads/main", r.head)
 	r.setGitHubPull(false)
 	proxy, ca := loopbackGitHub(t, gitRoot, r.head, r.proxyGitHub)
-	r.cfg.EnvoyURL = newPaneListener(t)
+	r.envoy = sharedPaneEnvoy(t, filepath.Dir(r.rt.paneLogs), r.cfg.NatsURLs[0], r.notices)
+	r.cfg.EnvoyURL = r.envoy.url
 	r.cfg.RoleConfigFiles = map[claim.Role][]string{}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		own := slices.DeleteFunc(slices.Clone(r.overlays[r.token(role)]), func(file string) bool {

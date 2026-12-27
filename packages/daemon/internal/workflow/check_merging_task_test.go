@@ -60,8 +60,8 @@ func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number 
 		t.Fatal(err)
 	}
 	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $4, $5, $6, 'ses-tester-2', '/sessions/ses-tester-2.jsonl', 'ready', 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $4, $5, $6, 'ses-tester-2', '/sessions/ses-tester-2.jsonl', 'ready', 0, 0)`,
 		string(tester2), project, issue.Tree, issue.Key, string(claim.RoleTester), int64(issue.Generation)); err != nil {
 		t.Fatalf("record the claim %s: %v", tester2, err)
 	}

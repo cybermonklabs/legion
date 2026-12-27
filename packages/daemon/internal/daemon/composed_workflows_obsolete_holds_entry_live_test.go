@@ -56,9 +56,9 @@ func TestComposedWorkflowsObsoleteHoldsKeptEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+		locator, launch_failures, uncertain_streak) values
 		($1, $2, $3, $3, 'implementer', 1, 'ses_kept_entry', '', 'idle',
-		jsonb_build_object('runtime', 'tmux', 'claim', $1::text, 'incarnation', '1:2'), 0, 0, 0, 0)`, token, projectToken, key); err != nil {
+		jsonb_build_object('runtime', 'tmux', 'claim', $1::text, 'incarnation', '1:2'), 0, 0)`, token, projectToken, key); err != nil {
 		t.Fatalf("write the claim %s: %v", token, err)
 	}
 	f := obsoleteHoldsFixture{Project: project, Issue: key, Tree: key, Task: "default", Generation: 1}

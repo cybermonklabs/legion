@@ -27,13 +27,13 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	('LEGION-46', 'LEGION-9', 'legion', 'a second child that left the workflow done', 'done', 1, 'done', '000046', 0),
 	('LEGION-47', 'LEGION-9', 'legion', 'a second child whose claims stopped', 'implementing', 1, 'in_progress', '000047', 0);
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
-	('legion-legion-legion-44-implementer', 'legion', 'LEGION-5', 'LEGION-44', 'implementer', 1, 'ses-44a', '', 'queued', 0, 0, 0, 0),
-	('legion-legion-legion-44-tester', 'legion', 'LEGION-5', 'LEGION-44', 'tester', 1, 'ses-44b', '', 'queued', 0, 0, 0, 0),
-	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'queued', 0, 0, 0, 0),
-	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'queued', 0, 0, 0, 0),
-	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'queued', 0, 0, 0, 0),
-	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', 0, 0, 0, 0);
+	launch_failures, uncertain_streak) values
+	('legion-legion-legion-44-implementer', 'legion', 'LEGION-5', 'LEGION-44', 'implementer', 1, 'ses-44a', '', 'queued', 0, 0),
+	('legion-legion-legion-44-tester', 'legion', 'LEGION-5', 'LEGION-44', 'tester', 1, 'ses-44b', '', 'queued', 0, 0),
+	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'queued', 0, 0),
+	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'queued', 0, 0),
+	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'queued', 0, 0),
+	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', 0, 0);
 with paused as (insert into project_pauses (project, began_at, by_kind, reason)
 	values ('LEGION', now(), 'operator', 'the plan rows') returning id, project, began_at)
 insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)

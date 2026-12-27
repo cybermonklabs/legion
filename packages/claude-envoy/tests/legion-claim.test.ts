@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -11,7 +11,7 @@ import {
 } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { settled } from "@legion/test-fixtures/wait"
@@ -38,12 +38,8 @@ beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
 const SESSION = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-const firstTurnNow = (started: () => void): void => {
-  started()
-}
 const scratch: string[] = []
 afterEach(async () => {
-  jest.useRealTimers()
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
@@ -163,7 +159,7 @@ test.each(["project folder", "transcript"] as const)(
 )
 
 // If this test fails because it is brittle, delete it.
-test("registers once the transcript exists, claims the claim token's role soft, says ready, and says it again on a regain", async () => {
+test("registers once the transcript exists, claims the claim token's role soft, says ready, says it again once the role is held, and again on a regain", async () => {
   const configDir = await tempDir()
   const registered = await daemonFixture("register.json")
   const { posted, fetch } = daemonAnswering((path) =>
@@ -207,7 +203,6 @@ test("registers once the transcript exists, claims the claim token's role soft, 
     stop: () => {
       stops += 1
     },
-    onFirstTurn: firstTurnNow,
     pollMs: 5,
   })
 
@@ -235,6 +230,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       },
     },
     { path: "/legion/v1/claims/ready", body: ready },
+    { path: "/legion/v1/claims/ready", body: ready },
   ])
   expect(setRoles).toEqual([
     {
@@ -261,7 +257,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
   expect(lines).toEqual([])
 
   await regain?.("some-other-role", "reclaimed")
-  expect(posted).toHaveLength(2)
+  expect(posted).toHaveLength(3)
   await regain?.(String(registered["claimToken"]), "reregistered")
   expect(posted.at(-1)).toEqual({ path: "/legion/v1/claims/ready", body: ready })
   expect(lines).toEqual([
@@ -358,7 +354,6 @@ test.each([
     stop: () => {
       stops++
     },
-    onFirstTurn: firstTurnNow,
     pollMs: 5,
     roleRetryMs: 5,
   })
@@ -424,7 +419,6 @@ test("a claim that landed logs each of the listener's warnings about it on the p
     stop: () => {
       throw new Error("a claim that landed stops no pane")
     },
-    onFirstTurn: firstTurnNow,
     pollMs: 5,
   })
   await claim.claimed
@@ -436,6 +430,7 @@ test("a claim that landed logs each of the listener's warnings about it on the p
   expect(remembered).toEqual([role])
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
+    "/legion/v1/claims/ready",
     "/legion/v1/claims/ready",
   ])
 })
@@ -469,7 +464,6 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
     stop: () => {
       stops += 1
     },
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
   expect(lines).toEqual([`claims/register registration failed (409): ${refusal["error"]}`])
@@ -506,7 +500,6 @@ test("a role another live session holds stops the pane after it has said it is r
     stop: () => {
       stops += 1
     },
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
   expect(posted.map(({ path }) => path)).toEqual([
@@ -567,7 +560,6 @@ test("a claim refused by a standing claim under this session's own id is asked a
     pollMs: 5,
     roleRetryMs: 5,
     roleWaitMs: 5_000,
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
 
@@ -586,6 +578,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
   expect(remembered).toEqual([token])
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
+    "/legion/v1/claims/ready",
     "/legion/v1/claims/ready",
   ])
   expect(stops).toBe(0)
@@ -639,7 +632,6 @@ test("the wait asks on its own interval until the live window passes, and the gr
     },
     pollMs: 5,
     roleRetryMs: 5,
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
 
@@ -691,7 +683,6 @@ test("a claim under this session's own id that is never granted stops the pane o
     pollMs: 5,
     roleRetryMs: 5,
     roleWaitMs: 40,
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
 
@@ -732,7 +723,6 @@ test("a registration the daemon failed (5xx) stops the pane without replaying", 
     stop: () => {
       stops += 1
     },
-    onFirstTurn: firstTurnNow,
   })
   await claim.claimed
   expect(lines).toEqual(["claims/register registration failed (503): register failed"])
@@ -785,7 +775,6 @@ async function bootOn(
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => undefined,
-    onFirstTurn: firstTurnNow,
     pollMs: 5,
     ...(delay === undefined ? {} : { delay }),
   })
@@ -812,6 +801,7 @@ test("in a pod whose launcher keeps the transcript, the registration waits for t
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
+    "/legion/v1/claims/ready",
   ])
   expect(posted[0]?.body["ompSessionFile"]).toBe(transcript)
 })
@@ -822,16 +812,12 @@ test("a pane no launcher keeps registers once the transcript exists, waiting for
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
+    "/legion/v1/claims/ready",
   ])
   expect(posted[0]?.body["ompSessionFile"]).toBe(transcript)
 })
 
-async function registeredPane(options: {
-  readonly env: Record<string, string>
-  readonly beforeRegistration?: (submitPrompt: () => void) => void
-  readonly registration?: Record<string, unknown>
-}): Promise<{
-  readonly submitPrompt: () => void
+async function registeredPane(registration = registeredClaim): Promise<{
   readonly claim: LegionClaim
   readonly posted: Posted[]
   readonly setRoles: SetRoleInput[]
@@ -844,15 +830,13 @@ async function registeredPane(options: {
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
   const { posted, fetch } = daemonAnswering((path) =>
     path.endsWith("/claims/register")
-      ? Response.json(options.registration ?? registeredClaim)
+      ? Response.json(registration)
       : new Response(null, { status: 204 }),
   )
   const setRoles: SetRoleInput[] = []
   const remembered: string[] = []
   const lines: string[] = []
   let stops = 0
-  let reportFirstTurn: (() => void) | undefined
-  const submitPrompt = (): void => reportFirstTurn?.()
   const claim = startLegionClaim({
     pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
     sessionID: SESSION,
@@ -882,29 +866,20 @@ async function registeredPane(options: {
     stop: () => {
       stops += 1
     },
-    onFirstTurn: (started) => {
-      reportFirstTurn = started
-    },
-    env: options.env,
     pollMs: 5,
   })
-  options.beforeRegistration?.(submitPrompt)
   await claim.booted
-  return { submitPrompt, claim, posted, setRoles, remembered, lines, stops: () => stops }
+  return { claim, posted, setRoles, remembered, lines, stops: () => stops }
 }
 
-test("the name is taken at the turn the server signals, not at the boot, and two turns take it once", async () => {
-  const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" } })
+test("a Claude pane claims its Envoy role during boot without submitting a prompt", async () => {
+  const pane = await registeredPane()
 
   expect(pane.posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
+    "/legion/v1/claims/ready",
   ])
-  expect(pane.setRoles).toEqual([])
-
-  pane.submitPrompt()
-  pane.submitPrompt()
-  await pane.claim.claimed
 
   const token = String(registeredClaim["claimToken"])
   expect(pane.setRoles).toEqual([
@@ -917,17 +892,14 @@ test("the name is taken at the turn the server signals, not at the boot, and two
       clientInstanceID: INSTANCE,
     },
   ])
+  await pane.claim.claimed
   expect(pane.remembered).toEqual([token])
   expect(pane.stops()).toBe(0)
   expect(pane.lines).toEqual([])
 })
 
 test("a registration that replaces a session has the claim name that session as its predecessor", async () => {
-  const pane = await registeredPane({
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
-    registration: { ...registeredClaim, replaces: "ses_replaced" },
-  })
-  pane.submitPrompt()
+  const pane = await registeredPane({ ...registeredClaim, replaces: "ses_replaced" })
   await pane.claim.claimed
 
   expect(pane.setRoles).toEqual([
@@ -942,45 +914,6 @@ test("a registration that replaces a session has the claim name that session as 
     },
   ])
   expect(pane.stops()).toBe(0)
-})
-
-test("a prompt submitted before the boot registered its step takes no name, the next one does", async () => {
-  jest.useFakeTimers()
-  const pane = await registeredPane({
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
-    beforeRegistration: (submitPrompt) => submitPrompt(),
-  })
-
-  jest.advanceTimersByTime(599_999)
-  await turn()
-  expect(pane.posted.map(({ path }) => path)).toEqual([
-    "/legion/v1/claims/register",
-    "/legion/v1/claims/ready",
-  ])
-  expect(pane.setRoles).toEqual([])
-
-  pane.submitPrompt()
-  await pane.claim.claimed
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
-  expect(pane.stops()).toBe(0)
-})
-
-test("a pane that submits no prompt takes its name at the bound its environment sets", async () => {
-  const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "5" } })
-  await pane.claim.claimed
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
-  expect(pane.stops()).toBe(0)
-})
-
-// If this test fails because it is brittle, delete it.
-test("a bound this pane's environment states badly is warned about on the pane's own log line", async () => {
-  const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "soon" } })
-  pane.submitPrompt()
-  await pane.claim.claimed
-  expect(pane.lines).toEqual([
-    'warn: legion: LEGION_CLAIM_FIRST_TURN_BOUND_MS is not an integer of 0 or more; using 30000 {"value":"soon"}',
-  ])
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
 })
 
 // If this test fails because it is brittle, delete it.

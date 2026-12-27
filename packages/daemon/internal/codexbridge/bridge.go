@@ -253,12 +253,23 @@ func (b *bridge) fromShim(frame shimwire.Frame) error {
 	return b.reply(id, frame.FrameType(), "the Codex bridge does not support this worker request")
 }
 
+// codeSessionBusy is the response code for a prompt that finds a turn already running.
+const codeSessionBusy = "session_busy"
+
+// turnFailure is what Codex reported about a failed turn.
+type turnFailure struct {
+	Message    string
+	HTTPStatus int
+	Code       string
+	Retryable  bool
+}
+
 func (b *bridge) startTurn(prompt shimwire.Prompt) error {
-	if prompt.ID == "" || prompt.DeliveryID == "" || prompt.Message == "" {
-		return b.reply(prompt.ID, shimwire.TypePrompt, "the prompt requires a request ID, delivery ID, and text")
+	if prompt.ID == "" || prompt.Message == "" {
+		return b.reply(prompt.ID, shimwire.TypePrompt, "the prompt requires a request ID and text")
 	}
 	if b.starting != nil || b.active != nil {
-		return b.shim.WriteFrame(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Error: "Codex is already running a turn", Code: shimwire.CodeSessionBusy})
+		return b.shim.WriteFrame(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Error: "Codex is already running a turn", Code: codeSessionBusy})
 	}
 	if branch, dir := taskDirectory(prompt.Message); dir != "" {
 		canonical, err := workspace.TaskDir(b.issueWorkspace, branch)
@@ -525,7 +536,7 @@ func (b *bridge) toolActivity(frame shimwire.Frame) error {
 
 func (b *bridge) begin(turnID string, prompt shimwire.Prompt) error {
 	b.active = &activeTurn{id: turnID, promptID: prompt.ID, promptText: prompt.Message}
-	if err := b.shim.WriteFrame(shimwire.AgentStart{DeliveryID: prompt.DeliveryID}); err != nil {
+	if err := b.shim.WriteFrame(shimwire.AgentStart{}); err != nil {
 		return err
 	}
 	b.lifecycle(roleEvent{Event: "turn-started", Text: prompt.Message})
@@ -543,51 +554,31 @@ func (b *bridge) end(turn nativeTurn) error {
 	if err := b.shim.WriteFrame(shimwire.AgentEnd{}); err != nil {
 		return err
 	}
-	result := shimwire.PromptResult{ID: active.promptID, AgentInvoked: true, TurnSequence: b.turnSequence}
 	failure := turn.Error
 	if failure == nil {
 		failure = active.failure
 	}
 	refused := turn.Status != "completed" || failure != nil
 	provider := providerFailure(failure)
-	if active.promptID != "" {
-		switch {
-		case turn.Status == "interrupted":
-			result.Status = "aborted"
-		case !refused:
-			result.Status = shimwire.PromptStatusCompleted
-		default:
-			result.Status = "error"
-			result.Error = provider
-			if result.Error == nil {
-				result.Error = &shimwire.PromptError{Message: "Codex reported a failed turn"}
-			}
-		}
-		if err := b.shim.WriteFrame(result); err != nil {
-			return err
-		}
-	}
 	event := roleEvent{Event: "turn-ended", TurnID: turn.ID, LastAssistantText: active.assistantText, Refused: refused}
-	if active.promptID == "" {
-		switch {
-		case !refused:
-			event.Outcome = &roleTurnOutcome{Sequence: b.turnSequence}
-		case provider != nil && (turn.Status == "failed" || turn.Status == "completed"):
-			event.Outcome = &roleTurnOutcome{
-				Sequence:      b.turnSequence,
-				ProviderError: &roleProviderError{Message: provider.Message, HTTPStatus: provider.HTTPStatus, Code: provider.Code},
-			}
+	switch {
+	case !refused:
+		event.Outcome = &roleTurnOutcome{Sequence: b.turnSequence}
+	case provider != nil && (turn.Status == "failed" || turn.Status == "completed"):
+		event.Outcome = &roleTurnOutcome{
+			Sequence:      b.turnSequence,
+			ProviderError: &roleProviderError{Message: provider.Message, HTTPStatus: provider.HTTPStatus, Code: provider.Code},
 		}
 	}
 	b.lifecycle(event)
 	return nil
 }
 
-func providerFailure(failure *nativeTurnError) *shimwire.PromptError {
+func providerFailure(failure *nativeTurnError) *turnFailure {
 	if failure == nil {
 		return nil
 	}
-	result := &shimwire.PromptError{Message: "Codex reported a failed turn"}
+	result := &turnFailure{Message: "Codex reported a failed turn"}
 	var kind string
 	if json.Unmarshal(failure.Info, &kind) == nil {
 		switch kind {

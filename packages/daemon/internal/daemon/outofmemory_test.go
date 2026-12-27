@@ -19,7 +19,10 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 
 	rig.handle(worked, supervise.RequestDeliver{Claim: rig.tokens[worked], Task: task, ID: "outbox:1229",
 		Phase: phase.Implementing, Generation: 1})
-	rig.handle(worked, supervise.StreamTurnStart{Claim: rig.tokens[worked]})
+	rig.awaitClaim(worked, "the task to be published", func(c supervise.Claim) bool {
+		return c.Pending != nil && !c.Pending.DeliveredAt.IsZero()
+	})
+	rig.takesTask(worked)
 	if c := rig.claimOf(worked); c.Pending == nil || c.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the %s holds %+v in state %s, want a confirmed delivery it is working", worked, c.Pending, c.State)
 	}
@@ -38,6 +41,7 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 			func(c supervise.Claim) bool { return podOf(c.Locator) == podUpdateReplacementPod })
 	}
 
+	workedBefore, idleBefore := len(rig.published(worked)), len(rig.published(idle))
 	next := rig.restart()
 
 	if p := next.claimOf(worked).Pending; p == nil || !p.Interrupted || !p.OutOfMemory {
@@ -48,20 +52,20 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 		next.settle(role)
 	}
 
-	prompts := next.workers[worked].Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the relaunched %s was sent %+v, want its task once", worked, prompts)
+	tasks := next.published(worked)[workedBefore:]
+	if len(tasks) != 1 {
+		t.Fatalf("the relaunched %s was sent %+v, want its task once", worked, tasks)
 	}
-	sent := prompts[0].Message
+	sent := tasks[0].Message
 	switch {
 	case !strings.Contains(sent, task):
-		t.Errorf("the re-sent prompt does not carry the task %q: %q", task, sent)
+		t.Errorf("the re-sent task does not carry the task %q: %q", task, sent)
 	case !strings.HasPrefix(sent, "Your previous turn on this task was interrupted"):
-		t.Errorf("the re-sent prompt does not begin with the interrupted sentence: %q", sent)
+		t.Errorf("the re-sent task does not begin with the interrupted sentence: %q", sent)
 	case !strings.Contains(sent, "ran out of memory"):
-		t.Errorf("the re-sent prompt does not say the pod ran out of memory: %q", sent)
+		t.Errorf("the re-sent task does not say the pod ran out of memory: %q", sent)
 	}
-	if sent := next.workers[idle].Prompts(); len(sent) != 0 {
+	if sent := next.published(idle)[idleBefore:]; len(sent) != 0 {
 		t.Fatalf("the %s, which held no task, was sent %+v; the note belongs to the turn the end cut off", idle, sent)
 	}
 }

@@ -26,7 +26,6 @@ import {
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   roleToken,
-  slackMentionTopic,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
@@ -206,6 +205,7 @@ mock.module("@oh-my-pi/pi-ai/error", () => ({
 
 const environmentKeys = [
   "ENVOY_NATS_URL",
+  "NATS_AUTH",
   "ENVOY_URL",
   "LEGION_CONTROLLER",
   "LEGION_CONTROLLER_START_MESSAGE",
@@ -221,7 +221,6 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
-  "LEGION_SLACK_CHANNELS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
   "LEGION_STALL_ARCHITECT_AFTER",
@@ -810,7 +809,6 @@ async function claimPane(options: {
   process.env.LEGION_ROLE = options.role;
   process.env.LEGION_WORKSPACE = workspace;
   process.env.LEGION_STATE_DIR = stateDir;
-  process.env.LEGION_CLAIM_FIRST_TURN_BOUND_MS = "3600000";
 
   const requests: DaemonRequest[] = [];
   let readyAttempts = 0;
@@ -1492,10 +1490,7 @@ describe("live arm launch", () => {
 const isRoleSetPath = (path: string): boolean =>
   path === "/v1/roles/set" || path === "/v1/roles/set-if-holder";
 
-async function firstTurn(pane: ClaimPane): Promise<void> {
-  const agentStart = pane.handlersFor("agent_start").at(-1);
-  if (agentStart === undefined) throw new Error("the entry registered no agent_start handler");
-  await agentStart({}, pane.context);
+async function waitForRoleClaim(pane: ClaimPane): Promise<void> {
   const claimed = (): boolean =>
     pane.requests.some(
       (request) =>
@@ -1505,7 +1500,23 @@ async function firstTurn(pane: ClaimPane): Promise<void> {
         "role" in request.body &&
         request.body.role === pane.claimToken
     );
-  await until("the session's first turn to claim its Envoy role", claimed);
+  await until("the boot to claim its Envoy role", claimed);
+}
+
+async function waitForClaimedReady(pane: ClaimPane): Promise<void> {
+  await waitForRoleClaim(pane);
+  const readyAfterClaim = (): boolean => {
+    const claim = pane.requests.findIndex(
+      (request) =>
+        isRoleSetPath(request.path) &&
+        typeof request.body === "object" &&
+        request.body !== null &&
+        "role" in request.body &&
+        request.body.role === pane.claimToken
+    );
+    return pane.requests.slice(claim + 1).some((request) => request.path === "/legion/v1/claims/ready");
+  };
+  await until("the boot to tell the daemon ready again once it holds its role", readyAfterClaim);
 }
 
 const daemonRequests = <T extends { readonly path: string }>(requests: readonly T[]) =>
@@ -1648,7 +1659,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         instances: [],
         managedSessions: new Set(),
         regained: undefined,
-        slackRoleOwned: false,
         controllerProcess: false,
       },
       injectedUserTurns: new Map(),
@@ -1810,7 +1820,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       "LEGION_CONTROLLER_SECRET or LEGION_CONTROLLER_SECRET_FILE is required to claim the controller."
     );
   });
-  test("a claim registers, reports ready, measures nothing, and takes its Envoy role at the session's first turn", async () => {
+  test("a claim registers, reports ready, measures nothing, and takes its Envoy role during boot", async () => {
     const calls: string[] = [];
     const pane = await bootPane({
       role: "tester",
@@ -1841,9 +1851,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       },
     ]);
-    expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
-
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     const roleClaimBody = {
       session_id: "ses_worker",
@@ -1871,7 +1879,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
     answer = { ...pane.registration, replaces: "ses_worker_before" };
     await pane.start();
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     const roleClaims = pane.requests.filter((request) => request.path === "/v1/roles/set");
     expect(roleClaims.map((request) => request.body)).toEqual([
@@ -1980,6 +1988,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       sessionFile: rootFile,
     });
     expect(root.tools.find((tool) => tool.name === "legion")).toBeDefined();
+    await waitForClaimedReady(root);
     const requestsAfterRoot = root.requests.length;
 
     const subagent = await createPi();
@@ -2408,6 +2417,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           return undefined;
         },
       });
+      await waitForClaimedReady(booted);
       const legionTool = booted.tools.find((tool) => tool.name === "legion");
       if (legionTool === undefined) throw new Error("the worker has no legion tool");
       return {
@@ -3359,6 +3369,43 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await turnsUntil("the run's start to name the card", () => carried().length === 1);
       expect(carried()).toEqual(["outbox:42"]);
     });
+
+    test.each([
+      ["envoy.role.forward.legion-task:outbox:42", "outbox:42"],
+      ["legion-task:outbox:42.a1b2c3d4e5f60718", "outbox:42.a1b2c3d4e5f60718"],
+      ["agent.ses_peer.0123456789abcdef0123456789abcdef", undefined],
+      ["envoy.role.forward.publish.0123456789abcdef0123456789abcdef", undefined],
+    ] as const)(
+      "a run that read the task card stamped %s and ended before its first request names %s as carried",
+      async (dedupeKey, carried) => {
+        const worker = await bootStalling({});
+        await worker.arrives({
+          message: {
+            role: "custom",
+            customType: "envoy-message",
+            content: "Write the retro of REPO-43.",
+            display: true,
+            timestamp: Date.now(),
+            details: { event_id: "evt-task-1", dedupe_key: dedupeKey, envoyCard: "evt-task-1", handOver: "idle" },
+          },
+        });
+        const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+        await worker.starts();
+        await hook(worker.handlers, "session_stop")(
+          { ...settlingOn(""), last_assistant_message: undefined },
+          worker.context
+        );
+        await worker.ends({ messages: [reply, { role: "user" }] });
+        const [outcome] = turnOutcomes(worker);
+        expect(outcome).toMatchObject({
+          outcome: "refused",
+          message: "Oh My Pi ended this run with no reply and sent no provider request for it",
+          unprompted: true,
+        });
+        if (carried === undefined) expect(outcome).not.toHaveProperty("carried");
+        else expect(outcome).toMatchObject({ carried });
+      }
+    );
 
     test.each(["legion-workspace-recreated", "other-context-note"])(
       "an idle context-only %s message preserves the owed resume reminder",
@@ -4554,13 +4601,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         expect(readyPosts()).toBe(failed);
         jest.advanceTimersByTime(1);
         await turn();
-        expect(readyPosts()).toBe(failed + 1);
+        expect(readyPosts()).toBeGreaterThanOrEqual(failed + 1);
       }
       await booting;
     } finally {
       jest.useRealTimers();
     }
-    expect(readyPosts()).toBe(3);
+    await until("the ready after the role claim", () => readyPosts() === 4);
     expect(recovered.exits).toEqual([]);
   });
 
@@ -4631,7 +4678,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
     });
     await pane.start();
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     holder = "";
     pane.intervals[0]?.();
@@ -4738,6 +4785,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
       pane.activeTools.push(...MEASURED_TOOLS);
       await pane.start();
+      await waitForClaimedReady(pane);
       return {
         pane,
         calls,
@@ -4774,6 +4822,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           (request) => request.path === "/legion/v1/claims/ready"
         )
       ).toEqual([
+        {
+          path: "/legion/v1/claims/ready",
+          body: {
+            claimToken: session.pane.claimToken,
+            sessionId: "ses_capability_due",
+            secret: session.pane.registration.secret,
+            generation: session.pane.registration.generation,
+          },
+        },
         {
           path: "/legion/v1/claims/ready",
           body: {
@@ -5077,8 +5134,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_refused",
         ready: (attempt) => {
-          if (attempt === 2) return Response.json({ error: "claim is suspended" }, { status: 409 });
-          if (attempt === 3) throw new Error("connection refused");
+          if (attempt === 3) return Response.json({ error: "claim is suspended" }, { status: 409 });
+          if (attempt === 4) throw new Error("connection refused");
           return new Response(null, { status: 204 });
         },
       });
@@ -5221,7 +5278,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_hung",
         ready: (attempt) =>
-          attempt === 2
+          attempt === 3
             ? Promise.withResolvers<Response>().promise
             : new Response(null, { status: 204 }),
       });
@@ -5483,7 +5540,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
 
 async function daemonController(
   sessionId: string,
-  channels: string | undefined,
   options: Omit<LaunchedControllerOptions, "sessionId" | "stateFixture"> = {}
 ): Promise<LaunchedController> {
   const secrets = await mkdtemp(path.join(os.tmpdir(), "legion-controller-boot-"));
@@ -5491,8 +5547,6 @@ async function daemonController(
   const bootFile = path.join(secrets, "LEGION_BOOT_TOKEN");
   await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
   process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-  if (channels === undefined) delete process.env.LEGION_SLACK_CHANNELS;
-  else process.env.LEGION_SLACK_CHANNELS = channels;
   const controller = await launchedController({
     ...options,
     sessionId,
@@ -6668,7 +6722,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
         delete process.env.LEGION_CONTROLLER_SECRET_FILE;
         process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-        process.env.LEGION_SLACK_CHANNELS = "";
       },
       [
         {
@@ -6771,7 +6824,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     const readyAt = Date.UTC(2026, 10, 14, 9, 30);
     setSystemTime(new Date(readyAt));
     let commandNotices: CommandNotice[];
@@ -6825,7 +6877,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await writeFile(bootFile, `${staleBootToken}\n`, { mode: 0o600 });
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     try {
       await controller.handlers.get("session_start")?.(
         {},
@@ -6867,7 +6918,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     let warnings: LoggedWarning[];
     let elapsedMs: number;
     try {
@@ -6939,7 +6989,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       delete process.env.LEGION_CONTROLLER_SECRET_FILE;
       delete process.env.LEGION_CONTROLLER_START_MESSAGE;
       process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-      process.env.LEGION_SLACK_CHANNELS = "";
       let elapsedMs: number;
       let warnings: LoggedWarning[];
       try {
@@ -6993,7 +7042,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     try {
       await controller.handlers.get("session_start")?.(
         {},
@@ -7043,7 +7091,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     const notices: CommandNotice[] = [];
     let failure: unknown;
     try {
@@ -7127,7 +7174,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     let failure: unknown;
     let elapsedMs = 0;
     let warnings: LoggedWarning[] = [];
@@ -7237,7 +7283,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     try {
       await controller.handlers.get("session_start")?.(
         {},
@@ -7655,263 +7700,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(resumedRegistration).not.toContain(topic);
   });
 
-  describe("the project's Slack channels", () => {
-    const mention = (channel: string) => `notifications.slack.*.${channel}.mention`;
-    const slackAmong = (topics: readonly string[]) =>
-      topics.filter((topic) => topic.startsWith("notifications.slack."));
-    const registeredSlack = (requests: DaemonRequest[]) =>
-      requests.filter(
-        (request) =>
-          request.path === "/v1/interests/subscribe" &&
-          JSON.stringify(request.body).includes("notifications.slack.")
-      );
-    const resume = async (first: LaunchedController, sessionId: string, channels: string) => {
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      process.env.LEGION_SLACK_CHANNELS = channels;
-      const resumed = await createPi();
-      legionExtension(resumed.pi);
-      const context = first.context(sessionId);
-      await resumed.handlers.get("session_start")?.(
-        {},
-        {
-          ...context,
-          sessionManager: {
-            ...context.sessionManager,
-            getBranch: () => [
-              { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
-            ],
-          },
-        }
-      );
-      return resumed;
-    };
-
-    test("the daemon's controller registers each channel's mentions while it holds its role, and once the role ends unregisters them with its lane and registers neither again", async () => {
-      const lane = "notifications.legion.omp.controller";
-      const controller = await daemonController("ses_controller_slack", "C00000000,G00000001");
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      const context = controller.context("ses_controller_slack");
-      await controller.handlers.get("session_start")?.(
-        {},
-        {
-          ...context,
-          setInterval: (callback) => ticks.push(callback),
-          ui: {
-            notify: (message) => {
-              if (message.includes("this session no longer holds it")) refused.resolve();
-            },
-          },
-        }
-      );
-
-      expect(controller.exits).toEqual([]);
-      const held = registeredTopics(controller.requests, "ses_controller_slack");
-      expect(slackAmong(held)).toEqual([mention("C00000000"), mention("G00000001")]);
-      expect(held).toContain(lane);
-      expect(slackAmong(await followedTopics(controller, context))).toEqual([
-        mention("C00000000"),
-        mention("G00000001"),
-      ]);
-
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await second.handlers.get("session_start")?.({}, controller.context("ses_controller_other"));
-      for (const tick of ticks) tick();
-      await settled("the notice that this session no longer holds the role", refused.promise);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      const requestsBeforeEnd = controller.requests.length;
-      for (const tick of ticks) tick();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-
-      expect(unregisteredTopics(controller.requests, "ses_controller_slack")).toEqual([
-        [lane, mention("C00000000"), mention("G00000001")],
-      ]);
-      const afterEnd = registeredTopics(
-        controller.requests.slice(requestsBeforeEnd),
-        "ses_controller_slack"
-      );
-      expect(afterEnd).toContain("notifications.agent.ses_controller_slack");
-      expect(afterEnd).not.toContain(lane);
-      expect(slackAmong(afterEnd)).toEqual([]);
-    });
-
-    test("a resumed controller takes the list it is launched with: a removed channel, and every channel of an emptied list, are no longer heard", async () => {
-      const first = await daemonController("ses_controller_slack_resume", "C00000000,G00000001");
-      await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_resume"));
-
-      for (const [channels, want] of [
-        ["G00000001", [mention("G00000001")]],
-        ["", []],
-      ] as const) {
-        const before = first.requests.length;
-        await resume(first, "ses_controller_slack_resume", channels);
-        const registered = registeredTopics(
-          first.requests.slice(before),
-          "ses_controller_slack_resume"
-        );
-        expect(registered).toContain("notifications.agent.ses_controller_slack_resume");
-        expect(slackAmong(registered)).toEqual([...want]);
-      }
-    });
-
-    test("a resume unregisters a stored Slack topic its ledger does not remember, for a channel its list does not name, and never hears it", async () => {
-      const old = mention("COLD00001");
-      const kept = "notifications.dispatch.issue.LEGION-1.>";
-      const first = await daemonController("ses_controller_slack_old", "");
-      await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_old"));
-      const subscribe = first.tools.find((tool) => tool.name === "envoy_subscribe");
-      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-      await subscribe.execute(
-        "subscribe-by-hand",
-        { topics: [old, kept] },
-        undefined,
-        undefined,
-        first.context("ses_controller_slack_old")
-      );
-      expect(registeredSlack(first.requests)).toHaveLength(1);
-
-      const requestsBefore = first.requests.length;
-      await resume(first, "ses_controller_slack_old", "");
-
-      const resumed = registeredTopics(
-        first.requests.slice(requestsBefore),
-        "ses_controller_slack_old"
-      );
-      expect(resumed).not.toContain(old);
-      expect(resumed).toContain(kept);
-      const unsubscribed = first.requests
-        .slice(requestsBefore)
-        .filter((request) => request.path === "/v1/interests/unsubscribe");
-      expect(unsubscribed).toEqual([
-        {
-          path: "/v1/interests/unsubscribe",
-          body: { session_id: "ses_controller_slack_old", topics: [old] },
-        },
-      ]);
-    });
-
-    test("a resume retires a listed channel's stored Slack interest its ledger does not remember too, so losing the role leaves no Slack subscription", async () => {
-      const persisted = "notifications.slack.T00000000.C00000000.mention";
-      const first = await daemonController("ses_controller_slack_owned", "");
-      await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_owned"));
-      const subscribe = first.tools.find((tool) => tool.name === "envoy_subscribe");
-      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-      await subscribe.execute(
-        "subscribe-by-hand",
-        { topics: [persisted] },
-        undefined,
-        undefined,
-        first.context("ses_controller_slack_owned")
-      );
-
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      process.env.LEGION_SLACK_CHANNELS = "C00000000";
-      const requestsBefore = first.requests.length;
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      const resumed = await createPi();
-      legionExtension(resumed.pi);
-      const context = first.context("ses_controller_slack_owned");
-      await resumed.handlers.get("session_start")?.(
-        {},
-        {
-          ...context,
-          setInterval: (callback) => ticks.push(callback),
-          ui: {
-            notify: (message) => {
-              if (message.includes("this session no longer holds it")) refused.resolve();
-            },
-          },
-          sessionManager: {
-            ...context.sessionManager,
-            getBranch: () => [
-              { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
-            ],
-          },
-        }
-      );
-      const owned = () =>
-        slackAmong(
-          registeredTopics(first.requests.slice(requestsBefore), "ses_controller_slack_owned")
-        );
-      expect(owned()).toEqual([mention("C00000000")]);
-      expect(
-        first.requests
-          .slice(requestsBefore)
-          .filter((request) => request.path === "/v1/interests/unsubscribe")
-      ).toEqual([
-        {
-          path: "/v1/interests/unsubscribe",
-          body: { session_id: "ses_controller_slack_owned", topics: [persisted] },
-        },
-      ]);
-
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await second.handlers.get("session_start")?.({}, first.context("ses_controller_slack_other"));
-      const requestsBeforeEnd = first.requests.length;
-      for (const tick of ticks) tick();
-      await settled("the notice that this session no longer holds the role", refused.promise);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      for (const tick of ticks) tick();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-
-      expect(unregisteredTopics(first.requests.slice(requestsBeforeEnd))).toEqual([
-        ["notifications.legion.omp.controller", mention("C00000000")],
-      ]);
-      expect(owned()).toEqual([]);
-    });
-
-    test("an operator's controller hears no Slack channel, whatever LEGION_SLACK_CHANNELS it inherited", async () => {
-      process.env.LEGION_SLACK_CHANNELS = "C00000001";
-      const controller = await launchedController({ sessionId: "ses_controller_operator_slack" });
-      const context = controller.context("ses_controller_operator_slack");
-      await startOperatorController(controller, context);
-
-      expect(controller.exits).toEqual([]);
-      const registered = registeredTopics(controller.requests, "ses_controller_operator_slack");
-      expect(registered).toContain("notifications.legion.omp.controller");
-      expect(slackAmong(registered)).toEqual([]);
-      expect(slackAmong(await followedTopics(controller, context))).toEqual([]);
-    });
-
-    for (const [name, channels, why] of [
-      [
-        "without the variable",
-        undefined,
-        "LEGION_SLACK_CHANNELS is required for the controller the daemon launches",
-      ],
-      [
-        "with an entry that is not a channel id",
-        "C00000000,general",
-        'LEGION_SLACK_CHANNELS entry "general" is not a Slack channel id (C or G, then capital letters and digits)',
-      ],
-    ] as const) {
-      test(`the daemon's controller ${name} refuses its claim and exits`, async () => {
-        const controller = await daemonController("ses_controller_slack_bad", channels);
-        const { errors } = await loggedErrors(() =>
-          Promise.resolve(
-            controller.handlers.get("session_start")?.(
-              {},
-              controller.context("ses_controller_slack_bad")
-            )
-          ).catch(() => undefined)
-        );
-        expect(errors.join("\n")).toContain(why);
-        expect(controller.exits).toEqual([1]);
-        expect(controller.requests.map((request) => request.path)).not.toContain(
-          "/legion/v1/claims/register"
-        );
-      });
-    }
-  });
-
   describe("watched workflows", () => {
     const lane = "notifications.legion.omp.controller";
-    const mention = slackMentionTopic("C00000000");
     const scheduled = githubDefaultBranchWorkflowSubject(
       "acme",
       "widgets",
@@ -7929,28 +7719,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const watchedAmong = (topics: readonly string[]) =>
       topics.filter((topic) => isGithubDefaultBranchWorkflowSubject(topic));
 
-    test("watched workflows: the controller registers no workflow topics when the daemon names none", async () => {
-      const sessionId = "ses_controller_watched_routed";
-      const controller = await daemonController(sessionId, "C00000000", {
-        daemonContract: PLUGIN_CONTRACT,
-      });
-      const context = controller.context(sessionId);
-      await controller.handlers.get("session_start")?.({}, context);
-      await turn();
-
-      expect(controller.exits).toEqual([]);
-      const held = registeredTopics(controller.requests, sessionId);
-      expect(held).toContain(lane);
-      expect(held).toContain(mention);
-      expect(watchedAmong(held)).toEqual([]);
-      expect(watchedAmong(await followedTopics(controller, context))).toEqual([]);
-    });
-
     test("watched workflows: a resumed controller drops legacy watched topics before it claims, even while the edge cannot read their repositories", async () => {
       const sessionId = "ses_controller_watched_resume";
       let resumed = false;
       let withheldAfterResume = 0;
-      const controller = await daemonController(sessionId, "", {
+      const controller = await daemonController(sessionId, {
         answer: (route, body) => {
           if (!resumed || route !== "/v1/interests/subscribe") return undefined;
           const topics = Array.isArray(body?.topics) ? body.topics : [];
@@ -8378,7 +8151,7 @@ function registrationBeforeClaim(
 describe.skipIf(skip)("a Legion session's title", () => {
   test("a phase worker is titled by its role and issue before its role claim registers it with Envoy", async () => {
     const worker = await bootPane({ role: "implementer" });
-    await firstTurn(worker);
+    await waitForRoleClaim(worker);
 
     expect(worker.title.set).toEqual(["Legion implementer · REPO-43"]);
     expect(registrationBeforeClaim(worker.requests, worker.claimToken)).toMatchObject({
@@ -8401,7 +8174,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
       issue: "REPO-42",
       sessionId: "ses_root_title",
     });
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     expect(pane.title.set).toEqual(["Legion architect · REPO-42"]);
     expect(registrationBeforeClaim(pane.requests, pane.claimToken)).toMatchObject({
@@ -8451,7 +8224,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
       role: "reviewer",
       title: { name: "Reviewing the flaky e2e", source: "user" },
     });
-    await firstTurn(worker);
+    await waitForRoleClaim(worker);
 
     expect(worker.title.set).toEqual([]);
     expect(registrationBeforeClaim(worker.requests, worker.claimToken)).toMatchObject({

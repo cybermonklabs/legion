@@ -725,8 +725,8 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'LEGION', $2, $2, 'architect', 1, 'ses_architect', '', 'working', 0, 0, 0, 0)`, token, root); err != nil {
+			state, launch_failures, uncertain_streak)
+			values ($1, 'LEGION', $2, $2, 'architect', 1, 'ses_architect', '', 'working', 0, 0)`, token, root); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)

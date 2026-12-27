@@ -39,10 +39,11 @@ func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
 	h.wantPrompts(prompts)
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 
 	stored, ok := h.store.delivery(testToken)
 	if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Kept, []byte(keptDecision)) {
-		t.Fatalf("the stored delivery after the turn started = %+v (held %t), want it confirmed and still naming %q",
+		t.Fatalf("the stored delivery after the take = %+v (held %t), want it confirmed and still naming %q",
 			stored, ok, keptDecision)
 	}
 

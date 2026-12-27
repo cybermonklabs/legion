@@ -68,6 +68,7 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 - A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and the role stops after that turn ends, with no deadline.
   A turn whose prompt's result is still to come ends when that result comes.
+  A role whose turn ended on a provider error keeps the task that turn took, so it is owed a launch for it.
   The row asks again ten minutes after each such answer (`pauseStopWait`), and a boot while the project is paused asks each such stop again at once.
 
 - A start still in flight is cancelled, and a launch under way (`launching`, `shim_connected` or `registered`) is stopped at once, since its agent has run no turn.

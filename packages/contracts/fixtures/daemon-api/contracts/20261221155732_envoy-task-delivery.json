@@ -1,0 +1,29 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "architect.failure.attempts.promptFailures",
+        "architect.failure.attempts.promptRetires",
+        "claims.*.claim.failure.attempts.promptFailures",
+        "claims.*.claim.failure.attempts.promptRetires",
+        "workers.*.claim.failure.attempts.promptFailures",
+        "workers.*.claim.failure.attempts.promptRetires"
+      ]
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.architect.failure.attempts.promptFailures",
+        "issues.*.architect.failure.attempts.promptRetires",
+        "issues.*.claims.*.claim.failure.attempts.promptFailures",
+        "issues.*.claims.*.claim.failure.attempts.promptRetires",
+        "issues.*.workers.*.claim.failure.attempts.promptFailures",
+        "issues.*.workers.*.claim.failure.attempts.promptRetires"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

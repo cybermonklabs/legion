@@ -117,7 +117,6 @@ async function hostReminder(host: string): Promise<{
       stateFile: phaseStallFile(dir, String(claim.sessionID)),
       claim: () => claim,
       booted: new Promise<void>(() => undefined),
-      firstTurnStarted: () => undefined,
       sessionStateDirectory: () => dir,
       readOwed,
       reportNews,

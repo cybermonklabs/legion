@@ -33,15 +33,16 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 			begins: "look again", sentence: reviewround.RoundSentence("")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _ := tc.delivery.message(reviewer, false)
+			prefix, body, _ := tc.delivery.message(reviewer, false)
+			got := prefix + body
 			if want := tc.begins + reviewround.Contract(launched, false) + recorded + tc.sentence; got != want {
 				t.Fatalf("the reviewer is sent %q, want %q: its task, the contract for its head, its head, then the round's sentence", got, want)
 			}
 		})
 	}
 	relaunch := Delivery{ID: relaunchTaskID(), Task: "the record"}
-	if got, _ := relaunch.message(reviewer, false); got != "the record"+reviewround.Contract(launched, false)+recorded {
-		t.Fatalf("the reviewer's relaunch record is sent %q, want the record, then the contract for the head it was started again at, then that head", got)
+	if prefix, body, _ := relaunch.message(reviewer, false); prefix+body != "the record"+reviewround.Contract(launched, false)+recorded {
+		t.Fatalf("the reviewer's relaunch record is sent %q, want the record, then the contract for the head it was started again at, then that head", prefix+body)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -53,7 +54,8 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 		{name: "the relaunch's record to the merger", role: claim.RoleMerger, delivery: Delivery{ID: relaunchTaskID(), Task: "the record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, _ := tc.delivery.message(Claim{Role: tc.role, Issue: "LEGION-208"}, false); got != tc.delivery.Task {
+			prefix, body, _ := tc.delivery.message(Claim{Role: tc.role, Issue: "LEGION-208"}, false)
+			if got := prefix + body; got != tc.delivery.Task {
 				t.Fatalf("the %s is sent %q, want its task as it stands", tc.role, got)
 			}
 		})
@@ -62,7 +64,8 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 		{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging},
 		{ID: "outbox:6", Task: "A wake of no phase."},
 	} {
-		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, false); !strings.HasPrefix(got, d.Task+"\n\n") ||
+		prefix, body, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, false)
+		if got := prefix + body; !strings.HasPrefix(got, d.Task+"\n\n") ||
 			!strings.Contains(got, "`merged_pull_request`") {
 			t.Fatalf("the merger is sent %q for the task %q of phase %q, want the task and then its rules before a merge", got, d.Task, d.Phase)
 		}
@@ -81,14 +84,16 @@ func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
 		t.Fatal("the reviewer contract must be present only in approve mode")
 	}
 	for _, comment := range []bool{false, true} {
-		review, _ := task.message(reviewer, comment)
+		prefix, body, _ := task.message(reviewer, comment)
+		review := prefix + body
 		if strings.Contains(review, approve) == comment {
 			t.Errorf("under comment=%t the reviewer is sent %q, want approve rules present only in approve mode", comment, review)
 		}
 		if !strings.Contains(review, reviewround.LaunchHeadLabel+": "+launched+".") {
 			t.Errorf("under comment=%t the reviewer is sent %q without its recorded head", comment, review)
 		}
-		merge, _ := merging.message(merger, comment)
+		prefix, body, _ = merging.message(merger, comment)
+		merge := prefix + body
 		if freshReview := strings.Contains(merge, "ask the reviewer for a fresh review"); freshReview == comment {
 			t.Errorf("under comment=%t the merger is sent %q, want fresh-review instructions only in approve mode", comment, merge)
 		}
@@ -120,7 +125,8 @@ func TestPreviouslyStoredTasksReceiveOnlyTheirCurrentStepInstructions(t *testing
 				d.Task += reviewround.RoundSentence(head)
 				d.RoundNamed = true
 			}
-			got, _ := d.message(Claim{Role: tc.role, Issue: "LEGION-208"}, false)
+			prefix, body, _ := d.message(Claim{Role: tc.role, Issue: "LEGION-208"}, false)
+			got := prefix + body
 			if !strings.HasPrefix(got, stored) {
 				t.Fatalf("lost the stored task: %q", got)
 			}
@@ -140,7 +146,7 @@ func TestPreviouslyStoredTasksReceiveOnlyTheirCurrentStepInstructions(t *testing
 		})
 	}
 	news := Delivery{Task: stored, Phase: phase.Implementing, Entry: 1, NewsOnly: true}
-	if got, _ := news.message(Claim{Role: claim.RoleImplementer}, false); got != stored {
-		t.Fatalf("news without a step assignment got step instructions: %q", got)
+	if prefix, body, _ := news.message(Claim{Role: claim.RoleImplementer}, false); prefix+body != stored {
+		t.Fatalf("news without a step assignment got step instructions: %q", prefix+body)
 	}
 }

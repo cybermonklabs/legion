@@ -128,6 +128,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
 			"delivery", id, "error", err)
 		m.owedWrite.retire = ""
+		m.endPendingTaskHold(ctx)
 		m.repairWrite(ctx)
 	case errors.Is(err, ErrOtherDelivery):
 		m.dropOwedWrite("RetireDelivery", err)
@@ -160,8 +161,10 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
 	}
 	m.log.Info(repairedWriteLine, "store", method)
-	m.act(ctx, after)
-	m.makeOwedReports(reports)
+	AfterTurnCommit(ctx, func(ctx context.Context) {
+		m.act(ctx, after)
+		m.makeOwedReports(reports)
+	})
 }
 
 func (m *Machine) makeOwedReports(reports []owedReport) {

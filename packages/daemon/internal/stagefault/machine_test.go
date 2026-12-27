@@ -41,7 +41,7 @@ type machineRig struct {
 	ctx   context.Context
 	m     *supervise.Machine
 	rt    *fake.Runtime
-	conn  *fake.Conn
+	tasks *taskPublisher
 	token claim.Token
 }
 
@@ -70,11 +70,13 @@ func newMachineRig(t *testing.T, faults string, place int, task string) *machine
 		return m.Published(), true
 	}
 	conns := fake.NewConns()
-	r := &machineRig{t: t, ctx: ctx, rt: fake.NewRuntime(), conn: fake.NewConn(), token: token}
+	session := "ses_" + task
+	r := &machineRig{t: t, ctx: ctx, rt: fake.NewRuntime(), token: token,
+		tasks: &taskPublisher{holders: map[string]string{taskTopic(token): session}}}
 	deps := supervise.Deps{
-		Runtime: r.rt, Conns: seam.Conns(conns, published), Store: st, Specs: seam.Specs(fixedSpecs{}), Clock: stillClock{},
+		Runtime: r.rt, Conns: conns, Tasks: seam.Tasks(r.tasks, published), Store: st, Specs: seam.Specs(fixedSpecs{}), Clock: stillClock{},
 		Log:    (&logged{}).logger(),
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
+		Limits: supervise.Limits{LaunchFailures: 3},
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second,
 			Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 1,
@@ -86,9 +88,8 @@ func newMachineRig(t *testing.T, faults string, place int, task string) *machine
 	}
 	machine.Store(r.m)
 	r.handle(supervise.RequestSpawn{Claim: token})
-	conns.Register(token, r.conn)
+	conns.Register(token, fake.NewConn())
 	generation := r.m.Claim().Generation
-	session := "ses_" + task
 	r.handle(supervise.StreamHello{Claim: token, Generation: generation})
 	r.handle(supervise.RequestRegister{Claim: token, Generation: generation, Session: session,
 		SessionFile: "/state/sessions/" + session + ".jsonl", CapabilityHash: []byte("capability"), PluginContract: deps.PluginContract})
@@ -122,18 +123,49 @@ func TestTheDaemonHoldsTheTaskWhosePromptTheFaultKeptBack(t *testing.T) {
 			t.Parallel()
 			r := newMachineRig(t, tc.faults, 1, taskB)
 			r.handle(supervise.RequestDeliver{Claim: r.token, Task: task, ID: "outbox:11", PlanTask: taskB, Generation: 1})
-			prompts := r.conn.Prompts()
-			if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:11" || prompts[0].Message != tc.text {
-				t.Errorf("the agent received %+v, want outbox:11 with the text %q", prompts, tc.text)
+			cards := r.tasks.all()
+			if len(cards) != 1 || cards[0].payload.DeliveryID != "outbox:11" || cards[0].message != tc.text {
+				t.Errorf("the agent received %+v, want outbox:11 with the text %q", cards, tc.text)
 			}
 			c := r.m.Claim()
 			if c.Pending == nil || c.Pending.ID != "outbox:11" || c.Pending.DeliveredAt.IsZero() || !c.Pending.ConfirmedAt.IsZero() {
 				t.Fatalf("the claim holds %+v, want outbox:11 acknowledged, its turn not yet started", c.Pending)
 			}
+			if c.Pending.Task != task {
+				t.Errorf("the claim holds text %q, want its original task %q", c.Pending.Task, task)
+			}
+			if len(cards) == 1 {
+				card := cards[0]
+				want := taskPayload{Task: tc.text, DeliveryID: "outbox:11", Claim: r.token, Generation: c.Generation}
+				if card.topic != taskTopic(r.token) || card.key != "outbox:11" || card.payload != want || c.Pending.EventID != card.stored.EventID {
+					t.Errorf("publish = %+v, want its original topic, key and identity, payload %+v and pending event %s", card, want, c.Pending.EventID)
+				}
+			}
 			if c.State == supervise.StateWorking {
 				t.Errorf("the claim is %s, want it between turns", c.State)
 			}
 		})
+	}
+}
+
+func TestALostTaskIsRecoverableWithoutAMissedTurn(t *testing.T) {
+	t.Parallel()
+	const (
+		task     = "Write asked.txt holding the line asked, push, and complete."
+		delivery = "outbox:11"
+	)
+	r := newMachineRig(t, `{"lose_task": [{"issue": "STAGE-41", "plan_task": "t-drop"}]}`, 1, taskB)
+	r.handle(supervise.RequestDeliver{Claim: r.token, Task: task, ID: delivery, PlanTask: taskB, Generation: 1})
+	c := r.m.Claim()
+	if p := c.Pending; p == nil || p.ID != delivery || p.EventID != "" || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.SendFailures != 1 {
+		t.Fatalf("claim holds %+v, want one failed send of %s with no card or confirmation", p, delivery)
+	}
+	answer, err := r.m.AskTask(r.ctx, c, 1, "", nil)
+	if err != nil || answer.Task != task || answer.DeliveryID != delivery {
+		t.Fatalf("ask = %+v, %v; want the original task under %s", answer, err, delivery)
+	}
+	if cards := r.tasks.all(); len(cards) != 0 {
+		t.Errorf("the agent received %+v, want no card published before or during recovery", cards)
 	}
 }
 

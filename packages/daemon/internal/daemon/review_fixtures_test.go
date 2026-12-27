@@ -64,8 +64,8 @@ func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session
 		sessionFile = "/sessions/" + session + ".jsonl"
 	}
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'reviewer', 1, $4, $5, 'working', 0, 0, 0, 0)
+		state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $3, 'reviewer', 1, $4, $5, 'working', 0, 0)
 		on conflict (token) do update set session = excluded.session, session_file = excluded.session_file`,
 		string(token), project, issue, session, sessionFile); err != nil {
 		t.Fatalf("seed the reviewer's claim session: %v", err)

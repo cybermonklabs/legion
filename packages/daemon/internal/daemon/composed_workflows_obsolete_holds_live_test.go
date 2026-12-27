@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
@@ -642,8 +641,9 @@ func (r *stepRecordsRig) workerForObsoleteHoldsClaim(e obsoleteHoldsEntry) *step
 	r.built.mu.Unlock()
 	c := &stepClaimant{r: r, token: e.Claim, tree: launch.Tree, issue: r.key, role: e.Role,
 		session: e.Session, model: launch.Model, setModel: launch.Model, bootToken: launch.BootToken,
-		sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		sh: dialCountingShim(t, address, launch.BootToken), d: r.d, tasks: make(chan rigTask, 8)}
 	c.secret = c.register(launch.BootToken)
+	c.listen()
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)

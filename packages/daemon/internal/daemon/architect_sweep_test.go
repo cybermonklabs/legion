@@ -198,8 +198,8 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool, queued time.Time) r
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
-			values ($1, $2, $3, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', 1, 0, 0, 0, 0, $4)`,
+			serving_generation, launch_failures, uncertain_streak, given_entry)
+			values ($1, $2, $3, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', 1, 0, 0, $4)`,
 			string(token), project, root.Key, int64(entry)); err != nil {
 			return err
 		}

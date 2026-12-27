@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Prompt) {
+func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []rigTask) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -113,7 +113,7 @@ func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Promp
 		}
 	}
 	retried.Wait()
-	return held.Pending, conn.Prompts()
+	return held.Pending, tasksOf(sup).to(token)
 }
 
 func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
@@ -137,7 +137,7 @@ func overLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	}
 	putOverClaim(t, st, r.pool, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
 		Role: claim.RoleTester, TreeEpoch: life.Epoch, Generation: 1, Session: "ses_tester",
-		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{PromptFailures: 2, PromptRetires: 1}})
+		SessionFile: "/sessions/tester.jsonl"})
 	loadOverMachine(t, r.sup, r.token)
 	requireOverMachines(t, r.sup, keep)
 	r.retire(true)
@@ -152,9 +152,9 @@ func TestARetireLookRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {
 		held := overLookOutcome(t, keep)
-		if held.ServingCheckLook.Look != 1 || held.Budgets.PromptFailures != 0 || held.Budgets.PromptRetires != 0 {
-			t.Errorf("keep=%t: after the reported row the store holds serving look %+v and budgets %+v; want look 1 served and no prompt failures or retirements",
-				keep, held.ServingCheckLook, held.Budgets)
+		if held.ServingCheckLook.Look != 1 {
+			t.Errorf("keep=%t: after the reported row the store holds serving look %+v; want look 1 served",
+				keep, held.ServingCheckLook)
 		}
 	}
 }

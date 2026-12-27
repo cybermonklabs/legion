@@ -5,11 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -18,15 +16,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
-
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type CheckLook struct {
@@ -104,7 +101,16 @@ type Delivery struct {
 	Phase                   phase.Phase
 	QueuedAt                time.Time
 	DeliveredAt             time.Time
-	MarkedBy                string
+	EventID                 string
+	PublishKey              string
+	PublishedHash           string
+	EarlierEventID          string
+	EarlierPublishKey       string
+	EarlierCarried          []byte
+	PublishedGeneration     uint64
+	AckedPromptGeneration   uint64
+	AckedPromptSend         string
+	Replaces                string
 	ConfirmedAt             time.Time
 	Interrupted             bool
 	Prompted                bool
@@ -112,15 +118,12 @@ type Delivery struct {
 	SendFailures            int
 	LastSendFailureAt       time.Time
 	LastSendError           string
-	AnsweredFailures        int
-	AnsweredTold            bool
 	IssuedSends             []IssuedSend
 	Kept                    []byte
 	Resume                  []byte
 	News                    []byte
 	Carried                 []byte
 	Ran                     bool
-	ShimRecord              ShimRecord
 	NewsOnly                bool
 	ProviderErrorRetries    int
 	ProviderErrorNote       string
@@ -217,7 +220,7 @@ func (d Delivery) SupersededByPlanTask(request RequestDeliver) bool {
 
 type sentences struct{ abandoned, ended bool }
 
-func (d Delivery) message(c Claim, comment bool) (string, sentences) {
+func (d Delivery) message(c Claim, comment bool) (string, string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
 	if relaunch && c.EndedWork.Tells() {
@@ -269,10 +272,16 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
+	switch {
+	case d.Replaces == d.ID && d.Replaces != "":
+		prefix += copyTask(d.ID)
+	case d.Replaces != "":
+		prefix += replacesTask(d.Replaces)
+	}
 	if d.HasBranchStart(c.Role) {
 		prefix = workingCopyLine(d) + prefix
 	}
-	return prefix + text, carried
+	return prefix, text, carried
 }
 
 func (c Claim) ReviewContract(comment bool) string {
@@ -358,6 +367,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
 	}
 	queued := m.given(request)
+	replaces := ""
 	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
 	waitWake := request.WaitID != ""
 	if pending := m.claim.Pending; pending != nil {
@@ -379,7 +389,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 				}
 			}
 			if drop != keepsTask {
-				if m.send != nil || (drop == dropPhaseLeft && m.awaitsResult()) {
+				if m.send != nil {
 					return m.refuseBehindPending(ctx)
 				}
 				switch drop {
@@ -412,7 +422,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			}
 			switch {
 			case replaced && relaunchTask(owed):
-				m.log.Info("supervise: a newer task replaces the daemon's delivery of the relaunch's record, which no prompt waits on; it carries the record's sentence in its place",
+				m.log.Info("supervise: a newer task replaces the daemon's delivery of the relaunch's record, which no publication waits on; it carries the record's sentence in its place",
 					"replaced", owed, "delivery", id)
 			case replaced:
 				m.log.Info("supervise: a newer task replaces the one a provider error took back",
@@ -438,7 +448,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		default:
 			m.log.Info("supervise: the pending task was taken by a turn, so the newer task takes its place",
 				"taken", pending.ID, "delivery", id, "phase", string(request.Phase), "generation", request.Generation)
-			m.untellInFlight()
+			replaces = pending.ID
 			if err := m.retirePending(ctx); err != nil {
 				return err
 			}
@@ -472,7 +482,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
-		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt}
+		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt,
+		Replaces: replaces}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		stored := m.stored()
 		if request.PhaseAssignment {
@@ -506,6 +517,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	} else if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
 		return err
 	}
+	if old := m.claim.Pending; old != nil && old.ID != d.ID {
+		m.cancelTaskRefusals()
+	}
 	m.claim.Pending, m.unsaved = &d, false
 	if codex {
 		m.askRetired = nil
@@ -528,7 +542,7 @@ func (m *Machine) given(request RequestDeliver) bool {
 }
 
 func (m *Machine) supersedes(p Delivery, request RequestDeliver) bool {
-	if !p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() {
+	if !p.ConfirmedAt.IsZero() || m.send != nil || m.publicationStands(&p) {
 		return false
 	}
 	if request.Entry <= 0 || m.given(request) {
@@ -555,11 +569,14 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	return m.sendPendingBy(ctx, m.startSend, false)
 }
 
-func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Context, runtime.Conn) error, asking bool) error {
+func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Context) error, asking bool) error {
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
-	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+	if !SaidReady(m.claim.State) || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+		return nil
+	}
+	if m.compacting != nil {
 		return nil
 	}
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
@@ -576,6 +593,22 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if m.gatePluginTask(*p) {
+		return nil
+	}
+	if m.ackedPromptStands(p) {
+		if !asking {
+			m.checkTaskState(*p)
+		}
+		return nil
+	}
+	if !asking && p.AckedPromptGeneration != 0 {
+		return m.reofferLegacyPrompt(ctx, p)
+	}
+	if !asking && m.readRestoredTask(p) {
+		m.checkTaskState(*p)
+		return nil
+	}
+	if asking && (m.asked.carried || m.publishOutcomeUnknown(*p) || !m.recoverableThroughAsk(*p)) {
 		return nil
 	}
 	if m.staleRefusesClaim() {
@@ -600,14 +633,25 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	} else if !holds {
 		return nil
 	}
-	if _, awaiting := m.timers[TimerTurn]; awaiting {
+	if p.ConfirmedAt.IsZero() {
+		if card, seen := m.cardOfTask(p); seen {
+			return m.takeTask(ctx, card)
+		}
+	}
+	if !asking && m.publicationStands(p) {
+		drop, err := m.pendingDrop(ctx, *p)
+		if err != nil {
+			return err
+		}
+		if drop != keepsTask {
+			return m.dropPendingFor(ctx, drop)
+		}
 		return nil
 	}
 	if m.waitsForProviderError(p.ID) {
 		return nil
 	}
-	conn, ok := m.deps.Conns.Conn(m.claim.Token)
-	if !ok {
+	if _, ok := m.deps.Conns.Conn(m.claim.Token); !ok {
 		m.log.Info("supervise: no connection; the delivery waits for the shim's hello", "delivery", p.ID)
 		return nil
 	}
@@ -626,39 +670,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 	}
 	if drop != keepsTask || !says {
-		switch drop {
-		case dropWaitReplaced:
-			m.log.Info("supervise: the wait-time task's declaration, session or run changed; dropped without delivery", "delivery", p.ID, "wait", p.WaitID)
-		case dropUpdateAsk:
-			round, _ := updateRoundOf(p.ID)
-			m.log.Info("supervise: this task is an ask an older daemon queued for an update round; it is dropped and never sent",
-				"delivery", p.ID, "asked", round, "round", m.claim.UpdateRound, "left", m.claim.UpdateLeftRound)
-		case dropSpentRelaunch:
-			m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that record no longer tells; it is dropped rather than sent",
-				"delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation, "toldBy", m.claim.EndedWork.ToldBy)
-		case dropLookEnded:
-			m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
-		case dropRetroWakeTaken:
-			m.log.Info("supervise: this task is a retro's wake of the tree root's architect, and its tree takes that wake no more (it runs again, or the hour after its last retro after a close ended has passed); it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue)
-		case dropRetroTaskLeft:
-			m.log.Info("supervise: this task is the task of a retro of no phase that no longer holds (its retro ended by its report, its bound, a todo, the merger's return, or a next change's start); it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
-		case dropPhaseLeft:
-			m.log.Info("supervise: the issue has left the phase, run or entry this task was queued for; it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase, "entry", p.Entry)
-		default:
-			m.log.Info("supervise: this task was queued for news of the approved design and none of it stands now; it is retired rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue)
-		}
-		if err := m.retirePending(ctx); err != nil {
-			return err
-		}
-		if err := m.answerAskFirstAfterDrop(ctx); err != nil {
-			return err
-		}
-		return m.relaunchAfterDrop(ctx)
+		return m.dropPendingFor(ctx, drop)
 	}
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		var refusal claim.Refusal
@@ -673,7 +685,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if m.asksRoot(*p) {
-		m.askFirst = false
 		hears, err := m.rootHears(ctx, *p)
 		if err != nil {
 			return err
@@ -690,18 +701,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		return deliver(ctx, conn)
-	}
-	askAgent := m.askFirst && !m.askFirstNeverTakes(*p)
-	m.askFirst = false
-	if askAgent {
-		if streaming, _ := m.streaming(ctx, conn); streaming {
-			m.claim.State = StateWorking
-			m.startTurn(p.ID)
-			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
-			news, _ := m.turnAnswers(ctx)
-			return m.confirmByQuestion(ctx, news)
-		}
+		return deliver(ctx)
 	}
 	if len(p.Resume) > 0 {
 		sends, err := m.currentRootTask(ctx)
@@ -715,7 +715,41 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			return err
 		}
 	}
-	return deliver(ctx, conn)
+	return deliver(ctx)
+}
+
+func (m *Machine) dropPendingFor(ctx context.Context, drop taskDrop) error {
+	p := m.claim.Pending
+	switch drop {
+	case dropWaitReplaced:
+		m.log.Info("supervise: the wait-time task's declaration, session or run changed; dropped without delivery", "delivery", p.ID, "wait", p.WaitID)
+	case dropUpdateAsk:
+		round, _ := updateRoundOf(p.ID)
+		m.log.Info("supervise: this task is an ask an older daemon queued for an update round; it is dropped and never sent",
+			"delivery", p.ID, "asked", round, "round", m.claim.UpdateRound, "left", m.claim.UpdateLeftRound)
+	case dropSpentRelaunch:
+		m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that record no longer tells; it is dropped rather than sent",
+			"delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation, "toldBy", m.claim.EndedWork.ToldBy)
+	case dropLookEnded:
+		m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
+	case dropRetroWakeTaken:
+		m.log.Info("supervise: this task is a retro's wake of the tree root's architect, and its tree takes that wake no more (it runs again, or the hour after its last retro after a close ended has passed); it is dropped rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue)
+	case dropRetroTaskLeft:
+		m.log.Info("supervise: this task is the task of a retro of no phase that no longer holds (its retro ended by its report, its bound, a todo, the merger's return, or a next change's start); it is dropped rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
+	case dropPhaseLeft:
+		m.log.Info("supervise: the issue has left the phase, run or entry this task was queued for; it is dropped rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase, "entry", p.Entry)
+	default:
+		m.log.Info("supervise: this task was queued for news of the approved design and none of it stands now; it is retired rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue)
+	}
+	if err := m.retirePending(ctx); err != nil {
+		return err
+	}
+	return m.relaunchAfterDrop(ctx)
 }
 
 var (
@@ -801,18 +835,6 @@ func (m *Machine) deadPendingDrop(ctx context.Context, p Delivery) (taskDrop, er
 
 func (m *Machine) asksRoot(d Delivery) bool {
 	return m.deps.RootHears != nil && d.Phase == "" && d.Generation != 0 && m.claim.treeRoot()
-}
-
-func unsentNews(d Delivery) bool { return len(d.News) > 0 && len(d.Carried) == 0 }
-
-func unsentStart(d Delivery, role claim.Role) bool {
-	return d.HasBranchStart(role) && d.DeliveredAt.IsZero()
-}
-
-func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.DeliveredAt.IsZero() }
-
-func (m *Machine) askFirstNeverTakes(d Delivery) bool {
-	return m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) || (d.Phase != "" && d.DeliveredAt.IsZero())
 }
 
 func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
@@ -915,32 +937,8 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 	return true, nil
 }
 
-func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {
-	if !m.askFirst || m.claim.Pending != nil {
-		return nil
-	}
-	if state := m.claim.State; state != StateReady && state != StateIdle {
-		return nil
-	}
-	m.askFirst = false
-	conn, ok := m.deps.Conns.Conn(m.claim.Token)
-	if !ok {
-		return nil
-	}
-	if streaming, _ := m.streaming(ctx, conn); !streaming {
-		return nil
-	}
-	m.log.Info("supervise: the agent is in a turn of its own after its task was dropped")
-	m.claim.State = StateWorking
-	m.startTurn("")
-	return m.persist(ctx)
-}
-
 func (m *Machine) dropPending(ctx context.Context) error {
-	if err := m.retirePending(ctx); err != nil {
-		return err
-	}
-	return m.answerAskFirstAfterDrop(ctx)
+	return m.retirePending(ctx)
 }
 
 var ErrTaskSending = wait.New("the task is on its way to the agent")
@@ -964,15 +962,9 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 		return false, ErrTaskSending
 	}
 	m.log.Info("supervise: the workflow stopped the phase this task was queued for; it is retired rather than kept",
-		"delivery", d.ID, "issue", m.claim.Issue, "phase", p, "entry", d.Entry, "confirmed", !d.ConfirmedAt.IsZero(),
-		"outstanding", m.outstanding)
-	m.untellInFlight()
+		"delivery", d.ID, "issue", m.claim.Issue, "phase", p, "entry", d.Entry, "confirmed", !d.ConfirmedAt.IsZero())
 	if err := m.retirePending(ctx); err != nil {
 		return false, err
-	}
-	m.disarm(TimerTurn)
-	if err := m.answerAskFirstAfterDrop(ctx); err != nil {
-		return true, err
 	}
 	return true, m.relaunchAfterDrop(ctx)
 }
@@ -1005,11 +997,6 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 			m.claim.ServingCheckLook = look
 			claimChanged = true
 		}
-		before := m.claim.Budgets
-		m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
-		if m.claim.Budgets != before {
-			claimChanged = true
-		}
 	}
 
 	if !retire {
@@ -1021,7 +1008,7 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 
 	d := m.claim.Pending
 	m.log.Info("supervise: the production check look this task was queued for ended; it is retired rather than kept",
-		"delivery", d.ID, "issue", m.claim.Issue, "look", look.Look, "reported", reported, "outstanding", m.outstanding)
+		"delivery", d.ID, "issue", m.claim.Issue, "look", look.Look, "reported", reported)
 	retired, err := m.retireEndedTask(ctx)
 	if err != nil {
 		if !retired && claimChanged {
@@ -1036,9 +1023,7 @@ func (m *Machine) retireEndedTask(ctx context.Context) (retired bool, err error)
 	if err := m.retirePending(ctx); err != nil {
 		return false, err
 	}
-	m.disarm(TimerTurn)
-	m.answeredBusy = ""
-	return true, m.answerAskFirstAfterDrop(ctx)
+	return true, nil
 }
 
 func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
@@ -1102,7 +1087,8 @@ func (m *Machine) retirePending(ctx context.Context) error {
 func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled bool) error {
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
-	retired := m.stored()
+	before := m.stored()
+	retired := before
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
@@ -1161,21 +1147,18 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.askConfirmed = ""
 	}
 	m.claim, m.unsaved = retired, false
-	if m.deps.DeliveryHoldEnds != nil {
-		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
-	}
+	m.cancelTaskRefusals()
 	if err == nil {
 		m.confirmWork(writtenWork)
 	}
-	m.completedTask = ""
-	m.forgetOutstanding()
-	m.clearRestoredDoubt()
+	m.completedTask, m.cards = "", nil
 	switch {
 	case errors.Is(err, ErrNoSuchDelivery):
 		m.log.Warn("supervise: the store holds no such delivery; the refusal is of a retirement it has already made",
 			"delivery", p.ID, "error", err)
 		m.oweWrite("RetireDelivery", err)
 		m.recorded(ctx, err)
+		m.endPendingTaskHold(ctx)
 		return nil
 	case err != nil:
 		m.oweWrite("RetireDelivery", err)
@@ -1193,8 +1176,16 @@ func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}
+	m.endPendingTaskHold(ctx)
 	m.settleOwedWrite(ctx, "RetireDelivery")
 	m.recorded(ctx, nil)
+}
+
+func (m *Machine) endPendingTaskHold(ctx context.Context) {
+	if m.deps.DeliveryHoldEnds != nil {
+		c := copyClaim(m.claim)
+		AfterTurnCommit(ctx, func(context.Context) { m.deps.DeliveryHoldEnds(c, PendingTaskHold) })
+	}
 }
 
 func (m *Machine) saved(err error) error {
@@ -1206,115 +1197,91 @@ func (m *Machine) putPending(ctx context.Context) error {
 	return m.saved(m.writeFailed("PutDelivery", m.putDelivery(ctx, *m.claim.Pending)))
 }
 
-func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, answered bool) {
+func (m *Machine) readAgentState(ctx context.Context, conn runtime.Conn) (state runtime.ConnState, answered bool) {
 	asking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
 	defer cancel()
 	state, err := conn.GetState(asking)
 	if err != nil {
 		m.log.Warn("supervise: the agent could not say whether it is in a turn", "error", err)
-		return false, false
+		return runtime.ConnState{}, false
 	}
-	return state.IsStreaming, true
+	return state, true
 }
 
-var sendUnstored = storeFailureLines{
-	failed:  "supervise: the daemon's store did not record the send before its prompt; the prompt was not sent and the delivery waits",
-	stopped: "supervise: the daemon's stop cut short the record of the send before its prompt; the prompt was not sent and the delivery waits",
-}
-
-func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
+func (m *Machine) startSend(ctx context.Context) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
 	d := *m.claim.Pending
-	token, generation := m.claim.Token, m.claim.Generation
-	prompted := runtime.NewSend(d.ID)
-	live := m.issued
-	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
-	if err := m.putPending(ctx); err != nil {
-		m.issued = live
-		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
-		return nil
+	token, generation, session := m.claim.Token, m.claim.Generation, m.claim.Session
+	prefix, body, carried := d.message(m.claim, m.deps.CommentReviews)
+	message := prefix + body
+	hash := textHash(message)
+	if p := m.claim.Pending; p != nil && p.ID == d.ID && p.ConfirmedAt.IsZero() && p.EventID != "" &&
+		!m.publishOutcomeUnknown(d) && p.PublishedGeneration >= m.sessionFrom && p.PublishedHash != "" && p.PublishedHash != hash {
+		p.EarlierPublishKey = taskKey(*p)
+		p.PublishKey, p.EarlierEventID, p.EventID = p.ID+"."+hash, p.EventID, ""
+		p.EarlierCarried = p.Carried
+		m.unsaved = true
+		d = *p
 	}
-	prompt := m.composePrompt(d)
-	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
-	var workerEvent workerevent.Event
-	if recordsPrompt {
-		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
-		workerEvent = m.promptEvent(d, prompted)
+	if d.EarlierEventID != "" {
+		message = prefix + copyTask(d.ID) + body
 	}
+	m.carried.abandoned = m.carried.abandoned || carried.abandoned
+	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
-	send := &sending{id: d.ID, request: prompted.ID, generation: generation}
-	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced, m.refusedEarly = send, send, false, "", "", nil
-	m.shimCopy.wrote(d.ID, generation, d.News)
-	if seq := conn.Sequence(); seq > m.sentThrough {
-		m.sentThrough = seq
+	payload := taskPayload{Task: message, DeliveryID: d.ID, Claim: token, Generation: generation, Replaces: d.Replaces}
+	key, news := taskKey(d), d.News
+	records := m.recordsWorkerEvents() && session != ""
+	var intent workerevent.Event
+	if records {
+		intent = m.taskWorkerEvent(d.ID, key)
+		intent.Kind, intent.Reason = workerevent.Prompt, d.promptReason(m.claim.Role)
 	}
+	publishing, stop := context.WithCancel(m.worker())
+	send := &sending{id: d.ID, generation: generation, holderEpoch: m.holderEpoch, first: m.lastSend == nil, stopPublish: stop}
+	m.send, m.lastSend = send, send
 	m.goroutines++
 	go func() {
 		working := m.worker()
+		defer stop()
 		var err error
-		if m.answeredBeforePrompt(send) {
-			err = errSendAnswered
-		}
-		if err == nil && recordsPrompt {
-			written := m.writePromptEvent(working, workerEvent, d, prompt)
-			switch {
-			case m.answeredBeforePrompt(send):
-				err = errSendAnswered
-				if written == nil {
-					m.recordPromptResult(working, workerEvent, err)
-				}
-			case written != nil:
-				err = fmt.Errorf("%w: record the prompt of send %s: %w", runtime.ErrWorkerEventUnavailable, prompted.ID, written)
+		if records {
+			if written := m.writePromptEvent(working, intent, d, message); written != nil {
+				err = fmt.Errorf("%w: record the task of delivery %s: %w", runtime.ErrWorkerEventUnavailable, d.ID, written)
 			}
 		}
+		var stored notify.Stored
+		var result *owedEvent
 		if err == nil {
-			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
-			err = conn.Prompt(sending, prompted, prompt)
-			cancel()
-			if recordsPrompt {
-				m.mu.Lock()
-				m.sendAnswered(prompted.ID, err)
-				m.mu.Unlock()
-				m.recordPromptResult(working, workerEvent, err)
+			stored, err = publishTask(publishing, m.deps.Tasks, session, key, payload)
+			if records && errors.Is(err, context.DeadlineExceeded) {
+				result = m.recordTaskPublishTimeout(working, intent)
 			}
 		}
-		if m.sendAsked != nil {
-			m.sendAsked()
-		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, SendID: prompted.ID, send: send}
+		var ev Event
 		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, SendID: prompted.ID, Err: err, send: send}
+			ev = TaskPublishFailed{Claim: token, Generation: generation, DeliveryID: payload.DeliveryID, Err: err, send: send}
+		} else {
+			ev = TaskPublished{Claim: token, Generation: generation, DeliveryID: payload.DeliveryID, Stored: stored, Key: key,
+				Hash: hash, News: news, send: send}
 		}
-		if handleErr := m.Handle(working, ev); handleErr != nil {
-			m.log.Log(working, DecisionErrorLevel(handleErr), "supervise: prompt outcome", "delivery", d.ID, "error", handleErr)
+		if handleErr := m.handle(working, ev, nil, nil, nil, result); handleErr != nil {
+			m.log.Log(working, DecisionErrorLevel(handleErr), "supervise: send outcome", "delivery", payload.DeliveryID, "error", handleErr)
 		}
 		m.finishGoroutine()
 	}()
 	return nil
 }
 
-func (m *Machine) composePrompt(d Delivery) string {
-	prompt, carried := d.message(m.claim, m.deps.CommentReviews)
+func (m *Machine) composeAskedTask(d Delivery) string {
+	prefix, body, carried := d.message(m.claim, m.deps.CommentReviews)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
-	return prompt
-}
-
-var errSendAnswered = errors.New("an answer of the task reached the send before its prompt was written, so the prompt was not sent")
-
-func (m *Machine) answeredBeforePrompt(send *sending) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !send.resulted {
-		return false
-	}
-	m.log.Info("supervise: an answer of the task reached its send before the prompt was written; the prompt is not sent",
-		"delivery", send.id)
-	return true
+	return prefix + body
 }
 
 func (m *Machine) currentWorkingCopy(ctx context.Context) error {
@@ -1376,22 +1343,20 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	p := m.claim.Pending
-	p.ConfirmedAt = m.deps.Clock.Now()
+	p.ConfirmedAt, p.AckedPromptGeneration, p.AckedPromptSend = m.deps.Clock.Now(), 0, ""
+	m.recoverable, m.asked = "", askedTask{}
+	m.unknownPublishKey = ""
 	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
-	m.disarm(TimerTurn)
-	m.askFirst = false
-	m.clearRestoredDoubt()
-	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p.SendFailures, p.LastSendFailureAt, p.LastSendError = 0, time.Time{}, ""
 	if a := &m.claim.Abandoned; m.carried.abandoned && a.Tells() {
 		a.Told, a.ToldBy = true, p.ID
-		m.log.Info("supervise: a turn took the prompt that told the agent of the session its claim abandoned",
+		m.log.Info("supervise: the agent took the task that told it of the session its claim abandoned",
 			"delivery", p.ID, "session", a.Session)
 	}
 	if e := &m.claim.EndedWork; m.carried.ended && e.Tells() {
 		e.Told, e.ToldBy = true, p.ID
-		m.log.Info("supervise: a turn took the prompt that told the agent what its relaunch ended",
+		m.log.Info("supervise: the agent took the task that told it what its relaunch ended",
 			"delivery", p.ID, "cause", e.Cause, "ended", e.Generation)
 	}
 	method := m.pendingWriteMethod()
@@ -1399,65 +1364,14 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		return err
 	}
 	if m.deps.TaskConfirmed != nil {
-		m.deps.TaskConfirmed(m.current())
+		c := m.current()
+		AfterTurnCommit(ctx, func(context.Context) { m.deps.TaskConfirmed(c) })
 	}
 	return nil
 }
 
-type turnBasis int
-
-const (
-	turnNone turnBasis = iota
-	turnByPrompt
-	turnBySend
-	turnByTurnTimer
-	turnByUnansweredPrompt
-	turnByQuestion
-	turnByAsk
-)
-
-func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis) {
-	p := m.claim.Pending
-	switch {
-	case p != nil && m.asked.delivery == p.ID:
-		return bytes.Clone(m.asked.news), turnByAsk
-	case m.awaitsResult():
-		return m.turnNews(), turnByPrompt
-	case m.sendUnanswered() && p != nil && m.send.id == p.ID:
-		return m.creditNews(p), turnBySend
-	case m.sendUnanswered():
-		return nil, turnBySend
-	}
-	news = m.acknowledgedNews(p)
-	if _, awaiting := m.timers[TimerTurn]; awaiting {
-		return news, turnByTurnTimer
-	}
-	if p != nil && m.unansweredPrompt.delivery == p.ID {
-		return news, turnByUnansweredPrompt
-	}
-	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) {
-		return news, turnByQuestion
-	}
-	return news, turnNone
-}
-
-func (m *Machine) acknowledgedNews(p *Delivery) []byte {
-	if p == nil || len(p.Carried) == 0 {
-		return nil
-	}
-	return m.creditNews(p)
-}
-
-func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
-	return m.confirmInDoubt(ctx, news, doubtEventQuestion)
-}
-
-func (m *Machine) confirmInDoubt(ctx context.Context, news []byte, event string) error {
-	err := m.confirmCarrying(ctx, news)
-	if m.refusal == nil {
-		m.doubtConfirmation(m.claim.Pending.ID, event)
-	}
-	return err
+func (m *Machine) ackedPromptStands(p *Delivery) bool {
+	return p.AckedPromptGeneration != 0 && p.AckedPromptGeneration == m.claim.Generation && p.ConfirmedAt.IsZero()
 }
 
 func (m *Machine) settle(ctx context.Context) error {
@@ -1473,7 +1387,7 @@ func (m *Machine) settle(ctx context.Context) error {
 			}
 		}
 	}
-	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
+	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.podReplacementHolds()
 	ended := m.endRetires != "" && p.ID == m.endRetires
 	if !turnOver && !ended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
@@ -1497,41 +1411,6 @@ func (m *Machine) settle(ctx context.Context) error {
 		m.endRetires = ""
 	}
 	return nil
-}
-
-func (m *Machine) sendUnproven() bool {
-	if !m.confirmationInDoubt() || m.acknowledgedPrompt() {
-		return false
-	}
-	return m.awaitsResult() || (m.send != nil && m.send.id == m.claim.Pending.ID) || m.restoredDoubtStands()
-}
-
-func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool) error {
-	err := m.takeBackPending(ctx, read)
-	m.disownTurn()
-	if err != nil {
-		return err
-	}
-	return m.chargePrompt(ctx, o)
-}
-
-func (m *Machine) promptAnswered(ctx context.Context, read bool, why string, a taskAnswer) error {
-	p := m.claim.Pending
-	p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(why))
-	err := m.takeBackPending(ctx, read)
-	m.disownTurn()
-	return errors.Join(err, m.settleAnswer(ctx, a))
-}
-
-func (m *Machine) promptAnsweredBusy(ctx context.Context, a taskAnswer) error {
-	err := m.takeBackPending(ctx, taskUnread)
-	m.disownTurn()
-	return errors.Join(err, m.recordBusyTurn(ctx), m.settleAnswer(ctx, a))
-}
-
-func (d *Delivery) failedSend(at time.Time, kept string) {
-	d.SendFailures++
-	d.LastSendFailureAt, d.LastSendError = at, kept
 }
 
 func interruptedTask(cause string) string {
@@ -1626,14 +1505,13 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	m.log.Warn("supervise: "+why+"; the task is taken back from that turn", "delivery", p.ID)
 	next := *p
 	next.ConfirmedAt, next.Interrupted, next.OutOfMemory = time.Time{}, true, outOfMemory
+	next.renewPublishKey()
 	next.credit(nil)
-	doubt := m.confirmationInDoubt()
-	untold := m.untellInFlight()
 	stored := m.stored()
 	e := &stored.EndedWork
 	keptEarlier := e.Died && e.Generation == m.claim.Generation && e.Earlier != nil
 	if keptEarlier {
-		ran := m.ranTask == p.ID
+		ran := p.Ran
 		e.TookBack = next.ID
 		e.TookBackEarlierTask = e.Earlier.TaskTurn && p.Interrupted && !ran
 		e.TookBackEarlierOutOfMemory = e.TookBackEarlierTask && p.OutOfMemory
@@ -1643,13 +1521,9 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 			e.Earlier = &earlier
 		}
 	}
-	var handshakeMoved bool
-	if doubt {
-		stored.Handshake, handshakeMoved = m.claim.Handshake.unconfirmed(*p)
-	}
 	method := "PutDelivery"
 	var err error
-	if untold || handshakeMoved || keptEarlier {
+	if keptEarlier {
 		method = "PutClaimAndDelivery"
 		err = m.putClaimAndDelivery(ctx, stored, next)
 		m.recorded(ctx, err)
@@ -1660,13 +1534,11 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 		return method, err
 	}
 	*p = next
-	m.claim.Handshake, m.claim.EndedWork.TookBack = stored.Handshake, stored.EndedWork.TookBack
+	m.claim.EndedWork.TookBack = stored.EndedWork.TookBack
 	m.claim.EndedWork.TookBackEarlierTask = stored.EndedWork.TookBackEarlierTask
 	m.claim.EndedWork.TookBackEarlierOutOfMemory = stored.EndedWork.TookBackEarlierOutOfMemory
 	m.claim.EndedWork.Earlier = stored.EndedWork.Earlier
-	m.forgetOutstanding()
-	m.clearRestoredDoubt()
-	m.cutTurnOf, m.replaced = next.ID, next.ID
+	m.cutTurnOf, m.lapsed = next.ID, next.ID
 	return method, nil
 }
 
@@ -1677,222 +1549,18 @@ const (
 
 const ordinaryEnd = false
 
-func (m *Machine) markRead(p *Delivery) {
-	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
-	if m.prompts.delivery == p.ID && m.prompts.acked != "" {
-		p.MarkedBy = m.prompts.acked
-	}
-	m.markedThrough = m.sentThrough
-}
-
-func (m *Machine) clearReadMark(p *Delivery) {
-	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
-	m.markedThrough = 0
-	m.copyTurnNews(p)
-}
-
-func (m *Machine) markUnread(ctx context.Context) error {
-	p := m.claim.Pending
-	marked := !p.DeliveredAt.IsZero()
-	m.clearReadMark(p)
-	if !marked {
-		return nil
-	}
-	return m.putPending(ctx)
-}
-
-func (m *Machine) copyTurnNews(p *Delivery) bool {
-	if !p.ConfirmedAt.IsZero() {
-		return false
-	}
-	news := m.turnNews()
-	changed := !bytes.Equal(p.Carried, news)
-	p.credit(news)
-	return changed
-}
-
 func (d *Delivery) credit(news []byte) {
 	d.Carried, d.Ran = news, false
 }
 
-func (m *Machine) awaitResult(id string) {
-	if m.outstandingPrompt(id) {
-		return
-	}
-	m.outstanding = &awaitedPrompt{id: id}
-}
-
-type shimCopy struct {
-	id         string
-	generation uint64
-	news       []byte
-	known      bool
-}
-
-type ShimRecord struct {
-	Generation uint64
-	News       []byte
-	Known      bool
-}
-
-func (c *shimCopy) wrote(id string, generation uint64, news []byte) {
-	if c.id != id || c.generation != generation {
-		*c = shimCopy{id: id, generation: generation, news: news, known: true}
-		return
-	}
-	if !sameNews(c.news, news) {
-		c.known = false
-	}
-}
-
-func (m *Machine) creditNews(p *Delivery) []byte {
-	c := m.shimCopy
-	if c.id != p.ID || c.generation != m.claim.Generation {
-		return p.News
-	}
-	if !c.known {
-		return nil
-	}
-	return c.news
-}
-
-func (m *Machine) shimRecord(d Delivery) ShimRecord {
-	c := m.shimCopy
-	if c.id != d.ID || c.generation == 0 || c.generation != m.claim.Generation {
-		return ShimRecord{}
-	}
-	if c.known && sameNews(c.news, d.News) {
-		return ShimRecord{Generation: c.generation, News: c.news, Known: true}
-	}
-	return ShimRecord{Generation: c.generation}
-}
-
-func sameNews(a, b []byte) bool {
-	if bytes.Equal(a, b) {
-		return true
-	}
-	if len(a) == 0 || len(b) == 0 {
-		return false
-	}
-	var x, y any
-	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
-		return false
-	}
-	return reflect.DeepEqual(x, y)
-}
-
-func restoredShimCopy(c Claim) shimCopy {
-	p := c.Pending
-	if p == nil {
-		return shimCopy{}
-	}
-	if r := p.ShimRecord; r.Generation != 0 && r.Generation == c.Generation {
-		return shimCopy{id: p.ID, generation: r.Generation, news: r.News, known: r.Known}
-	}
-	return shimCopy{id: p.ID, generation: c.Generation, news: p.News, known: true}
-}
-
-func (m *Machine) keepHeldPrompt(r PromptRefused) {
-	p := m.claim.Pending
-	if !m.outstandingPrompt(p.ID) {
-		m.outstanding = &awaitedPrompt{id: p.ID, held: true, send: r.SendID}
-	}
-	m.log.Info("supervise: the prompt's send ran out while the handoff held it; its turn is still the task's",
-		"delivery", p.ID, "error", r.Err)
-	if m.compacting == nil && p.ConfirmedAt.IsZero() && !m.processGone {
-		m.disarm(TimerTurn)
-		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
-	}
-}
-
-func (m *Machine) takeRefusedEarly(send string) *StreamLateRefusal {
-	early := m.refusedEarly
-	m.refusedEarly = nil
-	if early == nil || early.SendID != send {
-		return nil
-	}
-	return early
-}
-
-func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal, err *error) {
-	if early == nil || m.refusal != nil {
-		return
-	}
-	m.log.Info("supervise: a refusal of the send's prompt came before the send's outcome; it is read now",
-		"delivery", early.DeliveryID, "send", early.SendID)
-	pass, fenced := m.fence(ctx, *early)
-	if !pass {
-		*err = errors.Join(*err, fenced)
-		return
-	}
-	row := table[key{m.claim.State, kindOf(*early)}]
-	if row.act == nil {
-		return
-	}
-	from := m.claim.State
-	*err = errors.Join(*err, row.act(m, ctx, *early))
-	if m.refusal == nil {
-		*err = errors.Join(*err, m.outsideRow(row, from))
-	}
-}
-
-func (m *Machine) heldPrompt() (string, bool) {
-	if o := m.outstanding; o != nil && o.held {
-		return o.id, true
-	}
-	return "", false
-}
-
-func (m *Machine) refusesHeldSend(r StreamLateRefusal) bool {
-	o := m.outstanding
-	return o != nil && o.held && o.send != "" && r.DeliveryID == o.id && r.SendID == o.send
-}
-
-func (m *Machine) acknowledgedPrompt() bool {
-	return m.outstanding != nil && !m.outstanding.held
-}
-
-func (m *Machine) forgetOutstanding() {
-	m.outstanding = nil
-}
-
-func (m *Machine) answered(id string) {
-	if m.outstandingPrompt(id) {
-		m.outstanding = nil
-	}
-}
-
-func (m *Machine) promptNews(id string) ([]byte, bool) {
-	if o := m.outstanding; o != nil && o.id == id && m.claim.Pending != nil {
-		return m.creditNews(m.claim.Pending), true
-	}
-	return nil, false
-}
-
-func (m *Machine) outstandingPrompt(id string) bool {
-	o := m.outstanding
-	return o != nil && o.id == id
-}
-
-func (m *Machine) awaitsResult() bool { return m.outstanding != nil }
-
-func (m *Machine) turnNews() []byte {
-	if !m.awaitsResult() || m.claim.Pending == nil {
-		return nil
-	}
-	return m.creditNews(m.claim.Pending)
-}
-
 func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
-	m.disarm(TimerTurn)
-	m.answeredBusy = ""
-	if m.awaitsResult() {
-		return nil
-	}
 	p := m.claim.Pending
+	if m.turnsDelivery == p.ID {
+		m.turnsDelivery = ""
+	}
 	cleared, handshakeMoved := m.takeBackConfirmation(p)
 	if !read {
-		m.clearReadMark(p)
+		p.DeliveredAt = time.Time{}
 	}
 	untold := m.untellBy(p.ID)
 	method := "PutDelivery"
@@ -1915,8 +1583,7 @@ func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved boo
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
 	p.ConfirmedAt = time.Time{}
-	m.clearRestoredDoubt()
-	m.copyTurnNews(p)
+	p.credit(nil)
 	if handshakeMoved {
 		m.claim.Handshake = handshake
 	}
@@ -1938,40 +1605,11 @@ func (m *Machine) untellBy(from string) bool {
 		e.Told, e.ToldBy, untold = false, "", true
 	}
 	if untold {
-		m.log.Info("supervise: the confirmation of the prompt that told the agent what became of its earlier work was taken back; the next prompt tells it again",
+		m.log.Info("supervise: the take of the task that told the agent what became of its earlier work was undone; the next task tells it again",
 			"delivery", from)
 	}
 	if e := m.claim.EndedWork.Earlier; e != nil && e.Told && e.ToldBy == from {
 		e.Told, e.ToldBy, untold = false, "", true
 	}
 	return untold
-}
-
-func (m *Machine) confirmationInDoubt() bool {
-	p := m.claim.Pending
-	return p != nil && !p.ConfirmedAt.IsZero() && m.ranTask != p.ID &&
-		(m.sendUnanswered() || m.awaitsResult() || m.restoredDoubtStands())
-}
-
-func (m *Machine) restoredDoubtStands() bool {
-	p := m.claim.Pending
-	return m.restoredDoubt.delivery != "" && p != nil && m.restoredDoubt.delivery == p.ID &&
-		!p.ConfirmedAt.IsZero() && m.ranTask != p.ID
-}
-
-func (m *Machine) doubtConfirmation(id, event string) {
-	m.restoredDoubt = restoredDoubt{delivery: id, event: event}
-	m.log.Info(AwaitsResultLine, "delivery", id, "event", event)
-}
-
-func (m *Machine) clearRestoredDoubt() {
-	m.restoredDoubt = restoredDoubt{}
-	m.disarm(TimerRestoredResult)
-}
-
-func (m *Machine) untellInFlight() bool {
-	if !m.confirmationInDoubt() {
-		return false
-	}
-	return m.untellBy(m.claim.Pending.ID)
 }

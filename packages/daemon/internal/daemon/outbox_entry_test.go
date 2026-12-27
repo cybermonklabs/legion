@@ -492,16 +492,12 @@ func TestAPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "entry 1's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "entry 1's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
 	worked := machine.Claim().Pending.ID
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: rig.token, DeliveryID: worked},
-		supervise.StreamPromptResult{Claim: rig.token, DeliveryID: worked, AgentInvoked: true},
-		supervise.StreamTurnEnd{Claim: rig.token},
-	} {
+	for _, ev := range tookAndWorked(rig.token, generation, tasksOf(rig.sup).eventOf(worked)) {
 		if err := machine.Handle(ctx, ev); err != nil {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
@@ -610,13 +606,19 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "entry 1's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "entry 1's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
 	worked := machine.Claim().Pending.ID
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: worked}); err != nil {
-		t.Fatalf("start the turn of entry 1's task: %v", err)
+	for _, ev := range []supervise.Event{
+		supervise.StreamCardTaken{Claim: tester, EventID: tasksOf(rig.sup).eventOf(worked)},
+		supervise.StreamTurnStart{Claim: tester},
+		workedAnswered(tester, generation),
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take entry 1's task and start its turn: handle %T: %v", ev, err)
+		}
 	}
 
 	issue := readIssue(t, rig.pool, rig.issue.Key)
@@ -706,12 +708,17 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != entry.Task || got.GivenEntry != 2 {
 		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry 2's task and given entry 2", got)
 	}
-	testwait.Eventually(t, "entry 2's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "entry 2's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: machine.Claim().Pending.ID}); err != nil {
-		t.Fatalf("start the turn of entry 2's task: %v", err)
+	for _, ev := range []supervise.Event{
+		supervise.StreamCardTaken{Claim: tester, EventID: tasksOf(rig.sup).eventOf(machine.Claim().Pending.ID)},
+		supervise.StreamTurnStart{Claim: tester},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take entry 2's task and start its turn: handle %T: %v", ev, err)
+		}
 	}
 	if status, body := complete(`{"phase":"test","entry":2}`); status != http.StatusOK {
 		t.Fatalf("the completion of entry 2's task = %d %s, want 200: the worker's turn is on the entry its phases row names", status, body)

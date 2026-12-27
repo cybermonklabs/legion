@@ -1,50 +1,20 @@
 package supervise
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func (m *Machine) recordsWorkerEvents() bool {
 	return m.deps.WorkerEvent != nil && m.claim.Issue != ""
 }
-
-type recordedSend struct {
-	id        string
-	session   string
-	answer    sendAnswer
-	confirmed bool
-	refused   bool
-}
-
-type sendAnswer uint8
-
-const (
-	sendNoAnswer sendAnswer = iota
-	sendAccepted
-	sendUnansweredWritten
-	sendFailed
-)
-
-const maxRecordedSends = 32
-
-const maxOwedWorkerEvents = 32
-
-const MaxOwedWorkerEventAge = 24 * time.Hour
-
-var (
-	errTooManyOwedWorkerEvents = errors.New("more worker events are owed than the machine keeps")
-	errEvictedWithOwedEvents   = errors.New("the machine was evicted with the worker event still owed")
-	errOwedWorkerEventAged     = errors.New("the worker event was owed longer than a machine keeps one")
-)
 
 func (d Delivery) promptReason(role claim.Role) string {
 	reason := string(role) + " start"
@@ -79,68 +49,48 @@ func (d Delivery) promptReason(role claim.Role) string {
 	return reason
 }
 
-func (m *Machine) promptEvent(d Delivery, send runtime.Send) workerevent.Event {
-	return workerevent.Event{Kind: workerevent.Prompt, Issue: m.claim.Issue, Role: string(m.claim.Role),
-		Session: m.claim.Session, Delivery: d.ID, Send: send.ID, Reason: d.promptReason(m.claim.Role)}
+func (m *Machine) taskWorkerEvent(delivery, key string) workerevent.Event {
+	session := m.claim.Session
+	return workerevent.Event{Issue: m.claim.Issue, Role: string(m.claim.Role), Session: session,
+		Delivery: delivery, Send: "envoy:" + strconv.Itoa(len(session)) + ":" + session + key}
 }
 
-func (m *Machine) rememberSend(s recordedSend) {
-	if at := m.sendAt(s.id); at >= 0 {
-		m.sends = slices.Delete(m.sends, at, at+1)
+func (m *Machine) recordTaskPublishTimeout(ctx context.Context, intent workerevent.Event) *owedEvent {
+	intent.Kind, intent.Reason, intent.Outcome = workerevent.PromptResult, "", workerevent.Timeout
+	intent.ID = workerevent.PromptResult + ":" + intent.Send
+	if err := m.writeWorkerEvent(ctx, intent); err != nil {
+		if writeFailureOf(err) == WriteOwed {
+			return &owedEvent{event: intent, at: m.deps.Clock.Now()}
+		}
+		m.dropWorkerEvent(intent, err)
 	}
-	m.sends = append(m.sends, s)
-	if over := len(m.sends) - maxRecordedSends; over > 0 {
-		m.sends = slices.Delete(m.sends, 0, over)
-	}
+	return nil
 }
 
-func (m *Machine) sendAt(id string) int {
-	return slices.IndexFunc(m.sends, func(s recordedSend) bool { return s.id == id })
-}
-
-func (m *Machine) sendAnswered(id string, err error) {
-	at := m.sendAt(id)
-	if at < 0 {
+func (m *Machine) recordTaskTaken(ctx context.Context, p *Delivery, eventID string) {
+	if !m.recordsWorkerEvents() || m.claim.Session == "" {
 		return
 	}
-	switch {
-	case err == nil:
-		m.sends[at].answer = sendAccepted
-	case promptUnansweredWritten(err):
-		m.sends[at].answer = sendUnansweredWritten
-	default:
-		m.sends[at].answer = sendFailed
+	key := taskKey(*p)
+	if eventID == p.EarlierEventID && p.EarlierPublishKey != "" {
+		key = p.EarlierPublishKey
 	}
-}
-
-func promptUnansweredWritten(err error) bool {
-	return errors.Is(err, runtime.ErrPromptUnanswered) || errors.Is(err, runtime.ErrPromptWritten)
-}
-
-func (m *Machine) recordPromptResult(ctx context.Context, prompt workerevent.Event, err error) {
-	result := prompt
-	result.Kind, result.Reason, result.Outcome = workerevent.PromptResult, "", "sent"
-	result.ID = workerevent.PromptResult + ":" + prompt.Send
-	switch {
-	case errors.Is(err, runtime.ErrPromptRefused):
-		result.Outcome = "refused"
-	case errors.Is(err, runtime.ErrPromptUnanswered):
-		result.Outcome = workerevent.Timeout
-	case errors.Is(err, runtime.ErrPromptWritten):
-		result.Outcome = workerevent.Closed
-	case err != nil:
-		result.Outcome = err.Error()
-	}
-	if failed := m.writeWorkerEvent(ctx, result); failed != nil {
-		m.mu.Lock()
-		m.oweWorkerEvent(result, failed)
-		m.mu.Unlock()
-	}
+	event := m.taskWorkerEvent(p.ID, key)
+	event.Kind = workerevent.PromptConfirmed
+	_ = m.writeWorkerEvent(ctx, event)
 }
 
 const (
+	maxOwedWorkerEvents    = 32
+	MaxOwedWorkerEventAge  = 24 * time.Hour
 	owedWorkerEventLine    = "supervise: a worker event the store did not take was recorded"
 	droppedWorkerEventLine = "supervise: a worker event the store did not take is dropped"
+)
+
+var (
+	errTooManyOwedWorkerEvents = errors.New("more worker events are owed than the machine keeps")
+	errEvictedWithOwedEvents   = errors.New("the machine was evicted with the worker event still owed")
+	errOwedWorkerEventAged     = errors.New("the worker event was owed longer than a machine keeps one")
 )
 
 func workerEventAttrs(event workerevent.Event) []any {
@@ -148,17 +98,16 @@ func workerEventAttrs(event workerevent.Event) []any {
 }
 
 type owedEvent struct {
-	event   workerevent.Event
-	decided bool
-	at      time.Time
+	event workerevent.Event
+	at    time.Time
 }
 
-func (m *Machine) oweWorkerEvent(event workerevent.Event, err error) {
-	if writeFailureOf(err) != WriteOwed {
-		m.dropWorkerEvent(event, err)
+func (m *Machine) oweWorkerEvent(result owedEvent) {
+	m.dropAgedOwedEvents()
+	if slices.ContainsFunc(m.owedEvents, func(owed owedEvent) bool { return owed.event.ID == result.event.ID }) {
 		return
 	}
-	m.owedEvents = append(m.owedEvents, owedEvent{event: event, at: m.deps.Clock.Now()})
+	m.owedEvents = append(m.owedEvents, result)
 	if over := len(m.owedEvents) - maxOwedWorkerEvents; over > 0 {
 		for _, dropped := range m.owedEvents[:over] {
 			m.dropWorkerEvent(dropped.event, errTooManyOwedWorkerEvents)
@@ -167,38 +116,10 @@ func (m *Machine) oweWorkerEvent(event workerevent.Event, err error) {
 	}
 }
 
-func (m *Machine) decideOwedResult(ev Event) {
-	var send string
-	switch outcome := ev.(type) {
-	case PromptAcked:
-		send = outcome.SendID
-	case PromptRefused:
-		send = outcome.SendID
-	default:
+func (m *Machine) dropAgedOwedEvents() {
+	if len(m.owedEvents) == 0 {
 		return
 	}
-	for i := range m.owedEvents {
-		if m.owedEvents[i].event.Send == send {
-			m.owedEvents[i].decided = true
-		}
-	}
-}
-
-func (m *Machine) decidedOwedEvents() []workerevent.Event {
-	var events []workerevent.Event
-	for _, owed := range m.owedEvents {
-		if owed.decided {
-			events = append(events, owed.event)
-		}
-	}
-	return events
-}
-
-func (m *Machine) forgetOwedEvent(event workerevent.Event) {
-	m.owedEvents = slices.DeleteFunc(m.owedEvents, func(owed owedEvent) bool { return owed.event.ID == event.ID })
-}
-
-func (m *Machine) dropAgedOwedEvents() {
 	now := m.deps.Clock.Now()
 	m.owedEvents = slices.DeleteFunc(m.owedEvents, func(owed owedEvent) bool {
 		if now.Sub(owed.at) < MaxOwedWorkerEventAge {
@@ -222,24 +143,31 @@ func (m *Machine) WriteOwedWorkerEvents(ctx context.Context) {
 }
 
 func (m *Machine) withOwedEvents(write func(context.Context) error) func(context.Context) error {
-	m.dropAgedOwedEvents()
-	events := m.decidedOwedEvents()
-	if len(events) == 0 || m.deps.WorkerEventsWith == nil {
+	if len(m.owedEvents) == 0 || m.deps.WorkerEventsWith == nil {
 		return write
 	}
 	return func(ctx context.Context) error {
-		err := m.deps.WorkerEventsWith(ctx, events, write)
-		if err != nil && writeFailureOf(err) == WriteOwed {
+		m.dropAgedOwedEvents()
+		if len(m.owedEvents) == 0 {
+			return write(ctx)
+		}
+		events := make([]workerevent.Event, len(m.owedEvents))
+		for i, owed := range m.owedEvents {
+			events[i] = owed.event
+		}
+		var writeErr error
+		err := m.deps.WorkerEventsWith(ctx, events, func(ctx context.Context) error {
+			writeErr = write(ctx)
+			return writeErr
+		})
+		if writeErr != nil || writeFailureOf(err) == WriteOwed {
 			return err
 		}
 		for _, event := range events {
-			m.forgetOwedEvent(event)
-			if err != nil {
-				m.dropWorkerEvent(event, err)
-				continue
-			}
-			m.log.Info(owedWorkerEventLine, workerEventAttrs(event)...)
+			m.reportOwedWorkerEvent(event, err)
 		}
+		clear(m.owedEvents)
+		m.owedEvents = m.owedEvents[:0]
 		if err != nil {
 			return write(ctx)
 		}
@@ -252,18 +180,26 @@ func (m *Machine) writeOwedWorkerEventsAlone(ctx context.Context) {
 	if m.owedWrite != nil || m.unsaved || m.rereadOwed != "" || m.refusal != nil {
 		return
 	}
-	for _, event := range m.decidedOwedEvents() {
-		err := m.writeWorkerEvent(ctx, event)
-		if err != nil && writeFailureOf(err) == WriteOwed {
-			return
+	settled := 0
+	for _, owed := range m.owedEvents {
+		err := m.writeWorkerEvent(ctx, owed.event)
+		if writeFailureOf(err) == WriteOwed {
+			break
 		}
-		m.forgetOwedEvent(event)
-		if err != nil {
-			m.dropWorkerEvent(event, err)
-			continue
-		}
-		m.log.Info(owedWorkerEventLine, workerEventAttrs(event)...)
+		m.reportOwedWorkerEvent(owed.event, err)
+		settled++
 	}
+	if settled > 0 {
+		m.owedEvents = slices.Delete(m.owedEvents, 0, settled)
+	}
+}
+
+func (m *Machine) reportOwedWorkerEvent(event workerevent.Event, err error) {
+	if err != nil {
+		m.dropWorkerEvent(event, err)
+		return
+	}
+	m.log.Info(owedWorkerEventLine, workerEventAttrs(event)...)
 }
 
 func (m *Machine) dropOwedWorkerEvents(err error) {
@@ -275,51 +211,6 @@ func (m *Machine) dropOwedWorkerEvents(err error) {
 
 func (m *Machine) dropWorkerEvent(event workerevent.Event, err error) {
 	m.log.Error(droppedWorkerEventLine, append(workerEventAttrs(event), "error", err)...)
-}
-
-func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID string) {
-	if !m.recordsWorkerEvents() || sendID == "" {
-		return
-	}
-	send := recordedSend{id: sendID, session: m.claim.Session}
-	if at := m.sendAt(sendID); at >= 0 {
-		send = m.sends[at]
-		if send.answer != sendUnansweredWritten || send.confirmed || send.refused {
-			return
-		}
-	}
-	if send.session == "" {
-		return
-	}
-	event := workerevent.Event{Kind: workerevent.PromptConfirmed, Issue: m.claim.Issue, Role: string(m.claim.Role),
-		Session: send.session, Delivery: cmp.Or(deliveryID, runtime.SendDelivery(sendID)), Send: sendID}
-	if m.writeWorkerEvent(ctx, event) == nil {
-		send.confirmed = true
-		m.rememberSend(send)
-	}
-}
-
-func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) {
-	if !m.recordsWorkerEvents() || r.SendID == "" {
-		return
-	}
-	send, known := recordedSend{id: r.SendID, session: m.claim.Session}, false
-	if at := m.sendAt(r.SendID); at >= 0 {
-		send, known = m.sends[at], true
-	}
-	if send.refused || (r.unawaited() && send.answer == sendFailed) || send.session == "" {
-		return
-	}
-	event := workerevent.Event{Kind: workerevent.PromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),
-		Session: send.session, Delivery: cmp.Or(r.DeliveryID, runtime.SendDelivery(r.SendID)), Send: r.SendID,
-		Reason: cmp.Or(string(r.Outcome), "unrecognised")}
-	if !known {
-		event.Kind, event.Reason, event.Outcome = workerevent.PromptResult, "", "refused"
-	}
-	if m.writeWorkerEvent(ctx, event) == nil {
-		send.refused = true
-		m.rememberSend(send)
-	}
 }
 
 const workerEventWriteLine = "supervise: recording a worker event"

@@ -361,13 +361,8 @@ func ContractNumber(entryID int) (int, bool) {
 	return number, found
 }
 
-// TaskPluginFloor is the plugin contract a phase worker's task needs (workflow.Config.TaskPluginFloor,
-// record.SuperviseRequest.MinPluginContract): the number of the entry that adds the Legion plugin's
-// ask for its agent's task (claimTaskContract, POST /legion/v1/claims/task). The daemon sends no
-// task again because an agent is silent, so a plugin below it would never recover a task its agent
-// missed.
 func TaskPluginFloor() int {
-	return entryNumber(claimTaskContract)
+	return entryNumber(envoyTaskDeliveryContract)
 }
 
 func NumberedEntries() []NumberedEntry { return slices.Clone(registry().entries) }

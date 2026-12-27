@@ -266,20 +266,20 @@ func TestNativeStopIgnoresAnotherTurnsResult(t *testing.T) {
 	}
 }
 
-func TestNativePromptResultBelongsToItsInput(t *testing.T) {
+func TestNativeOwnResultBelongsToItsInput(t *testing.T) {
 	b := identityBridge()
-	b.prompt(shimwire.Prompt{ID: "task", Message: "task"})
-	input := b.native.uuid
+	input, answer := identitySend(b, "task")
 	identityRow(b, input, "queued")
 	b.fromClaude([]byte(e6Recorded[43]))
 	b.fromClaude([]byte(e6Recorded[45]))
-	if b.promptRun != "task" || b.turn == "" || b.native.initialized {
-		t.Fatal("background turn ended or initialized the daemon's pending prompt")
+	identityPending(t, answer)
+	if b.turn == "" || b.native.initialized {
+		t.Fatal("background turn ended or initialized the pending input")
 	}
 	b.commandLifecycle("plugin-command", "started")
 	b.fromClaude([]byte(`{"type":"system","subtype":"init","user_message_uuids":["` + input + `"]}`))
 	identityOwnResult(b, input)
-	if b.promptRun != "" || b.turn != "" {
+	if b.turn != "" {
 		t.Fatal("the input's named result was mistaken for a plugin command's result")
 	}
 }
@@ -484,14 +484,13 @@ func TestNativeHeldFailureIsShownAndReportedOnce(t *testing.T) {
 	}
 }
 
-func TestNativePromptEndedAtItsFinalRowIsRefusedBusy(t *testing.T) {
+func TestNativeTaskEndedAtItsFinalRowIsNotTaken(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		for _, state := range finalStates {
 			t.Run(map[bool]string{false: "never_started", true: "started"}[started]+"/"+state, func(t *testing.T) {
 				b := identityBridge()
 				reports := identityReports(t, b)
-				b.prompt(shimwire.Prompt{ID: "task", Message: "task"})
-				input := b.native.uuid
+				input, answer := identitySend(b, "task")
 				b.fromClaude([]byte(backgroundFailure))
 				if report := identityReport(t, reports); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 {
 					t.Fatalf("background report: %+v", report)
@@ -500,17 +499,9 @@ func TestNativePromptEndedAtItsFinalRowIsRefusedBusy(t *testing.T) {
 					identityRow(b, input, "started")
 				}
 				identityRow(b, input, state)
-				busy := 0
-				for _, frame := range identityFrames(t, b) {
-					if frame["type"] == "prompt_result" {
-						t.Fatalf("a prompt that ran no turn received a result: %v", frame)
-					}
-					if frame["id"] == "task" && frame["success"] == false && frame["code"] == shimwire.CodeSessionBusy {
-						busy++
-					}
-				}
-				if busy != 1 || b.turn != "" || b.promptRun != "" || b.reports.sequence.Load() != 1 {
-					t.Fatalf("busy=%d turn=%q prompt=%q reports=%d", busy, b.turn, b.promptRun, b.reports.sequence.Load())
+				identityAnswer(t, answer, false)
+				if b.turn != "" || b.reports.sequence.Load() != 1 {
+					t.Fatalf("turn=%q reports=%d", b.turn, b.reports.sequence.Load())
 				}
 			})
 		}
@@ -528,6 +519,11 @@ func TestNativeHeldInterruptedResultIsShownOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := identityBridge()
+			earlier, taken := identitySend(b, "earlier")
+			identityEcho(b, earlier)
+			identityAnswer(t, taken, true)
+			b.fromClaude([]byte(`{"type":"assistant","message":{"model":"claude-earlier"}}`))
+			identityOwnResult(b, earlier)
 			input, answer := identitySend(b, "waiting")
 			stopped := make(chan InboxAnswer, 1)
 			if tc.stop != "" {
@@ -735,7 +731,7 @@ func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
 	}
 }
 
-func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
+func TestNativeTaskAfterBackgroundFailureThroughRun(t *testing.T) {
 	t.Parallel()
 	for _, own := range append(append([]string(nil), finalStates...), "runs") {
 		t.Run(own, func(t *testing.T) {
@@ -745,7 +741,7 @@ func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
 			if own == "runs" {
 				body = "background-first failure runs completed"
 			}
-			r.prompt("p1", body)
+			r.task("t1", body)
 			r.expect("agent_start", nil)
 			r.release("background")
 			failure := r.expect("message_end", nil)
@@ -758,19 +754,18 @@ func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
 				t.Fatalf("background report: %+v", report)
 			}
 			r.release("own")
-			if own != "runs" {
-				r.expect("response", map[string]any{"id": "p1", "command": "prompt", "success": false, "code": shimwire.CodeSessionBusy})
-			}
 			r.expect("agent_end", nil)
 			if own == "runs" {
-				result := r.expect("prompt_result", map[string]any{"id": "p1", "status": shimwire.PromptStatusCompleted})
-				if result["error"] != nil {
-					t.Fatalf("clean prompt result carries an error: %v", result)
+				if answer := r.tasks.answer(); answer != (InboxAnswer{ID: "t1", OK: true}) {
+					t.Fatalf("the task that ran was answered %+v, want it taken", answer)
 				}
-				if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
-					t.Fatalf("prompt's own report: %+v", report)
+				if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+					t.Fatalf("the task's own report: %+v", report)
 				}
 				return
+			}
+			if answer := r.tasks.answer(); answer != (InboxAnswer{ID: "t1", Error: errNotTaken.Error()}) {
+				t.Fatalf("the task that ran no turn was answered %+v, want it not taken", answer)
 			}
 			r.quiet()
 			select {
@@ -782,26 +777,25 @@ func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
 	}
 }
 
-func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
+func TestNativeTaskThatRanIsReportedByItsOwnResultThroughRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, prompt, foreign string
-		stop                  bool
-		status                string
-		outcome               string
-		httpStatus            int
+		name, task, foreign string
+		stop                bool
+		outcome             string
+		httpStatus          int
 	}{
-		{"own_clean_foreign_clean", "wait p-own", "success", false, shimwire.PromptStatusCompleted, claim.TurnClean, 0},
-		{"own_clean_foreign_529", "wait p-own", "failure", false, shimwire.PromptStatusCompleted, claim.TurnClean, 0},
-		{"own_529_foreign_clean", "fail-when p-own", "success", false, "error", claim.TurnRefused, 529},
-		{"own_clean_stop_foreign_interrupted", "wait p-own", "aborted", true, "aborted", claim.TurnClean, 0},
+		{"own_clean_foreign_clean", "wait p-own", "success", false, claim.TurnClean, 0},
+		{"own_clean_foreign_529", "wait p-own", "failure", false, claim.TurnClean, 0},
+		{"own_529_foreign_clean", "fail-when p-own", "success", false, claim.TurnRefused, 529},
+		{"own_clean_stop_foreign_interrupted", "wait p-own claude-own-1", "aborted", true, claim.TurnClean, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			clock := &stopClock{}
 			r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 			watch := r.idleWatch()
-			r.prompt("p1", tc.prompt)
+			r.task("t1", tc.task)
 			turn := watch.turnState("watch", true)
 			r.expect("agent_start", nil)
 			d := r.dialInbox()
@@ -815,7 +809,7 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 			if tc.httpStatus != 0 {
 				own := r.expect("message_end", nil)
 				if message, _ := own["message"].(map[string]any); message["stopReason"] != "error" {
-					t.Fatalf("the prompt's own failure frame: %v", own)
+					t.Fatalf("the task's own failure frame: %v", own)
 				}
 			}
 			r.sawInput("background-first")
@@ -835,25 +829,23 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 				}
 				foreignOutcome, foreignStatus = claim.TurnRefused, 529
 			case "aborted":
-				expectAbortedFrame(t, r.rig)
+				if message := expectAbortedFrame(t, r.rig); message["model"] != nil {
+					t.Fatalf("foreign abort names a model: %v", message)
+				}
 			}
 			if report := r.reported(); !report.Unprompted || report.Outcome != foreignOutcome || report.HTTPStatus != foreignStatus || report.Sequence != 2 {
 				t.Fatalf("foreign report: %+v", report)
 			}
 			r.release("own")
-			r.expect("agent_end", nil)
-			result := r.expect("prompt_result", map[string]any{"id": "p1", "status": tc.status, "turnSequence": float64(1)})
-			if tc.httpStatus == 0 && result["error"] != nil {
-				t.Fatalf("prompt result carries an error: %v", result)
-			}
-			if tc.httpStatus != 0 {
-				failure, _ := result["error"].(map[string]any)
-				if failure == nil || failure["httpStatus"] != float64(tc.httpStatus) {
-					t.Fatalf("prompt result error = %v, want the prompt's own %d", result["error"], tc.httpStatus)
+			if tc.stop {
+				message := expectAbortedFrame(t, r.rig)
+				if message["provider"] != "anthropic" || message["model"] != "claude-own-1" {
+					t.Fatalf("own abort = %v, want anthropic's claude-own-1", message)
 				}
 			}
-			if report := r.reported(); report.Unprompted || report.Outcome != tc.outcome || report.HTTPStatus != tc.httpStatus || report.Sequence != 1 {
-				t.Fatalf("the prompt's turn report: %+v", report)
+			r.expect("agent_end", nil)
+			if report := r.reported(); !report.Unprompted || report.Outcome != tc.outcome || report.HTTPStatus != tc.httpStatus || report.Sequence != 1 {
+				t.Fatalf("the task's turn report: %+v", report)
 			}
 			if tc.stop {
 				stop.stopAnswer("stop", "stopped", "dispatch-next")
@@ -869,10 +861,10 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 
 func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 	t.Parallel()
-	t.Run("prompt_own_clean_send_own_529_foreign_clean", func(t *testing.T) {
+	t.Run("task_own_clean_send_own_529_foreign_clean", func(t *testing.T) {
 		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
-		r.prompt("p1", "wait p-own")
+		r.task("t1", "wait p-own")
 		r.expect("agent_start", nil)
 		d := r.dialInbox()
 		d.person("s1", "dispatch-s1", "api-error-529 s1 fails")
@@ -891,14 +883,9 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		}
 		r.release("own")
 		r.expect("agent_end", nil)
-		result := r.expect("prompt_result", map[string]any{"id": "p1", "status": "error", "turnSequence": float64(1)})
-		failure, _ := result["error"].(map[string]any)
-		message, _ := failure["message"].(string)
-		if failure == nil || failure["httpStatus"] != float64(529) || !strings.Contains(message, "API Error: 529 overloaded") {
-			t.Fatalf("prompt result error = %v, want the newest own step's 529 and its words", result["error"])
-		}
-		if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 1 {
-			t.Fatalf("the turn's report: %+v", report)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 1 ||
+			!strings.Contains(report.Message, "API Error: 529 overloaded") {
+			t.Fatalf("the turn's report: %+v, want the newest own step's 529 and its words", report)
 		}
 		d.deliveryAnswer("next", errNotTaken.Error(), "")
 		expectNoExtraReport(t, r)
@@ -938,7 +925,7 @@ func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) 
 	t.Run("a_newer_own_result_leaves_the_reservation_unused", func(t *testing.T) {
 		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
-		r.prompt("p1", "wait p-own")
+		r.task("t1", "wait p-own")
 		r.expect("agent_start", nil)
 		d := r.dialInbox()
 		d.person("next", "dispatch-next", "background-first success runs completed")
@@ -951,8 +938,7 @@ func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) 
 		}
 		r.release("own")
 		r.expect("agent_end", nil)
-		r.expect("prompt_result", map[string]any{"id": "p1", "status": shimwire.PromptStatusCompleted, "turnSequence": float64(3)})
-		if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 3 {
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 3 {
 			t.Fatalf("the turn's report: %+v", report)
 		}
 		d.deliveryAnswer("next", "", "")
@@ -969,7 +955,7 @@ func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) 
 	t.Run("an_exit_with_a_reservation_reports_nothing_more", func(t *testing.T) {
 		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
-		r.prompt("p1", "wait p-own")
+		r.task("t1", "wait p-own")
 		r.expect("agent_start", nil)
 		d := r.dialInbox()
 		d.person("next", "dispatch-next", "background-first failure exit completed")
@@ -991,13 +977,14 @@ func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) 
 	})
 }
 
-func expectAbortedFrame(t *testing.T, r *rig) {
+func expectAbortedFrame(t *testing.T, r *rig) map[string]any {
 	t.Helper()
 	frame := r.expect("message_end", nil)
 	message, _ := frame["message"].(map[string]any)
 	if message["stopReason"] != "aborted" || message["errorMessage"] != nil {
 		t.Fatalf("captured end frame = %v, want aborted with no errorMessage", frame)
 	}
+	return message
 }
 
 func expectNoExtraReport(t *testing.T, r *reportingRig) {
@@ -1205,7 +1192,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 	})
 }
 
-func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
+func TestNativeTaskCapturedInterruptedThroughRun(t *testing.T) {
 	t.Parallel()
 	for _, expire := range []bool{false, true} {
 		name := "pending_stop_own_clean"
@@ -1217,7 +1204,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 			clock := &stopClock{}
 			r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 			watch := r.idleWatch()
-			r.prompt("p1", "background-first aborted runs completed stop")
+			r.task("t1", "background-first aborted runs completed stop")
 			turn := watch.turnState("watch", true)
 			r.expect("agent_start", nil)
 			stop := r.requestStop("stop", turn)
@@ -1233,15 +1220,11 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 			}
 			r.release("own")
 			r.expect("agent_end", nil)
-			result := r.expect("prompt_result", map[string]any{"id": "p1", "status": shimwire.PromptStatusCompleted})
-			if result["error"] != nil {
-				t.Fatalf("clean prompt result carries an error: %v", result)
-			}
 			if !expire {
 				stop.stopAnswer("stop", "nothing")
 			}
-			if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
-				t.Fatalf("prompt own report: %+v", report)
+			if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 2 {
+				t.Fatalf("the task's own report: %+v", report)
 			}
 			expectNoExtraReport(t, r)
 			r.quiet()
@@ -1252,7 +1235,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
-		r.prompt("p1", "background-first aborted queued cancelled stop")
+		r.task("t1", "background-first aborted queued cancelled stop")
 		turn := watch.turnState("watch", true)
 		r.expect("agent_start", nil)
 		d := r.dialInbox()
@@ -1266,8 +1249,10 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 			t.Fatalf("background report: %+v", report)
 		}
 		r.release("own")
-		r.expect("response", map[string]any{"id": "p1", "command": "prompt", "success": false, "code": shimwire.CodeSessionBusy})
 		r.expect("agent_end", nil)
+		if answer := r.tasks.answer(); answer != (InboxAnswer{ID: "t1", Error: errNotTaken.Error()}) {
+			t.Fatalf("the task that ran no turn was answered %+v, want it not taken", answer)
+		}
 		stop.stopAnswer("stop", "stopped", "dispatch-next")
 		d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
 		expectNoExtraReport(t, r)
@@ -1278,7 +1263,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
-		r.prompt("p1", "background-first aborted exit cancelled stop")
+		r.task("t1", "background-first aborted exit cancelled stop")
 		turn := watch.turnState("watch", true)
 		r.expect("agent_start", nil)
 		stop := r.requestStop("stop", turn)

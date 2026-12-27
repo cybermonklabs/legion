@@ -63,17 +63,14 @@ func (c liveClaim) worksTask(t *testing.T, deliver supervise.RequestDeliver) *su
 	}
 	ctx := context.Background()
 	if machine.Claim().State == supervise.StateWorking {
-		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: c.token}); err != nil {
-			t.Fatalf("end the turn of %s: %v", c.token, err)
-		}
+		finishesTurn(t, machine, c.token)
 	}
 	deliver.Claim = c.token
+	hasConnection(c.h, c.token)
 	if err := machine.Handle(ctx, deliver); err != nil {
 		t.Fatalf("deliver %s to %s: %v", deliver.ID, c.token, err)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: c.token, DeliveryID: deliver.ID}); err != nil {
-		t.Fatalf("start the turn of %s on %s: %v", deliver.ID, c.token, err)
-	}
+	startsTaskTurn(t, machine, c.token, deliver.ID)
 	return machine
 }
 
@@ -189,9 +186,7 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	ctx := context.Background()
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the tester's testing turn: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 	opened := recordedCheck(t, h, "LEGION-209")
 	look := supervise.CheckLook{Look: 1, OpenedAt: opened.OpenedAt}
 	id := "outbox:look:1"
@@ -199,8 +194,9 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 		Generation: 1, CheckLook: look, LookID: opened.CurrentLookID()}); err != nil {
 		t.Fatalf("deliver look 1 to the tester: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.PromptAcked{Claim: tester.token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
-		t.Fatalf("acknowledge the look's prompt: %v", err)
+	publishedTask(t, machine, id)
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
+		t.Fatalf("start the tester's own turn: %v", err)
 	}
 	c := machine.Claim()
 	if p := c.Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.CheckLook != look {
@@ -321,9 +317,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer.token}); err != nil {
 			t.Fatalf("end the implementing turn: %v", err)
 		}
-		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: retroID}); err != nil {
-			t.Fatalf("start the retro's turn: %v", err)
-		}
+		startsTaskTurn(t, machine, implementer.token, retroID)
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
 		want := ratedReport("LEGION-208", implementer.token, 1)
 		if got := since(); !oneRetroReport(got, want) {

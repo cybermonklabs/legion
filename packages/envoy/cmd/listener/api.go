@@ -1013,12 +1013,41 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 
+const legionTaskSource = contracts.LegionTaskSource
+const legionTaskDedupePrefix = legionTaskSource + ":"
+
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
 	if publisher, ok := contracts.PublisherOf(source); ok {
 		return "source " + source + " is refused: only " + publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
 	}
 	return ""
+}
+
+func stampLegionTask(r *http.Request, request *listenerwire.PublishRequest, role string, item *contracts.Envelope) {
+	if request.Source != "" || request.Keep == nil || *request.Keep || request.Payload == nil || !readsKeyTaken(r) {
+		return
+	}
+	daemon := daemonTaskSession(r, role)
+	if daemon == "" {
+		return
+	}
+	var card struct {
+		Task       string `json:"task"`
+		DeliveryID string `json:"delivery_id"`
+		Claim      string `json:"claim"`
+	}
+	if err := json.Unmarshal([]byte(*request.Payload), &card); err != nil || card.Claim != role ||
+		strings.TrimSpace(card.Task) == "" || strings.TrimSpace(card.DeliveryID) == "" {
+		return
+	}
+	if item.SourceSession == "" {
+		item.SourceSession = daemon
+	}
+	if daemonSendsAsItself(r, *item) {
+		item.Source = legionTaskSource
+		item.DedupeKey = legionTaskDedupePrefix + item.DedupeKey
+	}
 }
 
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -1136,6 +1165,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 			return
 		}
+		if strings.HasPrefix(request.DedupeKey, legionTaskDedupePrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+legionTaskDedupePrefix, "dedupe_key")
+			return
+		}
 		if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
 			return
@@ -1172,6 +1205,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
 				return
 			}
+			stampLegionTask(r, &request, lane, &item)
 		}
 		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
 		defer cancelBudget()
@@ -2280,6 +2314,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return
 			}
 			landed = true
+			reportRoleGrant(d, logger, body.Role, granted.HolderSessionID, granted.HolderEpoch())
 			if brokerToken || !own {
 				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's credential: %w", err), http.StatusServiceUnavailable)

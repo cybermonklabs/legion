@@ -42,25 +42,12 @@ var newsHoldings = []newsHolding{
 		h.launch()
 		h.must(task)
 	}, bringUp},
-	{"sent into a turn of the agent's own and answered busy", func(h *harness, task RequestDeliver) {
-		h.t.Helper()
-		h.reach(StateReady)
-		h.conn.SetStreaming(true)
-		h.conn.FailPrompt(busyRefusal())
-		h.must(task)
-		h.wantState(StateWorking)
-	}, func(h *harness) {
-		h.t.Helper()
-		h.conn.FailPrompt(nil)
-		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	}},
-	{"sent and acknowledged, then its process went before any turn", func(h *harness, task RequestDeliver) {
+	{"published, then its process went before any take", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)
 		h.must(task)
-		if len(h.outstanding()) != 1 {
-			h.t.Fatalf("prompts %v await a result after the send, want the one acknowledged", h.outstanding())
+		if p := h.pending(); p.EventID == "" || !pendingPublicationStands(h) {
+			h.t.Fatalf("the task after its send = %+v (publication standing %t), want it published and standing", p, pendingPublicationStands(h))
 		}
 		h.observe(runtime.Gone)
 	}, func(h *harness) {
@@ -104,9 +91,9 @@ func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
 
 				held.up(h)
 
-				prompts := h.prompts()[sent:]
-				if len(prompts) != 1 || prompts[0].DeliveryID != entry.ID || !strings.Contains(prompts[0].Message, entry.Task) {
-					t.Fatalf("prompts once the agent came up = %+v, want the entry's task alone", prompts)
+				published := h.prompts()[sent:]
+				if len(published) != 1 || published[0].DeliveryID != entry.ID || !strings.Contains(published[0].Message, entry.Task) {
+					t.Fatalf("published once the agent came up = %+v, want the entry's task alone", published)
 				}
 			})
 		}
@@ -140,7 +127,7 @@ func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
 				order = append(order, prompt.DeliveryID)
 			}
 			if want := []string{news.ID, later.ID}; !slices.Equal(order, want) {
-				t.Fatalf("the agent was prompted %v, want %v: the news first, then the start of no entry", order, want)
+				t.Fatalf("the agent was published %v, want %v: the news first, then the start of no entry", order, want)
 			}
 		})
 	}
@@ -175,7 +162,7 @@ func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 	}
 }
 
-func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
+func TestAResentEntryTaskRecordsTheNewsItsOwnPublicationCarried(t *testing.T) {
 	t.Parallel()
 	const (
 		firstNews  = `{"task":"the work of generation 2, entry 2","items":[{"issue":"LEGION-208","audience":"architect","step":"spec","artifact":"artifact-spec","from":4,"to":5}]}`
@@ -198,10 +185,12 @@ func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
 	answer.task, answer.news = first.Task, first.News
 	h.must(first)
 	if stored := h.store.load(rootToken).Pending; stored == nil || !bytes.Equal(stored.Carried, first.News) {
-		t.Fatalf("the first task after its acknowledgement = %+v, want it holding the copy of the news its prompt carried", stored)
+		t.Fatalf("the first task after its publish = %+v, want it holding the copy of the news its publication carried", stored)
 	}
 	h.must(StreamTurnStart{Claim: rootToken})
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.take()
+	h.must(StreamAnswered{Claim: rootToken, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+	h.must(StreamTurnEnd{Claim: rootToken})
 	if p := h.pending(); !p.ConfirmedAt.IsZero() || len(p.Carried) != 0 {
 		t.Fatalf("the task after the provider error = %+v, want its confirmation and its copy taken back", p)
 	}
@@ -217,25 +206,26 @@ func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
 	answer.task, answer.news = resentTask, []byte(resentNews)
 	h.must(resend)
 
-	prompts := h.prompts()
-	last := prompts[len(prompts)-1]
+	published := h.prompts()
+	last := published[len(published)-1]
 	if last.DeliveryID != resend.ID || last.Message != resentTask {
-		t.Fatalf("the resent task was prompted %s: %q, want the news rendered again under its id %s, %q", last.DeliveryID, last.Message, resend.ID, resentTask)
+		t.Fatalf("the resent task was published as %s: %q, want the news rendered again under its id %s, %q", last.DeliveryID, last.Message, resend.ID, resentTask)
 	}
 	stored := h.store.load(rootToken).Pending
 	if stored == nil || stored.ID != last.DeliveryID || !bytes.Equal(stored.Carried, []byte(resentNews)) {
-		t.Fatalf("the resent task after its acknowledgement = %+v, want it under %s holding the copy of the news its own prompt carried, %s",
+		t.Fatalf("the resent task after its publish = %+v, want it under %s holding the copy of the news its own publication carried, %s",
 			stored, last.DeliveryID, resentNews)
 	}
-	seen := map[string]bool{}
-	for _, prompt := range prompts {
-		if seen[prompt.DeliveryID] {
-			t.Fatalf("delivery %s was prompted twice in %+v, want every prompt under an id of its own", prompt.DeliveryID, prompts)
+	keys := map[string]bool{}
+	for _, p := range h.tasks.all() {
+		if keys[p.DedupeKey] {
+			t.Fatalf("key %s was published twice in %+v, want every publish under a key of its own", p.DedupeKey, h.tasks.all())
 		}
-		seen[prompt.DeliveryID] = true
+		keys[p.DedupeKey] = true
 	}
 	h.must(StreamTurnStart{Claim: rootToken})
+	h.take()
 	if confirmed, ok := h.store.delivery(rootToken); !ok || confirmed.ConfirmedAt.IsZero() || !bytes.Equal(confirmed.Carried, []byte(resentNews)) {
-		t.Fatalf("the resent task after its turn started = %+v (held %t), want it confirmed carrying %s", confirmed, ok, resentNews)
+		t.Fatalf("the resent task after the agent took it = %+v (held %t), want it confirmed carrying %s", confirmed, ok, resentNews)
 	}
 }

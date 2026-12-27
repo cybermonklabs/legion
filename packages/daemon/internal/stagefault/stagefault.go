@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -182,43 +183,54 @@ func planTask(c supervise.Claim) string {
 
 type ClaimReader func(claim.Token) (supervise.Claim, bool)
 
-func (s *Seam) Conns(inner runtime.Conns, claims ClaimReader) runtime.Conns {
-	return droppingConns{inner: inner, seam: s, claims: claims}
+func (s *Seam) Tasks(inner notify.TaskPublisher, claims ClaimReader) notify.TaskPublisher {
+	if inner == nil {
+		return nil
+	}
+	return droppingTasks{inner: inner, seam: s, claims: claims}
 }
 
-type droppingConns struct {
-	inner  runtime.Conns
+type droppingTasks struct {
+	inner  notify.TaskPublisher
 	seam   *Seam
 	claims ClaimReader
-}
-
-func (d droppingConns) Conn(token claim.Token) (runtime.Conn, bool) {
-	conn, ok := d.inner.Conn(token)
-	if !ok {
-		return nil, false
-	}
-	return droppingConn{Conn: conn, token: token, seam: d.seam, claims: d.claims}, true
 }
 
 const WithheldPrompt = "A check of this session: reply with the single word ready, call no tool, and end your turn."
 
-type droppingConn struct {
-	runtime.Conn
-	token  claim.Token
-	seam   *Seam
-	claims ClaimReader
-}
-
 var ErrLost = errors.New("stagefault: the send of this task was lost on its way to the session")
 
-func (c droppingConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	switch c.seam.drops(c.token, send.Delivery, c.claims) {
-	case withhold:
-		message = WithheldPrompt
-	case lose:
-		return ErrLost
+var errLostPublish = errors.Join(ErrLost, notify.ErrPublishDenied{Message: ErrLost.Error()})
+
+func (d droppingTasks) PublishStored(ctx context.Context, topic, message string, payload any, key string) (notify.Stored, error) {
+	role, scoped := strings.CutPrefix(topic, notify.RoleTopicPrefix)
+	if !scoped {
+		return d.inner.PublishStored(ctx, topic, message, payload, key)
 	}
-	return c.Conn.Prompt(ctx, send, message)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return notify.Stored{}, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return notify.Stored{}, err
+	}
+	var delivery string
+	if raw := fields["delivery_id"]; raw != nil {
+		if err := json.Unmarshal(raw, &delivery); err != nil {
+			return notify.Stored{}, err
+		}
+	}
+	if delivery != "" {
+		switch d.seam.drops(claim.Token(role), delivery, d.claims) {
+		case withhold:
+			fields["task"], _ = json.Marshal(WithheldPrompt)
+			message, payload = WithheldPrompt, fields
+		case lose:
+			return notify.Stored{}, errLostPublish
+		}
+	}
+	return d.inner.PublishStored(ctx, topic, message, payload, key)
 }
 
 type fault int

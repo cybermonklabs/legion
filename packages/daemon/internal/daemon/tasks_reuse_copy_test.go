@@ -89,7 +89,4 @@ func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 	if head := r.inPod(dir, "rev-parse", "HEAD"); head != r.lasts["b"] {
 		t.Fatalf("the copy %s stands at %s once b's reviewer has its task, want the commit its implementer pushed, %s", dir, head, r.lasts["b"])
 	}
-	if adopted := r.rt.CallsOf("AdoptWorkingCopy"); len(adopted) != 0 {
-		t.Fatalf("the daemon asked the runtime to adopt a working copy %d times (%+v), want no send to change any copy", len(adopted), adopted)
-	}
 }

@@ -303,7 +303,7 @@ func TestAPausesEndWaitsOutTheWindowAndAnAskedStopPassesIt(t *testing.T) {
 	refusedEnd(t, h, operatorStop, StateQueued)
 
 	flag.set(7)
-	if err := h.handleQuiet(pauseEnd(h.token, 7)); !errors.Is(err, errWritesWait) {
+	if err := h.handle(pauseEnd(h.token, 7)); !errors.Is(err, errWritesWait) {
 		t.Fatalf("the pause's end in the window answered %v, want its write held back", err)
 	}
 	h.wantRow(StateIdle, "the pause's end in the window")

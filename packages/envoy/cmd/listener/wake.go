@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	wakeKindRole     = "role_message"
-	wakeKindAgent    = "agent_message"
-	wakeKindFollowed = "followed_topic"
-	wakeKindReady    = "listener_ready"
+	wakeKindRole      = "role_message"
+	wakeKindRoleGrant = "role_granted"
+	wakeKindAgent     = "agent_message"
+	wakeKindFollowed  = "followed_topic"
+	wakeKindReady     = "listener_ready"
 )
 
 const listenerReadyInterval = 5 * time.Minute
@@ -77,6 +78,7 @@ type wakeReport struct {
 	Kind    string `json:"kind"`
 	Role    string `json:"role,omitempty"`
 	Session string `json:"session,omitempty"`
+	Epoch   uint64 `json:"holder_epoch,omitempty"`
 	Topic   string `json:"topic,omitempty"`
 	At      int64  `json:"at"`
 	Kept    bool   `json:"kept,omitempty"`
@@ -399,6 +401,16 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept b
 	}
 	project := roleWakeProject(role)
 	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID(),
+		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
+}
+
+func reportRoleGrant(d *listenerDeps, logger *logging.Logger, role, session string, epoch uint64) {
+	project := roleWakeProject(role)
+	if project.token == "" || epoch == 0 {
+		return
+	}
+	key := "legion.wake.grant." + role + "." + strconv.FormatUint(epoch, 10)
+	d.wakes.report(logger, wakeReport{Kind: wakeKindRoleGrant, Role: role, Session: session, Epoch: epoch}, key,
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
 }
 
