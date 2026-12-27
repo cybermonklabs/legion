@@ -1510,6 +1510,7 @@ The load workload also writes `value`, the record of that kind; its timing kinds
 A part that has begun its serialized write has a separate 30-second publication bound, so an action's deadline cannot leave a stored part behind an unadvanced index.
 An already-ended caller starts no new part.
 The action's observation keeps its original deadline; publication of an in-time result is not another observation.
+The consumer sampler publishes its completed read record even when its caller canceled the read, retaining the original error and timestamps.
 Immediate observations occupy one part each.
 Replay deliveries and step-end request/session timings use at most 1,000 lines per part (`replayLinesPerPart`), preserving observation and part order.
 The request collector separately bounds its in-memory raw buffer at 256 rows (`answerBatchSize`) and spills full buffers locally before the step-end drain.

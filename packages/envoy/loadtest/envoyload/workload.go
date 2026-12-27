@@ -1981,7 +1981,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		w.lastConsumers = last
 	}
 	w.recordMu.Unlock()
-	failed := errors.Join(storageErr, w.emit(ctx, "consumers", value))
+	failed := errors.Join(storageErr, w.emit(context.WithoutCancel(ctx), "consumers", value))
 	if err != nil && failed == nil && ctx.Err() == nil {
 		return start, sampleMissed{err}
 	}
