@@ -70,8 +70,6 @@ class PreviewWrapperTest(unittest.TestCase):
             "PREVIEW_SERVICE_ACCOUNT": "example-service-account",
             "PREVIEW_TAILNET_TOKEN_AUDIENCE": "https://identity.example/preview",
             "PREVIEW_TAILSCALE_CLIENT_IDS": json.dumps({ISSUER: "example-client"}),
-            "PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH": "example-client",
-            "PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL": "example-other-client",
             "MANAGED_BY": "scheduler.example/multiqueue",
             "RECEIPT": json.dumps(ARCHIVE),
             "JOB_UID": JOB_UID,
@@ -271,10 +269,11 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn("--advertise-tags=tag:example-preview", self.calls("tailscale"))
         self.assertIn(f"--id-token=file:{self.work / 'token'}", self.calls("tailscale"))
+        self.assertIn("--client-id=example-client?ephemeral=true&preauthorized=true", self.calls("tailscale"))
 
     def run_join(self, env):
         return subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", '. "$1"; PREVIEW_DISPATCH_ISSUER=$2; tailnet_join', "join", HERE / "tailnet-join.sh", ISSUER],
+            ["bash", "-euo", "pipefail", "-c", '. "$1"; tailnet_join', "join", HERE / "tailnet-join.sh"],
             env={**self.env, **env, "PREVIEW_TAILNET_TOKEN": str(self.work / "token"), "LOGS": str(self.work), "TAILSCALE_SOCKET": str(self.work / "socket")},
             capture_output=True, text=True, timeout=15,
         )
@@ -285,6 +284,28 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
                 result = self.run_join(env)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("PREVIEW_TAILSCALE_TAG", result.stderr + result.stdout)
+                self.assertEqual(self.calls("tailscale"), [])
+
+    def test_join_uses_the_client_of_the_tokens_issuer(self):
+        # The token's issuer is listed second, so a join that took the first entry would fail here.
+        clients = {"https://other.example/issuer": "example-other-client", ISSUER: "example-client"}
+        result = self.run_join({"PREVIEW_TAILSCALE_TAG": "tag:example-preview", "PREVIEW_TAILSCALE_CLIENT_IDS": json.dumps(clients)})
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("--client-id=example-client?ephemeral=true&preauthorized=true", self.calls("tailscale"))
+
+    def test_join_refuses_a_token_issuer_missing_from_the_map(self):
+        clients = {"https://other.example/issuer": "example-other-client"}
+        result = self.run_join({"PREVIEW_TAILSCALE_TAG": "tag:example-preview", "PREVIEW_TAILSCALE_CLIENT_IDS": json.dumps(clients)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"step=issuer: the token's issuer \"{ISSUER}\" is not configured", result.stdout)
+        self.assertEqual(self.calls("tailscale"), [])
+
+    def test_join_refuses_a_missing_or_malformed_client_map(self):
+        for clients in ("", "not json", "[]", "{}", json.dumps({ISSUER: ""}), json.dumps({ISSUER: "bad client"}), json.dumps({ISSUER: 7})):
+            with self.subTest(clients=clients):
+                result = self.run_join({"PREVIEW_TAILSCALE_TAG": "tag:example-preview", "PREVIEW_TAILSCALE_CLIENT_IDS": clients})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("step=client-id", result.stdout)
                 self.assertEqual(self.calls("tailscale"), [])
 
     def cleanup_calls(self, job):
