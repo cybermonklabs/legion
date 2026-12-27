@@ -252,22 +252,6 @@ func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 	return queued, err
 }
 
-// ApplicationSessionsBehind answers each backend named application that queues behind holder's
-// locks (QueuedBehind), whatever statement it runs; SessionsBehind also requires the statement.
-func ApplicationSessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application string) ([]uint32, error) {
-	rows, err := database.Pool.Query(ctx, `
-		select pid from pg_stat_activity where datname = current_database() and application_name = $1
-	`, application)
-	if err != nil {
-		return nil, fmt.Errorf("read the sessions named %q: %w", application, err)
-	}
-	candidates, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-	if err != nil {
-		return nil, fmt.Errorf("read the sessions named %q: %w", application, err)
-	}
-	return queuedAmong(ctx, holder, candidates)
-}
-
 func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) (candidates, queued []uint32, err error) {
 	rows, err := database.Pool.Query(ctx, `
 		select pid from pg_stat_activity
@@ -280,25 +264,16 @@ func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
 	}
-	queued, err = queuedAmong(ctx, holder, candidates)
-	if err != nil {
-		return nil, nil, err
-	}
-	return candidates, queued, nil
-}
-
-func queuedAmong(ctx context.Context, holder pgx.Tx, candidates []uint32) ([]uint32, error) {
-	var queued []uint32
 	for _, pid := range candidates {
 		behind, err := QueuedBehind(ctx, holder, pid)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if behind {
 			queued = append(queued, pid)
 		}
 	}
-	return queued, nil
+	return candidates, queued, nil
 }
 
 func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, application, statement string, except ...uint32) uint32 {

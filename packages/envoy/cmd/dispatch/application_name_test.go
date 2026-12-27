@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,19 +48,19 @@ func dispatchPostgresOptions(t *testing.T) dispatchOptions {
 	return dispatchOptions{Dir: dir, Env: environment}
 }
 
-func waitForApplicationChildBehind(t *testing.T, database *store.Store, holder pgx.Tx, process *cmdtest.Process, application string) {
+func waitForApplicationChildBehind(t *testing.T, holder pgx.Tx, process *cmdtest.Process, application string) {
 	t.Helper()
-	testwait.Until(t, "the named child backend to queue behind the held table", func() ([]uint32, bool) {
+	testwait.Until(t, "the named child backend to queue behind the held table", func() (int, bool) {
 		select {
 		case <-process.Exited:
 			t.Fatalf("the child exited before reaching the held table:\n%s", process.Output)
 		default:
 		}
-		pids, err := storetest.ApplicationSessionsBehind(t.Context(), database, holder, application)
+		count, err := storetest.LockWaitersFrom(t.Context(), holder, application)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return pids, len(pids) > 0
+		return count, count > 0
 	})
 }
 
@@ -105,7 +104,7 @@ func TestDispatchChildSelectsApplicationNameAfterConnectionExpansion(t *testing.
 			}
 			options.Env = named
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
-			waitForApplicationChildBehind(t, database, holder, process.Process, row.application)
+			waitForApplicationChildBehind(t, holder, process.Process, row.application)
 			if err := process.Cmd.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
@@ -163,11 +162,16 @@ func TestMigrateChildrenSelectApplicationName(t *testing.T) {
 			if _, err := holder.Exec(t.Context(), `lock table schema_migrations in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			env := migrateEnv(t, database.Pool.Config().ConnString())
+			options := dispatchPostgresOptions(t)
+			for name, value := range migrateEnv(t, database.Pool.Config().ConnString()) {
+				options.Env[name] = value
+			}
 			const application = "dispatch-migrate-child-identity"
-			env["DISPATCH_TEST_HOOKS"] = "1"
-			process := startReleaseCommand(t, namedApplication(env, application), row.args...)
-			waitForApplicationChildBehind(t, database, holder, process, application)
+			options.Env["DISPATCH_TEST_HOOKS"] = "1"
+			command := releaseCommand(t, namedApplication(options.Env, application), row.args...)
+			command.Dir = options.Dir
+			process := cmdtest.Start(t, row.name, command)
+			waitForApplicationChildBehind(t, holder, process, application)
 			if err := process.Cmd.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}

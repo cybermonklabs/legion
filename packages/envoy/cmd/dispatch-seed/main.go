@@ -35,9 +35,9 @@
 // sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
 // least production INFRA's (sizes.admissionPage).
 //
-// Every connection the seed opens runs with no statement_timeout: openSeedStore opens its store
-// with store.WithNoStatementTimeout, which sends statement_timeout=0 as a startup parameter that
-// overrides the role's default, and every pool the store opens copies it. The role that migrates
+// The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
+// store.WithNoStatementTimeout, which sends that startup parameter in place of the role's
+// default, and every pool the store opens copies it. The role that migrates
 // the database gets a 30 s default (migration 20261224031500_role_statement_timeout), which bounds
 // a server's statements, while the seed is a one-off bulk load of a database it alone writes, whose
 // statements grow with --scale.

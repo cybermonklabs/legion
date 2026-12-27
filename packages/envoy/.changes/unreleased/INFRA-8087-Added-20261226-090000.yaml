@@ -9,8 +9,7 @@ body: |-
   configuration, an explicit empty override clears the root name, and later deliberately named
   pools, direct connections and transactions keep their own identities.
   `store.WithNoStatementTimeout` sets `statement_timeout=0` after the same expansion, in place of
-  the setting in any letter case; `dispatch-seed` opens its store with it and gives `store.Open`
-  the supplied connection string unchanged.
+  the setting in any letter case.
 time: 2026-12-26T09:00:00Z
 custom:
   Issue: INFRA-8087

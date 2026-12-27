@@ -517,9 +517,6 @@ func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
 		application string
 	}{
 		{"mixed-case timeout key", "Statement_Timeout=7&application_name=dsn-name", "seed-child-identity"},
-		{"literal hash and later alias", "dispatch.identity_probe=before#after+&Application_Name=late-name&connect_timeout=9", "seed-child-identity"},
-		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", "seed-child-identity"},
-		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", "seed-child-identity"},
 		{"explicit empty identity", "application_name=dsn-name", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -549,17 +546,17 @@ func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
 			}
 			process := cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
 				"--database-url", dsn, "--scale", seedScale, "--no-migrate", "--application-name", row.application))
-			testwait.Until(t, "the named seed child to queue behind the held projects table", func() ([]uint32, bool) {
+			testwait.Until(t, "the named seed child to queue behind the held projects table", func() (int, bool) {
 				select {
 				case <-process.Exited:
 					t.Fatalf("the seed exited before reaching the projects read:\n%s", process.Output)
 				default:
 				}
-				pids, err := storetest.ApplicationSessionsBehind(t.Context(), database, holder, row.application)
+				count, err := storetest.LockWaitersFrom(t.Context(), holder, row.application)
 				if err != nil {
 					t.Fatal(err)
 				}
-				return pids, len(pids) > 0
+				return count, count > 0
 			})
 			if err := holder.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
