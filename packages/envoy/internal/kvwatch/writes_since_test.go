@@ -1,6 +1,7 @@
 package kvwatch_test
 
 import (
+	"context"
 	"log/slog"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,5 +79,91 @@ func TestAScanOfTheWritesSinceARevisionRefusesRevisionZero(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), what) {
 		t.Fatalf("scan from revision zero returned %v, want an error naming %q", err, what)
+	}
+}
+
+type earlyEndingWatches struct {
+	jetstream.KeyValue
+	before    func(watch int)
+	delivered []int
+	made      int
+}
+
+type earlyEndingWatch struct {
+	jetstream.KeyWatcher
+	updates chan jetstream.KeyValueEntry
+}
+
+func (w earlyEndingWatch) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
+
+func (kv *earlyEndingWatches) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	watch := kv.made
+	kv.made++
+	kv.before(watch)
+	watcher, err := kv.KeyValue.Watch(ctx, keys, opts...)
+	if err != nil || watch >= len(kv.delivered) {
+		return watcher, err
+	}
+	var held []jetstream.KeyValueEntry
+	for entry := range watcher.Updates() {
+		if entry == nil {
+			break
+		}
+		held = append(held, entry)
+	}
+	updates := make(chan jetstream.KeyValueEntry, len(held)+1)
+	for _, entry := range slices.Insert(held, kv.delivered[watch], nil) {
+		updates <- entry
+	}
+	close(updates)
+	return earlyEndingWatch{KeyWatcher: watcher, updates: updates}, nil
+}
+
+// TestAScanOfTheWritesSinceARevisionGoesOnPastEachWatchThatEndsEarly: a watch made while a write
+// replaces a message delivers its end marker before that write. The scan hands over each key's
+// newest put once, also where the next watch ends early too and another key was written between
+// the two.
+func TestAScanOfTheWritesSinceARevisionGoesOnPastEachWatchThatEndsEarly(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		puts      []string
+		delivered []int
+		between   []string
+		want      []string
+	}{
+		{"in the middle", []string{"a", "b", "c"}, []int{1}, nil, []string{"a", "b", "c"}},
+		{"before its first write", []string{"a"}, []int{0}, nil, []string{"a"}},
+		{"twice in a row, with a write between", []string{"a"}, []int{0, 1}, []string{"b", "a"}, []string{"b", "a"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, kv := bucket(t, testnats.URL(t))
+			ctx := testwait.Context(t)
+			put := func(keys []string) {
+				for _, key := range keys {
+					if _, err := kv.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
+						t.Fatalf("put %s: %v", key, err)
+					}
+				}
+			}
+			put(row.puts)
+			watches := &earlyEndingWatches{KeyValue: kv.WatchHandle(), delivered: row.delivered, before: func(watch int) {
+				if watch == 1 {
+					put(row.between)
+				}
+			}}
+			var got []string
+			scan, err := kvwatch.ScanWritesSince(ctx, bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+				got = append(got, entry.Key)
+				return nil
+			})
+			if err != nil || !slices.Equal(got, row.want) || scan.Puts != len(row.want) {
+				t.Fatalf("the scan handed over %v, counted %+v (%v), want %v", got, scan, err, row.want)
+			}
+			if watches.made != len(row.delivered)+1 {
+				t.Fatalf("the scan made %d watches, want %d: one past each that ended early", watches.made, len(row.delivered)+1)
+			}
+		})
 	}
 }

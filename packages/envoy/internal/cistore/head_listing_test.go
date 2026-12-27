@@ -98,16 +98,17 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 		return store, conn
 	}
 	for _, row := range []struct {
-		name string
-		gone func(t *testing.T) (*Store, *natsgo.Conn)
+		name           string
+		gone           func(t *testing.T) (*Store, *natsgo.Conn)
+		expiresEachPut bool
 	}{
-		{"deleted", func(t *testing.T) (*Store, *natsgo.Conn) {
+		{name: "deleted", gone: func(t *testing.T) (*Store, *natsgo.Conn) {
 			return removed(t, func(kv jetstream.KeyValue) error { return kv.Delete(testnats.Context(t), h.key()) })
 		}},
-		{"purged", func(t *testing.T) (*Store, *natsgo.Conn) {
+		{name: "purged", gone: func(t *testing.T) (*Store, *natsgo.Conn) {
 			return removed(t, func(kv jetstream.KeyValue) error { return kv.Purge(testnats.Context(t), h.key()) })
 		}},
-		{"expired", func(t *testing.T) (*Store, *natsgo.Conn) { return expiredHead(t, h, "completed", "success") }},
+		{name: "expired", gone: func(t *testing.T) (*Store, *natsgo.Conn) { return expiredHead(t, h, "completed", "success") }, expiresEachPut: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			store, conn := row.gone(t)
@@ -122,7 +123,7 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage != (Carriage{}) {
 				t.Fatalf("CarriesHead = %+v (%v), want nothing carried", carriage, err)
 			}
-			if row.name == "expired" {
+			if row.expiresEachPut {
 				return
 			}
 

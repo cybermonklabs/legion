@@ -56,8 +56,8 @@ func TestARecordRewrittenWithoutPauseIsNeverReadAsMissing(t *testing.T) {
 	took := time.Since(began)
 	writes := end()
 	t.Logf("%d reads of the record beside %d writes of it in %s: %d missing, %d failed", reads.Load(), writes, took, missing.Load(), failed.Load())
-	if missing.Load() != 0 || failed.Load() != 0 || writes < reads.Load() {
-		t.Fatalf("%d of %d reads beside %d writes of the record answered that it is missing, and %d failed; want none, beside at least one write for each read",
+	if missing.Load() != 0 || failed.Load() != 0 || reads.Load() == 0 || writes < reads.Load() {
+		t.Fatalf("%d of %d reads beside %d writes of the record answered that it is missing, and %d failed; want none of at least one read, beside at least one write for each",
 			missing.Load(), reads.Load(), writes, failed.Load())
 	}
 }
@@ -68,7 +68,13 @@ func (r *readerRig) rewriteWithoutPause(key string) (end func() (writes int64)) 
 	if err != nil {
 		r.t.Fatalf("read %s: %v", key, err)
 	}
-	js, err := testnats.Connect(r.t, r.conn.ConnectedUrl()).JetStream(natsgo.PublishAsyncMaxPending(rewritesInFlight))
+	var refused atomic.Int64
+	js, err := testnats.Connect(r.t, r.conn.ConnectedUrl()).JetStream(natsgo.PublishAsyncMaxPending(rewritesInFlight),
+		natsgo.PublishAsyncErrHandler(func(_ natsgo.JetStream, _ *natsgo.Msg, err error) {
+			if refused.Add(1) == 1 {
+				r.t.Errorf("the stream refused a write of %s: %v", key, err)
+			}
+		}))
 	if err != nil {
 		r.t.Fatalf("open the rewriter's JetStream: %v", err)
 	}
@@ -83,7 +89,7 @@ func (r *readerRig) rewriteWithoutPause(key string) (end func() (writes int64)) 
 			}
 		}
 		<-js.PublishAsyncComplete()
-		written <- writes
+		written <- writes - refused.Load()
 	}()
 	return func() int64 {
 		ended.Store(true)
