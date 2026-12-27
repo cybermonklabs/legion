@@ -455,7 +455,7 @@ for index, commit in enumerate(COMMITS):
                 missing = sorted(n for n in expected if n not in got)
                 if missing:
                     incomplete.append("the %s run lacks %d expected key(s): %s" % (arm, len(missing), missing[:5]))
-                unkeyed = sorted(n for n in expected if n in got and got[n].startswith("not reusable"))
+                unkeyed = sorted(n for n in expected if n in got and not HEX64.match(got[n]))
                 if unkeyed:
                     incomplete.append("the %s run gives %d expected name(s) no key: %s" % (arm, len(unkeyed), unkeyed[:5]))
             # The scanner refuses a registration it cannot decide, and then every name under that

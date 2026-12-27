@@ -85,7 +85,8 @@ arms)
 	shards=${2:?$usage}
 	gated "$ref" || exit 75
 	for shard in $(seq "${3:-0}" "${4:-$((shards - 1))}"); do
-		"$runner" "${common[@]}" --ref "$ref" --cpus 8 --mem 24Gi --work-disk 64Gi \
+		# Two shards of twelve were killed for memory at 24Gi and peaked at 23.57 and 22.70 GiB with 48.
+		"$runner" "${common[@]}" --ref "$ref" --cpus 8 --mem 48Gi --work-disk 100Gi \
 			--deadline 43200 --expect-secs 28800 --store-key "storedfresh-${ref:0:12}-$shard-of-$shards" \
 			--out "$logs/arms-${ref:0:12}-$shard.log" --tail 60 \
 			--script tools/testkeys/check/storedfresh/run.sh "$shard" "$shards" &

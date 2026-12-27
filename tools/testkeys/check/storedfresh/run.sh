@@ -139,8 +139,19 @@ for c in "${COMMITS[@]}"; do
 		mkdir -p "$W/hooked/$c"
 		if hooked_out=$(cd "$W/trees/$c/packages/envoy" && timeout "${SF_HOOK_TIMEOUT:-1800}" \
 			scripts/forced-order.sh -prepare "$W/hooked/$c" 2>"$W/logs/hooked-$c.err"); then
-			printf '%s\n' "${hooked_out#GOWORK=}" >"$W/meta/$c.hooked-gowork"
-			say "$c: the hooked workspace is $(cat "$W/meta/$c.hooked-gowork")"
+			hooked_work=${hooked_out#GOWORK=}
+			# Each window commit's script names the copy by its absolute path, which reaches the
+			# binary and so the key, and differs at each commit. The script on main names it by a
+			# path from the workspace file since #14509 (60e5c7876253), so one source gives one
+			# binary. This makes that edit at every commit, and the verdict says so.
+			if [ -d "$(dirname "$hooked_work")/nats-server" ] &&
+				go work edit -replace=github.com/nats-io/nats-server/v2=./nats-server "$hooked_work" &&
+				go work edit -json "$hooked_work" | grep -qF '"Path": "./nats-server"'; then
+				printf '%s\n' "$hooked_work" >"$W/meta/$c.hooked-gowork"
+				say "$c: the hooked workspace is $hooked_work, its copy named ./nats-server"
+			else
+				say "WARNING: $c: $hooked_work does not name the copy beside it; its odatrace rows will be incomplete"
+			fi
 		else
 			say "WARNING: $c: no hooked workspace ($(tail -n 1 "$W/logs/hooked-$c.err" | cut -c1-160)); its odatrace rows will be incomplete"
 		fi

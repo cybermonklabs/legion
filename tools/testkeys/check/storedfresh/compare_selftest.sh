@@ -314,6 +314,13 @@ for given in "kept fresh:PASS:c-stored-equals-fresh: PASS" ":INCOMPLETE:the read
 	expect "a refused constant name the run reports, keyed by: ${given%%:*}" "${rest%%:*}" "${rest#*:}" "$W"
 done
 
+# Only a hash is a key: a line of any other wording, the same in both arms, is none.
+build "$W"
+reported
+refused TestOne a_test.go:12 "$taken: \"dyn-7\"" constant
+for arm in kept fresh; do printf 'TestOne/dyn-7\tno key: planted\n' >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
+expect "a name whose line in both arms is no key and no known reason" INCOMPLETE "the kept run gives 1 expected name(s) no key: ['TestOne/dyn-7']" "$W"
+
 # The same at a call that no test is seen to reach.
 for given in "kept fresh:PASS:c-stored-equals-fresh: PASS" ":INCOMPLETE:the kept run lacks 1 expected key(s): ['TestOne/lost']"; do
 	build "$W"
