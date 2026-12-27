@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The shutdown hello test waits for its token lookup's own successful transaction
+  commit, rather than a later commit on a reused connection.
+time: 2026-12-25T23:50:00Z
+custom:
+    Issue: hello-own-transaction
