@@ -13,6 +13,7 @@ go_library(
         "cluster.go",
         "cluster_reload.go",
         "connections.go",
+        "consumed.go",
         "consumer_creates.go",
         "consumerstate.go",
         "fill.go",
@@ -168,6 +169,7 @@ go_test(
     name = "testnats_test",
     size = "small",
     srcs = [
+        "consumed_test.go",
         "duplicate_window_test.go",
         "header_block_test.go",
     ],
