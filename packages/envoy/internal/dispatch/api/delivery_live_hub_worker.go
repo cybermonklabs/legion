@@ -490,7 +490,6 @@ func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, ch
 }
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
-	// A view can be shared by readers whom the access change that ended this epoch tells apart.
 	if epochEnded(sub.readerEpoch) {
 		signal(g.wakeWork)
 		return false

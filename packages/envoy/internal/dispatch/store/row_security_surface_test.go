@@ -95,8 +95,6 @@ func TestTheKeyFillChangesNothingElse(t *testing.T) {
 	})
 }
 
-// waitForTheirFill names the tables whose old rows can meet a parent without keys when tables are written in their
-// order: a parent's first key passes to the rows of a table only once the fill of that table has started.
 func waitForTheirFill(tables []string) map[string]bool {
 	waiting := map[string]bool{}
 	for at, table := range tables {
@@ -108,7 +106,8 @@ func waitForTheirFill(tables []string) map[string]bool {
 }
 
 // TestAnUnfilledRowTakesTheOldWritersUpdates: no fill has started. The update gives a row its keys where its parents
-// have theirs, and the fill gives the rest theirs without losing what the update wrote.
+// have theirs, and the fill gives the rest theirs without losing what the update wrote: a parent's first key passes to
+// the rows of a table only once the fill of that table has started.
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Run("legacy-message-update", oldWriterUpdatesUnfilledMessage)
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {

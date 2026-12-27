@@ -7,7 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -102,8 +101,6 @@ func requireProtectedMeaningIndex(t *testing.T, f accessFixture, database *store
 	t.Errorf("%s's actual request-role meaning statement did not execute %s with rows:\n%s", login, index, plan)
 }
 
-// crowdNearerWindows writes one item's windows, each nearer the query than a window at 0.5. No two vectors are equal:
-// a walk of an HNSW index stops inside a crowd of equal vectors and never reaches the window beyond it, for any role.
 func crowdNearerWindows(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, owner, project string) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -144,38 +141,32 @@ func seedVectorReaders(t *testing.T, f accessFixture) {
 	})
 }
 
-func TestIndexedMeaningCandidatesKeepCopiedTargetProjects(t *testing.T) {
+// TestAMeaningSearchPassesOverTheNearerWindowsOfAHiddenProject: a message of one private project holds more windows near
+// the query than a scan of the index keeps, and a message of another holds one further off, which a reader of that project
+// alone gets through the index. No two windows are equal, because a walk of an HNSW index stops inside a crowd of equal
+// vectors for any role.
+func TestAMeaningSearchPassesOverTheNearerWindowsOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{vectorProtectionQuery: queryVector()}}
 	f := newAccessFixture(t, testServerOptions{embedder: embedder})
-	issue := f.project(t, "VECHOME")
-	f.project(t, "VECSOURCE")
-	source := createIssueMessage(t, f.handler, issue, map[string]any{"body": "The violet instrument is ready."}, accessOwner).ID
-	reply := uuid.NewString()
-	seedExec(t, f.database, "a stored message that holds another project's words", `
-		insert into messages (id, issue_key, author, body, copied_project_keys)
-		values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'The copied passage is acknowledged.', array['VECSOURCE'])`,
-		reply, issue, accessOwner)
-	var home string
-	var targets []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply).Scan(&home, &targets); err != nil || home != "VECHOME" || !slices.Equal(targets, []string{"VECSOURCE"}) {
-		t.Fatalf("stored-only copied reply home %q, targets %v: %v; want VECHOME and VECSOURCE, though no request writes this cross-project issue message", home, targets, err)
-	}
-	crowdNearerWindows(t, f.database, embedder, "message", "message/"+reply, "VECHOME")
-	embedWindowsAs(t, f.database, embedder, "message_block", "message/"+source, angledVector(0.5, 2))
+	home, source := f.project(t, "VECHOME"), f.project(t, "VECSOURCE")
+	far := createIssueMessage(t, f.handler, home, map[string]any{"body": "The violet instrument is ready."}, accessOwner).ID
+	near := createIssueMessage(t, f.handler, source, map[string]any{"body": "The hidden passage is acknowledged."}, accessOwner).ID
+	embedWindowsAs(t, f.database, embedder, "message_block", "message/"+far, angledVector(0.5, 2))
 	processAllPending(t, f.database, embedder)
+	crowdNearerWindows(t, f.database, embedder, "message", "message/"+near, "VECSOURCE")
 	seedVectorReaders(t, f)
 	drainThenAnalyze(t, t.Context(), f.database, "analyze")
 	requests := storetest.Request(t, f.database)
-	ids := []string{source, reply}
+	ids := []string{far, near}
 	slices.Sort(ids)
 	for _, tc := range []struct {
 		name   string
 		viewer store.Viewer
 		want   []string
 	}{
-		{"home alone", store.Viewer{Person: vectorHomeReader, Sees: []string{"VECHOME"}}, []string{source}},
-		{"source alone", store.Viewer{Person: vectorSourceReader, Sees: []string{"VECSOURCE"}}, nil},
+		{"home alone", store.Viewer{Person: vectorHomeReader, Sees: []string{"VECHOME"}}, []string{far}},
+		{"source alone", store.Viewer{Person: vectorSourceReader, Sees: []string{"VECSOURCE"}}, []string{near}},
 		{"both projects", store.Viewer{Person: vectorBothReader, Sees: []string{"VECHOME", "VECSOURCE"}}, ids},
 		{"full member missing both", store.Viewer{Person: accessFull, Open: true}, nil},
 		{"owner of every project", store.Viewer{Person: accessOwner, Sees: []string{"VECHOME", "VECSOURCE"}, Open: true}, ids},
@@ -190,11 +181,11 @@ func TestIndexedMeaningCandidatesKeepCopiedTargetProjects(t *testing.T) {
 		login string
 		want  []string
 	}{
-		{vectorHomeReader, []string{"message/" + source}},
-		{vectorSourceReader, nil},
-		{vectorBothReader, []string{"message/" + reply}},
+		{vectorHomeReader, []string{"message/" + far}},
+		{vectorSourceReader, []string{"message/" + near}},
+		{vectorBothReader, []string{"message/" + near}},
 		{accessFull, nil},
-		{accessOwner, []string{"message/" + reply}},
+		{accessOwner, []string{"message/" + near}},
 	} {
 		t.Run(fmt.Sprintf("mounted search as %s", tc.login), func(t *testing.T) { requireVectorProtectionSearch(t, f, tc.login, tc.want) })
 	}

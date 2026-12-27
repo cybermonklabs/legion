@@ -488,12 +488,10 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 // Each page set is cast, so `= any(...)` reads it as one array: a bare parenthesized subquery
 // there is the subquery form of ANY, which compares an id with the whole array.
 const (
-	pageAsks    = `(select ids from page_asks)::uuid[]`
-	pageThreads = `(select ids from page_threads)::uuid[]`
-	pageReplies = `(select ids from reply_ids)::uuid[]`
-	pageRoots   = `(select ids from page_roots)::text[]`
-	// pageAskTexts is pageAsks as text for a condition that searches an index: row security keeps a
-	// cast of the subquery's value out of one, so the subquery makes the text itself.
+	pageAsks     = `(select ids from page_asks)::uuid[]`
+	pageThreads  = `(select ids from page_threads)::uuid[]`
+	pageReplies  = `(select ids from reply_ids)::uuid[]`
+	pageRoots    = `(select ids from page_roots)::text[]`
 	pageAskTexts = `(select ids::text[] from page_asks)::text[]`
 )
 

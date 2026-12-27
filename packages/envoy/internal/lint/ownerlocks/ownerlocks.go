@@ -18,15 +18,14 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// The two sites of coverage.go read issues and lock rows of embeddings alone.
+// OwnerRowLockSites are the functions that may lock a row of issues, artifacts or projects. The two of
+// coverage.go read issues and lock rows of embeddings alone.
 var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/embedqueue/coverage.go":         {"coverPass", "repairStaleIssues"},
 	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
 	"internal/dispatch/store/issue_last_event_fill.go": {"writeIssueLastEventIDs"},
 }
 
-// generatedTriggers begins the path of each file that writes the text of triggers and of functions
-// for a migration to install, which the server never sends.
 const generatedTriggers = "internal/dispatch/store/row_security_"
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
@@ -41,7 +40,8 @@ var (
 )
 
 // Excluded names each package, with the packages under it, whose statements the rule does not
-// read, with the reason.
+// read, with the reason. Nor does it read the files that write trigger text for a migration
+// (store's row_security_*.go), since the server never sends that text.
 var Excluded = map[string]string{
 	report.ModulePath + "/internal/lint": "the code-rule analyzers hold the statements their rules are about as data, such as " +
 		"lockwaits.Exemptions' row locks, and send no statement to Postgres",

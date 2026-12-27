@@ -138,11 +138,6 @@ var CommentAnchorsOrphanedNotGivenStatement = `with ` + stateAroundTheCut(commen
 // schema (Bind).
 var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStates.events)
 
-// stateAroundTheCut is the members of a WITH list that hold, by its id (item), each item's state on
-// either side of the cut (cut, a timestamptz literal or parameter). events reads the state events of
-// every item of the statement (ownEvents), once:
-//   - s, the payload of the item's newest state event at the cut, which the shadow gives;
-//   - n, the type and the payload of its first state event after the cut, no row where none is.
 func stateAroundTheCut(events, cut string) string {
 	return `own as materialized (
 		` + events + `

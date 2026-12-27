@@ -46,8 +46,6 @@ func (s *server) callerSession(r *http.Request) (string, bool) {
 	return actor.ID, true
 }
 
-// A projectResolver answers project "" with found true for a row of no project, and found false where
-// q's role reads no row, which a request's role does for a hidden row as for a missing one.
 type projectResolver func(ctx context.Context, q store.Queryer, r *http.Request) (project string, private, found bool, err error)
 
 func (s *server) resolverOf(of projectPath) (projectResolver, bool) {

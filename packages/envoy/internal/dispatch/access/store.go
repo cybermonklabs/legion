@@ -747,9 +747,9 @@ func ListGroups(ctx context.Context, q store.Queryer, after string, limit int) (
 	return page, nil
 }
 
-// PutGroup makes group name, or writes it again: its owner, a full member, and exactly members.
-// It appends access_group.changed in tx. Who may write the group is the caller's to decide first.
-// A write that makes the group, or gives it to another owner, is refused with ErrGroupsPerOwnerFull
+// PutGroup makes group name, or writes it again: its owner, a full member, and exactly members. It
+// appends access_group.changed in tx. Who may write the group is the caller's to decide first. A
+// write that makes the group, or gives it to another owner, is refused with ErrGroupsPerOwnerFull
 // when that owner holds model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps
 // the owner is not.
 func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {

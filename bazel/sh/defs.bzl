@@ -419,7 +419,8 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
 
     The `<name>_inner` executable holds the runner and data, with ci-service-inner and inner_tags.
     The service runner passes the arguments and server URLs. With a deadline it is a
-    `<name>_service` executable; the timed test is the only test target. The owner runs
+    `<name>_service` executable; the timed test is the only test target. Where the test is manual,
+    both executables are manual too, so that no wildcard builds the data they hold. The owner runs
     under block-network unless service_test_tags says otherwise.
     test_tags comes first, so a target tagged with an exit keeps its external
     (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused: this
@@ -432,11 +433,12 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     env_inherit = kwargs.pop("env_inherit", [])
     run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     runner_attrs = {key: value for key, value in kwargs.items() if key not in _RUN_ATTRS}
+    held_tags = ["ci-service-inner"] + (["manual"] if "manual" in (tags or []) else [])
     sh_binary(
         name = name + "_inner",
         srcs = [runner],
         data = data,
-        tags = ["ci-service-inner"] + inner_tags,
+        tags = held_tags + inner_tags,
         testonly = True,
         **runner_attrs
     )
@@ -455,7 +457,7 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        tags = held_tags if deadline != None else public_tags,
         **service_attrs
     )
     if deadline != None:

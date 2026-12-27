@@ -45,8 +45,6 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 	return canonical, nil
 }
 
-// waitingOnLogin refuses a limited member no login: the refusal would tell a login nobody has
-// from a person hidden from them.
 func (s *server) waitingOnLogin(ctx context.Context, login string) (string, error) {
 	if _, limited := restrictedPersonViewer(ctx); limited {
 		return model.CanonicalLogin(login), nil

@@ -18,12 +18,6 @@ const receivedMessageStatement = `select exists (select from messages where id =
 
 type receivedMessageKey struct{}
 
-// admitReceiver admits, on a route that declares OwnerAnswersReceivedMessage, a caller who may not read
-// the message that the path names, where the caller's credential proves the session that the message was
-// sent to. Each recipient of a broadcast has a message of its own, so a session is admitted to its own
-// alone. A session that only the body names is not admitted. Neither is a delegated credential to a
-// message on an issue: its write would be refused as outside its project, which tells that the message
-// exists.
 func (s *server) admitReceiver(r *http.Request, route apiRoute) (*http.Request, bool, error) {
 	if !slices.Contains(route.OwnerRules, store.OwnerAnswersReceivedMessage) {
 		return r, false, nil
@@ -49,14 +43,11 @@ func (s *server) admitReceiver(r *http.Request, route apiRoute) (*http.Request, 
 	return r.WithContext(context.WithValue(r.Context(), receivedMessageKey{}, true)), true, nil
 }
 
-// receivedOnly is whether admitReceiver admitted the request: its caller may accept and answer the message
-// of the path, and may not read it.
 func receivedOnly(ctx context.Context) bool {
 	received, _ := ctx.Value(receivedMessageKey{}).(bool)
 	return received
 }
 
-// readReceived runs fn on q, as the tables' owner where the request is receivedOnly.
 func readReceived(ctx context.Context, q store.Queryer, fn func(q store.Queryer) error) error {
 	if !receivedOnly(ctx) {
 		return fn(q)
@@ -64,8 +55,6 @@ func readReceived(ctx context.Context, q store.Queryer, fn func(q store.Queryer)
 	return store.AsOwnerIn(ctx, q, store.OwnerAnswersReceivedMessage, fn)
 }
 
-// writeReceived runs fn on tx, as the tables' owner where the request is receivedOnly. The owner's role
-// must be given back before a commit, so fn never commits tx.
 func writeReceived(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 	if !receivedOnly(ctx) {
 		return fn(tx)

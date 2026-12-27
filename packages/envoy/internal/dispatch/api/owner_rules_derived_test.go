@@ -182,7 +182,6 @@ func TestAWriteRecordsTheSessionItNames(t *testing.T) {
 			"unkeyed", "/api/v1/asks/", "", http.StatusNoContent,
 			refusal{http.StatusBadRequest, apicode.AskIDInput}, refusal{http.StatusNotFound, apicode.NotFound},
 		},
-		// A PUT and a DELETE take an Idempotency-Key on /api/v2 alone.
 		{
 			"keyed", "/api/v2/asks/", "session-follow-", http.StatusOK,
 			refusal{http.StatusNotFound, apicode.AskNotFound}, refusal{http.StatusNotFound, apicode.AskNotFound},

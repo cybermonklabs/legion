@@ -110,7 +110,6 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
-// The conditions of an upload to an agent's conversation.
 var (
 	// ConversationOutOfReach is an upload by a limited member to a session that they may not see. It
 	// is refused as one to a session that does not exist, 404 NOT_FOUND, before the body is read.

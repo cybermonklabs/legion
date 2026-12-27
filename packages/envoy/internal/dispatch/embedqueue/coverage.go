@@ -28,8 +28,8 @@ const coverageStatementRows = 500
 // between runs of the identity steps and the record step (runCoverage, recheckCoverage), and
 // after a failed run before it tries that run again. While a rolling deploy that changes the
 // identity still has an old-configuration process embedding, that process commits vectors the
-// new identity must drop; nothing faster is owed to a vector search already filters out by
-// identity. The wait runs on the queue's clock
+// new identity must drop; ten minutes was the whole pass's period before, and nothing faster is
+// owed to a vector search already filters out by identity. The wait runs on the queue's clock
 // (Deps.Clock), so a test that wants the recheck moves that clock there: this is the one interval
 // the coverage loop runs under.
 const identityRecheckInterval = 10 * time.Minute
@@ -81,10 +81,11 @@ var issueRows = `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.w
 var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
 
 // windowCoverageKinds is every kind whose rows the writers of windows own: one row per window
-// of a document's, a comment's, a message's blocks or of an ask's parts. Every such row is
-// written by the block-index tick's window arm, which writes the windows of
+// of a document's, a comment's, a message's blocks or of an ask's parts (INFRA-370). Migration
+// 20261102233626 and the three after it dropped the whole-text triggers these replace, so
+// every such row is written by the block-index tick's window arm, which writes the windows of
 // every comment, message, ask and document whose blocks a write recorded and whose windows it
-// left to that tick. No statement of this pass may invent one: the pass has no way
+// left to that tick (INFRA-988). No statement of this pass may invent one: the pass has no way
 // to window an owner, and a row it inserted for a window that no longer exists would be
 // embedded for ever at a text no reader can reach. So no statement here builds a window row
 // (insertMissingIssues and repairStaleIssues are the issue's alone), a window kind takes the
@@ -923,7 +924,10 @@ var coverageStatementTimeout = 10 * time.Second
 // take, so no caller is held by one.
 const coverageRollbackTimeout = 2 * time.Second
 
-// ErrCoverageTimedOut is what Coverage answers when its bounded statement does not finish.
+// ErrCoverageTimedOut is what Coverage answers, wrapped around Postgres's own error, when Postgres
+// ended the coverage statement at its bound (coverageStatementTimeout) while the caller still
+// waited for it: the statement did not finish, so the counts are unknown, and a later call may
+// answer.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
 // CoverageStatementTimeout is the bound Coverage holds its statement to, as Go writes a duration
@@ -1005,12 +1009,32 @@ const coverageSettings = `set local enable_seqscan = off; set local enable_sort 
 // database runs without JIT (testdb.WithoutJIT says why). Index and index-only scans stay on: they
 // are the report's probes.
 //
-// The planner cannot estimate either half of the window rows: both predicates compare
-// embedded_hash with content_hash, two columns of one row, which it prices at its default
-// equality selectivity, half a percent. Left free, it reads the windows by a sequential scan or
-// through embeddings_kind_project, and either runs the blank test over every window's text; or it
-// reads each half by an index-only scan, which fetches every row from the heap one at a time once
-// a table's statistics record more of it as all-visible than is.
+// Each version of main's coverage statement before the window statement left the planner a
+// choice of paths, and scale testing found each choice wrong in a state a production table
+// spends time in. The planner cannot
+// estimate either half of the window rows: both predicates compare embedded_hash with
+// content_hash, two columns of one row, which it prices at its default equality selectivity, half
+// a percent (at production's size, 4,868 rows estimated against 974,072 read for the embedded
+// half, and 977,422 against 9,840 for the other). A version that left the planner free read the
+// windows, with a third or more of embeddings' pages not all-visible after an ANALYZE, by a
+// sequential scan that ran the blank test over every window's text, reaching 10 s at 3.2 times
+// production's size (dispatch://INFRA-4241/artifact/tester-scale-job-b3756b91-log); and the
+// version after it, left free, read the windows that way even freshly vacuumed (4.0 to 5.9 s at
+// 0.3 x production's size on a pod's test Postgres, against 1.6 to 2.1 s by the bitmap). A later
+// version read each half by an index-only scan of its own index while the statistics recorded at
+// least 0.3 of embeddings' pages all-visible (pg_class.relallvisible over relpages); but only a
+// VACUUM or an ANALYZE changes that record, and autoanalyze waits for a tenth of the rows to
+// change, so the statistics can record 0.453 of the pages all-visible while none is, and that plan
+// then fetched every window row from the heap one at a time: 3,536 ms at production's size and
+// 7,668 ms at twice it, 10 s at 2.54 times
+// (dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log). A version after that had the
+// bitmap from the planner's underestimate of the embedded half; after an embedder change drops
+// every window's vector (dropForeignVectors) that half is empty, and the planner read the arm
+// through embeddings_kind_project by kind, with the regex as the heap scan's filter over every
+// window's text: 4,590 ms at production's size and 8,455 ms at twice it, 10 s at 2.33 times
+// production's size. The coverage read must hold its bound up to at least 4 times production's
+// size. The times at production's size and twice it come from scale runs in a builds Job
+// (8 CPUs, 16 GiB).
 func planCoverage(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, coverageSettings); err != nil {
 		return coverageFailed(ctx, fmt.Errorf("plan the statement: %w", err))

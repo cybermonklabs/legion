@@ -48,6 +48,12 @@ func reopenSessionFill(t *testing.T, database *store.Store) {
 	seedExec(t, database, "a fill of the stored sessions that has not ended", `delete from key_fills where table_name = 'agent_sessions'`)
 }
 
+func seedEndedSession(t *testing.T, database *store.Store, session string) {
+	t.Helper()
+	seedExec(t, database, "an event of the ended session "+session, `insert into events (seq, type, actor, payload, notify, created_at)
+		values (0, 'user_state.updated', jsonb_build_object('kind', 'session', 'id', $1::text), '{}', false, '2020-01-01')`, session)
+}
+
 func newSeenSessionsRig(t *testing.T, tracer pgx.QueryTracer, intercepts ...func(http.ResponseWriter, *http.Request) bool) *privateProjectRig {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[{"session_id":"`+seenLiveOnly+`"},{"session_id":"`+seenHiddenLive+`"}]`, intercepts...)
@@ -132,6 +138,7 @@ func (reads *seenSessionReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 		routeRosterQuery:          "live list",
 		sessionIsStoredStatement:  "stored row",
 		sessionFillEndedStatement: "session fill",
+		everyProjectStatement:     "every project",
 	}[data.SQL]
 	if name != "" {
 		reads.mu.Lock()
@@ -218,9 +225,9 @@ func TestAListAsksForTheLiveAgentsOnlyWhereAnIDHasNoRow(t *testing.T) {
 	full, limited := model.BrowserActor(followerReaders[0].login), model.BrowserActor(followerReaders[1].login)
 	require("a list while nothing is private", full, everySeenSession, slices.Clone(everySeenSession))
 	rig.makePrivate(t)
-	require("a list for a member of the hidden project", model.BrowserActor(brokerTestPerson), everySeenSession, slices.Clone(everySeenSession))
+	require("a list for a member of every project", model.BrowserActor(brokerTestPerson), everySeenSession, slices.Clone(everySeenSession), "listed sessions", "every project")
 	require("a list of stored sessions", full, []string{seenPlaced, seenUnplaced, seenHidden}, []string{seenPlaced, seenUnplaced}, "listed sessions")
-	require("a list with ids without a row", full, everySeenSession, []string{seenPlaced, seenUnplaced, seenLiveOnly}, "listed sessions", "live list")
+	require("a list with ids without a row", full, everySeenSession, []string{seenPlaced, seenUnplaced, seenLiveOnly}, "listed sessions", "every project", "live list")
 	require("a list for a limited member", limited, everySeenSession, []string{seenPlaced}, "listed sessions")
 	unrecorded := model.Actor{Kind: "session", ID: seenNever, Owner: &followerReaders[0].login,
 		Credential: &model.Credential{Session: seenNever, Projects: []string{brokerTestProject}}}
@@ -375,11 +382,11 @@ func TestASelfNamedSessionReadsItsStoredRowOnlyWhereItIsNotSeen(t *testing.T) {
 	require(outside, "a full member's new agent", seenNever, true, true, "listed sessions")
 	require(listed, "a limited member's new agent", seenNever, true, true, "listed sessions", "stored row")
 	require(outside, "a hidden session", seenHidden, true, false, "listed sessions", "stored row")
-	unseen := []string{"stored sessions", "listed sessions", "live list"}
-	require(outside, "the remove of a visible session", seenPlaced, false, true, "stored sessions")
-	require(outside, "the remove of a hidden session", seenHidden, false, false, unseen...)
-	require(outside, "the remove of an id without a row", seenNever, false, false, unseen...)
-	require(outside, "the remove of a live agent without a row", seenLiveOnly, false, true, unseen...)
+	recorded, unrecorded := []string{"listed sessions"}, []string{"listed sessions", "every project", "live list"}
+	require(outside, "the remove of a visible session", seenPlaced, false, true, recorded...)
+	require(outside, "the remove of a hidden session", seenHidden, false, false, recorded...)
+	require(outside, "the remove of an id without a row", seenNever, false, false, unrecorded...)
+	require(outside, "the remove of a live agent without a row", seenLiveOnly, false, true, unrecorded...)
 }
 
 // TestSeenSessionsFailWhileTheListenerDoesNotAnswer holds that a session with no stored row is not

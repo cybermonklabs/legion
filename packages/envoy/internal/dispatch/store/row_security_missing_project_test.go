@@ -18,6 +18,8 @@ import (
 	"github.com/google/uuid"
 )
 
+// TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation: the controls are a writer who claims a missing
+// project for one that exists, and a comparison that leaves the stored origin out.
 func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *testing.T) {
 	t.Parallel()
 	for _, visibility := range []string{"public", "private"} {
@@ -47,7 +49,6 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 				t.Fatalf("insert broker-session message under nonexistent held project: %v", err)
 			}
 
-			// Spoofing control: an INSERT naming writer_origin = 'missing-project' for an existing project ALPHA is ignored.
 			alphaWriterCtx := WithViewer(ctx, Viewer{Sees: []string{"ALPHA"}, Person: "carol", HeldTo: "ALPHA", Open: true})
 			if _, err := request.Exec(alphaWriterCtx, `insert into messages (id, target, author, body, writer_origin) values ($1, 'person:carol', '{"kind":"user","id":"carol"}', 'spoof attempt', 'missing-project')`, spoofID); err != nil {
 				t.Fatalf("insert spoofing control: %v", err)
@@ -60,13 +61,10 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, brokerID),
 				`{"project_key":"ALPHA","owner":null,"parties":null,"writer_project":"BRK","writer_recorded":true,"writer_decides":true,"writer_origin":"missing-project"}`)
 
-			// Now create BRK with the tested visibility.
 			changeRow(t, database, fmt.Sprintf(`insert into projects (key, name, default_assignee, visibility) values ('BRK', 'Broker', 'alice@example.com', '%s')`, visibility))
 
-			// Stored-vs-computed key comparison finds no difference after BRK is created.
 			requireRowSecurityExpectedKeys(t, database, []string{"messages"})
 
-			// Control: comparison without the stored writer_origin reports both rows.
 			expectedSQL, err := RowSecurityExpectedKeys(RowSecurityClasses, "messages")
 			if err != nil {
 				t.Fatal(err)
@@ -99,7 +97,6 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, brokerID),
 				`{"project_key":"ALPHA","owner":null,"parties":null,"writer_project":"BRK","writer_recorded":true,"writer_decides":true,"writer_origin":"missing-project"}`)
 
-			// Access rules while the row remains unplaced: full member outsider reads it; limited party reads it; limited non-party does not.
 			readCount := func(viewer Viewer, id string) int {
 				t.Helper()
 				var n int
@@ -121,7 +118,6 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 				t.Fatalf("limited non-party read count = %d, want 0", got)
 			}
 
-			// A later replacing write of the same row by the same BRK credential decides again and now places it in BRK.
 			afterBRKCtx := WithViewer(ctx, Viewer{Sees: []string{"ALPHA", "BRK"}, Person: "carol", HeldTo: "BRK", Open: true})
 			if _, err := request.Exec(afterBRKCtx, `update messages set body = 'after BRK existed', edited_at = now() where id = $1`, unplacedID); err != nil {
 				t.Fatalf("replacing update after BRK creation: %v", err)
@@ -177,7 +173,6 @@ func projectLifecycleViolations(text string) []string {
 
 func TestServerCodeNeitherDeletesAProjectNorChangesItsKey(t *testing.T) {
 	t.Parallel()
-	// Failing controls: synthetic statements that delete a project or rename projects.key must be caught.
 	for _, control := range []struct {
 		name, sql string
 	}{
@@ -190,7 +185,6 @@ func TestServerCodeNeitherDeletesAProjectNorChangesItsKey(t *testing.T) {
 			t.Fatalf("control %q was not caught by projectLifecycleViolations", control.name)
 		}
 	}
-	// Passing control: ordinary project updates (visibility, owner, next_number) must not trigger.
 	if hits := projectLifecycleViolations(`update projects set visibility = 'private', owner = $2 where key = $1`); len(hits) != 0 {
 		t.Fatalf("benign project update falsely triggered: %v", hits)
 	}

@@ -252,6 +252,8 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		{"set local lock_timeout = '1s'", []string{"set"}},
 		{"-- a comment; of its own line\nSET LOCAL lock_timeout = '1;s' -- and one at the end", []string{"set"}},
 		{"savepoint kept; set local statement_timeout = 5;", []string{"savepoint", "set"}},
+		{"fetch forward 500 from a_cursor", []string{"fetch"}},
+		{"declare a_cursor no scroll cursor for select 1", nil},
 		{"/* only */ -- comments", []string{"no command"}},
 		{"-- a comment\nselect 1 -- and one at the end", nil},
 		{"set local statement_timeout = 5; select 1", nil},
@@ -958,37 +960,55 @@ func TestAProcessEndsWithOneWhereARequestLosesAnIndexChild(t *testing.T) {
 	}
 }
 
+const inAFill = "in a Fill"
+
 func TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence(t *testing.T) {
 	t.Parallel()
 	requirePolicyOn(t, Open(t).Pool, "agent_sessions")
-	directory := t.TempDir()
-
-	passed, exits, output := evidenceChild(t, "TestAProcessCountsCatalogueDeferredFunctionsChild", directory, catalogueDeferChildEnv+"=1")
-	if !passed || exits != 0 {
-		t.Fatalf("the child ended with %d, its test passed: %t, want a pass and 0:\n%s", exits, passed, output)
-	}
-	if !strings.Contains(output, "1 proved by the function catalogue") {
-		t.Errorf("the child summary did not count the catalogue-deferred function:\n%s", output)
-	}
-	evidence := readEvidenceFile(t, directory, "process.json")
-	if len(evidence.Faults) != 0 {
-		t.Errorf("the process evidence recorded faults %+v, want none", evidence.Faults)
-	}
-	if len(evidence.Statements) != 1 || !slices.Equal(evidence.Statements[0].OwnerFunctions, []string{"session_clause_visible"}) || len(evidence.Statements[0].CallReads) == 0 {
-		t.Errorf("the process evidence did not keep the observed call reads: %+v", evidence.Statements)
-	}
-	if len(evidence.DeferredToCatalogue) != 1 || evidence.DeferredToCatalogue[0].Function != "session_clause_visible" || evidence.DeferredToCatalogue[0].Table != "agent_sessions" {
-		t.Errorf("the process evidence did not keep the deferred catalogue fact: %+v", evidence.DeferredToCatalogue)
+	for _, sent := range []string{"in a test", inAFill} {
+		t.Run(sent, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			passed, exits, output := evidenceChild(t, "TestAProcessCountsCatalogueDeferredFunctionsChild", directory, catalogueDeferChildEnv+"="+sent)
+			if !passed || exits != 0 {
+				t.Fatalf("the child ended with %d, its test passed: %t, want a pass and 0:\n%s", exits, passed, output)
+			}
+			if !strings.Contains(output, "1 proved by the function catalogue") {
+				t.Errorf("the child summary did not count the catalogue-deferred function:\n%s", output)
+			}
+			evidence := readEvidenceFile(t, directory, "process.json")
+			if len(evidence.Faults) != 0 {
+				t.Errorf("the process evidence recorded faults %+v, want none", evidence.Faults)
+			}
+			if len(evidence.Statements) != 1 || !slices.Equal(evidence.Statements[0].OwnerFunctions, []string{"session_clause_visible"}) || len(evidence.Statements[0].CallReads) == 0 {
+				t.Errorf("the process evidence did not keep the observed call reads: %+v", evidence.Statements)
+			}
+			if len(evidence.DeferredToCatalogue) != 1 || evidence.DeferredToCatalogue[0].Function != "session_clause_visible" || evidence.DeferredToCatalogue[0].Table != "agent_sessions" {
+				t.Errorf("the process evidence did not keep the deferred catalogue fact: %+v", evidence.DeferredToCatalogue)
+			}
+		})
 	}
 }
 
 func TestAProcessCountsCatalogueDeferredFunctionsChild(t *testing.T) {
-	if os.Getenv(catalogueDeferChildEnv) == "" {
+	sent := os.Getenv(catalogueDeferChildEnv)
+	if sent == "" {
 		t.Skip(catalogueDeferChildEnv + " is not set: this test is the child of TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence")
 	}
-	request := Request(t, Open(t))
-	ctx := store.WithOwnerRules(requestContext(t.Context()), sendingRoute, nil)
-	if err := store.SendRequestStatementForTest(ctx, request.Pool, `select public.session_clause_visible($1, $2::jsonb, $3)`, "absent-session", `{"open":true,"sees":[]}`, true); err != nil {
+	send := func(ctx context.Context, request *store.Store) error {
+		ctx = store.WithOwnerRules(requestContext(ctx), sendingRoute, nil)
+		return store.SendRequestStatementForTest(ctx, request.Pool, `select public.session_clause_visible($1, $2::jsonb, $3)`, "absent-session", `{"open":true,"sees":[]}`, true)
+	}
+	if sent == inAFill {
+		OpenFilled(t, Filled{Key: "a request of its Fill", Fill: func(ctx context.Context, database *store.Store) error {
+			closeRequest := func() {}
+			request := RequestClosedBy(t, database, func(step func()) { closeRequest = step })
+			defer closeRequest()
+			return send(ctx, request)
+		}})
+		return
+	}
+	if err := send(t.Context(), Request(t, Open(t))); err != nil {
 		t.Fatalf("send listed owner-run function call: %v", err)
 	}
 }

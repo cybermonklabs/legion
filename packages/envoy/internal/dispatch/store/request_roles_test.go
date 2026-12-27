@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// openToEveryRole lists each owner-run function of schema public that PUBLIC may run. One belongs
-// here only where it answers nothing but whether a row is a public project's.
 var openToEveryRole = []string{}
 
 func ownerRunFunctions(t *testing.T, q Queryer) (open, unpinned []string) {
@@ -52,8 +50,8 @@ func ownerRunFunctions(t *testing.T, q Queryer) (open, unpinned []string) {
 
 // TestNoOwnerRunFunctionIsOpenToTheReadLogin: a function that runs as its owner reads past every
 // policy, and Postgres lets PUBLIC run each function a migration makes. So none keeps that
-// privilege unless openToEveryRole lists it, and each pins a search_path that no caller's temporary
-// object can come before.
+// privilege unless openToEveryRole lists it, as one that answers nothing but whether a row is a public
+// project's, and each pins a search_path that no caller's temporary object can come before.
 func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

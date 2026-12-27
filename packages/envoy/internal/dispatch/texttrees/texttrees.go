@@ -272,11 +272,16 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
-		// DriverBytes avoids copying the tree before the retained copy reserves its array capacity.
+		// The tree is scanned as the driver's own bytes, which are good only until the next row,
+		// and copied by append: an append's array is as long as the allocation the runtime rounds
+		// it up to, where the scan into a []byte would make one exactly the tree's length. The
+		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree), so this
+		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
 			return nil, fmt.Errorf("read a stored display tree: %w", err)
 		}
+		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}

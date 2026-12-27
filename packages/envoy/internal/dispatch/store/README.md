@@ -381,6 +381,13 @@ A view without `security_invoker` reads its tables as its owner, past every poli
 A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
 So a migration that makes one revokes `EXECUTE` from `PUBLIC`, grants it only where required (`dispatch_app`), and pins `search_path` to `pg_catalog, public, pg_temp`.
 
+**A trigger function that touches a table with row security runs as its owner.**
+The rows that a trigger derives follow from the row being saved, and not from what its writer can see.
+With the caller's rights a derived row lacks what the writer cannot see, and each statement of the function asks again what the writer sees.
+So the function is `security definer`, writes only rows that follow from the saved row, and names no other row in an error, because its error reaches the writer.
+A function that keeps the caller's rights stands in `callersTriggers` (`storetest/trigger_owners_test.go`) with the reason.
+`create or replace function` takes away `security definer` and the pinned `search_path`, so a migration that replaces such a function states both again.
+
 **A request finds `events` by what they hold through an owner-run function.**
 The operators that read inside an event's `payload`, `actor` or `published_destinations` are not leakproof, so the policy keeps a request's own condition on them out of the indexes of `events`.
 `RowSecurityEventKeySQL` renders one function for each of those indexes that a request needs, such as `dispatch_ask_event_keys` (migration `20261227102204_event_keys`), which gives only the ids of the events that the caller's policy admits.

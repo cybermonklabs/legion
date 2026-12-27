@@ -249,6 +249,9 @@ func TestWindowWriteAndQueueWriteOfTheSameWindowsBothFinish(t *testing.T) {
 	}
 }
 
+// TestAnUnorderedWindowWriteDeadlocksWithAQueueWrite is the control of
+// TestWindowWriteAndQueueWriteOfTheSameWindowsBothFinish. The write without a row order runs with
+// index and bitmap scans off, so that it takes the rows in the order of the heap.
 func TestAnUnorderedWindowWriteDeadlocksWithAQueueWrite(t *testing.T) {
 	t.Parallel()
 	markdown, blocks := rewrittenWindowLockDocument()
@@ -274,7 +277,6 @@ func TestAnUnorderedWindowWriteDeadlocksWithAQueueWrite(t *testing.T) {
 				windowErr, queueErr := raceWindowWriteFirst(t, ctx, database,
 					func(ctx context.Context, tx pgx.Tx) error {
 						if control.forceHeap {
-							// Disable index scans so the unordered CTE scans in physical heap order.
 							for _, setting := range []string{
 								"set local enable_indexscan = off",
 								"set local enable_indexonlyscan = off",
@@ -298,5 +300,39 @@ func TestAnUnorderedWindowWriteDeadlocksWithAQueueWrite(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAQueueWriteThatLocksItsRowsInNoOrderDeadlocksWithAWindowWrite is the other control of
+// TestWindowWriteAndQueueWriteOfTheSameWindowsBothFinish. Merge joins are off, because one would sort
+// the rows by their key and lock them in order after all.
+func TestAQueueWriteThatLocksItsRowsInNoOrderDeadlocksWithAWindowWrite(t *testing.T) {
+	t.Parallel()
+	markdown, blocks := rewrittenWindowLockDocument()
+	for _, write := range queueRowsWrites {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database, rows := storetest.Open(t), windowLockRows()
+			seedWindowLockDocument(t, database)
+			sent := sentWithoutRows(t, database, write, rows)
+			unordered := withoutWindowLockClause(t, sent.sql, windowLockOrder)
+			seedWindowLockRows(t, database, rows)
+			windowErr, queueErr := raceQueueWriteFirstWithWindows(t, ctx, database,
+				func(ctx context.Context, tx pgx.Tx) error {
+					return refs.WriteDocumentWindows(ctx, tx, windowLockDocument, markdown, blocks)
+				},
+				func(ctx context.Context, queue *store.Store) error {
+					if _, err := queue.Pool.Exec(ctx, `set enable_mergejoin = off`); err != nil {
+						return err
+					}
+					_, err := queue.Pool.Exec(ctx, unordered, sent.args...)
+					return err
+				},
+			)
+			if !store.ReadSQLState(windowErr).Is(pgerrcode.DeadlockDetected) && !store.ReadSQLState(queueErr).Is(pgerrcode.DeadlockDetected) {
+				t.Fatalf("the two did not deadlock: the window write %v, the queue's write %v", windowErr, queueErr)
+			}
+		})
 	}
 }

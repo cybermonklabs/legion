@@ -2,7 +2,9 @@ package store
 
 // OwnerWritesTextReferences reads and writes the references a permitted write derives from its
 // text, including their excerpts and owed work. A policy that hides a cited target must not
-// refuse the write or leave its old references behind.
+// refuse the write or leave its old references behind. A short id in text that another writer
+// wrote is resolved under it as that writer sees items; one in the caller's own text is not,
+// because it would show that a hidden item exists.
 const OwnerWritesTextReferences OwnerRule = "derive references from a write's text"
 
 // OwnerStatesDerivedGraph writes text-derived links and the identities and facts recorded in

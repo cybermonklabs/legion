@@ -20,9 +20,6 @@ import (
 
 const probeRule OwnerRule = "a rule of this test"
 
-// openRequestProbe opens a request pool beside a migrated store that holds one table with row
-// security, rls_probe: a row of the project PUB, one of PRIV and one of no project, under the form
-// of policy that each table of a project takes.
 func openRequestProbe(t *testing.T) (system *Store, request *Pool) {
 	t.Helper()
 	ctx := context.Background()

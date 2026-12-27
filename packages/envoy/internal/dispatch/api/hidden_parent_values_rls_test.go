@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -191,6 +192,43 @@ func countsOnlyTheHidden(got, want any) bool {
 	have, haveNumber := got.(float64)
 	wanted, wantedNumber := want.(float64)
 	return haveNumber && wantedNumber && have <= wanted && wanted-have <= hiddenAncestors
+}
+
+func seedLaunchPad(t *testing.T, database *store.Store, project string, snapshot int) {
+	t.Helper()
+	seedExec(t, database, "the architecture source of "+project, `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values ($1, 1, 'example/launch', 'main', 1, '{"kind":"system","id":"test"}')`, project)
+	seedExec(t, database, "the architecture snapshot of "+project, `insert into architecture_snapshots (id, project_key, commit, files) values ($2, $1, 'c1', '{}')`, project, snapshot)
+	seedExec(t, database, "the component of "+project, `insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values ($1, 'pad', 'The launch pad', '', null, $2, 1)`, project, snapshot)
+}
+
+// TestTheArchitectureTreeNamesNoHiddenParent looks for the hidden parent's key itself, since a comparison of two answers
+// (compareReadsBelowAHiddenParent) passes a key that both of them name.
+func TestTheArchitectureTreeNamesNoHiddenParent(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	parent := rig.issue(t, privateTestProject, "The hidden launch", map[string]any{"priority": 1})
+	child := rig.issue(t, brokerTestProject, "Below the launch", map[string]any{"parent": parent})
+	seedLaunchPad(t, rig.database, brokerTestProject, 904)
+	requireTaken(t, "attach the child", patchComponents(t, rig.handler, child, map[string]any{"mode": "explicit", "ids": []string{"pad"}}), http.StatusOK)
+	require := func(when, login string, named bool) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			answer := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/projects/"+brokerTestProject+"/architecture", nil, login)
+			requireTaken(t, "read the tree", answer, http.StatusOK)
+			body := answer.Body.String()
+			if !strings.Contains(body, `"`+child+`"`) || !strings.Contains(body, `"resolved_priority":1`) {
+				t.Errorf("%s: %s of %s holds no %s with the priority it inherits: %s", when, version, login, child, body)
+			}
+			if strings.Contains(body, parent) != named {
+				t.Errorf("%s: %s of %s names the parent %s: %t, want %t: %s", when, version, login, parent, !named, named, body)
+			}
+		}
+	}
+	require("every project is public", "bob", true)
+	rig.makePrivate(t)
+	require("the parent is hidden", "bob", false)
+	require("the parent is hidden from others", brokerTestPerson, true)
 }
 
 func TestInboxMarksFollowAPriorityFromAHiddenParent(t *testing.T) {

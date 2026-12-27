@@ -1,12 +1,13 @@
 package store
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 type textSearchTable struct {
@@ -37,18 +38,19 @@ var textSearchTables = []textSearchTable{
 }
 
 type textSearchProtection struct {
-	label, home string
-	targets     []string
-	held        func(textSearchTable) bool
+	label, home  string
+	targets      []string
+	conversation bool
+	held         func(textSearchTable) bool
 }
 
 var textSearchProtections = []textSearchProtection{
-	{"copied", "project_key = 'SEEDA'", []string{"SEEDB"}, func(table textSearchTable) bool { return table.targets }},
-	{"hidden", "project_key = 'SEEDB'", []string{}, func(textSearchTable) bool { return true }},
-	{"open", "project_key = 'SEEDA'", []string{}, func(textSearchTable) bool { return true }},
-	{"owned", "project_key = null, owner = 'person:carol', parties = '{person:carol}'", []string{},
+	{"copied", "project_key = 'SEEDA'", []string{"SEEDB"}, true, func(table textSearchTable) bool { return table.targets }},
+	{"hidden", "project_key = 'SEEDB'", []string{}, false, func(textSearchTable) bool { return true }},
+	{"open", "project_key = 'SEEDA'", []string{}, false, func(textSearchTable) bool { return true }},
+	{"owned", "project_key = null, owner = 'person:carol', parties = '{person:carol}'", []string{}, true,
 		func(table textSearchTable) bool { return table.owners }},
-	{"unfilled", "project_key = null", nil, func(table textSearchTable) bool { return table.name != "search_text_versions" }},
+	{"unfilled", "project_key = null", nil, false, func(table textSearchTable) bool { return table.name != "search_text_versions" }},
 }
 
 func (table textSearchTable) write(t *testing.T, database *Store, label, text, home string, targets []string, rows int) {
@@ -122,9 +124,14 @@ func openTextSearchStore(t *testing.T) *Store {
 	seedContentProjects(t, database)
 	for _, table := range textSearchTables {
 		for _, protection := range textSearchProtections {
-			if protection.held(table) {
-				table.write(t, database, protection.label, "astrolabium notes", protection.home, protection.targets, 1)
+			if !protection.held(table) {
+				continue
 			}
+			home := protection.home
+			if protection.conversation && table.name == "messages" {
+				home += ", issue_key = null, target = 'session:conversation'"
+			}
+			table.write(t, database, protection.label, "astrolabium notes", home, protection.targets, 1)
 		}
 	}
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
@@ -335,6 +342,9 @@ func TestTheWordCountsLeaveOutWhatTheirReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	database := openTextSearchStore(t)
 	seedTextSearchCounts(t, database)
+	changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-1', jsonb_build_object('kind', 'system', 'id', $1::text), $2)`,
+		contracts.DispatchStatusCommentActor, "- KEYCASE-2 moved from `astrolabium` to `done` (`include_children`)")
+	changeRow(t, database, `delete from search_term_queue`)
 	limited := Viewer{Sees: []string{"SEEDA"}, Person: "dave"}
 	if got := textSearchCounts(t, database, limited); len(got) != 0 {
 		t.Errorf("before the key fills end, which leave rows that a limited member may not read, that member gets %v, want nothing", got)
@@ -342,17 +352,15 @@ func TestTheWordCountsLeaveOutWhatTheirReaderMayNotRead(t *testing.T) {
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at)
 		select name, now(), now() from unnest(array['asks', 'comments', 'document_search', 'messages']) name`)
 	kept := []string{"absent 0 of 50", "astrolabium 9 of 50", "survey 4 of 50"}
-	without := func(hidden int) []string {
-		return []string{fmt.Sprintf("absent 0 of %d", 50-hidden), fmt.Sprintf("astrolabium %d of %d", 9-hidden, 50-hidden), fmt.Sprintf("survey 4 of %d", 50-hidden)}
-	}
+	without := []string{"absent 0 of 50", "astrolabium 8 of 50", "survey 4 of 50"}
 	for _, reader := range []struct {
 		name   string
 		viewer Viewer
 		want   []string
 	}{
-		{"a reader of every item", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "carol", Open: true}, kept},
-		{"a full member who may not read the copy", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, without(1)},
-		{"a limited member", limited, without(1)},
+		{"a reader of every item", Viewer{Sees: []string{"ALPHA", "BETA", "GAMMA", "SEEDA", "SEEDB"}, Person: "carol", Open: true}, kept},
+		{"a full member who may not read the status comment's line", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, without},
+		{"a limited member", limited, without},
 		{"a member who may not read the project", Viewer{Sees: []string{"SEEDB"}, Person: "carol", Open: true}, nil},
 		{"no viewer", Viewer{}, nil},
 	} {

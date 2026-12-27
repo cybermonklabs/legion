@@ -22,7 +22,7 @@ func TestACarriedResultTakesTheProtectionOfEveryPassItCopies(t *testing.T) {
 		insert   = `insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
 			role, commit_sha, carried_from, verdict, actor, event_seq, created_at)
 			values ($1, $2, 'KEYCASE-1', '` + document + `', 'c-one', 1, 'sha', '', repeat($3, 40), repeat($4, 40), 'pass',
-				'{"kind":"user","id":"carol"}', $5, timestamptz '2026-12-27 10:00:00+00' + make_interval(mins => $5::int))`
+				'{"kind":"user","id":"carol"}', $5::int, timestamptz '2026-12-27 10:00:00+00' + make_interval(mins => $5::int))`
 	)
 	rows := []struct {
 		id, issue, commit string

@@ -190,6 +190,7 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 		result.Sessions = append(result.Sessions, goingRosterRow{agentResponse: agentResponse{Session: envoy.Session{SessionID: id, Title: titles[id], State: envoy.StateGone}}, Claims: claims[id]})
 	}
 	for _, row := range result.Sessions {
+		showSession(ctx, row.SessionID)
 		for _, project := range claimProjects[row.SessionID] {
 			collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
 		}

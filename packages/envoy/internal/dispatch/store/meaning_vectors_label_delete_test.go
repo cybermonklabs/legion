@@ -45,7 +45,6 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 			`update comments set deleted_at = now() where id = '` + comment + `'`,
 			`update embeddings set embedding = null, model = null where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
 		}},
-		// A move labels the document's windows again, and their copies move with the label, so none is left behind.
 		{"document moved, then its windows deleted", "document_block", document, 3, 0, []string{
 			`update artifacts set project_key = 'MVTO' where id = '` + document + `'`,
 			`delete from embeddings where kind = 'document_block' and id like '` + document + `#%'`,

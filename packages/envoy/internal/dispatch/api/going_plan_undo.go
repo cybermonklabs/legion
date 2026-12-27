@@ -104,6 +104,11 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 	if !goingplan.SameValue(held, goingValue(receipts)) {
 		return false, nil
 	}
+	writers := undoWriters(receipts)
+	hides, err := reader.hidesSession(ctx, writers)
+	if err != nil || slices.ContainsFunc(writers, hides) {
+		return false, err
+	}
 	visible, err := reader.visibleIssues(ctx, keys)
 	if err != nil {
 		return false, err
@@ -287,10 +292,11 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		}
 		out.Lines = lines
 	}
+	if err := reader.hideWriters(ctx, out.Lines); err != nil {
+		return out, err
+	}
 	switch {
 	case viewerSeesEveryRow(reader.viewer):
-		// Nothing can be hidden from this person, so a change left out is one of a removed document,
-		// and a deployment with no private project does not count those.
 		out.Unavailable = 0
 	case len(out.Lines) == 0 && out.Unavailable != 0:
 		return out, errorf(apicode.GoingPlanChanged,
@@ -302,7 +308,6 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Actor, signIn goingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	pool := s.deps.Store.Pool
-	// The write below runs on the item's own route, which does not declare the reversal's owner rule.
 	undo := ctx
 	receipt := func(q queryer) (*goingplan.UndoLine, error) {
 		var saved *goingplan.UndoLine
@@ -342,7 +347,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if l.Reversal != nil {
 			return *l.Reversal, true, nil
 		}
-		// The answer leaves out a change that links a hidden issue, so none of its fields is reversed either.
 		if linked, _ := goingReversalTargets(l.Effect); len(linked) > 1 && !viewerSeesEveryRow(reader.viewer) {
 			visible, err := reader.visibleIssues(ctx, linked)
 			if err != nil {
@@ -525,7 +529,7 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 	}
 	body := map[string]json.RawMessage{}
 	for _, field := range effect.Fields {
-		writer, newer, err := goingLaterWriter(ctx, reader.q, issue.Key, run, field, effect.Sequence, effect.Kind == "create")
+		writer, newer, err := goingLaterWriter(ctx, reader, issue.Key, run, field, effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
@@ -625,9 +629,36 @@ func undoneGoingField(field string) goingplan.UndoField {
 	return goingplan.UndoField{Field: field, OK: true, Message: "reversed"}
 }
 
-func goingLaterWriter(ctx context.Context, q queryer, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
+func undoWriters(lines []goingplan.UndoLine) []model.Actor {
+	var writers []model.Actor
+	for _, line := range lines {
+		for _, field := range line.Fields {
+			if field.By != nil {
+				writers = append(writers, model.Actor{Kind: field.By.Kind, ID: field.By.ID})
+			}
+		}
+	}
+	return writers
+}
+
+func (b *planBackend) hideWriters(ctx context.Context, lines []goingplan.UndoLine) error {
+	hides, err := b.hidesSession(ctx, undoWriters(lines))
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		for i := range line.Fields {
+			if by := line.Fields[i].By; by != nil && hides(model.Actor{Kind: by.Kind, ID: by.ID}) {
+				line.Fields[i].By = nil
+			}
+		}
+	}
+	return nil
+}
+
+func goingLaterWriter(ctx context.Context, reader *planBackend, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
 	var event int64
-	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingLaterWrites, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, reader.q, store.OwnerReadsGoingLaterWrites, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select id from events
 			where issue_key = $1 and seq > $2 and actor->'act'->>'run' is distinct from $3
 			and ((type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(payload->'changed', '[]'::jsonb) ? $4)
@@ -643,17 +674,20 @@ func goingLaterWriter(ctx context.Context, q queryer, issue, run, field string, 
 	if err != nil {
 		return nil, false, err
 	}
-	var who goingplan.UndoWriter
-	err = q.QueryRow(ctx, `select coalesce(actor->>'kind', ''), coalesce(actor->>'id', '')
-		from events where id = $1`, event).Scan(&who.Kind, &who.ID)
+	var who model.Actor
+	err = reader.q.QueryRow(ctx, `select actor from events where id = $1`, event).Scan(&who)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, true, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	if who.ID == "" {
+	hides, err := reader.hidesSession(ctx, []model.Actor{who})
+	if err != nil {
+		return nil, false, err
+	}
+	if who.ID == "" || hides(who) {
 		return nil, true, nil
 	}
-	return &who, true, nil
+	return &goingplan.UndoWriter{Kind: who.Kind, ID: who.ID}, true, nil
 }

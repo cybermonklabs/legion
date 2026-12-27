@@ -1406,7 +1406,7 @@ exports_files(
 # keep
 go_tagged_inner(
     name = "api_content_cutover_fixture_inner",
-    of = "api_norace_test",
+    of = "api_issue_list_filters_test",
     data = [],
     standalone = True,
     tag = "basebuild",
@@ -1416,7 +1416,7 @@ go_tagged_inner(
 # keep
 go_tagged_inner(
     name = "api_request_role_timing_inner",
-    of = "api_norace_test",
+    of = "api_issue_list_filters_test",
     standalone = True,
     tag = "requestroletiming",
 )

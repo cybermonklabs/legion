@@ -58,7 +58,6 @@ func TestShortCardReplayUsesTheActingCredentialAndRetainedDeniedRow(t *testing.T
 		t.Fatalf("owner retained evidence=%d (%v), want 1", retained, err)
 	}
 	if err := pgx.BeginFunc(readCtx, requests.Pool, func(tx pgx.Tx) error {
-		// The deliberately filtered control loses the only reason to deny the run.
 		var filtered bool
 		statement := `select ` + shortCardSourcesReadable("$1::uuid", `'[]'`, "$2")
 		err := tx.QueryRow(readCtx, statement, run, access.VisibilityArgument(*limited.Viewer)).Scan(&filtered)

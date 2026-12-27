@@ -17,18 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// destinationKeys, askKeys and failedDeliveryKeys are the functions the answers read finds its
-// events by: a person's events that the session's topic received in the window, the events of the
-// listed asks, and the session's failed receipts in the window.
-// store.TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan holds each to its index of events.
 const (
 	destinationKeys    = "dispatch_person_words_event_keys"
 	askKeys            = "dispatch_ask_event_keys"
 	failedDeliveryKeys = "dispatch_session_failed_delivery_event_keys"
 )
 
-// asRequest are the settings that plan a statement as the request of a viewer that sees every
-// project, with sequential scans off.
 var asRequest = []string{
 	`select set_config('dispatch.viewer_sees', coalesce((select string_agg(key, ',') from public.projects), ''), true),
 		set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', '', true),

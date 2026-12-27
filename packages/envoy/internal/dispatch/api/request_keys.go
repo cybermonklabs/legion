@@ -60,12 +60,10 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay  keyedReplay
-	resumes bool
-	refuse  func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread  keyedReread
-	// authorizeStoredAnswer reports whether a repeat may be given the kept answer of this status and
-	// body. Where it reports false, it has answered the repeat itself.
+	replay                keyedReplay
+	resumes               bool
+	refuse                func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread                keyedReread
 	authorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
 }
 
@@ -1076,8 +1074,6 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route keyedRoute, login, key string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
-	// net/http ends the request's context when a read of its body fails, as it does at the drain's
-	// deadline, and what follows still has to read who the caller is and what it may see.
 	r = r.WithContext(ctx)
 	held, found, err := s.readHeldRequestKey(ctx, login, key)
 	if err != nil {

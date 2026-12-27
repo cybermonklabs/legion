@@ -16,7 +16,6 @@ import (
 
 var propagationTrigger = regexp.MustCompile(`create or replace trigger zz_row_security_propagate after ([a-z ]+) on public\.`)
 
-// propagationEvents are the writes of name after which its keys pass on, empty where they never do.
 func propagationEvents(t *testing.T, classes RowSecurityList, name string, installed []string) string {
 	t.Helper()
 	propagation, err := classes.propagateSQL(name, installed)
@@ -152,6 +151,8 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 	}
 }
 
+// TestAStampStillWaitsForARequiredIssueThatIsBeingDeleted drops the foreign keys of the table: one locks the parent that
+// it names, which would hide a stamp that does not.
 func TestAStampStillWaitsForARequiredIssueThatIsBeingDeleted(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -159,7 +160,6 @@ func TestAStampStillWaitsForARequiredIssueThatIsBeingDeleted(t *testing.T) {
 	installPropagation(t, database, contentSQLRegistry(), "handoffs")
 	seedRacedChildren(t, database)
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-3", "project_key": "ALPHA", "number": 3})
-	// A foreign key locks the parent that it names, which would hide a stamp that does not.
 	changeRow(t, database, `do $$
 declare held record;
 begin

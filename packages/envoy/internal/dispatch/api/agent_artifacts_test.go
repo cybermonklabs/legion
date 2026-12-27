@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -205,9 +206,9 @@ func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	}
 
 	for _, lookup := range []struct{ statement, query, second string }{
-		{"agent_artifact_by_name_or_slug", agentArtifactByNameOrSlugSQL(""), "shot.png"},
-		{"agent_artifact_by_name_or_slug_seen", agentArtifactByNameOrSlugSQL(" and " + fileOfListSQL("artifacts.id", true)), "shot.png"},
-		{"agent_artifact_by_name_or_slug_unseen", agentArtifactByNameOrSlugSQL(" and " + fileOfListSQL("artifacts.id", false)), "shot.png"},
+		{"agent_artifact_by_name_or_slug", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(""), "shot.png"},
+		{"agent_artifact_by_name_or_slug_seen", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(" and "+fileOfListSQL("artifacts.id", true)), "shot.png"},
+		{"agent_artifact_by_name_or_slug_unseen", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(" and "+fileOfListSQL("artifacts.id", false)), "shot.png"},
 		{"agent_artifact_slug_taken", agentArtifactSlugTakenSQL, "shot-png"},
 	} {
 		if custom := explain(lookup.query, agentSession, lookup.second); !planReadsIndex(t, custom, "artifacts_session_id") {

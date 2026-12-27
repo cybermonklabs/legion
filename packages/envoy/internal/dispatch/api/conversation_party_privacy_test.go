@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestALimitedMemberReadsARowOfNoProjectOnlyAsItsParty(t *testing.T) {
@@ -99,6 +100,7 @@ func TestConversationBroadcastsUseTheirWritersProtection(t *testing.T) {
 	})
 	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.url})
 	seedMember(t, rig.database, rig.deps, writerPerson, "restricted", privateTestProject)
+	storetest.CompleteSessionHistory(t, rig.database)
 	seedExec(t, rig.database, "the broadcast recipient", `insert into agent_sessions (id, person) values ($1, $2)`, session, writerPerson)
 	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "private broadcast", "scopes": []string{model.ScopePerson}, "projects": []string{privateTestProject},

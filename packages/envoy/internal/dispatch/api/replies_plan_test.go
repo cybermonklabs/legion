@@ -132,8 +132,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// An empty table costs the same by its primary key, which has no order by time. The rows name no message,
-		// which the row-security trigger refuses.
 		for _, statement := range []string{
 			`set local session_replication_role = replica`,
 			`insert into user_agent_thread_dismissed (login, message_id, dismissed_at)

@@ -89,9 +89,6 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Logf("compared all %d GET rows for current-source owner/request RLS parity; this is not an earlier-source compatibility oracle", len(names))
 }
 
-// allPublicDifference says how got, the request store's answer, differs from want, the baseline's,
-// and is empty when the two have one status and the same bytes, or, where the bytes differ, the
-// same JSON once the members volatile lists are left out of both.
 func allPublicDifference(got, want *httptest.ResponseRecorder, volatile []volatileMember) string {
 	if got.Code != want.Code {
 		return fmt.Sprintf("the request store answers %d %s, and the current-source owner arm %d %s", got.Code, cutBody(got.Body.String()), want.Code, cutBody(want.Body.String()))

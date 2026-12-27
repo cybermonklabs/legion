@@ -14,8 +14,8 @@ func TestANodeWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 		{"a direct message from a private project", "message", message, hiddenWriter, "messages",
 			`insert into messages (id, author, body, target) values ('` + message + `', '` + hiddenWriter + `', 'private words', 'person:erin')`},
 		{"a reply that quotes a hidden message", "message", message, publicWriter, "messages",
-			`insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
-				values ('` + message + `', 'LOCK-1', '` + publicWriter + `', 'An answer.', '` + quoted + `', 'private words')`},
+			`insert into messages (id, target, author, body, in_reply_to, replies_to_quote)
+				values ('` + message + `', 'session:conversation', '` + publicWriter + `', 'An answer.', '` + quoted + `', 'private words')`},
 		{"a file of a conversation in a private project", "artifact", "agent/conversation/notes", hiddenWriter, "artifacts",
 			`insert into artifacts (session_id, slug, name, kind, created_by) values ('conversation', 'notes', 'Notes', 'file', '` + hiddenWriter + `')`},
 	} {
@@ -26,10 +26,7 @@ func TestANodeWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 				installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
 				changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
 					('LOCK', 'Lock', 'carol', 'public'), ('LATE', 'Late', 'dave', 'private')`)
-				changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
-					('LOCK-1', 'LOCK', 1, 'Visible', 'U', '{"kind":"user","id":"carol"}'),
-					('LATE-1', 'LATE', 1, 'Hidden', 'U', '{"kind":"user","id":"dave"}')`)
-				changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'LATE-1', '`+hiddenWriter+`', 'private words')`, quoted)
+				changeRow(t, database, `insert into messages (id, target, author, body) values ($1, 'session:conversation', '`+hiddenWriter+`', 'private words')`, quoted)
 				if !passes {
 					changeRow(t, database, WithoutInsertStepForTest(item.table))
 				}

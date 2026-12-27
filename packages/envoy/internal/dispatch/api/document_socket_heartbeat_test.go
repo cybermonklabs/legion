@@ -525,8 +525,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 		default:
 		}
 	})
-	// The upgrade waits first where a session's first use reads whether every project is public.
-	const projectRead = "%public.project_privacy_preparations%"
+	const projectRead = "%public.dispatch_privacy_active()%"
 	testwait.Until(t, "the upgrade's admission to wait on the projects lock", func() (int, bool) {
 		select {
 		case got := <-answered:

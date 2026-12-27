@@ -108,11 +108,9 @@ type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	// Store is the store a request's statements run on: in a deployment, the request pool, on which
-	// each statement runs as store.RequestRole under its request's viewer.
+	// Store executes caller SQL under row security.
 	Store *store.Store
-	// System is the store the server's own work runs on, as the tables' owner. It resolves each
-	// request's caller too, before that request has a viewer. Nil means Store.
+	// System resolves grants and runs owner-authorized server work. Nil defaults to Store.
 	System   *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
@@ -567,7 +565,6 @@ const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
-	// Store and System are Deps.Store and Deps.System.
 	Store, System *store.Store
 	Identity      identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
