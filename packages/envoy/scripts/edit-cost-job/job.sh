@@ -22,6 +22,11 @@
 # written to out/skipped.txt; a production file and a file the head only modified are not copied
 # either, so a test helper the head changed in place stays the base's at the base.
 #
+# Equality cases freeze their candidate inputs before either tree runs. The base executes its
+# whole production implementation; the candidate executes its incremental implementation and
+# its own whole oracle. equality-compare requires complete, input-matched semantic outputs.
+# A base without the primitive supplies reference evidence, not an incremental parity pass.
+#
 # Environment: TAGS supplies complete build-tag flags; OMP_SESSION_ID labels the submitted Job.
 # OUT_BUCKET is required by render; run uploads only when OUT_BUCKET and POD are nonempty, under
 # gs://<out-bucket>/out/legion/edit-cost-<head short sha>/<pod>/ with the pod's metadata token.
@@ -92,9 +97,9 @@ readonly -a write_corpus_shapes=(
   overlapping-marks.md
 )
 
-# The files whose every `func Test` name makes $EXISTING_DOCS, $EXISTING_API and $EXISTING_PMDOC:
-# the existing tests whose answers must not change, and the splice's own, so each runs in both
-# trees. The alternation is taken from each tree's own copy of these files.
+# The files whose tests make $EXISTING_DOCS, $EXISTING_API and $EXISTING_PMDOC in each
+# tree. Named commands own their tests in the same runtime context; the alternation from
+# each tree's own files holds the remaining tests.
 readonly -a existing_docs_files=(
   internal/dispatch/docs/fork_reads_test.go
   internal/dispatch/docs/write_corpus_reads_test.go
@@ -132,6 +137,7 @@ readonly pmdoc_head_only='TestTheReadBackRendersNoWholeDocument|TestTheFragmentP
 readonly cmd_new='TestAgentEditShareCountsAndSharesTheFlaggedEdits|TestAgentEditSharePrintsItsFilter|TestTheAgentEditTallyCountsEachPathAndCause|TestAgentEditShareDiagnosticCountsTheUnknownStates'
 readonly cmd_head_only='TestAgentEditShareHoldsNoConnectionIdle'
 readonly verdict_tests='TestTheVerdictReadsEachCapturedOutcome|TestTheReplayRenameIsABijectionOverMintedIds|TestTheReplayRenameScopesMintedIdsToTheirShape|TestTheVerdictRequiresTheExpectedRow|TestTheVerdictJudgesEachSubtest|TestTheReplayComparesTaskProgress|TestTheBoundsRefuseANegativeDifference|TestAMissingLaterPassRowIsAMissingFigure|TestTheRouteColdRowsSubtractTheirOwnArms|TestTheBaseTreesColdDifferencesArePrinted'
+readonly equality_tests='TestTheStreamedTokenEqualsTokenJSON|TestBlockReadsEqualTheWholeRead|TestTheLocatorsAnswerWhatTheWholeTreeAnswers|TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers|TestMarkTreeRangeEqualsTheReadBackAfterMarkRange|TestTouchedBlockParseEqualsTheWholeParse|TestPathCopyOperationsEqualTheWholeOperations|TestTheStreamedAnchorQuotesEqualFindMarks|TestTheIndexedIdsAreTheRenderedOffsets|TestSpliceEqualsTheWholeRender|TestLayoutReadBackPaddingIsTheParsersCount|TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict|TestTheBlocksDecideReadBackAsTheWholeDocument|TestTheBlocksMentionsEqualTheWholeScan|TestTheBlocksSinceEqualsDocumentSince'
 
 # render prints the Job manifest beside this script with its placeholders filled.
 render() {
@@ -223,8 +229,7 @@ fetch() {
 
 # copySkipped are the head's added test files that are NOT copied onto the base tree. Each is a
 # unit test of production code the head adds, and names that code's own symbols, so a base tree
-# holding it would not compile - and a base that does not compile is no evidence. Head-only
-# selectors run these files only in acceptance at the head.
+# holding it would not compile - and a base that does not compile is no evidence.
 readonly -a copySkipped=(
   # BlockIDCensus and its stamp, which the base's parse does not hold.
   packages/envoy/internal/dispatch/pmdoc/block_id_census_test.go
@@ -265,6 +270,7 @@ readonly -a copySkipped=(
   # The version's stored states and totals, through storedVersionState, markdownSum and pmdoc.DocumentTotals.
   packages/envoy/internal/dispatch/docs/version_states_test.go
   packages/envoy/internal/dispatch/docs/version_totals_test.go
+  packages/envoy/internal/dispatch/docs/version_totals_context_test.go
   # The layout's measured block records, carry census, carry stream, totals, ask wordings and version blocks, through MeasureBlocks, CarryStream and DocumentTotals.
   packages/envoy/internal/dispatch/pmdoc/layout_records_test.go
   packages/envoy/internal/dispatch/pmdoc/layout_reader_test.go
@@ -273,6 +279,7 @@ readonly -a copySkipped=(
   packages/envoy/internal/dispatch/pmdoc/carry_records_test.go
   packages/envoy/internal/dispatch/pmdoc/carry_census_test.go
   packages/envoy/internal/dispatch/pmdoc/block_totals_test.go
+  packages/envoy/internal/dispatch/pmdoc/block_totals_context_test.go
   packages/envoy/internal/dispatch/pmdoc/block_totals_delta_test.go
   packages/envoy/internal/dispatch/pmdoc/ask_wording_test.go
   packages/envoy/internal/dispatch/pmdoc/version_blocks_test.go
@@ -301,6 +308,18 @@ readonly -a copySkipped=(
   packages/envoy/internal/dispatch/docs/write_corpus_reads_test.go
   # The room heap test, through the layout the head's seedRendering returns.
   packages/envoy/internal/dispatch/docs/room_heap_test.go
+  # Stored-task inventories and schema transitions use candidate-only parser and document service APIs.
+  packages/envoy/internal/dispatch/pmdoc/stored_task_ids_test.go
+  packages/envoy/internal/dispatch/pmdoc/stored_task_stages_test.go
+  packages/envoy/internal/dispatch/pmdoc/schema_context_test.go
+  packages/envoy/internal/dispatch/pmdoc/schema_context_carry_test.go
+  packages/envoy/internal/dispatch/pmdoc/schema_retention_test.go
+  packages/envoy/internal/dispatch/pmdoc/schema_lifecycle_test.go
+  packages/envoy/internal/dispatch/pmdoc/schemanodes/schema_lifecycle_test.go
+  packages/envoy/internal/dispatch/docs/stored_task_inventory_test.go
+  packages/envoy/internal/dispatch/docs/schema_task_lifecycle_test.go
+  packages/envoy/internal/dispatch/docs/reread_schema_test.go
+  packages/envoy/internal/dispatch/docs/schema_owner_cleanup_test.go
 )
 
 # skipCopy answers whether copySkipped names this path.
@@ -356,6 +375,8 @@ copyAdded() {
     copied=$((copied + 1))
   done < "$OUT/added.txt"
   say "copied $copied of the head's added test files onto the base tree (out/copied.txt), and left $skipped of them out (out/skipped.txt)"
+  cp "$SRC/head/packages/envoy/internal/dispatch/pmdoc/edit_cost_equality_test.go" \
+    "$SRC/base/packages/envoy/internal/dispatch/pmdoc/edit_cost_equality_test.go"
 }
 
 # restoreBaseEvidence supplies the comparison's corpus read check when the base holds no copy.
@@ -392,14 +413,16 @@ restoreBaseEvidence() {
   fi
 }
 
-# alternation selects the existing tests each tree holds. A required base-side test must have
-# its own executable check, including the corpus adapter restoreBaseEvidence supplies. The two
-# logger-wording observations may be absent upstream; they are listed explicitly, not counted as
-# parity passes. A missing source file is recorded too, but cannot waive another required test.
-# Diagnostics go to standard error because standard output is the alternation.
+# alternation selects the existing tests each tree holds, less the scheduled names: a named command
+# runs those in the same tree, package, modes and environment, so a second run would repeat the
+# same inputs. A required base-side test must have its own executable check, including the corpus
+# adapter restoreBaseEvidence supplies. The two logger-wording observations may be absent upstream;
+# they are listed explicitly, not counted as parity passes. A missing source file is recorded too,
+# but cannot waive another required test. Diagnostics go to standard error because standard output
+# is the alternation.
 alternation() {
-  local tree=$1
-  shift
+  local tree=$1 scheduled=$2
+  shift 2
   local dir="$SRC/$tree/packages/envoy" file test
   local -a held=()
   for file in "$@"; do
@@ -429,7 +452,10 @@ alternation() {
     fi
   done
   if ((${#held[@]} > 0)); then
-    (cd "$dir" && grep -h '^func Test' "${held[@]}" | sed 's/^func \(Test[A-Za-z0-9_]*\).*/\1/' | paste -sd'|')
+    (cd "$dir" && grep -h '^func Test' "${held[@]}" | sed 's/^func \(Test[A-Za-z0-9_]*\).*/\1/' |
+      while IFS= read -r test; do
+        case "|$scheduled|" in *"|$test|"*) ;; *) printf '%s\n' "$test" ;; esac
+      done | paste -sd'|')
   fi
 }
 
@@ -532,9 +558,9 @@ runTree() {
   say "$tree: DISPATCH_RENDER_CORPUS=$DISPATCH_RENDER_CORPUS"
   say "$tree: DISPATCH_TOKEN_CORPUS=$DISPATCH_TOKEN_CORPUS (${#write_corpus_shapes[@]} shapes: ${write_corpus_shapes[*]})"
   local existingDocs existingAPI existingPmdoc
-  existingDocs=$(alternation "$tree" "${existing_docs_files[@]}")
-  existingAPI=$(alternation "$tree" "${existing_api_files[@]}")
-  existingPmdoc=$(alternation "$tree" "${existing_pmdoc_files[@]}")
+  existingDocs=$(alternation "$tree" "$docs_new" "${existing_docs_files[@]}")
+  existingAPI=$(alternation "$tree" "$api_new" "${existing_api_files[@]}")
+  existingPmdoc=$(alternation "$tree" "$pmdoc_new" "${existing_pmdoc_files[@]}")
   if [ -f "$OUT/missing-at-base.txt" ]; then put "$OUT/missing-at-base.txt"; fi
   say "$tree: \$EXISTING_DOCS=$existingDocs"
   say "$tree: \$EXISTING_API=$existingAPI"
@@ -581,7 +607,8 @@ runTree() {
   runOne "$tree" docs-new ./internal/dispatch/docs/ "^($docs_new)\$" base,head both -timeout "$testTimeout"
   runEnv=("AGENT_EDIT_REPLAY_OUT=$OUT/replay-$tree.jsonl")
   runOne "$tree" docs-replay ./internal/dispatch/docs/ '^TestAgentEditsStoreTheBasesVersions$' base,head both -timeout "$testTimeout"
-  # An existing command whose files the tree holds none of runs nothing, so it is not made.
+  # An existing command whose files the tree holds none of, or whose every test a named command
+  # runs, runs nothing, so it is not made.
   if [ -n "$existingDocs" ]; then
     runOne "$tree" docs-existing ./internal/dispatch/docs/ "^($existingDocs)\$" base,head both -timeout "$testTimeout"
   fi
@@ -591,7 +618,10 @@ runTree() {
   if [ -n "$existingAPI" ]; then
     runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" base,head both -timeout "$testTimeout"
   fi
+  runEnv=("PMDOC_EQUALITY_INPUT=$OUT/equality-inputs.jsonl" "PMDOC_EQUALITY_OUT=$OUT/equality-$tree.jsonl" "PMDOC_EQUALITY_SOURCE=$(git -C "$SRC/$tree" rev-parse HEAD)")
   runOne "$tree" pmdoc-new ./internal/dispatch/pmdoc/ "^($pmdoc_new)\$" base,head both -timeout "$testTimeout"
+  runEnv=("PMDOC_EQUALITY_INPUT=$OUT/equality-inputs.jsonl" "PMDOC_EQUALITY_OUT=$OUT/equality-$tree.jsonl" "PMDOC_EQUALITY_SOURCE=$(git -C "$SRC/$tree" rev-parse HEAD)")
+  runOne "$tree" pmdoc-equality-additional ./internal/dispatch/pmdoc/ '^(TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers|TestMarkTreeRangeEqualsTheReadBackAfterMarkRange)$' base,head both -timeout "$testTimeout"
   if [ -n "$existingPmdoc" ]; then
     runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" base,head both -timeout "$testTimeout"
   fi
@@ -607,6 +637,7 @@ runTree() {
   runOne "$tree" cmd-head-only ./cmd/dispatch/ "^($cmd_head_only)\$" head acceptance -timeout "$testTimeout"
   runOne "$tree" accesslog-agent-edits ./internal/dispatch/accesslog/agentedits/ '^TestAgentEditShareReadsTheAccessLogLines$' head acceptance -timeout "$testTimeout"
   runOne "$tree" verdict ./scripts/edit-cost-job/verdict/ "^($verdict_tests)\$" head acceptance -timeout "$testTimeout"
+  runOne "$tree" verdict-equality ./scripts/edit-cost-job/verdict/ '^TestEqualityComparisonRejectsIncompleteOrChangedEvidence$' head acceptance -timeout "$testTimeout"
   if [ "$mode" = acceptance ] && [ "$tree" = head ]; then
     runEnv=("ROOM_HEAP_TREE=$head" "GODEBUG=${GODEBUG:+$GODEBUG,}checkfinalizers=1")
     runOne head c-one-copy ./internal/dispatch/docs/ '^TestAnEditedRoomHoldsOneCopyOfItsDocument$' head acceptance -timeout "$testTimeout"
@@ -741,6 +772,29 @@ verdict="$WORK/verdict"
 put "$OUT/bench-rows.txt"
 
 extraFailed=0
+printf '%s\n' "$base" > "$OUT/equality-base-source.txt"
+printf '%s\n' "$head" > "$OUT/equality-head-source.txt"
+for equality_file in equality-inputs.jsonl equality-base.jsonl equality-head.jsonl; do
+  if [ -e "$OUT/$equality_file" ]; then
+    printf 'refusing existing equality artifact %s\n' "$OUT/$equality_file" >&2
+    exit 1
+  fi
+done
+(
+  cd "$SRC/head/packages/envoy"
+  PMDOC_EQUALITY_FREEZE_OUT="$OUT/equality-inputs.jsonl" PMDOC_EQUALITY_SOURCE="$head" \
+    go test "${tags[@]}" -json -count=1 -parallel=1 -run "^($equality_tests)\$" -timeout "$testTimeout" ./internal/dispatch/pmdoc/
+) > "$OUT/equality-freeze.json" 2> "$OUT/equality-freeze.stderr" || {
+  say "equality input freeze failed"
+  put "$OUT/equality-freeze.json"
+  put "$OUT/equality-freeze.stderr"
+  exit 1
+}
+put "$OUT/equality-inputs.jsonl"
+put "$OUT/equality-freeze.json"
+put "$OUT/equality-freeze.stderr"
+put "$OUT/equality-base-source.txt"
+put "$OUT/equality-head-source.txt"
 runTree base
 runTree head
 if [ "$mode" = acceptance ]; then
@@ -768,6 +822,10 @@ judge bench bench --mode "$mode" --out "$OUT"
 judge replay replay-compare "$OUT/replay-base.jsonl" "$OUT/replay-head.jsonl"
 put "$OUT/replay-base.jsonl"
 put "$OUT/replay-head.jsonl"
+judge equality equality-compare --base-source "$base" --head-source "$head" \
+  "$OUT/equality-inputs.jsonl" "$OUT/equality-base.jsonl" "$OUT/equality-head.jsonl"
+put "$OUT/equality-base.jsonl"
+put "$OUT/equality-head.jsonl"
 if [ "$mode" = acceptance ]; then
   linearArgs=(linear --head "$OUT/head-c-linear-walk.txt")
   if [ -n "${CHILD_BASE:-}" ]; then linearArgs+=(--base "$OUT/child-base-c-linear-walk.txt"); fi

@@ -226,3 +226,136 @@ func TestTheReplayRenameScopesMintedIdsToTheirShape(t *testing.T) {
 		t.Fatal("a broken relationship within the second shape was found equal")
 	}
 }
+
+func TestEqualityComparisonRejectsIncompleteOrChangedEvidence(t *testing.T) {
+	t.Parallel()
+	const reference = "b5f4a634ccaede719a78d22a1730c0ac410bf60a"
+	const candidate = "93c426545f1d44635c5baf2558823434e438af22"
+	makeRows := func() ([]equalityInput, []equalityOutput, []equalityOutput) {
+		var inputs []equalityInput
+		var base, head []equalityOutput
+		for _, test := range equalityNames {
+			input := equalityInput{Kind: "case", Test: test, Case: "fixture/1", Shape: "literal.md", Method: "ReadDocumentBlocks",
+				Args: []json.RawMessage{json.RawMessage(`{"text":"literal € 😀 \ufeff","attrs":{"level":2},"marks":[{"type":"strong"}]}`)}, Source: candidate}
+			inputs = append(inputs, input, equalityInput{Kind: "complete", Test: test, Count: 1, Source: candidate})
+			row := equalityOutput{Test: input.Test, Case: input.Case, Shape: input.Shape, Method: input.Method, InputDigest: equalityInputDigest(input), Source: reference, Implementation: "whole-production-reference",
+				Output: json.RawMessage(`[{"type":"doc","content":[{"type":"paragraph","attrs":{"blockId":"seed-1"},"content":[{"type":"text","text":"literal € 😀 \ufeff","marks":[{"type":"strong"}]}]}]},false,null]`), Decision: json.RawMessage("null")}
+			base = append(base, row)
+			row.Source, row.Implementation = candidate, "incremental-production"
+			head = append(head, row)
+		}
+		return inputs, base, head
+	}
+	write := func(t *testing.T, name string, rows any) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoder := json.NewEncoder(file)
+		switch rows := rows.(type) {
+		case []equalityInput:
+			for _, row := range rows {
+				if err := encoder.Encode(row); err != nil {
+					t.Fatal(err)
+				}
+			}
+		case []equalityOutput:
+			for _, row := range rows {
+				if err := encoder.Encode(row); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, control := range []string{
+		"equal", "missing", "extra", "duplicate", "different-input", "empty-input", "absent-output",
+		"wrong-source", "same-source", "whole-self-comparison", "unexpected-refusal",
+		"token-digest-mismatch", "token-attrs", "separator", "codepoint", "missing-completion", "missing-blob",
+		"empty-question-sequence", "question-id", "question-copied-from", "question-order",
+		"question-unavailable", "question-occurrence",
+	} {
+		t.Run(control, func(t *testing.T) {
+			t.Parallel()
+			inputs, base, head := makeRows()
+			if strings.Contains(control, "question") {
+				inputs[0].Method = "BlockQuestionBlocks"
+				base[0].Method, head[0].Method = "BlockQuestionBlocks", "BlockQuestionBlocks"
+				base[0].InputDigest, head[0].InputDigest = equalityInputDigest(inputs[0]), equalityInputDigest(inputs[0])
+				base[0].Output = json.RawMessage(`[[{"ID":"first","CopiedFrom":"origin"},{"ID":"second","CopiedFrom":""}]]`)
+				head[0].Output = base[0].Output
+			}
+			switch control {
+			case "missing":
+				head = head[1:]
+			case "extra":
+				extra := head[0]
+				extra.Case = "unfrozen"
+				head = append(head, extra)
+			case "duplicate":
+				head = append(head, head[0])
+			case "different-input":
+				head[0].InputDigest = digestOf("different frozen input")
+			case "empty-input":
+				inputs = nil
+			case "absent-output":
+				head[0].Output = nil
+			case "wrong-source":
+				head[0].Source = reference
+			case "same-source":
+				err := equalityCompare(io.Discard, write(t, "inputs.jsonl", inputs), write(t, "R.jsonl", base), write(t, "M.jsonl", head), reference, reference)
+				if err == nil {
+					t.Fatal("accepted identical reference and candidate sources")
+				}
+				return
+			case "whole-self-comparison":
+				head[0].Implementation = "whole-production-reference"
+			case "unexpected-refusal":
+				head[0].Output = json.RawMessage(`[null,false,["error","unexpected refusal"]]`)
+			case "token-digest-mismatch":
+				inputs[0].Method = "StreamedToken"
+				base[0].Method, head[0].Method = "StreamedToken", "StreamedToken"
+				base[0].InputDigest, head[0].InputDigest = equalityInputDigest(inputs[0]), equalityInputDigest(inputs[0])
+				base[0].Output = json.RawMessage(`["` + digestOf(`{"type":"doc"}`) + `",null,"{\"type\":\"doc\"}"]`)
+				head[0].Output = json.RawMessage(`["` + digestOf(`{"type":"other"}`) + `",null,"{\"type\":\"doc\"}"]`)
+			case "token-attrs":
+				head[0].Output = json.RawMessage(strings.Replace(string(head[0].Output), `"blockId":"seed-1"`, `"blockId":"seed-2"`, 1))
+			case "separator":
+				head[0].Output = json.RawMessage(strings.Replace(string(head[0].Output), "literal €", "literal  €", 1))
+			case "codepoint":
+				head[0].Output = json.RawMessage(strings.Replace(string(head[0].Output), "😀", "😁", 1))
+			case "missing-completion":
+				inputs = inputs[:len(inputs)-1]
+			case "missing-blob":
+				inputs[0].UpdateBlob = digestOf("absent-blob")
+				base[0].InputDigest, head[0].InputDigest = equalityInputDigest(inputs[0]), equalityInputDigest(inputs[0])
+			case "empty-question-sequence":
+				base[0].Output, head[0].Output = json.RawMessage(`[[]]`), json.RawMessage(`[[]]`)
+				base[0].Decision = json.RawMessage(`{"question_sequence_nil":false}`)
+				head[0].Decision = json.RawMessage(`{"question_sequence_nil":true}`)
+			case "question-id":
+				head[0].Output = json.RawMessage(`[[{"ID":"changed","CopiedFrom":"origin"},{"ID":"second","CopiedFrom":""}]]`)
+			case "question-copied-from":
+				head[0].Output = json.RawMessage(`[[{"ID":"first","CopiedFrom":"changed"},{"ID":"second","CopiedFrom":""}]]`)
+			case "question-order":
+				head[0].Output = json.RawMessage(`[[{"ID":"second","CopiedFrom":""},{"ID":"first","CopiedFrom":"origin"}]]`)
+			case "question-unavailable":
+				base[0].Output, head[0].Output = json.RawMessage(`[[]]`), json.RawMessage(`[null]`)
+			case "question-occurrence":
+				head[0].Output = json.RawMessage(`[[{"ID":"first","CopiedFrom":"origin"},{"ID":"second","CopiedFrom":""},{"ID":"first","CopiedFrom":"origin"}]]`)
+			}
+			err := equalityCompare(io.Discard, write(t, "inputs.jsonl", inputs), write(t, "R.jsonl", base), write(t, "M.jsonl", head), reference, candidate)
+			if (control == "equal" || control == "empty-question-sequence") && err != nil {
+				t.Fatal(err)
+			}
+			if control != "equal" && control != "empty-question-sequence" && err == nil {
+				t.Fatalf("accepted %s evidence", control)
+			}
+		})
+	}
+}

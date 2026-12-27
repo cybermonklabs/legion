@@ -18,13 +18,17 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // checkFixturesEnv set to 1, as the edit-cost Job (job.sh) sets it, runs the fork rows and the
@@ -674,6 +678,55 @@ func editCostUndecodableState(t *testing.T, service *Service, artifactID string)
 //
 //nolint:paralleltest // it changes GOMAXPROCS and GOGC for allocation measurements.
 func TestARepeatedPhraseAllocatesNothingPerUnselectedMatch(t *testing.T) {
+	const childEnv = "DISPATCH_REPEATED_PHRASE_ALLOCATION_CHILD"
+	const resultPrefix = "repeated-phrase-allocation-result "
+	arm, child := os.LookupEnv(childEnv)
+	if child && arm != "10" && arm != "10000" {
+		t.Fatalf("%s is %q, want 10 or 10000", childEnv, arm)
+	}
+	if !child {
+		storetest.SkipWithoutDatabase(t)
+		measure := func(arm string) uint64 {
+			t.Helper()
+			stdout, stderr, err := testwait.RunChild(t, os.Args[0], 2*time.Minute,
+				"^TestARepeatedPhraseAllocatesNothingPerUnselectedMatch$", childEnv+"="+arm)
+			t.Logf("allocation child arm=%s:\n%sstderr:\n%s", arm, stdout, stderr)
+			if err != nil {
+				t.Fatalf("the allocation child for %s unselected matches failed: %v", arm, err)
+			}
+			var allocated uint64
+			found := false
+			for line := range strings.Lines(stdout) {
+				line = strings.TrimSuffix(line, "\n")
+				if !strings.HasPrefix(line, resultPrefix) {
+					continue
+				}
+				if found {
+					t.Fatalf("the allocation child for %s unselected matches reported more than one result", arm)
+				}
+				sample, ok := strings.CutPrefix(line, resultPrefix+arm+" ")
+				if !ok {
+					t.Fatalf("the allocation child for %s unselected matches reported %q, want its own arm and sample", arm, line)
+				}
+				allocated, err = strconv.ParseUint(sample, 10, 64)
+				if err != nil || strconv.FormatUint(allocated, 10) != sample {
+					t.Fatalf("the allocation child for %s unselected matches reported invalid bytes %q", arm, sample)
+				}
+				found = true
+			}
+			if !found {
+				t.Fatalf("the allocation child for %s unselected matches reported no result", arm)
+			}
+			return allocated
+		}
+		beside10 := measure("10")
+		beside10000 := measure("10000")
+		t.Logf("the edit allocated %d bytes beside 10 unselected matches and %d beside 10,000", beside10, beside10000)
+		if grew := int64(beside10000) - int64(beside10); grew > 1<<10 {
+			t.Fatalf("the edit allocated %d bytes more beside 10,000 unselected matches than beside 10, want it within 1 KiB", grew)
+		}
+		return
+	}
 	logEditCostRuntime(t, "ambient")
 	oldMaxProcs := runtime.GOMAXPROCS(1)
 	defer func() {
@@ -687,9 +740,6 @@ func TestARepeatedPhraseAllocatesNothingPerUnselectedMatch(t *testing.T) {
 	const selected = "Alpha paragraph holds " + phrase + " the edit rewrites.\n"
 	first := 0
 	ops := []model.EditOp{{Op: "replace", Find: phrase, With: "another phrase", Occurrence: &first}}
-	// Two documents of the same markdown length: one whose untouched paragraph holds the phrase
-	// ten times and is padded with words that match nothing of it, one whose paragraph holds it
-	// 10,000 times.
 	matches := func(count int) string {
 		var paragraph strings.Builder
 		paragraph.WriteString("Bravo paragraph holds ")
@@ -705,24 +755,19 @@ func TestARepeatedPhraseAllocatesNothingPerUnselectedMatch(t *testing.T) {
 	if len(few) != len(many) {
 		t.Fatalf("the two untouched paragraphs are %d and %d bytes, want them of one length", len(few), len(many))
 	}
-	measure := func(untouched string) uint64 {
-		t.Helper()
-		service, artifactID := editCostCreatedRoom(t, selected+"\n"+untouched+"\n")
-		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-			t.Fatalf("load the document's room: %v", err)
-		}
-		requireIndexedEditSeed(t, service, artifactID)
-		var err error
-		allocated := editCostAllocated(1, func() { _, err = editCostApply(service, artifactID, ops, nil) })
-		if err != nil {
-			t.Fatalf("the edit beside the unselected matches answered %v, want it taken", err)
-		}
-		return allocated
+	untouched := few
+	if arm == "10000" {
+		untouched = many
 	}
-	beside10 := measure(few)
-	beside10000 := measure(many)
-	t.Logf("the edit allocated %d bytes beside 10 unselected matches and %d beside 10,000", beside10, beside10000)
-	if grew := int64(beside10000) - int64(beside10); grew > 1<<10 {
-		t.Fatalf("the edit allocated %d bytes more beside 10,000 unselected matches than beside 10, want it within 1 KiB", grew)
+	service, artifactID := editCostCreatedRoom(t, selected+"\n"+untouched+"\n")
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
 	}
+	requireIndexedEditSeed(t, service, artifactID)
+	var err error
+	allocated := editCostAllocated(1, func() { _, err = editCostApply(service, artifactID, ops, nil) })
+	if err != nil {
+		t.Fatalf("the edit beside the unselected matches answered %v, want it taken", err)
+	}
+	fmt.Printf("%s%s %d\n", resultPrefix, arm, allocated)
 }

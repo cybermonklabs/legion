@@ -1,5 +1,35 @@
 # Envoy diagnostic scripts
 
+## edit-cost-job
+
+`edit-cost-job/job.sh render <baseline|acceptance> <base sha> <head sha>` prints the measurement Job; `run` executes its commands inside that Job.
+Both inputs are full commit IDs, and the run records commands, source identities and structured test outputs before the adjacent verdict program judges them.
+`OUT_BUCKET` is required when rendering a Job.
+`CHILD_BASE` selects the separate historical base for child-cost controls without changing the base of the edit-cost, read-point or stored-version comparisons.
+
+Each named command owns its tests in its runtime context.
+The remaining-test selections exclude those owned tests, so identical inputs run once per tree while distinct environments and benchmark samples remain separate executions.
+A required outcome must come from its owning command; an output from another command or package cannot replace it.
+
+Primitive equality freezes the candidate's exact case inputs, including generated IDs, before either tree executes.
+The reference tree runs its whole production behavior; the candidate runs its incremental behavior and checks its own whole implementation separately.
+A reference build without the incremental primitive supplies measured production output, not an independent incremental-parity pass.
+The `equality-compare` verdict compares complete semantic outputs and rejects absent, extra, duplicate or input-mismatched cases.
+Token rows include their encoded content, rather than only a digest.
+The whole-implementation fallbacks used for allocation controls remain separate from equality execution.
+
+The equality capture encodes an actual `[]QuestionBlock` result as an ordered sequence, with `[]` for either empty slice representation.
+It preserves raw nilness separately in diagnostic `Decision`, and preserves result arity, question IDs, `CopiedFrom`, order, occurrences, availability and errors.
+Other result types keep their original encodings, and the comparator performs no general nil normalization.
+Frozen inputs, raw outputs and capture-source hashes identify the evidence; a test overlay does not change the recorded production checkout identity.
+
+`verdict equality-compare --composite-index <index.json>` handles the pinned recovery of a missing historical candidate commit from its identical recorded tree.
+The versioned index binds the frozen inputs, reference and historical outputs, affected replay, source reconstruction, capture patch and execution receipts to their exact file hashes.
+The complete case partition is fixed from capture impact before replay: affected cases use their new execution source, and unrelated cases retain their historical source.
+The reader validates superseded records too, rejects wrong-case sources and incomplete partitions, and compares the selected complete outputs through the ordinary comparison path.
+It neither relabels historical records nor accepts arbitrary alternate sources.
+Tree reconstruction and the execution receipts still require independent qualification; matching hashes alone do not establish that a producer ran.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

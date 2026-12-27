@@ -519,6 +519,13 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 			}
 			want := expect(each, run.Tree, mode)
 			wantedWord := "a pass"
+			if test, known := planned[each]; known && test.Kind == measuredReference {
+				if run.Tree == "base" {
+					wantedWord = "measured whole-production reference; no incremental parity credit"
+				} else {
+					wantedWord = "incremental + own-whole assertions; cross-tree equality required"
+				}
+			}
 			if !want.Pass {
 				wantedWord = "the failure on " + want.Row
 			}
@@ -555,6 +562,19 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 	// package it names.
 	for _, missing := range missingRuns(mode, slices.Sorted(maps.Keys(trees)), ran) {
 		note("%s", missing)
+	}
+	needsEquality := false
+	for key := range ran {
+		needsEquality = needsEquality || planned[key.Name].Kind == measuredReference
+	}
+	if needsEquality {
+		baseSource, baseErr := os.ReadFile(filepath.Join(out, "equality-base-source.txt"))
+		headSource, headErr := os.ReadFile(filepath.Join(out, "equality-head-source.txt"))
+		if baseErr != nil || headErr != nil {
+			note("equality source provenance: base %v; head %v", baseErr, headErr)
+		} else if err := equalityCompare(w, filepath.Join(out, "equality-inputs.jsonl"), filepath.Join(out, "equality-base.jsonl"), filepath.Join(out, "equality-head.jsonl"), strings.TrimSpace(string(baseSource)), strings.TrimSpace(string(headSource))); err != nil {
+			note("required cross-tree equality: %v", err)
+		}
 	}
 	if len(problems) == 0 {
 		counted := map[string]bool{}

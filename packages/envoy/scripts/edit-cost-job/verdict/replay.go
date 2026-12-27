@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -277,4 +278,319 @@ func replayCompareMain(args []string) error {
 		return fmt.Errorf("%w: replay-compare takes the base's file and the head's, and got %d arguments", errUsage, set.NArg())
 	}
 	return replayCompare(os.Stdout, set.Arg(0), set.Arg(1))
+}
+
+const equalityBase = "b5f4a634ccaede719a78d22a1730c0ac410bf60a"
+
+var equalityCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+type equalityInput struct {
+	Kind       string            `json:"kind"`
+	BlobID     string            `json:"blob_id,omitempty"`
+	BlobData   json.RawMessage   `json:"blob_data,omitempty"`
+	Test       string            `json:"test,omitempty"`
+	Case       string            `json:"case,omitempty"`
+	Shape      string            `json:"shape,omitempty"`
+	Method     string            `json:"method,omitempty"`
+	Args       []json.RawMessage `json:"args,omitempty"`
+	UpdateBlob string            `json:"update_blob,omitempty"`
+	Text       []equalityText    `json:"text,omitempty"`
+	LayoutBlob string            `json:"layout_blob,omitempty"`
+	NextBlob   string            `json:"next_blob,omitempty"`
+	Future     bool              `json:"future,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Count      int               `json:"count,omitempty"`
+}
+
+type equalityText struct {
+	Path    []int    `json:"path"`
+	Strings [][]byte `json:"strings"`
+}
+
+type equalityOutput struct {
+	Test           string          `json:"test"`
+	Case           string          `json:"case"`
+	Shape          string          `json:"shape"`
+	Method         string          `json:"method"`
+	InputDigest    string          `json:"input_digest"`
+	Source         string          `json:"source"`
+	Implementation string          `json:"implementation"`
+	Output         json.RawMessage `json:"output"`
+	Decision       json.RawMessage `json:"decision"`
+}
+
+var equalityNames = []string{
+	"TestTheStreamedTokenEqualsTokenJSON", "TestBlockReadsEqualTheWholeRead",
+	"TestTheLocatorsAnswerWhatTheWholeTreeAnswers", "TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers",
+	"TestMarkTreeRangeEqualsTheReadBackAfterMarkRange", "TestTouchedBlockParseEqualsTheWholeParse",
+	"TestPathCopyOperationsEqualTheWholeOperations", "TestTheStreamedAnchorQuotesEqualFindMarks",
+	"TestTheIndexedIdsAreTheRenderedOffsets", "TestSpliceEqualsTheWholeRender",
+	"TestLayoutReadBackPaddingIsTheParsersCount", "TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict",
+	"TestTheBlocksDecideReadBackAsTheWholeDocument", "TestTheBlocksMentionsEqualTheWholeScan",
+	"TestTheBlocksSinceEqualsDocumentSince",
+}
+
+func equalityLines(path string, consume func([]byte) error) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	lines := bufio.NewScanner(file)
+	lines.Buffer(make([]byte, 64*1024), 128*1024*1024)
+	line := 0
+	for lines.Scan() {
+		line++
+		if len(bytes.TrimSpace(lines.Bytes())) == 0 {
+			return fmt.Errorf("%s line %d: empty artifact row", path, line)
+		}
+		if err := consume(lines.Bytes()); err != nil {
+			return fmt.Errorf("%s line %d: %w", path, line, err)
+		}
+	}
+	return lines.Err()
+}
+
+func equalityKey(test, name string) string { return test + "\x00" + name }
+
+func equalityInputDigest(input equalityInput) string {
+	encoded, _ := json.Marshal(input)
+	return digestOf(string(encoded))
+}
+
+func equalityReferencedBlobs(input equalityInput) []string {
+	blobs := []string{input.UpdateBlob, input.LayoutBlob, input.NextBlob}
+	for _, raw := range input.Args {
+		var one string
+		if json.Unmarshal(raw, &one) == nil && strings.HasPrefix(one, "sha256:") {
+			blobs = append(blobs, one)
+			continue
+		}
+		var many []string
+		if json.Unmarshal(raw, &many) == nil {
+			for _, item := range many {
+				if strings.HasPrefix(item, "sha256:") {
+					blobs = append(blobs, item)
+				}
+			}
+		}
+	}
+	return blobs
+}
+
+func equalityDecodeJSON(line []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(value)
+}
+
+func readEqualityInputs(path string) (map[string]equalityInput, error) {
+	return readEqualityInputsUsing(path, equalityDecodeJSON)
+}
+
+func readEqualityInputsUsing(path string, decode func([]byte, any) error) (map[string]equalityInput, error) {
+	inputs := map[string]equalityInput{}
+	blobs := map[string]bool{}
+	counts, completed := map[string]int{}, map[string]bool{}
+	source := ""
+	err := equalityLines(path, func(line []byte) error {
+		var input equalityInput
+		if err := decode(line, &input); err != nil {
+			return err
+		}
+		if !equalityCommit.MatchString(input.Source) {
+			return fmt.Errorf("frozen row has no 40-character source")
+		}
+		if source == "" {
+			source = input.Source
+		}
+		if source != input.Source {
+			return fmt.Errorf("mixed frozen-input sources")
+		}
+		if input.Kind == "blob" {
+			if input.BlobID == "" || digestOf(string(input.BlobData)) != input.BlobID || blobs[input.BlobID] {
+				return fmt.Errorf("corrupt or duplicate frozen blob %s", input.BlobID)
+			}
+			blobs[input.BlobID] = true
+			return nil
+		}
+		if !slices.Contains(equalityNames, input.Test) {
+			return fmt.Errorf("unknown equality test %q", input.Test)
+		}
+		if completed[input.Test] {
+			return fmt.Errorf("case or duplicate completion after %s completed", input.Test)
+		}
+		if input.Kind == "complete" {
+			if input.Count == 0 || input.Count != counts[input.Test] {
+				return fmt.Errorf("%s completion has %d cases, read %d", input.Test, input.Count, counts[input.Test])
+			}
+			completed[input.Test] = true
+			return nil
+		}
+		if input.Kind != "case" || input.Case == "" || input.Shape == "" || input.Method == "" || len(input.Args) == 0 {
+			return fmt.Errorf("incomplete frozen case %s", input.Case)
+		}
+		for _, blob := range equalityReferencedBlobs(input) {
+			if blob != "" && !blobs[blob] {
+				return fmt.Errorf("case %s references missing blob %s", input.Case, blob)
+			}
+		}
+		key := equalityKey(input.Test, input.Case)
+		if _, duplicate := inputs[key]; duplicate {
+			return fmt.Errorf("duplicate case %s %s", input.Test, input.Case)
+		}
+		inputs[key] = input
+		counts[input.Test]++
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(inputs) == 0 {
+		return nil, fmt.Errorf("empty equality corpus is no evidence")
+	}
+	for _, name := range equalityNames {
+		if !completed[name] {
+			return nil, fmt.Errorf("missing completed frozen test %s", name)
+		}
+	}
+	return inputs, nil
+}
+
+func readEqualityOutput(path, source, implementation string, inputs map[string]equalityInput) (map[string]equalityOutput, error) {
+	return readEqualityOutputUsing(path, source, implementation, inputs, equalityDecodeJSON)
+}
+
+func readEqualityOutputUsing(path, source, implementation string, inputs map[string]equalityInput, decode func([]byte, any) error) (map[string]equalityOutput, error) {
+	rows := map[string]equalityOutput{}
+	err := equalityLines(path, func(line []byte) error {
+		var row equalityOutput
+		if err := decode(line, &row); err != nil {
+			return err
+		}
+		key := equalityKey(row.Test, row.Case)
+		frozen, found := inputs[key]
+		if !found {
+			return fmt.Errorf("extra case %s %s", row.Test, row.Case)
+		}
+		if _, duplicate := rows[key]; duplicate {
+			return fmt.Errorf("duplicate case %s %s", row.Test, row.Case)
+		}
+		if row.Shape != frozen.Shape || row.Method != frozen.Method || row.InputDigest != equalityInputDigest(frozen) {
+			return fmt.Errorf("different fixture inputs for %s %s", row.Test, row.Case)
+		}
+		if row.Source != source || row.Implementation != implementation {
+			return fmt.Errorf("wrong source/provenance for %s %s: %s %s", row.Test, row.Case, row.Source, row.Implementation)
+		}
+		if len(row.Output) == 0 || string(row.Output) == "null" || !json.Valid(row.Output) || len(row.Decision) == 0 || !json.Valid(row.Decision) {
+			return fmt.Errorf("absent output for %s %s", row.Test, row.Case)
+		}
+		if strings.Contains(row.Method, "Token") {
+			var answer []json.RawMessage
+			if err := json.Unmarshal(row.Output, &answer); err != nil {
+				return err
+			}
+			if len(answer) < 3 {
+				return fmt.Errorf("token result has no encoded content")
+			}
+			var token, content string
+			if json.Unmarshal(answer[0], &token) != nil || json.Unmarshal(answer[len(answer)-1], &content) != nil {
+				return fmt.Errorf("token result is not token and encoded content")
+			}
+			if token != "" && (content == "" || digestOf(content) != token) {
+				return fmt.Errorf("token differs from encoded content for %s", row.Case)
+			}
+		}
+		rows[key] = row
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != len(inputs) {
+		return nil, fmt.Errorf("missing equality cases: captured %d of %d frozen cases", len(rows), len(inputs))
+	}
+	return rows, nil
+}
+
+func equalityCompare(w io.Writer, inputPath, basePath, headPath, baseSource, headSource string) error {
+	if baseSource != equalityBase || !equalityCommit.MatchString(headSource) || headSource == baseSource {
+		return fmt.Errorf("equality requires fixed R %s and a distinct 40-character candidate source, got %q and %q", equalityBase, baseSource, headSource)
+	}
+	inputs, err := readEqualityInputs(inputPath)
+	if err != nil {
+		return err
+	}
+	for _, input := range inputs {
+		if input.Source != headSource {
+			return fmt.Errorf("frozen inputs came from %s, not candidate %s", input.Source, headSource)
+		}
+	}
+	base, err := readEqualityOutput(basePath, baseSource, "whole-production-reference", inputs)
+	if err != nil {
+		return err
+	}
+	head, err := readEqualityOutput(headPath, headSource, "incremental-production", inputs)
+	if err != nil {
+		return err
+	}
+	shapes, err := equalityCompareOutputs(inputs, base, head)
+	if err != nil {
+		return err
+	}
+	for _, test := range equalityNames {
+		if _, err := fmt.Fprintf(w, "%s: shapes=%d; R=%s whole-production-reference; candidate=%s incremental-production\n", test, len(shapes[test]), baseSource, headSource); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(w, "equality-compare: %d frozen cases equal in full semantic output; R is measured production reference, not independent incremental parity; candidate own-whole assertions and stored-version replay remain separate\n", len(inputs))
+	return err
+}
+
+func equalityCompareOutputs(inputs map[string]equalityInput, base, head map[string]equalityOutput) (map[string]map[string]bool, error) {
+	keys := make([]string, 0, len(inputs))
+	for key := range inputs {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	shapes := map[string]map[string]bool{}
+	for _, key := range keys {
+		before, after := base[key], head[key]
+		if string(before.Output) != string(after.Output) {
+			return nil, fmt.Errorf("%s %s (%s %s) differs in complete semantic output: %s", before.Test, before.Case, before.Shape, before.Method, differenceIn(string(before.Output), string(after.Output)))
+		}
+		if shapes[before.Test] == nil {
+			shapes[before.Test] = map[string]bool{}
+		}
+		shapes[before.Test][before.Shape] = true
+	}
+	return shapes, nil
+}
+
+func equalityCompareMain(args []string) error {
+	var baseSource, headSource, compositeIndex string
+	set, err := flagsOf("equality-compare", args, func(set *flag.FlagSet) {
+		set.StringVar(&baseSource, "base-source", "", "fixed reference source")
+		set.StringVar(&headSource, "head-source", "", "candidate source")
+		set.StringVar(&compositeIndex, "composite-index", "", "bounded actual-source recovery provenance index")
+	})
+	if err != nil {
+		return err
+	}
+	composite := false
+	set.Visit(func(option *flag.Flag) {
+		if option.Name == "composite-index" {
+			composite = true
+		}
+	})
+	if composite {
+		if compositeIndex == "" || set.NArg() != 0 || set.NFlag() != 1 {
+			return fmt.Errorf("%w: --composite-index takes no positional arguments or source flags", errUsage)
+		}
+		return equalityCompositeCompare(os.Stdout, compositeIndex)
+	}
+	if set.NArg() != 3 {
+		return fmt.Errorf("%w: equality-compare takes frozen inputs, R output and candidate output", errUsage)
+	}
+	return equalityCompare(os.Stdout, set.Arg(0), set.Arg(1), set.Arg(2), baseSource, headSource)
 }

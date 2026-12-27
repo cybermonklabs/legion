@@ -5,6 +5,8 @@
 //	verdict bench --mode <baseline|acceptance> --out <dir>
 //	verdict bench-rows
 //	verdict replay-compare <base.jsonl> <head.jsonl>
+//	verdict equality-compare --base-source <R> --head-source <candidate> <inputs.jsonl> <base.jsonl> <head.jsonl>
+//	verdict equality-compare --composite-index <index.json>
 //	verdict linear --head <head.txt> [--base <base.txt>]
 //
 // outcomes reads each tree's `go test -json` files and holds every test its table (table.go)
@@ -20,6 +22,8 @@
 // file's digests, renames the ids the edits' generator minted, and compares the two files column by
 // column. linear reads the scattered-replacement benchmarks' text output and holds each series to
 // the linear-walk bound by its medians' confidence intervals (linear.go).
+// equality-compare holds each frozen case to both trees' complete semantic output, without
+// renaming identifiers or counting the measured whole-production reference as incremental parity.
 //
 // --out names the directory the Job wrote, which holds runs.jsonl, one JSON object per command the
 // Job ran (runRecord), and the `go test -json` file each of them names. --base-dir and --head-dir
@@ -46,6 +50,8 @@ const usage = `usage:
   verdict bench --mode <baseline|acceptance> --out <dir>
   verdict bench-rows
   verdict replay-compare <base.jsonl> <head.jsonl>
+  verdict equality-compare --base-source <R> --head-source <candidate> <inputs.jsonl> <base.jsonl> <head.jsonl>
+  verdict equality-compare --composite-index <index.json>
   verdict linear --head <head.txt> [--base <base.txt>]
 `
 
@@ -65,6 +71,8 @@ func main() {
 		err = benchRowsMain(os.Args[2:])
 	case "replay-compare":
 		err = replayCompareMain(os.Args[2:])
+	case "equality-compare":
+		err = equalityCompareMain(os.Args[2:])
 	case "linear":
 		err = linearMain(os.Args[2:])
 	case "-h", "--help", "help":

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Run each identical-input edit-cost equality test once per tree and require its actual owning command's outcome. Compare frozen cases from the real whole reference and incremental candidate implementations, preserving complete outputs and typed empty-question sequence semantics. Keep distinct environments, benchmark repetitions and base-side missing-test diagnostics.
+time: 2026-12-26T10:25:00Z
+custom:
+    Issue: edit-cost-selection

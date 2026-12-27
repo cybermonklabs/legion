@@ -22,11 +22,6 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// Each per-block primitive is compared with its whole-document computation over testdata/corpus.
-// blockPrimitives discovers methods by reflection so job.sh can copy this file into a comparison
-// checkout without those implementation symbols. primitive supplies a whole-document stand-in;
-// headPrimitive requires the method. Expected comparison failures use failAsExpectedAtBase.
-
 // editCostShape is one shape of testdata/corpus: its file name, its markdown and its tree as Parse
 // reads it.
 type editCostShape struct {
@@ -45,6 +40,7 @@ func editCostCorpus(t testing.TB) []editCostShape {
 		if err != nil {
 			t.Fatalf("parse %s: %v", document.name, err)
 		}
+		rememberEqualityTree(tree, document.name)
 		shapes = append(shapes, editCostShape{name: document.name, markdown: document.markdown, tree: tree})
 	}
 	return shapes
@@ -88,6 +84,7 @@ func yjsDocument(t testing.TB, tree *Node) (*crdt.Doc, *crdt.YXmlFragment) {
 	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) }); err != nil {
 		t.Fatalf("write the tree into a Yjs document: %v", err)
 	}
+	rememberEqualityFragment(fragment, tree)
 	return doc, fragment
 }
 
@@ -160,10 +157,13 @@ func sameTree(got, want *Node) bool {
 // read and edited), and each block precondition's token to spanTokens': the span of the last holder
 // of the id in pre-order.
 func TestTheStreamedTokenEqualsTokenJSON(t *testing.T) {
-	t.Parallel()
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
 	probe := editCostProbe(t)
-	token := primitive(t, probe, "StreamedToken", wholeStreamedToken)
-	blockToken := primitive(t, probe, "StreamedBlockToken", wholeStreamedBlockToken)
+	token := equalityPrimitive(t, probe, "StreamedToken", wholeStreamedToken)
+	blockToken := equalityPrimitive(t, probe, "StreamedBlockToken", wholeStreamedBlockToken)
 	// check holds the tokens of the document fragment holds. eachAlone bounds the blocks touched
 	// one at a time: every block where it is 0, else the first, the last and every eachAlone-th.
 	check := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment, eachAlone int) {
@@ -325,13 +325,17 @@ type blockReadAnswer struct {
 // "string embeds", "empty string embed", "map embed", and "crafted contents a text ignores"), each
 // alone and beside a plain paragraph.
 func TestBlockReadsEqualTheWholeRead(t *testing.T) {
-	t.Parallel()
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
 	probe := editCostProbe(t)
 	read := primitive(t, probe, "ReadBlockInTransaction", wholeReadBlockInTransaction)
 	// check reads every top-level block of fragment and holds each to the whole read, answering
 	// each block reader's answer.
 	check := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment) []blockReadAnswer {
 		t.Helper()
+		freezeEqualityDocumentBlocks(t, name, doc, fragment)
 		whole, wholeErr := ReadUnshared(fragment)
 		var transactionErr error
 		doc.Transact(func(txn *crdt.Transaction) { _, transactionErr = ReadInTransaction(txn, fragment) })
@@ -500,14 +504,17 @@ func textblockQuotes(doc *Node, limit int) (quotes []string, positions []int) {
 // for every shape, a range ending exactly where the first block ends and one starting there, the
 // position two blocks hold. These boundary cases exercise the streaming pass's position rules.
 func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
-	t.Parallel()
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
 	probe := editCostProbe(t)
-	blockIndex := primitive(t, probe, "BlockIndex", wholeBlockIndex)
-	findQuote := primitive(t, probe, "FindQuote", wholeFindQuote)
-	findListItem := primitive(t, probe, "FindListItem", wholeFindListItem)
-	findHeading := primitive(t, probe, "FindHeading", wholeFindHeading)
-	rangeBlocks := primitive(t, probe, "RangeBlocks", wholeRangeBlocks)
-	blockBounds := primitive(t, probe, "BlockBounds", wholeBlockBounds)
+	blockIndex := equalityPrimitive(t, probe, "BlockIndex", wholeBlockIndex)
+	findQuote := equalityPrimitive(t, probe, "FindQuote", wholeFindQuote)
+	findListItem := equalityPrimitive(t, probe, "FindListItem", wholeFindListItem)
+	findHeading := equalityPrimitive(t, probe, "FindHeading", wholeFindHeading)
+	rangeBlocks := equalityPrimitive(t, probe, "RangeBlocks", wholeRangeBlocks)
+	blockBounds := equalityPrimitive(t, probe, "BlockBounds", wholeBlockBounds)
 	zero, one := 0, 1
 	occurrences := []*int{nil, &zero, &one}
 	// spans holds the blocks a located range spans to the whole tree's answer.
@@ -769,14 +776,17 @@ func substitutedChanges(t *testing.T, doc *Node, mint func() string) []blockChan
 // operation and a precondition, the blocks each located range spans, a quote with each occurrence
 // and near, a list item's selector and a heading anchor.
 func TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
-	t.Parallel()
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
 	probe := editCostProbe(t)
-	blockIndex := primitive(t, probe, "SubstitutedBlockIndex", wholeSubstitutedBlockIndex)
-	findQuote := primitive(t, probe, "SubstitutedQuote", wholeSubstitutedQuote)
-	findListItem := primitive(t, probe, "SubstitutedListItem", wholeSubstitutedListItem)
-	findHeading := primitive(t, probe, "SubstitutedHeading", wholeSubstitutedHeading)
-	rangeBlocks := primitive(t, probe, "SubstitutedRangeBlocks", wholeSubstitutedRangeBlocks)
-	blockBounds := primitive(t, probe, "SubstitutedBlockBounds", wholeSubstitutedBlockBounds)
+	blockIndex := equalityPrimitive(t, probe, "SubstitutedBlockIndex", wholeSubstitutedBlockIndex)
+	findQuote := equalityPrimitive(t, probe, "SubstitutedQuote", wholeSubstitutedQuote)
+	findListItem := equalityPrimitive(t, probe, "SubstitutedListItem", wholeSubstitutedListItem)
+	findHeading := equalityPrimitive(t, probe, "SubstitutedHeading", wholeSubstitutedHeading)
+	rangeBlocks := equalityPrimitive(t, probe, "SubstitutedRangeBlocks", wholeSubstitutedRangeBlocks)
+	blockBounds := equalityPrimitive(t, probe, "SubstitutedBlockBounds", wholeSubstitutedBlockBounds)
 	zero, one := 0, 1
 	occurrences := []*int{nil, &zero, &one}
 	check := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment, change blockChange) {
@@ -890,8 +900,11 @@ func TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 // over a code block, over front matter, over a range of no width, over one past the document's
 // text and with a mark the schema does not hold; and it leaves the tree it was given as it was.
 func TestMarkTreeRangeEqualsTheReadBackAfterMarkRange(t *testing.T) {
-	t.Parallel()
-	markTree := primitive(t, editCostProbe(t), "MarkTreeRange", wholeMarkTreeRange)
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
+	markTree := equalityPrimitive(t, editCostProbe(t), "MarkTreeRange", wholeMarkTreeRange)
 	marks := []Mark{
 		{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/marked"), Title: Null[string]()}}},
 		{Type: "strong"},
@@ -993,6 +1006,7 @@ func renderingOf(t testing.TB, doc *Node) editCostRendering {
 		t.Fatalf("render: %v", err)
 	}
 	r := editCostRendering{markdown: markdown, offsets: offsets, layout: layout}
+	rememberEqualityLayout(layout, doc)
 	measureRendering(t, r, doc)
 	return r
 }
@@ -1029,6 +1043,7 @@ func renderingAfter(t testing.TB, r editCostRendering, change blockChange) (edit
 		}
 	}
 	next := editCostRendering{markdown: markdown, offsets: offsets, layout: layout}
+	rememberEqualityLayout(layout, change.next)
 	measureRendering(t, next, change.next)
 	return next, true
 }
@@ -1097,14 +1112,17 @@ func withListSpread(list *Node, spread bool) *Node {
 // node count and padding give the whole parse's, and MeasureDocument's DocumentSize, before and
 // after each change, including front-matter, verbatim-text, padding and weight cases.
 func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
-	t.Parallel()
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
 	probe := editCostProbe(t)
-	read := primitive(t, probe, "ReadTouchedBlock", wholeReadTouchedBlock)
+	read := equalityPrimitive(t, probe, "ReadTouchedBlock", wholeReadTouchedBlock)
 	stored := primitive(t, probe, "StoredVerdictCause", wholeStoredVerdictCause)
-	agentSplice := primitive(t, probe, "AgentSplice", wholeAgentSplice)
-	agree := primitive(t, probe, "AgreeWithReadBack", wholeAgreeWithReadBack)
-	stale := primitive(t, probe, "StaleSpreads", wholeStaleSpreads)
-	measure := primitive(t, probe, "LayoutMeasure", wholeLayoutMeasure)
+	agentSplice := equalityPrimitive(t, probe, "AgentSplice", wholeAgentSplice)
+	agree := equalityPrimitive(t, probe, "AgreeWithReadBack", wholeAgreeWithReadBack)
+	stale := equalityPrimitive(t, probe, "StaleSpreads", wholeStaleSpreads)
+	measure := equalityPrimitive(t, probe, "LayoutMeasure", wholeLayoutMeasure)
 	parses := func(t *testing.T, name string, r editCostRendering, doc *Node, touched []int) {
 		t.Helper()
 		groups, wholeErr := renderingBlocks(r.markdown, r.layout)
@@ -1356,14 +1374,14 @@ func wholePathCopy() pathCopyPrimitives {
 func probedPathCopy(t testing.TB, probe blockPrimitives) pathCopyPrimitives {
 	t.Helper()
 	return pathCopyPrimitives{
-		splice:            primitive(t, probe, "PathCopySplice", wholePathCopySplice),
-		deleteBlock:       primitive(t, probe, "PathCopyDeleteBlock", wholePathCopyDeleteBlock),
-		deleteTextblock:   primitive(t, probe, "PathCopyDeleteTextblock", wholePathCopyDeleteTextblock),
-		insertTableRows:   primitive(t, probe, "PathCopyInsertTableRows", wholePathCopyInsertTableRows),
-		deleteTableRow:    primitive(t, probe, "PathCopyDeleteTableRow", wholePathCopyDeleteTableRow),
-		deleteTableColumn: primitive(t, probe, "PathCopyDeleteTableColumn", wholePathCopyDeleteTableColumn),
-		moveBlock:         primitive(t, probe, "PathCopyMoveBlock", wholePathCopyMoveBlock),
-		retypeBlock:       primitive(t, probe, "PathCopyRetypeBlock", wholePathCopyRetypeBlock),
+		splice:            equalityPrimitive(t, probe, "PathCopySplice", wholePathCopySplice),
+		deleteBlock:       equalityPrimitive(t, probe, "PathCopyDeleteBlock", wholePathCopyDeleteBlock),
+		deleteTextblock:   equalityPrimitive(t, probe, "PathCopyDeleteTextblock", wholePathCopyDeleteTextblock),
+		insertTableRows:   equalityPrimitive(t, probe, "PathCopyInsertTableRows", wholePathCopyInsertTableRows),
+		deleteTableRow:    equalityPrimitive(t, probe, "PathCopyDeleteTableRow", wholePathCopyDeleteTableRow),
+		deleteTableColumn: equalityPrimitive(t, probe, "PathCopyDeleteTableColumn", wholePathCopyDeleteTableColumn),
+		moveBlock:         equalityPrimitive(t, probe, "PathCopyMoveBlock", wholePathCopyMoveBlock),
+		retypeBlock:       equalityPrimitive(t, probe, "PathCopyRetypeBlock", wholePathCopyRetypeBlock),
 	}
 }
 
@@ -1550,7 +1568,10 @@ func lastBodyRowTable(t testing.TB) (*Node, string) {
 // The whole operation runs on a copy taken before the call (ownCopy), so a mutation of the input
 // cannot change both the result and its expected answer.
 func TestPathCopyOperationsEqualTheWholeOperations(t *testing.T) {
-	t.Parallel()
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
 	probe := editCostProbe(t)
 	ops, whole := probedPathCopy(t, probe), wholePathCopy()
 	check := func(t *testing.T, name string, doc *Node) map[string]int {
@@ -1848,8 +1869,11 @@ func markedDocument(t testing.TB, tree *Node) (*crdt.Doc, *crdt.YXmlFragment) {
 // paragraphs, across a list item and its neighbour, holding U+0000, across a hard break and across
 // an image.
 func TestTheStreamedAnchorQuotesEqualFindMarks(t *testing.T) {
-	t.Parallel()
-	anchorQuotes := primitive(t, editCostProbe(t), "AnchorQuotes", wholeAnchorQuotes)
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
+	anchorQuotes := equalityPrimitive(t, editCostProbe(t), "AnchorQuotes", wholeAnchorQuotes)
 	check := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment) int {
 		t.Helper()
 		tree, err := Read(fragment)
@@ -1929,8 +1953,11 @@ func idChanges(doc *Node) []blockChange {
 // corpus after its whole render, and after each single-block change, insert, delete and id-attribute
 // change spliced, by the room's Layout.Splice and by the agent edit's (AgentSplice).
 func TestTheIndexedIdsAreTheRenderedOffsets(t *testing.T) {
-	t.Parallel()
-	agentSplice := primitive(t, editCostProbe(t), "AgentSplice", wholeAgentSplice)
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
+	agentSplice := equalityPrimitive(t, editCostProbe(t), "AgentSplice", wholeAgentSplice)
 	mint := countingMint("offsets")
 	spliced := map[string]int{}
 	shapes := 0
@@ -2150,8 +2177,9 @@ func narrowedPredecessorRows(t testing.TB, add func(name string, doc *Node, chan
 // a footnote label added or removed or two labels the parser reads as one, as this file spells
 // them, so it compiles in a tree that names neither.
 const (
-	wantVerbatimCause = "verbatim text"
-	wantLabelCause    = "a footnote label added or removed"
+	wantVerbatimCause    = "verbatim text"
+	wantLabelCause       = "a footnote label added or removed"
+	wantLeadingMarkCause = "a byte order mark moved to or from the first place"
 )
 
 // spliceDecisionRow is one decision the agent edit's splice makes: the change to doc, whether
@@ -2226,6 +2254,12 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	add("an-insert-before-a-front-matter-first-block", front, newBlockChanger(front, "inserted", "a paragraph first").insert(paragraph("Intro.")).keep(2).done(), false)
 	second := document(paragraph("Intro."), frontmatterOf("---\nx\n---"), paragraph("After."))
 	add("a-delete-leaving-front-matter-first", second, newBlockChanger(second, "deleted", "the first paragraph deleted").remove().keep(2).done(), false)
+	markedFirst := document(paragraphOf(textOf("\ufeffKept content.")), paragraphOf(textOf("Tail.")))
+	add("G10-a-kept-content-mark-moves-from-first", markedFirst,
+		newBlockChanger(markedFirst, "inserted", "a paragraph inserted before the kept mark").insert(paragraphOf(textOf("Intro."))).keep(2).done(), false).cause = wantLeadingMarkCause
+	markedSecond := document(paragraphOf(textOf("Intro.")), paragraphOf(textOf("\ufeffKept content.")), paragraphOf(textOf("Tail.")))
+	add("G10-a-kept-content-mark-moves-to-first", markedSecond,
+		newBlockChanger(markedSecond, "deleted", "the block before the kept mark deleted").remove().keep(2).done(), false).cause = wantLeadingMarkCause
 	for _, shape := range verbatimShapes(t) {
 		add("verbatim: "+shape.name, shape.doc, editedAt(t, shape.doc, shape.edited), false).cause = wantVerbatimCause
 	}
@@ -2248,8 +2282,11 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 // TestTheSpliceDecidesAsPlanned; and it leaves the layout and offsets it was given as they were.
 // It asserts no decision.
 func TestSpliceEqualsTheWholeRender(t *testing.T) {
-	t.Parallel()
-	agentSplice := primitive(t, editCostProbe(t), "AgentSplice", wholeAgentSplice)
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
+	agentSplice := equalityPrimitive(t, editCostProbe(t), "AgentSplice", wholeAgentSplice)
 	check := func(t *testing.T, name string, r editCostRendering, change blockChange) bool {
 		t.Helper()
 		layoutBefore, offsetsBefore := cloneLayout(r.layout), slices.Clone(r.offsets)
@@ -2305,6 +2342,7 @@ func TestSpliceEqualsTheWholeRender(t *testing.T) {
 	t.Logf("shapes: %d", shapes)
 	t.Logf("changes: %d, spliced %d", changes, spliced)
 	for _, row := range spliceDecisionRows(t) {
+		rememberEqualityTree(row.doc, row.name)
 		check(t, "TestTheSpliceDecidesAsPlanned row "+row.name, renderingOf(t, row.doc), row.change)
 	}
 }
@@ -2318,6 +2356,9 @@ func TestTheSpliceDecidesAsPlanned(t *testing.T) {
 	agentSplice := primitive(t, editCostProbe(t), "AgentSplice", wholeAgentSplice)
 	for index, row := range spliceDecisionRows(t) {
 		r := renderingOf(t, row.doc)
+		if row.cause == wantLeadingMarkCause && (!r.layout.incremental || len(row.change.next.Children) < 2) {
+			t.Fatalf("%s: the G10 row starts from a nonincremental layout or leaves fewer than two blocks", row.name)
+		}
 		reads := map[int]int{}
 		read := func(at int) (*Node, error) {
 			reads[at]++
@@ -2491,8 +2532,11 @@ func shortRowTable(width, rows int) *Node {
 // and rows wider than their header, each at the top level and inside a list item, a quote and a
 // typed block.
 func TestLayoutReadBackPaddingIsTheParsersCount(t *testing.T) {
-	t.Parallel()
-	padding := primitive(t, editCostProbe(t), "ReadBackPadding", wholeReadBackPadding)
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
+	padding := equalityPrimitive(t, editCostProbe(t), "ReadBackPadding", wholeReadBackPadding)
 	check := func(t *testing.T, name string, doc *Node) {
 		t.Helper()
 		r := renderingOf(t, doc)
@@ -2558,7 +2602,7 @@ func TestLayoutReadBackPaddingIsTheParsersCount(t *testing.T) {
 		} {
 			name := table.name + " " + holder.name
 			t.Run(name, func(t *testing.T) {
-				t.Parallel()
+				equalityParallel(t)
 				check(t, name, document(paragraphOf(textOf("Intro.")), holder.hold(cloneNode(table.table)), paragraphOf(textOf("After."))))
 			})
 		}
@@ -2725,8 +2769,11 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 // refusal text to RefuseMisreadWrite over whole documents, for every corpus shape and every
 // row of misreadVerdictRows.
 func TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict(t *testing.T) {
-	t.Parallel()
-	verdict := primitive(t, editCostProbe(t), "MisreadVerdict", wholeMisreadVerdict)
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
+	verdict := equalityPrimitive(t, editCostProbe(t), "MisreadVerdict", wholeMisreadVerdict)
 	check := func(t *testing.T, name string, before *Node, change blockChange) error {
 		t.Helper()
 		r := renderingOf(t, before)
@@ -2746,7 +2793,7 @@ func TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict(t *testing.T) {
 	t.Logf("shapes: %d", shapes)
 	for _, row := range misreadVerdictRows(t) {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
+			equalityParallel(t)
 			want := check(t, row.name, row.before, row.change)
 			switch {
 			case row.verdict == "" && want != nil:
@@ -2780,10 +2827,13 @@ func hardBreakDocument(blocks, breaks int) *Node {
 // node count passes the growth guard, and a list replacement beside two tables whose written spans
 // pass the budget together.
 func TestTheBlocksDecideReadBackAsTheWholeDocument(t *testing.T) {
-	t.Parallel()
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
 	probe := editCostProbe(t)
-	readsBack := primitive(t, probe, "ReadsBack", wholeReadsBack)
-	agree := primitive(t, probe, "AgreeWithReadBack", wholeAgreeWithReadBack)
+	readsBack := equalityPrimitive(t, probe, "ReadsBack", wholeReadsBack)
+	agree := equalityPrimitive(t, probe, "AgreeWithReadBack", wholeAgreeWithReadBack)
 	check := func(t *testing.T, name string, before *Node, change blockChange) {
 		t.Helper()
 		r := renderingOf(t, before)
@@ -2873,7 +2923,7 @@ func TestTheBlocksDecideReadBackAsTheWholeDocument(t *testing.T) {
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
+			equalityParallel(t)
 			check(t, row.name, row.before, row.change(row.before))
 		})
 	}
@@ -2973,10 +3023,13 @@ func mentionCarryRows(t testing.TB) []mentionCarryRow {
 // beside a paragraph break on either side, a question block after front matter, and the writes
 // that carry a fence from one block into the next or stop carrying it (mentionCarryRows).
 func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
-	t.Parallel()
+	if replayEquality(t) {
+		return
+	}
+	equalityParallel(t)
 	probe := editCostProbe(t)
-	blockMentions := primitive(t, probe, "BlockMentions", wholeBlockMentions)
-	questionBlocks := primitive(t, probe, "BlockQuestionBlocks", wholeBlockQuestionBlocks)
+	blockMentions := equalityPrimitive(t, probe, "BlockMentions", wholeBlockMentions)
+	questionBlocks := equalityPrimitive(t, probe, "BlockQuestionBlocks", wholeBlockQuestionBlocks)
 	origins := text.NewOrigins("https://dispatch.example.com")
 	check := func(t *testing.T, name string, r editCostRendering) []text.Located {
 		t.Helper()
@@ -3015,7 +3068,7 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 		{"a question block after front matter", parsedTree(t, "---\ntitle: x\n---\n\n:::ask{#q1}\nQuestion?\n:::\n\nSee #q1 and ACME-9.\n")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
+			equalityParallel(t)
 			if found := check(t, row.name, renderingOf(t, row.doc)); len(found) == 0 {
 				t.Fatal("the whole scan finds no reference, so the row holds nothing to compare")
 			}
@@ -3023,7 +3076,7 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 	}
 	for _, row := range mentionCarryRows(t) {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
+			equalityParallel(t)
 			doc := identified(row.doc)
 			r := renderingOf(t, doc)
 			before := check(t, row.name+", before the write", r)
@@ -3468,7 +3521,7 @@ func TestTheSplicedSumEqualsTheWholeRendersSum(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
 	spliceSum := headPrimitive[func(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) ([32]byte, bool, string)](t, probe, "SpliceSum")
-	agentSplice := primitive(t, probe, "AgentSplice", wholeAgentSplice)
+	agentSplice := headPrimitive[func(string, []BlockOffset, *Layout, []BlockRun, func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int)](t, probe, "AgentSplice")
 	spliced, declined := 0, 0
 	check := func(t *testing.T, name string, r editCostRendering, change blockChange) {
 		t.Helper()
@@ -3525,7 +3578,7 @@ func TestTheSplicedSumEqualsTheWholeRendersSum(t *testing.T) {
 func TestTheBareQuoteAnswersWhatTheQuoteAnswers(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
-	findQuote := primitive(t, probe, "FindQuote", wholeFindQuote)
+	findQuote := headPrimitive[func(*crdt.Doc, *crdt.YXmlFragment, string, *int, *int) (Range, error)](t, probe, "FindQuote")
 	bare := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error)](t, probe, "FindQuoteBare")
 	zero, one := 0, 1
 	found, missed, ambiguous := 0, 0, 0
@@ -3594,7 +3647,11 @@ func TestTheBareQuoteAnswersWhatTheQuoteAnswers(t *testing.T) {
 //
 //nolint:paralleltest // UseStagedBlockForTest installs a schema manifest the whole test process reads.
 func TestTheBlocksSinceEqualsDocumentSince(t *testing.T) {
-	since := primitive(t, editCostProbe(t), "LayoutSince", wholeLayoutSince)
+	if replayEquality(t) {
+		return
+	}
+	equalityFreezeSerial(t)
+	since := equalityPrimitive(t, editCostProbe(t), "LayoutSince", wholeLayoutSince)
 	check := func(t *testing.T, name string, doc *Node, layout *Layout) {
 		t.Helper()
 		if got, want := since(doc, layout), DocumentSince(doc); got != want {
@@ -3634,8 +3691,8 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
 	wholeWork := headPrimitive[func(run func()) (int, int)](t, probe, "WholeWork")
-	verdict := primitive(t, probe, "MisreadVerdict", wholeMisreadVerdict)
-	readsBack := primitive(t, probe, "ReadsBack", wholeReadsBack)
+	verdict := headPrimitive[func(*Node, *Layout, *Node, []BlockRun) error](t, probe, "MisreadVerdict")
+	readsBack := headPrimitive[func(*Node, *Layout, *Node, []BlockRun) bool](t, probe, "ReadsBack")
 
 	controls := document(paragraphOf(textOf("Intro.")), paragraphOf(textOf("After.")))
 	if checks, renders := wholeWork(func() {
@@ -4326,8 +4383,8 @@ func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
 	census := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment) (map[string]int, []int, error)](t, probe, "BlockIDCensus")
 	stamp := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (int, error)](t, probe, "SparseStamp")
 	repeated := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) error](t, probe, "SparseRepeatedBlockID")
-	readBlock := primitive(t, probe, "ReadBlockInTransaction", wholeReadBlockInTransaction)
-	bounds := primitive(t, probe, "BlockBounds", wholeBlockBounds)
+	readBlock := headPrimitive[func(*crdt.Doc, *crdt.YXmlFragment, int) (*Node, bool, error)](t, probe, "ReadBlockInTransaction")
+	bounds := headPrimitive[func(*crdt.Doc, *crdt.YXmlFragment, []Range) ([]Range, error)](t, probe, "BlockBounds")
 
 	// stampedBlocks is the top-level index of each block EnsureBlockIDsCount writes an id into,
 	// taken from the stamp itself: the ids a block carries before and after it differ.

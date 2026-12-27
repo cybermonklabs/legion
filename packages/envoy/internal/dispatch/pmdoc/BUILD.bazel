@@ -290,6 +290,7 @@ go_test(
         "display_test.go",
         "display_tree_version_test.go",
         "edit_cost_alloc_test.go",
+        "edit_cost_equality_test.go",
         "edit_cost_probe_test.go",
         "edit_cost_test.go",
         "edit_quote_finder_test.go",
@@ -871,4 +872,10 @@ filegroup(
 exports_files(
     ["differential_test.go"],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["edit_cost_equality_test.go"],
+    visibility = ["//packages/envoy/scripts/edit-cost-job/verdict:__pkg__"],
 )

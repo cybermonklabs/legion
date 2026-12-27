@@ -8,6 +8,7 @@ const (
 	newBehaviour
 	headOnly
 	benchmark
+	measuredReference
 )
 
 func (k testKind) String() string {
@@ -20,6 +21,8 @@ func (k testKind) String() string {
 		return "head only"
 	case benchmark:
 		return "benchmark"
+	case measuredReference:
+		return "measured reference + cross-tree equality"
 	}
 	return "unknown"
 }
@@ -126,22 +129,29 @@ var plannedTests = []plannedTest{
 	{"TestALiveWritesRowsAreStampedAtTheCommit", docsPkg, newBehaviour, "a live write's rows are stamped at the commit bare path", nil},
 	{"TestTreesAtVersionsRenderEachVersionsMarkdown", docsPkg, headOnly, "", nil},
 	// Per-block primitives.
-	{"TestTheStreamedTokenEqualsTokenJSON", pmdocPkg, parity, "", nil},
-	{"TestBlockReadsEqualTheWholeRead", pmdocPkg, parity, "", nil},
-	{"TestTheLocatorsAnswerWhatTheWholeTreeAnswers", pmdocPkg, parity, "", nil},
-	{"TestTouchedBlockParseEqualsTheWholeParse", pmdocPkg, parity, "", nil},
-	{"TestPathCopyOperationsEqualTheWholeOperations", pmdocPkg, parity, "", nil},
+	{"TestTheStreamedTokenEqualsTokenJSON", pmdocPkg, measuredReference, "", nil},
+	{"TestBlockReadsEqualTheWholeRead", pmdocPkg, measuredReference, "", nil},
+	{"TestTheLocatorsAnswerWhatTheWholeTreeAnswers", pmdocPkg, measuredReference, "", nil},
+	{"TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers", pmdocPkg, measuredReference, "", nil},
+	{"TestMarkTreeRangeEqualsTheReadBackAfterMarkRange", pmdocPkg, measuredReference, "", nil},
+	{"TestTouchedBlockParseEqualsTheWholeParse", pmdocPkg, measuredReference, "", nil},
+	{"TestPathCopyOperationsEqualTheWholeOperations", pmdocPkg, measuredReference, "", nil},
 	{"TestPathCopyOperationsShareUntouchedNodes", pmdocPkg, newBehaviour, "TestPathCopyOperationsShareUntouchedNodes/replace-beside-untouched-paragraphs", nil},
-	{"TestTheStreamedAnchorQuotesEqualFindMarks", pmdocPkg, parity, "", nil},
-	{"TestTheIndexedIdsAreTheRenderedOffsets", pmdocPkg, parity, "", nil},
+	{"TestTheStreamedAnchorQuotesEqualFindMarks", pmdocPkg, measuredReference, "", nil},
+	{"TestTheIndexedIdsAreTheRenderedOffsets", pmdocPkg, measuredReference, "", nil},
 	{"TestEveryEditOperationHasABlockPath", pmdocPkg, parity, "", nil},
-	{"TestSpliceEqualsTheWholeRender", pmdocPkg, parity, "", nil},
+	{"TestSpliceEqualsTheWholeRender", pmdocPkg, measuredReference, "", nil},
 	{"TestTheSpliceDecidesAsPlanned", pmdocPkg, newBehaviour, "TestTheSpliceDecidesAsPlanned/already-charged-table", nil},
-	{"TestLayoutReadBackPaddingIsTheParsersCount", pmdocPkg, parity, "", nil},
-	{"TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict", pmdocPkg, parity, "", nil},
-	{"TestTheBlocksDecideReadBackAsTheWholeDocument", pmdocPkg, parity, "", nil},
-	{"TestTheBlocksMentionsEqualTheWholeScan", pmdocPkg, parity, "", nil},
-	{"TestTheBlocksSinceEqualsDocumentSince", pmdocPkg, parity, "", nil},
+	{"TestLayoutReadBackPaddingIsTheParsersCount", pmdocPkg, measuredReference, "", nil},
+	{"TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict", pmdocPkg, measuredReference, "", nil},
+	{"TestTheBlocksDecideReadBackAsTheWholeDocument", pmdocPkg, measuredReference, "", nil},
+	{"TestTheBlocksMentionsEqualTheWholeScan", pmdocPkg, measuredReference, "", nil},
+	{"TestTheBlocksSinceEqualsDocumentSince", pmdocPkg, measuredReference, "", nil},
+	{"TestReadForDisplayMatchesItsFixtures", pmdocPkg, parity, "", nil},
+	{"TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures", pmdocPkg, parity, "", nil},
+	{"TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument", pmdocPkg, parity, "", nil},
+	{"TestIncrementalRenderCorpus", pmdocPkg, parity, "", nil},
+	{"TestIncrementalRenderGuards", pmdocPkg, parity, "", nil},
 	{"TestThePrimitivesAllocateInProportion", pmdocPkg, newBehaviour, "TestThePrimitivesAllocateInProportion/the-streamed-token-on-a-1-MiB-document", nil},
 	// Each subtest named here is a splice decline case - a first front-matter node the parser
 	// does not read whole as closed front matter, or two labels the parser reads as one - which
@@ -173,8 +183,14 @@ var plannedTests = []plannedTest{
 	{"TestBlockScansRespectTheLeadingMarkPosition", pmdocPkg, headOnly, "", nil},
 	// Routes and the measurement command.
 	{"BenchmarkAgentEditRoute", apiPkg, benchmark, "", nil},
+	{"TestDocumentEditReadBackNamesAMovedBlock", apiPkg, parity, "", nil},
+	{"TestDocumentEditReadBackBoundIsCharactersNotBytes", apiPkg, parity, "", nil},
 	{"TestDocumentEditReadBackNamesEachTopLevelChange", apiPkg, parity, "", nil},
-	{"TestAReleasedWriteAnswersServiceUnavailable", apiPkg, parity, "", nil},
+	{"TestAReleasedWriteAnswersServiceUnavailable", apiPkg, newBehaviour, "TestAReleasedWriteAnswersServiceUnavailable/block-second-target", []string{
+		"block-second-target",
+		"block-earlier-target",
+		"fragment",
+	}},
 	{"TestACommitErrorAnswersAServerError", apiPkg, parity, "", nil},
 	{"TestAgentEditShareCountsAndSharesTheFlaggedEdits", dispatchPkg, newBehaviour, "TestAgentEditShareCountsAndSharesTheFlaggedEdits/the counted line set's exit status", nil},
 	{"TestAgentEditSharePrintsItsFilter", dispatchPkg, newBehaviour, "TestAgentEditSharePrintsItsFilter/the filter's exit status", nil},
@@ -192,6 +208,7 @@ var plannedTests = []plannedTest{
 	{"TestAMissingLaterPassRowIsAMissingFigure", verdictPkg, headOnly, "", nil},
 	{"TestTheRouteColdRowsSubtractTheirOwnArms", verdictPkg, headOnly, "", nil},
 	{"TestTheBaseTreesColdDifferencesArePrinted", verdictPkg, headOnly, "", nil},
+	{"TestEqualityComparisonRejectsIncompleteOrChangedEvidence", verdictPkg, headOnly, "", nil},
 }
 
 var planned = func() map[string]plannedTest {

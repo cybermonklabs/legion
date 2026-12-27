@@ -218,11 +218,8 @@ func editCostProbe(t testing.TB) blockPrimitives {
 	return blockPrimitives{probe: answered.Elem()}
 }
 
-// primitive returns the probe's method name, of standIn's type, or the whole computation standIn
-// where the tree has no probe, as the edit-cost Job's comparison checkout has none. The same
-// parity test can therefore run in either checkout. A probe that lacks the method fails the
-// test, as headPrimitive does: a renamed method would otherwise compare the whole computation
-// with itself.
+// primitive selects the production probe or the actual whole computation for measurement and
+// named base controls. Equality rows use frozen two-tree inputs through equalityPrimitive.
 func primitive[F any](t testing.TB, p blockPrimitives, name string, standIn F) F {
 	t.Helper()
 	if !p.probe.IsValid() {
