@@ -371,12 +371,6 @@ func reportFailures(t *testing.T, failures map[string][]string) {
 // public.text_trees_planted as a partition of text_trees would be: rule 2 must report the scan of
 // that partition by its name, since neither list names its parent.
 //
-// The test's log names, for each row's route, each shadowed table whose shadow a statement of the
-// row bound at the cut, over every read of the row: one line for each route, sorted, as
-// bound_shadows route="<METHOD> <pattern>" tables=<table>,<table>,... The route is the method and
-// the pattern, as the request line names them. A statement that a read of the row sent on a
-// context of its own is the row's. The planted read is in no line.
-//
 //nolint:paralleltest // it runs alone: its time is its seeding, settling and plans, which every other test of the package running beside it stretched past the 60 s case cap.
 func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	database := storetest.Open(t)
@@ -415,12 +409,10 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	cutCaller := rig.cutCaller(t, cut)
 
 	shadowed := map[string]bool{}
-	members := map[string]string{}
 	var materialize, collapse []string
 	for _, table := range asof.ShadowedTables() {
 		shadowed[table] = true
 		member := asof.Shadows(cut, table)
-		members[table] = member
 		materialize = append(materialize, member, strings.Replace(member, " as not materialized (", " as materialized (", 1))
 		collapse = append(collapse, member, table+" as not materialized (<its shadow>)")
 	}
@@ -488,8 +480,8 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	plans := map[string]map[string]bool{}
 	scannedOutside := map[string]int{}
 	recorded, bound := 0, 0
-	inspect := func(statements []probedStatement) (map[string]int, map[string]map[string]bool, map[string][]string) {
-		boundByRoute, shadowsByRoute, failures := map[string]int{}, map[string]map[string]bool{}, map[string][]string{}
+	inspect := func(statements []probedStatement) (map[string]int, map[string][]string) {
+		boundByRoute, failures := map[string]int{}, map[string][]string{}
 		fail := func(failure string, read asOfProbeRead) {
 			if reads := failures[failure]; !slices.Contains(reads, read.String()) {
 				failures[failure] = append(reads, read.String())
@@ -509,18 +501,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 				continue
 			}
 			bound++
-			route := statement.read.route
-			boundByRoute[route]++
-			shadows := shadowsByRoute[route]
-			if shadows == nil {
-				shadows = map[string]bool{}
-				shadowsByRoute[route] = shadows
-			}
-			for table, member := range members {
-				if strings.Contains(statement.sql, member) {
-					shadows[table] = true
-				}
-			}
+			boundByRoute[statement.read.route]++
 			if statement.err != nil {
 				fail(fmt.Sprintf("a statement that the store bound under the cut ended with %v, so the test cannot plan it: %s",
 					statement.err, describe(statement.sql)), statement.read)
@@ -544,11 +525,10 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 				}
 			}
 		}
-		return boundByRoute, shadowsByRoute, failures
+		return boundByRoute, failures
 	}
 
-	boundShadows := map[string]map[string]bool{}
-	_, _, failures := inspect(probe.take())
+	_, failures := inspect(probe.take())
 	reportFailures(t, failures)
 	for _, row := range asOfEqualityRows {
 		t.Run(row.route, func(t *testing.T) {
@@ -578,18 +558,14 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 				}
 			}
 			awaitBackgroundWrites(t, rig.served)
-			boundByRoute, shadowsByRoute, failures := inspect(probe.take())
+			boundByRoute, failures := inspect(probe.take())
 			reportFailures(t, failures)
 			if boundByRoute[row.route] == 0 {
 				t.Errorf("%s: its reads at the cut sent no statement that the store bound under the cut, so the test holds nothing of it", row.route)
 			}
-			shadows := map[string]bool{}
-			maps.Copy(shadows, shadowsByRoute[row.route])
-			maps.Copy(shadows, shadowsByRoute[""])
-			boundShadows[row.route] = shadows
 		})
 	}
-	_, _, failures = inspect(probe.take())
+	_, failures = inspect(probe.take())
 	reportFailures(t, failures)
 
 	planted := asOfProbeRead{route: "GET /api/v1/_planted/projection", caller: "planted", target: "/api/v1/_planted/projection"}
@@ -602,7 +578,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 			if _, err := rig.database.Pool.Exec(ctx, plant.statement); err != nil {
 				t.Fatalf("%s: the planted read at the cut: %v", planted, err)
 			}
-			_, _, failures := inspect(probe.take())
+			_, failures := inspect(probe.take())
 			reported := ""
 			for failure, reads := range failures {
 				if strings.HasPrefix(failure, unlistedScan(plant.scanned)+": ") && slices.Contains(reads, planted.String()) {
@@ -624,7 +600,4 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	}
 	t.Logf("the cut is %s; %d statements recorded, %d bound under the cut, %d distinct plans; scanned outside the shadows: %s",
 		cut, recorded, bound, len(plans), strings.Join(seen, ", "))
-	for _, route := range slices.Sorted(maps.Keys(boundShadows)) {
-		t.Logf("bound_shadows route=%q tables=%s", route, strings.Join(slices.Sorted(maps.Keys(boundShadows[route])), ","))
-	}
 }
