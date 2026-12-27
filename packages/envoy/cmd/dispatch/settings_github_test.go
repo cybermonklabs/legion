@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -121,8 +122,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.other", nil)
 		github.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
 		var stdout logtest.Buffer
-		var stderr bytes.Buffer
-		runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
+		redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 			"NATS_URLS":                url,
 			"DATABASE_URL":             database.Pool.Config().ConnString(),
 			"XDG_CONFIG_HOME":          t.TempDir(),
@@ -130,13 +130,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_APP_PEM_B64":     pemText,
 			"DISPATCH_APP_ID":          "4242",
 			"DISPATCH_GITHUB_API_BASE": github.URL(),
-		}), &stdout, &stderr)
+		}), &stdout, bustest.Logger(t))
 		limits := ratelimit.New(database.Pool)
 		own, _, ownErr := limits.Wait(t.Context(), githubapp.AppIDScope(4242))
 		primary, _, primaryErr := limits.Wait(t.Context(), githubapp.AppScope)
 		if ownErr != nil || primaryErr != nil || own == 0 || primary != 0 {
-			t.Errorf("redeliver-webhooks rate-limited as App 4242 recorded %s under its own scope and %s under the primary App's (%v, %v); want GitHub's wait under its own alone\nstdout %q\nstderr %q",
-				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
+			t.Errorf("redeliver-webhooks rate-limited as App 4242 recorded %s under its own scope and %s under the primary App's (%v, %v); want GitHub's wait under its own alone\noutput %q",
+				own, primary, ownErr, primaryErr, stdout.String())
 		}
 	},
 	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
@@ -292,7 +292,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
 				"DISPATCH_REDELIVERY_HOOK": value,
-			}), &out); code != 2 || !strings.Contains(out.String(), "redeliver-webhooks: DISPATCH_REDELIVERY_HOOK: ") {
+			}), &out, nil); code != 2 || !strings.Contains(out.String(), "redeliver-webhooks: DISPATCH_REDELIVERY_HOOK: ") {
 				t.Errorf("redeliver-webhooks with DISPATCH_REDELIVERY_HOOK=%q: exit %d, %q; want 2 and the refusal naming the setting", value, code, out.String())
 			}
 		}
@@ -323,8 +323,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.hooked", nil)
 		var stdout logtest.Buffer
-		var stderr bytes.Buffer
-		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+		code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(map[string]string{
 			"NATS_URLS":                url,
 			"DATABASE_URL":             database.Pool.Config().ConnString(),
 			"XDG_CONFIG_HOME":          t.TempDir(),
@@ -332,9 +331,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_APP_PEM_B64":     pemText,
 			"DISPATCH_GITHUB_API_BASE": github.URL(),
 			"DISPATCH_REDELIVERY_HOOK": "other-app",
-		}), &stdout, &stderr)
+		}), &stdout, bustest.Logger(t))
 		if code != 0 || !strings.Contains(stdout.String(), "guid-other") || strings.Contains(stdout.String(), "guid-app") {
-			t.Errorf("redeliver-webhooks over the hook other-app: exit %d, stdout %q, stderr %q; want 0 and guid-other decided alone", code, stdout.String(), stderr.String())
+			t.Errorf("redeliver-webhooks over the hook other-app: exit %d, output %q; want 0 and guid-other decided alone", code, stdout.String())
 		}
 	},
 })

@@ -63,7 +63,7 @@ func redeliveryHook(env settingValues) (string, error) {
 	return hook, nil
 }
 
-func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
+func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
 	flags.Usage = func() {
@@ -119,7 +119,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithLogger(natsLog))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1

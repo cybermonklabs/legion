@@ -78,7 +78,7 @@ var subcommands = []subcommand{
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
 	{"redeliver-webhooks", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return redeliverWebhooks(ctx, args, env, stdout)
+		return redeliverWebhooks(ctx, args, env, stdout, nil)
 	}},
 	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
