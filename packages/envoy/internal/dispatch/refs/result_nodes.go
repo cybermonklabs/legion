@@ -39,6 +39,8 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		with viewer as materialized (select `+viewerSQL+` as arg)
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
 		       case when r.check_artifact_id is null then r.check_block_id end,
+		       r.check_artifact_id is null and not exists (
+		           select from graph_nodes c where c.kind='check' and c.id=r.check_block_id and c.state<>'gone'),
 		       r.actor, r.created_at, `+storedColumns+`
 		from check_results r
 		left join lateral (select i.project_key from issues i where i.key = r.check_issue_key limit 1) i on true
@@ -56,10 +58,11 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 	for rows.Next() {
 		var id, checkIssueKey, project, verdict, observed, commitSHA string
 		var graphCheck *string
+		var removed bool
 		var actor []byte
 		var createdAt time.Time
 		var stored StoredNode
-		if err := rows.Scan(&id, &checkIssueKey, &project, &verdict, &observed, &commitSHA, &graphCheck, &actor, &createdAt, &stored.State, &stored.Visibility); err != nil {
+		if err := rows.Scan(&id, &checkIssueKey, &project, &verdict, &observed, &commitSHA, &graphCheck, &removed, &actor, &createdAt, &stored.State, &stored.Visibility); err != nil {
 			return fmt.Errorf("scan result node: %w", err)
 		}
 		node := model.GraphNode{
@@ -67,7 +70,7 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 			Ref: StoreRef(ResultNodeKind, id),
 		}
 		if graphCheck != nil {
-			node.Parent = &model.NodeParent{Kind: "check", ID: *graphCheck, Ref: StoreRef("check", *graphCheck)}
+			node.Parent = &model.NodeParent{Kind: "check", ID: *graphCheck, Ref: StoreRef("check", *graphCheck), Removed: removed}
 		} else {
 			node.Parent = issueParent(&checkIssueKey)
 		}

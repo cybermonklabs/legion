@@ -105,7 +105,11 @@ func notStaleOfLiteralKind(kind, address string) string {
 }
 
 func CurrentFarEndSQL(fromKind, fromID, kind string) string {
-	return `select newest.to_kind, newest.to_id from (
+	return `select placement.to_kind, placement.to_id from (` + currentPlacementSQL(fromKind, fromID, kind) + `) placement`
+}
+
+func currentPlacementSQL(fromKind, fromID, kind string) string {
+	return `select newest.to_kind, newest.to_id, newest.seq from (
 					` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 		`t.from_kind = `+fromKind+` and t.from_id = `+fromID+` and t.kind = '`+kind+`'
 						and t.to_kind <> '`+graphstore.KindValue+`'`) + `

@@ -36,6 +36,22 @@ func graphReadScope(who model.Actor, param string) (string, []byte, error) {
 	return param + "::jsonb", access.VisibilityArgument(viewer), nil
 }
 
+// The common writer locks the criterion before accepting a requirement under it.
+// Its exchange at that placement, not the criterion's current parent, licensed the write.
+func criterionExchangeSQL() string {
+	return `case when held.kind='requirement' and parent.to_kind='block'
+		and parent_row.supertag='criterion' and parent_row.project_key=held.project_key
+		and ` + VisibleRow("parent_row", "$4") + ` then (
+			select 'dispatch://'||exchange.to_kind||'/'||exchange.to_id
+			from (` + graphstore.CurrentTupleRead(`t.to_kind,t.to_id`, `t.to_kind,t.to_id,t.asserted`,
+		`t.from_kind='block' and t.from_id=parent.to_id and t.kind='part_of'
+			and t.to_kind in ('ask','comment','message') and t.seq < parent.seq`) + `) exchange
+			join graph_nodes origin on origin.kind=exchange.to_kind and origin.id=exchange.to_id
+			where exchange.asserted and origin.project_key=held.project_key
+				and ` + VisibleRow("origin", "$4") + `
+		) end`
+}
+
 func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	viewerSQL, argument, err := graphReadScope(who, "$5")
 	if err != nil {
@@ -54,6 +70,7 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 			when 'session' then jsonb_build_object('kind','session','id',revision.session_id)
 			when 'service' then jsonb_build_object('kind','service','id',revision.service)
 		end, heads.last_changed_at,
+		`+criterionExchangeSQL()+`,
 		parent.to_kind,parent.to_id,(parent_row.project_key is null or
 			`+access.ProjectClause("parent_row.project_key", "viewer.arg")+`), coalesce((select jsonb_agg(
 			jsonb_build_object('kind',related.to_kind,'id',related.to_id,'removed',served.state='gone')
@@ -66,7 +83,7 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 			and `+VisibleRow(`served`, `$4`)+`),'[]'::jsonb)
 	from graph_nodes held cross join viewer left join graph_node_heads heads on heads.kind=held.kind and heads.id=held.id
 	left join graph_transactions revision on revision.id=heads.last_transaction_id
-	left join lateral (`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`) parent on true
+	left join lateral (`+currentPlacementSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`) parent on true
 	left join graph_nodes parent_row on parent_row.kind=parent.to_kind and parent_row.id=parent.to_id
 	where `+heldNodesWhere(kind)+filter+` and `+access.ProjectClause("held.project_key", "viewer.arg")+
 		` and `+VisibleRow("held", "$4"), kind, ids, graphstore.StateGone, VisibilityArg(who), argument)
@@ -74,20 +91,21 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 		return err
 	}
 	var loaded []resolvedNode
+	var exchanges map[string]string
 	for rows.Next() {
 		node := model.GraphNode{Kind: kind}
 		var madeBy, changedBy []byte
 		var madeAt time.Time
 		var changedAt *time.Time
 		var body string
-		var pKind, pID *string
+		var pKind, pID, exchange *string
 		var parentVisible bool
 		var serves []struct {
 			Kind, ID string
 			Removed  bool
 		}
 		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &node.Project,
-			&node.IssueKey, &node.Revision, &body, &changedBy, &changedAt, &pKind, &pID, &parentVisible, &serves); err != nil {
+			&node.IssueKey, &node.Revision, &body, &changedBy, &changedAt, &exchange, &pKind, &pID, &parentVisible, &serves); err != nil {
 			rows.Close()
 			return err
 		}
@@ -108,6 +126,12 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 			if target.Removed {
 				node.RemovedServes = append(node.RemovedServes, ref)
 			}
+		}
+		if exchange != nil {
+			if exchanges == nil {
+				exchanges = make(map[string]string)
+			}
+			exchanges[node.ID] = *exchange
 		}
 		loaded = append(loaded, resolvedNode{GraphNode: node, text: body, wholeText: true})
 	}
@@ -138,6 +162,12 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 		return err
 	}
 	for _, node := range loaded {
+		if exchange, ok := exchanges[node.ID]; ok && node.Parent != nil {
+			if node.Fields == nil {
+				node.Fields = make(map[string]string)
+			}
+			node.Fields["source_exchange"] = exchange
+		}
 		nodes[[2]string{node.Kind, node.ID}] = node
 	}
 	return nil

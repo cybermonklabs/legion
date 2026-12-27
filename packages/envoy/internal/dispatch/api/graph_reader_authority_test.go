@@ -62,7 +62,7 @@ func TestResultParentRequiresTheCheckProject(t *testing.T) {
 	requireTaken(t, "record the private result", res, http.StatusCreated)
 	id := decodeBody[recordedResult](t, res).Result.ID
 	ctx := refs.WithResultNodes(t.Context())
-	read := func(want bool) {
+	read := func(want, removed bool) {
 		t.Helper()
 		caller := model.BrowserActor("alice")
 		viewer, err := access.Resolve(ctx, r.database.Pool, caller)
@@ -71,13 +71,62 @@ func TestResultParentRequiresTheCheckProject(t *testing.T) {
 		}
 		caller.Viewer = &viewer
 		node, held, err := refs.Node(ctx, r.database.Pool, caller, refs.ResultNodeKind, id, false)
-		if err != nil || held != want || held && (node.Parent == nil || node.Parent.Ref != check) {
+		if err != nil || held != want || held && (node.Parent == nil || node.Parent.Ref != check || node.Parent.Removed != removed) {
 			t.Fatalf("result %s visible=%v, want %v, parent=%+v, err=%v", id, held, want, node.Parent, err)
 		}
 	}
+	read(true, false)
+	deleted := conversationOperation(r.issue.Key, map[string]any{"op": "delete", "node": check}, r.asAlice)
+	requireTaken(t, "delete the result's parent", deleted, http.StatusOK)
+	read(true, true)
+	makeConversationFixturePrivate(t, r.database)
+	read(false, false)
+}
+
+func TestCriterionMoveKeepsTheExchangeOfEachRequirement(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	first, second := conversationSource(t, r, true), conversationSource(t, r, true)
+	criterion := createConversationNode(t, r, r.asAlice, map[string]any{
+		"op": "create", "kind": "criterion", "under": first, "text": "Keep the chosen order",
+	}).Nodes[0]
+	before := createConversationNode(t, r, r.asAlice, requirementFrom(criterion.Address)).Nodes[0]
+	move := createConversationNode(t, r, r.asAlice, map[string]any{
+		"op": "move", "node": criterion.Address, "under": second, "revision": criterion.Revision,
+	}).Nodes[0]
+	after := createConversationNode(t, r, r.asAlice, requirementFrom(criterion.Address)).Nodes[0]
+	read := func(removed bool) {
+		t.Helper()
+		res := r.asSecond(http.MethodGet, "/api/v2/issues/"+r.issue.Key+"/conversation-nodes", nil)
+		requireTaken(t, "read both licensed placements", res, http.StatusOK)
+		want := map[string]string{before.Address: first, after.Address: second}
+		for _, node := range decodeBody[refs.ConversationPage](t, res).Nodes {
+			if node.Ref == criterion.Address {
+				if removed || node.Parent == nil || "dispatch://ask/"+node.Parent.ID != second {
+					t.Fatalf("wrong current criterion placement: %+v", node)
+				}
+				continue
+			}
+			source, held := want[node.Ref]
+			if !held || node.State != "settled" || node.Parent == nil || node.Parent.Ref != criterion.Address ||
+				node.Parent.Removed != removed || node.Fields["source_exchange"] != source ||
+				node.Ref == before.Address && node.Revision != before.Revision {
+				t.Fatalf("placement %s lost its exchange %s (criterion removed=%t): %+v", node.Ref, source, removed, node)
+			}
+			delete(want, node.Ref)
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing licensed requirements: %v", want)
+		}
+	}
+	read(false)
+	createConversationNode(t, r, r.asAlice, map[string]any{"op": "delete", "node": move.Address, "revision": move.Revision})
 	read(true)
 	makeConversationFixturePrivate(t, r.database)
-	read(false)
+	res := r.asSecond(http.MethodGet, "/api/v2/issues/"+r.issue.Key+"/conversation-nodes", nil)
+	if res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), first) || strings.Contains(res.Body.String(), second) {
+		t.Fatalf("private exchange exposed through the deleted criterion: %d %s", res.Code, res.Body)
+	}
 }
 
 func TestEditedReceiptReportsTheCommittedWriterAndTime(t *testing.T) {
