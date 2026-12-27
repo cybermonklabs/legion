@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 const (
@@ -228,7 +227,7 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 	return read.project()
 }
 
-func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
+func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject, report wakeReport) (held bool, err error) {
 	shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 	if err != nil {
 		return false, fmt.Errorf("store the copy on %s: %w", bus.LegionWakeTopic, err)
@@ -240,6 +239,11 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 	projectCopy := item
 	if shared.Duplicate {
 		readCtx, cancel := clk.WithTimeout(ctx, wakeReportAttemptBound())
+		if report.Role != "" {
+			readCtx = bus.WithStoredReadOwner(readCtx, bus.RoleWakeReadOwner, report.Role)
+		} else if report.Session != "" {
+			readCtx = bus.WithStoredReadOwner(readCtx, bus.SessionWakeReadOwner, report.Session)
+		}
 		projectCopy, _, err = storedCopy(readCtx, client, bus.LegionWakeTopic, item, shared.Sequence)
 		cancel()
 		if err != nil {
@@ -259,14 +263,14 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 		return
 	}
 	report.At = contracts.NowMillis()
-	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
 		return
 	}
 	ctx, cancel := clk.WithTimeout(lifetime, wakeReportBudgetBound())
 	defer cancel()
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
-		if held, err := storeWakeCopies(ctx, clk, client, item, project); err == nil {
+		if held, err := storeWakeCopies(ctx, clk, client, item, project, report); err == nil {
 			logStoredWake(logger, report, key, project, attempt, held)
 			return
 		} else if ctx.Err() != nil || errors.Is(err, bus.ErrPublishDenied) {
@@ -341,11 +345,11 @@ func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus
 var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 
 func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
-	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
 	}
-	held, err := storeWakeCopies(lifetime, clk, client, item, project)
+	held, err := storeWakeCopies(lifetime, clk, client, item, project, report)
 	if err != nil {
 		return err
 	}

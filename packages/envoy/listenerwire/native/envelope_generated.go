@@ -13,22 +13,18 @@ import (
 )
 
 type envelopeShape struct {
-	kind         string
-	minLength    int
-	streamID     bool
-	jsonSequence bool
-	bounded      bool
-	minimum      float64
-	required     []string
-	properties   map[string]envelopeShape
-	items        *envelopeShape
-	values       []string
+	kind       string
+	minLength  int
+	minimum    float64
+	required   []string
+	properties map[string]envelopeShape
+	items      *envelopeShape
+	values     []string
 }
 
 var envelopeWireShape = envelopeShape{kind: "object",
 	required: []string{"event_id", "source", "source_event_id", "topic", "dedupe_key", "issued_at", "payload_summary", "trace_id"},
 	properties: map[string]envelopeShape{"format": {kind: "integer",
-		bounded: true,
 		minimum: 1},
 		"event_id": {kind: "string",
 			minLength: 1},
@@ -47,20 +43,7 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"expires_at": {kind: "integer"},
 		"kept_at":    {kind: "integer"},
 		"holder_epoch": {kind: "integer",
-			bounded: true,
 			minimum: 1},
-		"holder_generation": {kind: "integer",
-			bounded: true,
-			minimum: 0},
-		"read_state": {kind: "string"},
-		"original_copy": {kind: "object",
-			required: []string{"stream_id", "sequence"},
-			properties: map[string]envelopeShape{"stream_id": {kind: "string",
-				streamID: true},
-				"sequence": {kind: "integer",
-					bounded:      true,
-					minimum:      1,
-					jsonSequence: true}}},
 		"mention_dedupe_keys": {kind: "object",
 			items: &envelopeShape{kind: "string"}},
 		"role": {kind: "string",
@@ -97,7 +80,6 @@ var envelopeWireShape = envelopeShape{kind: "object",
 			properties: map[string]envelopeShape{"body_omitted": {kind: "string",
 				minLength: 1},
 				"body_bytes": {kind: "integer",
-					bounded: true,
 					minimum: 0},
 				"event": {kind: "string",
 					minLength: 1},
@@ -229,9 +211,6 @@ func (s envelopeShape) admits(raw json.RawMessage) bool {
 		if json.Unmarshal(raw, &value) != nil || len(value) < s.minLength {
 			return false
 		}
-		if s.streamID && !ValidStreamID(value) {
-			return false
-		}
 		if len(s.values) > 0 {
 			for _, allowed := range s.values {
 				if allowed == value {
@@ -246,7 +225,7 @@ func (s envelopeShape) admits(raw json.RawMessage) bool {
 		if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > JSONSequenceMax {
 			return false
 		}
-		return !s.bounded || value >= s.minimum
+		return s.minimum <= 0 || value >= s.minimum
 	case "array":
 		var values []json.RawMessage
 		if json.Unmarshal(raw, &values) != nil || values == nil {

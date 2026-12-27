@@ -1,0 +1,15 @@
+# nats-render-epoch-same-name: the render also writes the epoch consumer's CONSUMER.INFO same-name into JETSTREAM, beside its alias.
+# package: ./infra/core/
+# must fail: TestTheEpochRequestsCrossUnderTheirAlias/aliases
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -107,6 +107,9 @@
+ 			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
+ 			if i.Alias != "" {
+ 				imported = append(imported, Field{"to", i.Alias})
++				if strings.Contains(i.Subject, "CONSUMER.INFO") {
++					imports = append(imports, Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}})
++				}
+ 			}
+ 			imports = append(imports, imported)
+ 		}

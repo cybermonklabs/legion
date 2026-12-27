@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -285,7 +284,7 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 	}
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
-	unfinished := err != nil && check.Err() != nil && ctx.Err() == nil
+	unfinished := err != nil && ctx.Err() == nil && (check.Err() != nil || errors.Is(err, bus.ErrUnreadableSubject))
 	cancel()
 	mailCheck := handoverMailFound
 	switch {
@@ -342,7 +341,7 @@ func handoverPendingNotice(previous, successor string, at, endsAt time.Time) (co
 		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
 	}, "\n")
-	eventID := rolenotice.KeyedEventID(key)
+	eventID := keyedEventID(key)
 	return contracts.Envelope{
 		EventID:        eventID,
 		Source:         "envoy",

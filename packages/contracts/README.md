@@ -36,9 +36,7 @@ Change the source and regenerate; never edit these by hand.
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
-  `StatedSender` uses), `listenerwire/role_claim_generated.go` (a role claim's request and
-  answer, from `schemas/role-claim.schema.json`), `internal/contracts/generated.go` (the
-  aliases and shared constants),
+  `StatedSender` uses), `internal/contracts/generated.go` (the aliases and shared constants),
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
@@ -49,10 +47,9 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `roles_generated.go`, `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
-  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`), and here
-  `src/block-schema.generated.ts`, `src/envelope.generated.ts`
-  and `schemas/role-claim.schema.json` (from the zod schemas of `src/role-claim.ts`).
+  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
+  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -122,16 +119,8 @@ An invalid format or supported body throws a malformed-body error.
 A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
 Supported delivered envelopes still ignore unknown keys, including keys nested in `sender`.
 The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated into `listenerwire`.
-`listenerwire.Envelope` takes `format` and `original_copy` only by those exact keys, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
+`listenerwire.Envelope` takes `format` only by that exact key, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
 `EnvelopeSchema` and its inferred TypeScript type come from the same schema; no handwritten envelope validator remains.
-
-An envelope's optional `original_copy` is `{stream_id, sequence}`, where the copy of the message that a sender notice reports on was first stored.
-It names the stream as it was then, also after a restore, and is never the notice's own position or a marker's.
-Both members are required and named exactly: `stream_id` is a stream identity (`isStreamId`, `native.ValidStreamID`), and `sequence` is any JSON spelling of a whole number from 1 to `JSON_SEQUENCE_MAX`.
-`decodeEnvelope` and `DecodeEnvelope` refuse an envelope whose `original_copy` is null, partial or outside those forms, and `StatedSender` reads no sender from one.
-An envelope without the field reads and encodes as before, and the field changes no `format`.
-Go's `Envelope.OriginalCopy` is a value whose zero means absent (`x-zero-is-absent` in the schema), so `encoding/json` refuses a null or partial object when it decodes a whole `Envelope`, and leaves a zero one out when it encodes.
-The schema marks both members with `x-native-form`, from which the generators take the syntax and bounds of `src/envoy-native-frames.ts`.
 
 `statedSender(body)` and `native.StatedSender(body)` return `sender.session_id`, unchanged, only from a supported envelope as the generated `EnvelopeSchema` reads it.
 They return the empty string for any other body and for an envelope with no sender.
@@ -155,18 +144,12 @@ A role-form record also carries the holder pair of its refusal, `holder` (a sess
 `identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
 A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
-Session and inherited sender routing is exactly `{session_id, subject}`, with a nonempty `session_id`; its encoded bytes are unchanged.
-A role record accepts that routing, exactly `{kind, subject}` with `kind` equal to `dispatch` or `daemon`, or exactly `{kind}` with `kind` equal to `unknown`.
-No routing with a `kind` carries a `session_id` key, and `unknown` carries no `subject` key either, even an empty or null one.
-`unknown` is for an imported record whose sender is not known; it names nowhere to send a notice, and the codecs do not check that the record was imported.
-Session routing refuses any `kind` key; every variant refuses missing, extra or mixed keys.
-The concrete notification `subject` is where the sender's notice goes, not proof of a caller or a grant to publish; the same subject syntax and byte limits apply to both variants that carry one.
-Every dead-letter reader must run a release with all three routing decoders before any writer emits a service or unknown variant.
-`deadLetterIdentity` and `DeadLetterIdentity` validate the complete record before returning the canonical JSON identity of the refused copy; routing is not part of that identity.
+Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
+`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
 A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, role lease reads, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.

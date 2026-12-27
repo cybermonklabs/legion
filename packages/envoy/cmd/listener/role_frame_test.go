@@ -101,7 +101,7 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 
 func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	t.Parallel()
-	expires, kept, holderEpoch, holderGeneration := int64(1795191372979), int64(1795191371999), int64(1795191371979000), int64(3)
+	expires, kept, holderEpoch := int64(1795191372979), int64(1795191371999), int64(1795191371979000)
 	want := contracts.Envelope{
 		Format:            2,
 		EventID:           "evt-every-field",
@@ -115,9 +115,6 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		ExpiresAt:         &expires,
 		KeptAt:            &kept,
 		HolderEpoch:       &holderEpoch,
-		HolderGeneration:  &holderGeneration,
-		ReadState:         new("unknown"),
-		OriginalCopy:      contracts.EnvelopeOriginalCopy{StreamID: "0123456789abcdef0123456789abcdef", Sequence: 42},
 		MentionDedupeKeys: map[string]string{"ses_mentioned": "mention-key"},
 		Role:              "reader",
 		PayloadSummary:    "every field",

@@ -387,7 +387,6 @@ type RoleHolder struct {
 	HandedBack       bool         `json:"handed_back,omitempty"`
 	Holder           string       `json:"holder"`
 	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
-	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
 	HolderState      SessionState `json:"holder_state"`
 	Host             string       `json:"host"`
 	LastSeen         *int64       `json:"last_seen"`
@@ -402,7 +401,6 @@ type RoleRefusal struct {
 	Reason           RoleState    `json:"reason"`
 	Holder           string       `json:"holder,omitempty"`
 	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
-	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
 	HolderState      SessionState `json:"holder_state,omitempty"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
 	HandedBack       bool         `json:"handed_back,omitempty"`

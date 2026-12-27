@@ -70,7 +70,9 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 		if err := r.wentOn(issue); err != nil {
 			t.Fatal(err)
 		}
-		r.waitPhaseOf(issue.key, phase.Done)
+		if got := string(r.d.state().Issues[issue.key].Phase); got != string(phase.Done) {
+			t.Fatalf("%s, seeded in %s, stands in %s after its walk, want done", issue.key, issue.stands, got)
+		}
 	}
 	reviewing := r.walks[3]
 	r.on(reviewing.key)

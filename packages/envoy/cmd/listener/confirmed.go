@@ -153,7 +153,7 @@ func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution, epochO
 	s.record.holder = s.holder
 	answered := s.item
 	if shown.Holder == "" || shown.Holder != epochOf {
-		dropEpoch(&answered)
+		answered.HolderEpoch = nil
 	}
 	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: answered, ExpectsReply: expectsReplyAnswer(s.expectsReply, answered.ExpectsReply), Holder: shown.Holder, HolderState: shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
 	s.settle(outcome)
@@ -520,7 +520,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			stampClaimEpoch(&attempt, send.holderEpoch)
+			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			keep := past.keep
 			if past.msgID == "" && send.keep {
 				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
@@ -574,7 +574,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					send.deliveredCopy(held, send.holder, sendDelivered)
 					return
 				}
-				send.item.HolderEpoch, send.item.HolderGeneration = attempt.HolderEpoch, attempt.HolderGeneration
+				send.item.HolderEpoch = attempt.HolderEpoch
 				send.delivered(sendDelivered, send.shown, send.holder)
 				return
 			}
@@ -605,6 +605,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 func (s *roleSend) forwarded() contracts.Envelope {
 	forwarded := s.item
 	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
-	stampClaimEpoch(&forwarded, s.holderEpoch)
+	forwarded.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
 	return forwarded
 }

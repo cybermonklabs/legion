@@ -85,7 +85,7 @@ func (r staleHolderRig) settled(t *testing.T, role string) (exceptionReason stri
 		if err := json.Unmarshal(message.Data, &exception); err != nil {
 			t.Fatalf("decode the delivery exception envelope: %v", err)
 		}
-		var payload listenerwire.RoleLaneException
+		var payload deliveryExceptionPayload
 		if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
 			t.Fatalf("decode the delivery exception payload: %v", err)
 		}

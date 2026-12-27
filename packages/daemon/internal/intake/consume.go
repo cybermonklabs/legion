@@ -119,11 +119,11 @@ type Consumers struct {
 	dispatch jetstream.Consumer
 	github   jetstream.Consumer
 
-	wake  jetstream.Consumer
-	kept  jetstream.Consumer
+	wake jetstream.Consumer
+
 	names consumerNaming
 
-	progress struct{ dispatch, github, wake, kept *consumerProgress }
+	progress struct{ dispatch, github, wake *consumerProgress }
 
 	maxAge time.Duration
 
@@ -194,20 +194,10 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
 	}
-	consumers.kept, err = consumers.open(ctx, jetstream.ConsumerConfig{
-		Durable:       keptConsumerName(spec.Project),
-		FilterSubject: keptNoticeFilter(spec.Project),
-		AckPolicy:     jetstream.AckExplicitPolicy,
-		AckWait:       spec.AckWait,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("open the stored notices' durable consumer: %w", err)
-	}
 	now := spec.Clock.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: now}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
 	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: now}
-	consumers.progress.kept = &consumerProgress{name: keptConsumerName(spec.Project), opened: now}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
 	return consumers, nil
@@ -582,7 +572,7 @@ func (p *consumerProgress) lastHandled() time.Time {
 }
 
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
-	progress := []*consumerProgress{c.progress.dispatch, c.progress.github, c.progress.wake, c.progress.kept}
+	progress := []*consumerProgress{c.progress.dispatch, c.progress.github, c.progress.wake}
 	lags := make([]ConsumerLag, len(progress))
 	var reads sync.WaitGroup
 	for i, consumer := range progress {
@@ -693,9 +683,6 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	})
 	group.Go(func() error {
 		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
-	})
-	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, c.kept, c.progress.kept, handlers)
 	})
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
@@ -841,7 +828,7 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	decoded, err := decodeDelivery(message, spec.Project, run.repositories, run.links, spec.RankWatch)
+	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1322,10 +1309,6 @@ func githubConsumerName(project string) string {
 
 func WakeConsumerName(project string) string {
 	return "legion-go-" + project + "-wake"
-}
-
-func keptConsumerName(project string) string {
-	return "legion-go-" + project + "-kept"
 }
 
 func previousConsumerNames(project string) []string {

@@ -1,16 +1,14 @@
 package native
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"unicode/utf8"
 )
 
 var (
-	deadLetterKeys  = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
-	holderKeys      = []string{"holder", "holder_generation", "holder_epoch"}
-	roleSenderKinds = slices.Concat(deadLetterServiceKinds, []string{DeadLetterUnknownKind})
+	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
+	holderKeys     = []string{"holder", "holder_generation", "holder_epoch"}
 )
 
 func DecodeDeadLetter(body []byte) (DeadLetter, error) {
@@ -77,21 +75,9 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		r.fail("agent_input_refused requires its case, and other reasons carry none")
 	}
 	routing := r.object("sender_routing", r.fields["sender_routing"])
-	if d.Form == DeadLetterFormRole && routing.has("kind") {
-		routing.keys([]string{"kind"}, "subject")
-		d.SenderRouting.Kind = routing.word("kind", roleSenderKinds)
-		if d.SenderRouting.Kind == DeadLetterUnknownKind {
-			routing.keys([]string{"kind"})
-		} else {
-			routing.keys([]string{"kind", "subject"})
-		}
-	} else {
-		routing.keys([]string{"session_id", "subject"})
-		d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
-	}
-	if d.SenderRouting.Kind != DeadLetterUnknownKind {
-		d.SenderRouting.Subject = routing.matching("subject", validOriginSubject, "a sender routing subject")
-	}
+	routing.keys([]string{"session_id", "subject"})
+	d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
+	d.SenderRouting.Subject = routing.matching("subject", validOriginSubject, "a sender routing subject")
 	if err := r.failed(); err != nil {
 		return DeadLetter{}, err
 	}
@@ -99,15 +85,7 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 }
 
 func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
-	if d.SenderRouting.Kind != "" {
-		if d.Form != DeadLetterFormRole {
-			return nil, errors.New("native: dead letter sender_routing: unknown field kind")
-		}
-		if d.SenderRouting.SessionID != "" {
-			return nil, errors.New("native: dead letter sender_routing: unknown field session_id")
-		}
-	}
-	texts := []string{d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.Kind, d.SenderRouting.SessionID, d.SenderRouting.Subject}
+	texts := []string{d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.SessionID, d.SenderRouting.Subject}
 	if d.DeadLetterHolder != nil {
 		texts = append(texts, d.Holder)
 	}

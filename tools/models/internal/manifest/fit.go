@@ -397,22 +397,6 @@ func goChecks(test GoTest, fuzz string) []time.Duration {
 	return append(bounds, GoMetadataBound, checker.Timeout+parseBound(fuzz))
 }
 
-// goTrees gives the bounds of the ordinary checks of tests, those of one tree as one series.
-func goTrees(tests []GoTest, checks func(GoTest) []time.Duration) [][]time.Duration {
-	var trees [][]time.Duration
-	at := map[[3]string]int{}
-	for _, test := range tests {
-		n, ok := at[test.Tree()]
-		if !ok {
-			n = len(trees)
-			at[test.Tree()] = n
-			trees = append(trees, nil)
-		}
-		trees[n] = append(trees[n], checks(test)...)
-	}
-	return trees
-}
-
 func goFaultChecks(test GoTest, build []time.Duration) []time.Duration {
 	return append(append([]time.Duration{FaultPatchBound, FaultPatchBound}, build...), goChecks(test, "")...)
 }
@@ -763,12 +747,11 @@ func (s *schedule) goLane(m Model, props []Property, ended *latch) {
 			tests = append(tests, test)
 		}
 	}
-	trees := goTrees(tests, func(test GoTest) []time.Duration { return goChecks(test, "") })
-	end := s.countdown(len(trees), func() { s.open(ended) })
-	p := s.newPool(1, len(trees))
-	for _, bounds := range trees {
+	end := s.countdown(len(tests), func() { s.open(ended) })
+	p := s.newPool(1, len(tests))
+	for _, test := range tests {
 		p.add(func(done func()) {
-			s.series(bounds, func() {
+			s.series(goChecks(test, ""), func() {
 				done()
 				end()
 			})
@@ -973,12 +956,11 @@ func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, 
 				}
 			}
 		}
-		trees := goTrees(tests, func(test GoTest) []time.Duration { return leanGoChecks(test, "") })
-		tested := s.countdown(len(trees), fuzzing)
-		p := s.newPool(1, len(trees))
-		for _, bounds := range trees {
+		tested := s.countdown(len(tests), fuzzing)
+		p := s.newPool(1, len(tests))
+		for _, test := range tests {
 			p.add(func(done func()) {
-				s.series(bounds, func() {
+				s.series(leanGoChecks(test, ""), func() {
 					done()
 					tested()
 				})

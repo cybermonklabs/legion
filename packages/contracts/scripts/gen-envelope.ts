@@ -1,5 +1,3 @@
-import { JSON_SEQUENCE_MAX, STREAM_ID_PATTERN } from "../src/envoy-native-frames";
-
 type Property = {
   type?: string;
   enum?: (string | boolean)[];
@@ -10,7 +8,6 @@ type Property = {
   items?: Property;
   additionalProperties?: Property | boolean;
   "x-go-type"?: string;
-  "x-native-form"?: "stream_id" | "sequence";
 };
 
 function zodFormat(prop: Property): string {
@@ -41,13 +38,6 @@ function zod(prop: Property, root = false): string {
   else if (prop.type === "integer")
     value = `z.number().int()${prop.minimum === undefined ? "" : `.min(${prop.minimum})`}`;
   else throw new Error(`unsupported envelope property ${JSON.stringify(prop)}`);
-  if (prop["x-native-form"] === "stream_id") {
-    if (prop.type !== "string") throw new Error("a native stream identity must be a string");
-    value += `.regex(${STREAM_ID_PATTERN})`;
-  } else if (prop["x-native-form"] === "sequence") {
-    if (prop.type !== "integer") throw new Error("a native sequence must be an integer");
-    value += `.max(${JSON_SEQUENCE_MAX})`;
-  }
   return value;
 }
 
@@ -88,9 +78,7 @@ export function decodeEnvelope(body: string): Envelope & { format: number } {
 function goShape(prop: Property): string {
   const fields = [`kind: ${JSON.stringify(prop.type ?? "enum")}`];
   if (prop.minLength !== undefined) fields.push(`minLength: ${prop.minLength}`);
-  if (prop.minimum !== undefined) fields.push(`bounded: true`, `minimum: ${prop.minimum}`);
-  if (prop["x-native-form"] === "stream_id") fields.push("streamID: true");
-  if (prop["x-native-form"] === "sequence") fields.push("jsonSequence: true");
+  if (prop.minimum !== undefined) fields.push(`minimum: ${prop.minimum}`);
   if (prop.required)
     fields.push(`required: []string{${prop.required.map((key) => JSON.stringify(key)).join(",")}}`);
   if (prop.enum)
@@ -115,7 +103,6 @@ type ShapeReading = {
   integerValue: string;
   objectValue: string;
   recordKeyCheck: string;
-  validStreamID: string;
 };
 
 const legacyReading: ShapeReading = {
@@ -128,10 +115,6 @@ const legacyReading: ShapeReading = {
   for _, value := range s.values { if string(raw) == value { return true } }
   return false`,
   integerValue: `
-  if s.jsonSequence {
-   var value float64
-   return json.Unmarshal(raw, &value) == nil && math.Trunc(value) == value && value >= s.minimum && value <= native.JSONSequenceMax
-  }
   _, err := strconv.ParseInt(string(raw), 10, 64)
   return err == nil`,
   objectValue: `
@@ -139,7 +122,6 @@ const legacyReading: ShapeReading = {
   if json.Unmarshal(raw, &fields) != nil || fields == nil { return false }
   return s.holdsFields(fields)`,
   recordKeyCheck: "",
-  validStreamID: "native.ValidStreamID",
 };
 
 const schemaReading: ShapeReading = {
@@ -152,16 +134,15 @@ const schemaReading: ShapeReading = {
   integerValue: `
   var value float64
   if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > JSONSequenceMax { return false }
-  return !s.bounded || value >= s.minimum`,
+  return s.minimum <= 0 || value >= s.minimum`,
   objectValue: `
   fields, ok := jsObjectMembers(raw)
   return ok && s.admitsFields(fields)`,
   recordKeyCheck: ` && key != "__proto__"`,
-  validStreamID: "ValidStreamID",
 };
 
 function renderShapeReading(reading: ShapeReading): string {
-  const { method, enumValue, integerValue, objectValue, recordKeyCheck, validStreamID } = reading;
+  const { method, enumValue, integerValue, objectValue, recordKeyCheck } = reading;
   return `
 func (s envelopeShape) ${method}(raw json.RawMessage) bool {
  raw = bytes.TrimSpace(raw)
@@ -172,7 +153,6 @@ func (s envelopeShape) ${method}(raw json.RawMessage) bool {
  case "string":
   var value string
   if json.Unmarshal(raw, &value) != nil || len(value) < s.minLength { return false }
-  if s.streamID && !${validStreamID}(value) { return false }
   if len(s.values) > 0 {
    for _, allowed := range s.values { if allowed == value { return true } }
    return false
@@ -221,25 +201,11 @@ func (f *EnvelopeFormat) UnmarshalJSON(raw []byte) error {
 }
 
 // encoding/json chooses the first case-insensitive match when there is no exact match.
-// This zero-sized sink precedes Format and OriginalCopy, so unknown case variants stay ignored without
+// This zero-sized sink precedes Format, so unknown case variants stay ignored without
 // an Envelope.UnmarshalJSON method that would also take over its embedding response types.
-type ignoredEnvelopeField struct{}
+type ignoredEnvelopeFormat struct{}
 
-func (*ignoredEnvelopeField) UnmarshalJSON([]byte) error { return nil }
-
-// UnmarshalJSON takes the members by their exact names, and refuses a null, a missing member and a
-// value outside the native forms, so a zero OriginalCopy only ever means that the body has none.
-func (c *EnvelopeOriginalCopy) UnmarshalJSON(raw []byte) error {
- var members map[string]json.RawMessage
- if err := json.Unmarshal(raw, &members); err != nil { return err }
- if members == nil || !envelopeWireShape.properties["original_copy"].holdsFields(members) {
-  return fmt.Errorf("original_copy must hold a stream identity and a sequence from 1 to %d", int64(native.JSONSequenceMax))
- }
- var sequence float64
- if err := json.Unmarshal(members["sequence"], &sequence); err != nil { return err }
- c.Sequence = int64(sequence)
- return json.Unmarshal(members["stream_id"], &c.StreamID)
-}
+func (*ignoredEnvelopeFormat) UnmarshalJSON([]byte) error { return nil }
 
 // UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
 type UnsupportedEnvelopeFormatError struct { Format float64 }
@@ -252,6 +218,8 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
  format := EnvelopeFormat(1)
  if raw, present := fields["format"]; present {
   if err := json.Unmarshal(raw, &format); err != nil { return Envelope{}, err }
+  // format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
+  // such as 1.0; the shape judges the remaining fields, whose integers are decimal.
   delete(fields, "format")
  }
  if format > 1 { return Envelope{}, &UnsupportedEnvelopeFormatError{Format: float64(format)} }
@@ -272,9 +240,6 @@ function renderEnvelopeShapeGo(schema: Property): string {
 type envelopeShape struct {
  kind string
  minLength int
- streamID bool
- jsonSequence bool
- bounded bool
  minimum float64
  required []string
  properties map[string]envelopeShape

@@ -20,7 +20,6 @@ import (
 type Envelope = listenerwire.Envelope
 type EnvelopeFormat = listenerwire.EnvelopeFormat
 type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
-type EnvelopeOriginalCopy = listenerwire.EnvelopeOriginalCopy
 type EnvelopeSender = listenerwire.EnvelopeSender
 type EnvelopeGithubBodyOmitted = listenerwire.EnvelopeGithubBodyOmitted
 

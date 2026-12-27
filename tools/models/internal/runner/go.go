@@ -47,10 +47,11 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 				groups = append(groups, []int{i})
 				continue
 			}
-			group, ok := shared[test.Tree()]
+			key := [3]string{filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ",")}
+			group, ok := shared[key]
 			if !ok {
 				group = len(groups)
-				shared[test.Tree()] = group
+				shared[key] = group
 				groups = append(groups, nil)
 			}
 			groups[group] = append(groups[group], i)

@@ -584,7 +584,6 @@ describe("TestTheLargestRoleServiceFrame", () => {
       mailboxSubject,
       mailboxStreamId: "s".repeat(STREAM_ID_MAX_BYTES),
       predecessor: SEQUENCE_MAX - 1n,
-      activationId: "0123456789abcdef".repeat(2),
     });
     const frame = buildServiceFrame({
       kind: "role",

@@ -26,9 +26,6 @@ type (
 	}
 )
 
-// State is one state of a trace: its variables, and in the trace of a sampled run the action that
-// reached it and the values that its step picked. A schedule's trace names neither, so Action is
-// empty and NondetPicks nil there.
 type State struct {
 	Index       int
 	Action      string
@@ -36,14 +33,10 @@ type State struct {
 	Vars        Record
 }
 
-// Trace is one trace of a model. Refused reports that the schedule it is of ends in a step that
-// the model refuses, for which the trace holds no state.
 type Trace struct {
-	Name      string
-	Vars      []string
-	States    []State
-	Refused   bool
-	violation bool
+	Name   string
+	Vars   []string
+	States []State
 }
 
 const (
@@ -51,21 +44,10 @@ const (
 	picksKey  = "mbt::nondetPicks"
 )
 
-// ReadITF reads the trace of a sampled run, whose every state names its action and its picks.
-func ReadITF(r io.Reader) (Trace, error) { return readTrace(r, false) }
-
-// ReadScheduleITF reads the trace of a schedule, one run of `quint test`, whose states name no
-// action and no pick. A schedule that ends in `.fail()` leaves a last state with no variable:
-// Refused reports it, and States leaves it out.
-func ReadScheduleITF(r io.Reader) (Trace, error) { return readTrace(r, true) }
-
-func readTrace(r io.Reader, schedule bool) (Trace, error) {
+func ReadITF(r io.Reader) (Trace, error) {
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
 	var wire struct {
-		Meta struct {
-			Status string `json:"status"`
-		} `json:"#meta"`
 		Vars   []string         `json:"vars"`
 		States []map[string]any `json:"states"`
 	}
@@ -87,21 +69,14 @@ func readTrace(r io.Reader, schedule bool) (Trace, error) {
 	if wire.Vars == nil {
 		return Trace{}, errors.New("ITF trace has no vars array")
 	}
-	trace := Trace{States: make([]State, 0, len(wire.States)), violation: wire.Meta.Status == "violation"}
+	trace := Trace{States: make([]State, 0, len(wire.States))}
 	for _, name := range wire.Vars {
 		if name != actionKey && name != picksKey && !slices.Contains(trace.Vars, name) {
 			trace.Vars = append(trace.Vars, name)
 		}
 	}
-	read, last := readSampledState, len(wire.States)-1
-	if schedule {
-		read = readState
-		if _, meta := wire.States[last]["#meta"]; meta && len(wire.States[last]) == 1 && last > 0 {
-			trace.Refused, wire.States = true, wire.States[:last]
-		}
-	}
 	for i, raw := range wire.States {
-		s, err := read(raw, trace.Vars)
+		s, err := readState(raw, trace.Vars)
 		if err != nil {
 			return Trace{}, fmt.Errorf("ITF states[%d]: %w", i, err)
 		}
@@ -110,7 +85,13 @@ func readTrace(r io.Reader, schedule bool) (Trace, error) {
 	return trace, nil
 }
 
-func readSampledState(raw map[string]any, vars []string) (State, error) {
+func readState(raw map[string]any, vars []string) (State, error) {
+	meta, _ := raw["#meta"].(map[string]any)
+	number, _ := meta["index"].(json.Number)
+	index, err := number.Int64()
+	if err != nil || index < 0 || int64(int(index)) != index {
+		return State{}, errors.New("expected a nonnegative integer #meta.index")
+	}
 	action, _ := raw[actionKey].(string)
 	if action == "" {
 		return State{}, fmt.Errorf("expected a nonempty %s string", actionKey)
@@ -119,21 +100,9 @@ func readSampledState(raw map[string]any, vars []string) (State, error) {
 	if !ok {
 		return State{}, fmt.Errorf("expected a %s record", picksKey)
 	}
-	decoded, err := decodeRecord(picks)
+	decodedPicks, err := decodeRecord(picks)
 	if err != nil {
 		return State{}, fmt.Errorf("%s: %w", picksKey, err)
-	}
-	state, err := readState(raw, vars)
-	state.Action, state.NondetPicks = action, decoded
-	return state, err
-}
-
-func readState(raw map[string]any, vars []string) (State, error) {
-	meta, _ := raw["#meta"].(map[string]any)
-	number, _ := meta["index"].(json.Number)
-	index, err := number.Int64()
-	if err != nil || index < 0 || int64(int(index)) != index {
-		return State{}, errors.New("expected a nonnegative integer #meta.index")
 	}
 	values := make(Record, len(vars))
 	for _, name := range vars {
@@ -147,7 +116,7 @@ func readState(raw map[string]any, vars []string) (State, error) {
 		}
 		values[name] = decoded
 	}
-	return State{Index: int(index), Vars: values}, nil
+	return State{Index: int(index), Action: action, NondetPicks: decodedPicks, Vars: values}, nil
 }
 
 func decodeValue(raw any) (Value, error) {
