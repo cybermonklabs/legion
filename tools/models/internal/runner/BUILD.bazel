@@ -175,7 +175,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api:status_change.go",
         "//packages/envoy/internal/dispatch/githubapp:client.go",
         "//packages/envoy/internal/webhook:github.go",
-        "//scripts:e2e/envoy-role-proof.sh",
+        "//scripts:role_proof",
     ],
     visibility = ["//tests/models:__pkg__"],
 )

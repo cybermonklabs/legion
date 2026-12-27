@@ -1,12 +1,12 @@
 # input-notice-recomputes-read-state: a notice that recomputes its read state at store time violates noticeKeepsFrozenReadState.
 --- a/tests/models/role-epoch/lease_expiry.qnt
 +++ b/tests/models/role-epoch/lease_expiry.qnt
-@@ -131,7 +131,7 @@
-       sl.kind != "refused" or pr.handled >= sl.seq,
-       commit({
-         ...now,
--        mailbox: if (mailbox.notices.exists(n => n.pub == sl.pub and n.nonce == sl.nonce)) mailbox else { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState, original: originalOf(bucket, sl.pub) })) },
-+        mailbox: if (mailbox.notices.exists(n => n.pub == sl.pub and n.nonce == sl.nonce)) mailbox else { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: if (sl.kind == "refused") sl.readState else readStateOf(lease, bucket, p, sl.seq, sl.pub), original: originalOf(bucket, sl.pub) })) },
-         lease: slotSeen(lease, p, { ...sl, notice: true }),
-         outcome: { ...outcomeOf("storeNotice", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
-       }),
+@@ -141,7 +141,7 @@
+     val sl = n.lease.projects.get(p).slot
+     {
+       ...n,
+-      mailbox: if (n.mailbox.notices.exists(x => x.pub == sl.pub and x.nonce == sl.nonce)) n.mailbox else { ...n.mailbox, notices: n.mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState, original: originalOf(n.bucket, sl.pub) })) },
++      mailbox: if (n.mailbox.notices.exists(x => x.pub == sl.pub and x.nonce == sl.nonce)) n.mailbox else { ...n.mailbox, notices: n.mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: if (sl.kind == "refused") sl.readState else readStateOf(n.lease, n.bucket, p, sl.seq, sl.pub), original: originalOf(n.bucket, sl.pub) })) },
+       lease: slotSeen(n.lease, p, { ...sl, notice: true }),
+       outcome: { ...outcomeOf("storeNotice", sl.kind, n.lease), project: p, seq: sl.seq, pub: sl.pub },
+     }

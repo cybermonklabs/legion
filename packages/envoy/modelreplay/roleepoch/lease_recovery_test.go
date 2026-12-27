@@ -58,12 +58,14 @@ func (w *lrWorld) switchTo(generation uint64) {
 
 func (w *lrWorld) restoreLeases() {
 	w.leases.Restore(w.snapshot)
+	w.replaced = w.k
 	w.facts = w.snapshotted.clone()
 	w.switchTo(w.snapshotGen)
 }
 
 func (w *lrWorld) recreateLeases() {
 	w.leases.Recreate()
+	w.replaced = w.k
 	w.facts = newLRFacts()
 }
 
@@ -151,23 +153,45 @@ func (w *lrWorld) decideRecovery() (rolelease.RecoveryStep, error) {
 	if err != nil {
 		return rolelease.RecoveryStep{}, err
 	}
-	in := rolelease.RecoveryInput{Basis: r.basis, Role: lrRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies(), Sequences: r.reads}
+	in := rolelease.RecoveryInput{Basis: r.basis, Role: lrRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies(), Sequences: r.reads, Read: true}
 	for _, c := range w.notes.Stored() {
 		switch {
 		case strings.HasPrefix(c.Subject, native.RoleDeadLetterPrefix):
 			in.DeadLetters = append(in.DeadLetters, c)
 		case strings.HasPrefix(c.MsgID, "role-expired:"):
-			var body lrNoticeBody
-			if err := json.Unmarshal(c.Body, &body); err != nil {
+			sent, err := lrSentNotice(c)
+			if err != nil {
 				return rolelease.RecoveryStep{}, err
 			}
-			in.Notices = append(in.Notices, rolelease.SentNotice{MailboxCopy: c, Reason: rolelease.NoticeReason(body.Reason), Original: body.Original})
+			in.Notices = append(in.Notices, sent)
 		}
 	}
 	if in, err = w.withEmptyOldPath(in); err != nil {
 		return rolelease.RecoveryStep{}, err
 	}
 	return rolelease.DecideRecovery(in)
+}
+
+func lrSentNotice(c rolelease.MailboxCopy) (rolelease.SentNotice, error) {
+	var body lrNoticeBody
+	err := json.Unmarshal(c.Body, &body)
+	return rolelease.SentNotice{MailboxCopy: c, Reason: rolelease.NoticeReason(body.Reason), Original: body.Original}, err
+}
+
+// ownNotice reads back the notice of the decision that the record at read holds, nil for none.
+func (w *lrWorld) ownNotice(key string, read rolelease.Entry) (*rolelease.SentNotice, error) {
+	record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+	if err != nil || record.Send == nil || record.Send.Decision == nil {
+		return nil, err
+	}
+	id := rolelease.NoticeMsgID(record.Send.PublicationID, record.Send.Decision.Nonce)
+	for _, c := range w.notes.Stored() {
+		if c.MsgID == id {
+			sent, err := lrSentNotice(c)
+			return &sent, err
+		}
+	}
+	return nil, nil
 }
 
 func (w *lrWorld) applyRecovery(step rolelease.RecoveryStep) error {
@@ -416,23 +440,30 @@ func (w *lrWorld) recoveryDoneStep(outcome) (string, error) {
 }
 
 func (w *lrWorld) retrySendStep(o outcome) (string, error) {
-	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(o.Pub))
-	if err != nil {
+	project := lrProject(o.Project)
+	lookup, err := w.lookUp(o.Pub, []string{project})
+	switch {
+	case err != nil:
 		return "", err
-	}
-	if !found {
+	case lookup.Step == rolelease.LookupNew:
 		return w.publishStep(o)
+	case lookup.Step != rolelease.LookupOwn:
+		return string(lookup.Step), nil
 	}
-	return w.answerSend(key, lrProject(o.Project), w.now())
+	return w.answerSend(lookup.Key, project, w.now(), "")
 }
 
-func (w *lrWorld) answerSend(key, project string, at time.Time) (string, error) {
+func (w *lrWorld) answerSend(key, project string, at time.Time, waiting rolelease.SendCondition) (string, error) {
 	for range 10 {
 		read, err := w.leases.Get(w.ctx, key)
 		if err != nil {
 			return "", err
 		}
-		d, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: []string{project}}, at)
+		notice, err := w.ownNotice(key, read)
+		if err != nil {
+			return "", err
+		}
+		d, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: []string{project}, Waiting: waiting, Notice: notice}, at)
 		switch {
 		case err != nil:
 			return "", err

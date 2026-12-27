@@ -561,8 +561,13 @@ exports_files(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-exports_files(
-    ["e2e/envoy-role-proof.sh"],
+# keep
+filegroup(
+    name = "role_proof",
+    srcs = [
+        "e2e/envoy-role-proof.sh",
+        "//scripts/e2e/lib:role_proof_files",
+    ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
 

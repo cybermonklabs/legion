@@ -1,0 +1,12 @@
+# prefixed-forward-changes-record: a settlement that takes a prefixed forward for a counted one violates forwardRecordIsExact.
+--- a/tests/models/role-epoch/lease_forward.qnt
++++ b/tests/models/role-epoch/lease_forward.qnt
+@@ -23,7 +23,7 @@
+   // the barrier.
+   pure def settled(f: Forward, pub: int, frame: int, seen: int): Forward = {
+     val x = f.sends.get(pub)
+-    val counted = x.form == "legacy"
++    val counted = true
+     {
+       ...f,
+       count: if (counted) f.count - 1 else f.count,

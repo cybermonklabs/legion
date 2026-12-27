@@ -1,0 +1,12 @@
+# control-commit-leaves-open-id: a move commits with an open id undecided, which violates controlMoveDecidesEachOpenId.
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -381,7 +381,7 @@
+     val k = controlKeys
+     val by = lease.activation.id
+     val own = k.stages.keys().filter(id => k.stages.get(id).activation == by)
+-    val undecided = k.records.keys().filter(id => controlOpen(controlRecord(id))).exclude(own)
++    val undecided = k.records.keys().filter(id => controlOpen(controlRecord(id))).exclude(k.records.keys())
+     if (undecided == Set()) all {
+       commitActivation,
+       putControls({ ...controls, committed: by, decided: controls.decided.union(own.map(id => { id: id, admission: k.stages.get(id).admission, activation: by })) },

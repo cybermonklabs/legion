@@ -2,7 +2,8 @@
 // lease and every lease concern, joined under one step. Each trace keeps one focus, chosen at its
 // start, so that its steps reach that concern's schedules within the depth that the checks
 // simulate: today's claims alone, activation, generations, receipts, expiry, recipient refusal,
-// retention, recovery, input claims, legacy exposure, or a prefix continuation.
+// retention, recovery, input claims, legacy exposure, a prefix continuation, the forwards of a
+// role with no lease, or its CONTROL operations.
 module role_epoch_lease_steps {
   import role_epoch as R from "./role_epoch"
   import lease_log.* from "./lease_log"
@@ -18,8 +19,10 @@ module role_epoch_lease_steps {
   import lease_recovery.* from "./lease_recovery"
   import lease_inputs.* from "./lease_inputs"
   import lease_scan.* from "./lease_scan"
+  import lease_forward.* from "./lease_forward"
+  import lease_control.* from "./lease_control"
 
-  pure val FOCI = ["legacy", "migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan"]
+  pure val FOCI = ["legacy", "migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan", "forward", "control"]
 
   // The concern a trace exercises.
   var focus: str
@@ -34,6 +37,9 @@ module role_epoch_lease_steps {
     val n = servingNow(ABSENT_LEASE, EMPTY_MAILBOX, Map(), 0)
     { ...n, world: { ...n.world, listener: "open" }, ledger: { ...n.ledger, pairs: [] } }
   }
+
+  // The same, with the first generation's forward record at its start.
+  pure val FORWARD_NOW: Now = { ...MIGRATE_NOW, forward: { ...NO_FORWARD, started: true } }
 
   pure val O1_MOVING: GenObject = { generation: 1, state: "moving", from: 0, stamp: NO_STAMP }
   pure val O2_MOVING: GenObject = { generation: 2, state: "moving", from: 1, stamp: FIRST_STAMP }
@@ -280,6 +286,7 @@ module role_epoch_lease_steps {
     "owner" -> Set(INPUTS_CLAIMED_NOW, INPUTS_REPLACED_NOW),
     "exposure" -> Set(EXPOSURE_NOW),
     "scan" -> Set(SCAN_NOW),
+    "forward" -> Set(FORWARD_NOW),
   )
 
   // A trace of focus f starts from today's claims at their start and the lease state start.
@@ -289,10 +296,14 @@ module role_epoch_lease_steps {
     apply(start),
   }
 
-  // A trace of focus f starts from one of f's lease states.
-  action initFocus(f: str): bool = {
+  // A trace of focus f starts from one of f's lease states, and one of control from a stage of an
+  // earlier operation.
+  action initFocus(f: str): bool = if (f == "control") {
+    nondet stage = 0.to(4).oneOf()
+    all { initWith(f, CONTROL_NOW), controls' = controlFixture(stage) }
+  } else {
     nondet start = FIXTURES.get(f).oneOf()
-    initWith(f, start)
+    all { initWith(f, start), initControls }
   }
 
   action legacyStep = all { R::step, apply({ ...now, outcome: NO_OUTCOME }) }
@@ -314,10 +325,10 @@ module role_epoch_lease_steps {
 
   action focusStep = any {
     all { focus == "legacy", legacyStep },
-    all { focus == "migrate", any { activationStep, claimStep, fenceStep, adapterCut } },
+    all { focus == "migrate", any { activationStep, claimStep, fenceStep, adapterCut, movingSendStep } },
     all { focus == "generation", any { generationStep, claimOnly } },
     all { focus == "receipts", any { sendStep, receiptStep, ageStep, claimOnly } },
-    all { focus == "expiry", any { sendStep, ageStep, expiryStep, settleStep, receiptOnly } },
+    all { focus == "expiry", any { sendStep, ageStep, expiryStep, settleStep, receiptOnly, owedStep } },
     all { focus == "refusal", any { sendStep, ageStep, refusalStep, settleStep, expireOnly, receiptOnly } },
     all { focus == "retain", any { retentionStep, ageStep, settleStep, deliveryStep, claimStep, receiptOnly } },
     all { focus == "recover", any { recoveryStep, settleStep, sendStep, deliveryStep, refusalStep } },
@@ -325,9 +336,10 @@ module role_epoch_lease_steps {
     all { focus == "owner", inputStep },
     all { focus == "exposure", any { exposureStep, ageStep, expireOnly } },
     all { focus == "scan", any { scanStep, receiptOnly } },
+    all { focus == "forward", any { forwardStep, forwardStep, any { prepare, quiesce, commitActivation } } },
   }
 
-  action step = all { focus' = focus, focusStep }
+  action step = all { focus' = focus, if (focus == "control") controlStep else all { focusStep, keepControls } }
 
   pure val RECEIPT_ACTIONS = Set("receipt", "staleReceipt", "completeAttempt", "cancelReceipt", "scanPage")
   pure val GAP_KINDS = Set("expired", "lost")
@@ -441,8 +453,10 @@ module role_epoch_lease_steps {
   val lossMarkersUseCurrentCoordinates = mailbox.entries.keys().forall(s => LOST_MARKERS.contains(mailbox.entries.get(s).kind) implies mailbox.entries.get(s).gapSeq == s)
 
   // An expiry or loss whose copy left the current history, and that no handled progress passed,
-  // has its marker stored before any mail the history stored after its recovered tail.
+  // has its marker stored before any mail the history stored after its recovered tail. A loss that
+  // the old-record rule decided names no copy that left.
   val gapBeforeLaterMail = liveDecisions(ledger).forall(d => not(GAP_KINDS.contains(d.kind)) or seqOf(mailbox, d.pub) > 0 or
+    (bucket.records.keys().contains(d.pub) and bucket.records.get(d.pub).origin == "old_record") or
     (bucket.records.keys().contains(d.pub) and bucket.records.get(d.pub).seq <= stateOf(d.project).handled) or
     mailbox.entries.keys().forall(s => not(isData(mailbox, s)) or mailbox.entries.get(s).project != d.project or s <= mailbox.base or
       mailbox.entries.keys().exists(t => t < s and mailbox.entries.get(t).kind != "data" and mailbox.entries.get(t).pub == d.pub)))
@@ -470,13 +484,13 @@ module role_epoch_lease_steps {
   })
 
   // A prefix continuation with no own-project or stream-identity change completes within the
-  // pages its prefix spans.
-  val continuationCompletesWithinItsPages = ledger.pages <= ledger.span
+  // pages its prefix spans: one that is still open has a page left.
+  val continuationCompletesWithinItsPages = if (replicas.scan.target > 0) ledger.pages < ledger.span else ledger.pages <= ledger.span
 
   // A send answered stored has its copy in the current stream history under the current
   // generation, or the publication's current-history lost marker that stands in for that copy, or a
   // decision, after which its copy may be removed.
-  val sendAnswerIsStored = (Set("publish", "writeIndex", "retrySend").contains(outcome.name) and outcome.result == "stored") implies all {
+  val sendAnswerIsStored = (Set("publish", "publishDuplicate", "writeIndex", "retrySend").contains(outcome.name) and outcome.result == "stored") implies all {
     decidedPub(ledger, outcome.pub) or (hasEntry(mailbox, outcome.seq) and mailbox.entries.get(outcome.seq).kind != "marker" and mailbox.entries.get(outcome.seq).pub == outcome.pub),
     outcome.generation == lease.pair.generation,
   }
@@ -521,6 +535,17 @@ module role_epoch_lease_steps {
   // An absent or Activating lease grants no holder and no epoch.
   val activationGrantsNothingUntilCommit = lease.state != "active" implies (lease.holder == "" and lease.pair == R::NO_PAIR)
 
+  // The forward record counts each legacy-form forward that is still open, once, and its barrier is
+  // the last reading at which another writer's copy that settled one was seen. A prefixed forward
+  // changes neither.
+  val forwardRecordIsExact = all {
+    forward.count == forward.sends.keys().filter(pub => forward.sends.get(pub).form == "legacy" and forward.sends.get(pub).state == "accepting").size(),
+    forward.barrier == R::maxOf(forward.observed.filter(o => forward.sends.get(o.pub).form == "legacy" and forward.sends.get(o.pub).state == "stored").map(o => o.at)),
+  }
+
+  // A forward in the prefixed id form settled on another writer's copy.
+  observation prefixedForwardStored = forward.observed.exists(o => forward.sends.get(o.pub).form == "prefixed" and forward.sends.get(o.pub).state == "stored")
+
   // A role passed from today's claims to an Active lease.
   observation leaseMigrated = lease.state == "active" and R::given.get(LEASE_ROLE).length() > 0
 
@@ -549,6 +574,7 @@ module role_epoch_lease_steps {
 // far rarer than the traces of that focus alone reach them.
 module role_epoch_lease {
   import role_epoch_lease_steps as S
+  import lease_control as C from "./lease_control"
   action init = { nondet i = 0.to(S::FOCI.length() - 1).oneOf() S::initFocus(S::FOCI[i]) }
   action step = S::step
 
@@ -589,6 +615,17 @@ module role_epoch_lease {
   val validClaimAuthorized = S::validClaimAuthorized
   val noticeKeepsFrozenReadState = S::noticeKeepsFrozenReadState
   val activationGrantsNothingUntilCommit = S::activationGrantsNothingUntilCommit
+  val forwardRecordIsExact = S::forwardRecordIsExact
+  val controlActsAtMostOnce = C::controlActsAtMostOnce
+  val controlClaimsHaveOneWinner = C::controlClaimsHaveOneWinner
+  val controlKnownResultReplays = C::controlKnownResultReplays
+  val controlUncertainNeverRunsAgain = C::controlUncertainNeverRunsAgain
+  val controlOnlyTheWinnerResolves = C::controlOnlyTheWinnerResolves
+  val controlReuseHasNoEffect = C::controlReuseHasNoEffect
+  val controlNoStartUnderActivation = C::controlNoStartUnderActivation
+  val controlHeadCountsOperations = C::controlHeadCountsOperations
+  val controlMoveDecidesEachOpenId = C::controlMoveDecidesEachOpenId
+  val controlClosesWhatItDecided = C::controlClosesWhatItDecided
 
   observation holderChanged = S::holderChanged
   observation restoredAndRaised = S::restoredAndRaised
@@ -601,6 +638,7 @@ module role_epoch_lease {
   observation lossMarkerStored = S::lossMarkerStored
   observation knownDecisionKept = S::knownDecisionKept
   observation ownerReplaced = S::ownerReplaced
+  observation prefixedForwardStored = S::prefixedForwardStored
 }
 
 // One module for each focus: the same model with that focus at every trace's start.
@@ -662,4 +700,15 @@ module role_epoch_lease_exposure {
 module role_epoch_lease_scan {
   import role_epoch_lease_steps.*
   action init = initFocus("scan")
+}
+
+module role_epoch_lease_forward {
+  import role_epoch_lease_steps.*
+  action init = initFocus("forward")
+}
+
+module role_epoch_lease_control {
+  import role_epoch_lease_steps.*
+  import lease_control.* from "./lease_control"
+  action init = initFocus("control")
 }

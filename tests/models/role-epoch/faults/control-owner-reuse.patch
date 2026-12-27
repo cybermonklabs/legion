@@ -1,0 +1,12 @@
+# control-owner-reuse: a request of another owner takes the id over, which violates controlReuseHasNoEffect.
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -251,7 +251,7 @@
+   // A same-id request bound to b.
+   action controlRetry(id: int, b: ControlBinding): bool = {
+     val r = controlRecord(id)
+-    val same = r.binding == b
++    val same = { ...r.binding, owner: b.owner } == b
+     all {
+       r != NO_CONTROL,
+       commitControls(controls, controlKeys,

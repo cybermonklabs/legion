@@ -97,6 +97,18 @@ module lease_inputs {
     }
   }
 
+  // A claim that binds the id of the current O to another copy of its project at s.
+  action rebindClaim(attempt: str, s: int): bool = {
+    val a = world.attempts.get(attempt)
+    all {
+      isData(mailbox, s),
+      mailbox.entries.get(s).project == a.project,
+      lease.projects.get(a.project).owner.attempt == attempt,
+      s != lease.projects.get(a.project).owner.seq,
+      claimInput("replayClaim", a.session, a.pair, attempt, s),
+    }
+  }
+
   action attemptTo(name: str, attempt: str, before: str, after: str): bool = all {
     world.attempts.get(attempt).state == before,
     commit({
@@ -156,7 +168,8 @@ module lease_inputs {
     ).exclude(Set(""))
   }
 
-  // The cancellation proof the receipt accepts: every prior possible attempt cannot commit.
+  // The cancellation proof the receipt accepts: every prior possible attempt cannot commit. K cannot
+  // stand in for the earlier ones, since a rollback can lose it.
   pure def cancellationProved(proof: str): bool = proof == "all"
 
   // The holder's authorized-cancellation receipt for the input at s.
@@ -187,16 +200,17 @@ module lease_inputs {
     commit({ ...now, world: { ...world, exposed: world.exposed.union(Set(s)) }, outcome: { ...outcomeOf("legacyExpose", "shown", lease), seq: s } }),
   }
 
-  // The old exposure gate closes and every registered issuer drains.
+  // The old exposure gate closes and every registered issuer drains, which the lease records. A lease
+  // that a rollback brought back records it again.
   action closeGate: bool = all {
-    world.gate == "open",
-    commit({ ...now, world: { ...world, gate: "closed" }, outcome: outcomeOf("closeGate", "closed", lease) }),
+    lease.conservative,
+    not(lease.gated),
+    commit({ ...now, lease: { ...lease, gated: true, rev: lease.rev + 1 }, world: { ...world, gate: "closed" }, outcome: outcomeOf("closeGate", "closed", lease) }),
   }
 
   // The leader's boundary L is captured after the gate closed.
   action captureBoundary: bool = all {
-    lease.conservative,
-    world.gate == "closed",
+    lease.gated,
     lease.boundary == 0,
     commit({ ...now, lease: { ...lease, boundary: mailbox.tail, rev: lease.rev + 1 }, outcome: { ...outcomeOf("captureBoundary", "captured", lease), seq: mailbox.tail } }),
   }
@@ -207,7 +221,7 @@ module lease_inputs {
     lease.boundary > 0,
     commit({
       ...now,
-      lease: { ...lease, conservative: false, projects: lease.projects.keys().mapBy(p => {
+      lease: { ...lease, conservative: false, gated: false, projects: lease.projects.keys().mapBy(p => {
         val pr = lease.projects.get(p)
         { ...pr, exposed: max2(pr.exposed, lease.boundary), uncertain: max2(pr.uncertain, lease.boundary) }
       }), rev: lease.rev + 1 },
@@ -225,7 +239,7 @@ module lease_inputs {
     val b = { ...bucket, records: bucket.records.keys().mapBy(pub => {
       val r = bucket.records.get(pub)
       val pr = back.projects.get(r.project)
-      if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true, owed: false, ended: false }
+      if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true, owed: false, ended: false, origin: "" }
     }) }
     val g = { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(world.snapshot.decisions) }
     val named = b.records.keys().filter(pub => b.records.get(pub).state == "open" and decisionOf(l, mailbox, b, pub) != "")
@@ -251,6 +265,9 @@ module lease_inputs {
     nondet seq = mailbox.entries.keys().oneOf()
     nondet proof = Set("all", "current", "stop").oneOf()
     cancelReceipt(seq, proof),
+    nondet attempt = world.attempts.keys().oneOf()
+    nondet seq = mailbox.entries.keys().oneOf()
+    rebindClaim(attempt, seq),
   }
 
   action exposureStep = any {

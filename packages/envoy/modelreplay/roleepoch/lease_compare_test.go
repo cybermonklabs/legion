@@ -86,8 +86,8 @@ func lrText(v reflect.Value) string {
 }
 
 func (w *lrWorld) compare() error {
-	w.facts.follow(w.state().Bucket.Records, func(pub int64, r record) time.Time { return w.times.answeredAt(w.k, r.Original, pub) })
-	for _, compare := range []func() error{w.compareLease, w.compareMailbox, w.compareRecords, w.compareIndex, w.compareScan} {
+	w.facts.follow(w.state().Bucket.Records, w.now(), func(pub int64, r record) time.Time { return w.times.answeredAt(w.k, r.Original, pub) })
+	for _, compare := range []func() error{w.compareLease, w.compareMailbox, w.compareRecords, w.compareIndex, w.compareScan, w.compareForward} {
 		if err := compare(); err != nil {
 			return err
 		}
@@ -143,6 +143,29 @@ func (w *lrWorld) compareLease() error {
 	return d.err(where)
 }
 
+type lrLeaseWrite struct {
+	key      string
+	revision uint64
+}
+
+func (w *lrWorld) leaseWrite() lrLeaseWrite {
+	entry, _ := w.leases.Peek(w.leaseKey())
+	return lrLeaseWrite{key: w.leaseKey(), revision: entry.Revision}
+}
+
+// compareLeaseWrite compares whether the step wrote the lease key. A generation move ends at another
+// key, whose first revision is no rise of the old one, and a bucket that is lost or restored changes
+// under the service.
+func (w *lrWorld) compareLeaseWrite(before lrLeaseWrite) error {
+	after := w.leaseWrite()
+	if after.key != before.key || w.replaced == w.k {
+		return nil
+	}
+	var d lrDiff
+	d.want("a write of the key", after.revision != before.revision, w.state().Lease.Rev != w.before().Lease.Rev)
+	return d.err("the lease " + after.key)
+}
+
 func lrSlotNonce(slot rolelease.PendingSlot) string {
 	if slot.Notice != nil {
 		return slot.Notice.Nonce
@@ -163,6 +186,9 @@ func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (ro
 		Path: rolelease.PathCanonical, Message: lrEnvelope, Copy: &at, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored},
 		AnsweredAt: w.facts.answered[pub], CreatedAt: original.StoredAt, ReadUnknown: m.Uncertain,
 	}
+	if at, known := w.facts.created[pub]; known {
+		want.CreatedAt = at
+	}
 	if m.State == "accepting" {
 		want.State, want.Copy = rolelease.SendAccepting, nil
 		return want, nil
@@ -172,7 +198,7 @@ func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (ro
 		return want, err
 	}
 	want.Message, want.Source = "", &source
-	if m.Original != (position{Seq: m.Seq, History: m.History}) && !m.Bound {
+	if m.Original != (position{}) && m.Original != (position{Seq: m.Seq, History: m.History}) && !m.Bound {
 		want.Original = &original
 	}
 	want.MarkerOnly = m.Bound && m.State != "lost"
@@ -186,7 +212,7 @@ func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (ro
 		return want, nil
 	case "lost":
 		want.State, want.Copy = rolelease.SendEnded, nil
-		if !m.Bound {
+		if !m.Bound && m.Original != (position{}) {
 			want.Original = &original
 		}
 		want.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
@@ -209,7 +235,10 @@ func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (ro
 		}
 	}
 	if m.State == "lost" {
-		want.Decision.Origin, want.Decision.Evidence = rolelease.LossRecovery, &at
+		want.Decision.Origin = rolelease.LossOrigin(m.Origin)
+		if m.Seq > 0 {
+			want.Decision.Evidence = &at
+		}
 	}
 	return want, nil
 }
@@ -231,7 +260,7 @@ func (w *lrWorld) compareRecords() error {
 			return err
 		}
 	}
-	listing, err := w.leases.List(w.ctx, fmt.Sprintf("adm.%d.>", w.gen))
+	listing, err := w.admissions()
 	if err != nil {
 		return err
 	}
@@ -239,12 +268,17 @@ func (w *lrWorld) compareRecords() error {
 		if e.Deleted {
 			continue
 		}
-		record, _, err := w.admission(e.Key)
-		if err != nil {
+		record, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value)
+		switch {
+		case err != nil:
 			return err
+		case record.Control != nil:
+			return fmt.Errorf("the code holds a CONTROL record at %s, %+v, which the model has not", e.Key, *record.Control)
 		}
-		if _, held := records[w.modelPub(record.PublicationID)]; !held && record.Copy != nil {
-			return fmt.Errorf("the code holds an admission of %s, %+v, which the model has not", record.PublicationID, record)
+		pub := w.modelPub(record.Send.PublicationID)
+		_, held := records[pub]
+		if _, forwarded := w.state().Forward.Sends[pub]; !held && !forwarded {
+			return fmt.Errorf("the code holds an admission of %s, %+v, which the model has not", record.Send.PublicationID, *record.Send)
 		}
 	}
 	return nil
@@ -283,8 +317,17 @@ func (w *lrWorld) compareScan() error {
 }
 
 type lrStored struct {
-	kind, project, stream string
-	seq, pub              int64
+	kind, project, stream, ttl string
+	seq, pub                   int64
+}
+
+func lrHeader(c rolelease.MailboxCopy, name string) string {
+	for _, h := range c.Headers {
+		if h.Name == name {
+			return h.Value
+		}
+	}
+	return ""
 }
 
 func (w *lrWorld) compareMailbox() error {
@@ -293,11 +336,9 @@ func (w *lrWorld) compareMailbox() error {
 	var stored, want []lrStored
 	for _, c := range w.mailbox.Stored() {
 		project, _ := rolelease.CopyProject(c)
-		s := lrStored{kind: "data", project: lrModelProject(project), seq: int64(c.Sequence), pub: w.modelPub(c.PublicationID)}
-		for _, h := range c.Headers {
-			if h.Name == native.HeaderMailboxStreamID {
-				s.stream = h.Value
-			}
+		s := lrStored{
+			kind: "data", project: lrModelProject(project), stream: lrHeader(c, native.HeaderMailboxStreamID), ttl: lrHeader(c, native.HeaderNatsTTL),
+			seq: int64(c.Sequence), pub: w.modelPub(c.PublicationID),
 		}
 		if lrIsMarker(c) {
 			s.kind, s.pub = "marker", w.digests[c.Digest]
@@ -309,7 +350,7 @@ func (w *lrWorld) compareMailbox() error {
 	}
 	for _, seq := range slices.Sorted(maps.Keys(m.Entries)) {
 		if e := m.Entries[seq]; e.Present {
-			want = append(want, lrStored{kind: e.Kind, project: e.Project, stream: lrStream(e.History), seq: seq, pub: e.Pub})
+			want = append(want, lrStored{kind: e.Kind, project: e.Project, stream: lrStream(e.History), ttl: e.TTL, seq: seq, pub: e.Pub})
 		}
 	}
 	if !slices.Equal(stored, want) {

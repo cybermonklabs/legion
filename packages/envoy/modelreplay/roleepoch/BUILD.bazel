@@ -11,6 +11,8 @@ go_test(
     srcs = [
         "lease_clock_test.go",
         "lease_compare_test.go",
+        "lease_control_test.go",
+        "lease_forward_test.go",
         "lease_generation_test.go",
         "lease_old_path_test.go",
         "lease_recovery_test.go",
@@ -29,7 +31,7 @@ go_test(
         "//tests/models:manifest.json",  # keep
         "//tests/models:role_epoch_model",  # keep
     ],
-    shards = 21,  # keep
+    shards = 26,  # keep
     tags = [
         "cpu:5",
         "resources:memory:6000",

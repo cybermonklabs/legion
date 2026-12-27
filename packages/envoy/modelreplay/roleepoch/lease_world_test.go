@@ -169,14 +169,33 @@ func (b lrBijection[M]) match(m M, code string) bool {
 }
 
 type lrImpl struct {
-	expire func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
-	skip   string
+	expire        func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error)
+	admit         func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error)
+	copy          func(record rolelease.SendRecord, streamID string, predecessor uint64) (rolelease.Publish, error)
+	end           func(w *lrWorld, key string, read rolelease.Entry, now time.Time) (rolelease.SendRecord, *rolelease.Batch, error)
+	settleBinding func(key string, read rolelease.Entry, binding rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error)
+	applyMove     func(key string, read rolelease.Entry, apply rolelease.MoveApply) (*rolelease.Batch, error)
+	skip          string
 }
 
 func lrReal() lrImpl {
-	return lrImpl{expire: func(_ *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-		return rolelease.DecideExpiry(read, c, record, now)
-	}}
+	return lrImpl{
+		expire: func(_ *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			return rolelease.DecideExpiry(read, c, record, scan, now)
+		},
+		admit: rolelease.DecideSendAdmission,
+		copy:  rolelease.SendCopy,
+		end: func(w *lrWorld, key string, read rolelease.Entry, now time.Time) (rolelease.SendRecord, *rolelease.Batch, error) {
+			record, _, err := w.admission(key)
+			if err != nil {
+				return record, nil, err
+			}
+			ended, batch, err := rolelease.EndRecord(key, read, w.copyRead(record.Project), now)
+			return ended, &batch, err
+		},
+		settleBinding: rolelease.SettleBinding,
+		applyMove:     rolelease.ApplyMoveSend,
+	}
 }
 
 type lrPaused struct {
@@ -213,6 +232,7 @@ type lrWorld struct {
 	faulty      map[*rolelease.Batch]bool
 	faultLanded int
 	snapshotGen uint64
+	replaced    int
 	snapshotted lrFacts
 	helpers     map[int64]lrHelper
 	attempt     *lrAttempt
@@ -222,6 +242,7 @@ type lrWorld struct {
 	started     rolelease.GenerationBody
 	cuts        map[uint64]leasetest.MailboxCut
 	digests     map[native.PublicationDigest]int64
+	ended       map[string]bool
 }
 
 type lrHeld struct {
@@ -230,21 +251,23 @@ type lrHeld struct {
 }
 
 type lrFacts struct {
-	held     map[uint64]lrHeld
-	answered map[int64]time.Time
-	barrier  rolelease.StreamPosition
-	boundary string
-	deadline time.Time
-	quiesced *rolelease.Quiesced
-	imported *rolelease.ImportDescriptor
+	held       map[uint64]lrHeld
+	answered   map[int64]time.Time
+	created    map[int64]time.Time
+	barrier    rolelease.StreamPosition
+	boundary   string
+	prepareAck uint64
+	deadline   time.Time
+	quiesced   *rolelease.Quiesced
+	imported   *rolelease.ImportDescriptor
 }
 
 func newLRFacts() lrFacts {
-	return lrFacts{held: map[uint64]lrHeld{}, answered: map[int64]time.Time{}}
+	return lrFacts{held: map[uint64]lrHeld{}, answered: map[int64]time.Time{}, created: map[int64]time.Time{}}
 }
 
 func (f lrFacts) clone() lrFacts {
-	f.held, f.answered = maps.Clone(f.held), maps.Clone(f.answered)
+	f.held, f.answered, f.created = maps.Clone(f.held), maps.Clone(f.answered), maps.Clone(f.created)
 	return f
 }
 
@@ -254,9 +277,13 @@ func (f lrFacts) carry(from, to uint64) {
 	}
 }
 
-func (f lrFacts) follow(records map[int64]record, answeredAt func(pub int64, r record) time.Time) {
+func (f lrFacts) follow(records map[int64]record, now time.Time, answeredAt func(pub int64, r record) time.Time) {
+	maps.DeleteFunc(f.created, func(pub int64, _ time.Time) bool { _, held := records[pub]; return !held })
 	maps.DeleteFunc(f.answered, func(pub int64, _ time.Time) bool { return !records[pub].Answered })
 	for pub, r := range records {
+		if _, known := f.created[pub]; r.State == "accepting" && !known {
+			f.created[pub] = now
+		}
 		if _, known := f.answered[pub]; r.Answered && !known {
 			f.answered[pub] = answeredAt(pub, r)
 		}
@@ -309,7 +336,7 @@ func newLRWorld(states []decodedState, impl lrImpl) (*lrWorld, error) {
 		nonces:   newLRBijection[int64](), placed: map[lrPlace]time.Time{}, stamps: map[string]stamp{},
 		bodies: map[genObject]rolelease.GenerationBody{}, records: map[int64]string{}, host: map[string]int64{},
 		faulty: map[*rolelease.Batch]bool{}, cuts: map[uint64]leasetest.MailboxCut{},
-		digests: map[native.PublicationDigest]int64{}, facts: newLRFacts(),
+		digests: map[native.PublicationDigest]int64{}, ended: map[string]bool{}, facts: newLRFacts(),
 	}
 	s := states[0]
 	w.gen = uint64(s.World.Object.Generation)
@@ -322,7 +349,7 @@ func newLRWorld(states []decodedState, impl lrImpl) (*lrWorld, error) {
 		}
 	}
 	w.snapshotted = w.facts.clone()
-	w.snapshotted.follow(s.World.Snapshot.Bucket.Records, w.fixtureAnswer)
+	w.snapshotted.follow(s.World.Snapshot.Bucket.Records, times.at[0], w.fixtureAnswer)
 	return w, w.materialize()
 }
 
@@ -349,6 +376,11 @@ func (w *lrWorld) materialize() error {
 			return err
 		}
 		w.leases.Put(rolelease.StampKey, value)
+	}
+	if s.Forward.Started {
+		if err := w.startForward(); err != nil {
+			return err
+		}
 	}
 	for _, g := range slices.Sorted(maps.Keys(s.Bucket.Generations)) {
 		keys := s.Bucket.Generations[g]
@@ -535,7 +567,7 @@ func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
 	s := w.state()
 	at := w.times.storedAt(0, lrCopyKey{seq, e.Pub})
 	if e.Kind == "data" {
-		key, copy, stored, err := w.storeCopy(e.Pub, lrProject(e.Project), at)
+		key, copy, stored, err := w.storeCopy(e.Pub, lrProject(e.Project), w.fixtureLookup(e.Pub), at)
 		if err == nil && !stored {
 			err = rolelease.ErrCopyUnverified
 		}
@@ -552,7 +584,7 @@ func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
 			return w.removeFixtureRecord(e.Pub)
 		}
 		if s.Bucket.Records[e.Pub].Answered {
-			_, err = w.answerSend(lrAdmissionKey(w.gen, e.Pub), lrProject(e.Project), at)
+			_, err = w.answerSend(lrAdmissionKey(w.gen, e.Pub), lrProject(e.Project), at, "")
 		}
 		if err == nil && !e.Present {
 			err = w.mailbox.Delete(copy.Sequence)
@@ -681,7 +713,7 @@ func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error)
 		}
 		a.Projects[lrProject(p)] = state
 	}
-	if w.facts.boundary != "" {
+	if l.Gated {
 		a.PendingBoundary = &rolelease.PendingBoundary{ID: w.facts.boundary, Phase: rolelease.BoundaryDrained}
 		if l.Boundary > 0 {
 			a.PendingBoundary.Phase = rolelease.BoundaryCaptured
@@ -694,8 +726,11 @@ func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error)
 
 func (w *lrWorld) recordPlace(sl slot) (at, original position) {
 	r, ok := w.state().Bucket.Records[sl.Pub]
-	if !ok {
+	if !ok || r.Seq != sl.Seq {
 		own := position{Seq: sl.Seq, History: w.state().Mailbox.History}
+		if e, stored := w.state().Mailbox.Entries[sl.Seq]; stored {
+			own.History = e.History
+		}
 		return own, own
 	}
 	return position{Seq: r.Seq, History: r.History}, r.Original
@@ -810,32 +845,56 @@ func (w *lrWorld) subjectCopies(project string) []rolelease.MailboxCopy {
 	return copies
 }
 
-func (w *lrWorld) send(pub int64, project string, at time.Time) (rolelease.SendRecord, string, error) {
-	key := lrAdmissionKey(w.gen, pub)
+func lrSend(pub int64, project string, at time.Time) rolelease.CanonicalSend {
 	caller := lrCaller()
-	send := rolelease.CanonicalSend{
+	return rolelease.CanonicalSend{
 		PublicationID: lrPub(pub), OriginSubject: lrOrigin, StatedSender: lrSender, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect,
 		Caller: &caller, Role: lrRole, Project: project, Envelope: []byte(lrEnvelope), CreatedAt: at,
 	}
-	record, batch, err := rolelease.AdmitSend(key, send, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
+}
+
+func lrVerified(seen []string) rolelease.VerifiedSender {
+	caller := lrCaller()
+	return rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session, Projects: seen}}
+}
+
+// lookUp looks the send of pub up after a read of the role's lease.
+func (w *lrWorld) lookUp(pub int64, seen []string) (rolelease.SendLookup, error) {
+	lease, err := w.record()
+	if err != nil {
+		return rolelease.SendLookup{}, err
+	}
+	return rolelease.LookUpSend(w.ctx, w.leases, lease, rolelease.SendIdentity{Sender: lrVerified(seen), PublicationID: lrPub(pub), StatedSender: lrSender})
+}
+
+// fixtureLookup is the lookup of a fixture's send, which the bucket stores before its lease.
+func (w *lrWorld) fixtureLookup(pub int64) rolelease.SendLookup {
+	return rolelease.SendLookup{
+		Step: rolelease.LookupNew, Key: lrAdmissionKey(w.gen, pub),
+		Lease: rolelease.RoleRecord{Key: w.leaseKey(), State: rolelease.RecordActive, Lease: rolelease.Lease{Generation: w.gen, Role: lrRole}},
+	}
+}
+
+func (w *lrWorld) send(pub int64, project string, lookup rolelease.SendLookup, at time.Time) (rolelease.SendRecord, string, error) {
+	record, batch, err := rolelease.AdmitSend(lrSend(pub, project, at), lookup, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
 	if err != nil {
 		return rolelease.SendRecord{}, "", err
 	}
 	if err := w.apply(&batch); err != nil {
 		return rolelease.SendRecord{}, "", err
 	}
-	w.records[pub] = key
+	w.records[pub] = lookup.Key
 	digest, err := rolelease.RecordDigest(record)
 	w.digests[digest] = pub
-	return record, key, err
+	return record, lookup.Key, err
 }
 
-func (w *lrWorld) storeCopy(pub int64, project string, at time.Time) (key string, copy rolelease.StoredCopy, stored bool, err error) {
-	record, key, err := w.send(pub, project, at)
+func (w *lrWorld) storeCopy(pub int64, project string, lookup rolelease.SendLookup, at time.Time) (key string, copy rolelease.StoredCopy, stored bool, err error) {
+	record, key, err := w.send(pub, project, lookup, at)
 	if err != nil {
 		return key, copy, false, err
 	}
-	p, err := rolelease.SendCopy(record, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
+	p, err := w.impl.copy(record, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
 	if err != nil {
 		return key, copy, false, err
 	}
@@ -898,6 +957,14 @@ func (w *lrWorld) complete(key string, copy rolelease.StoredCopy, at time.Time) 
 	return w.apply(&clear)
 }
 
+func (w *lrWorld) copyRead(project string) rolelease.RoleCopyRead {
+	return rolelease.RoleCopyRead{Copies: w.subjectCopies(project), Complete: true, CapturedAt: w.now()}
+}
+
+func (w *lrWorld) admissions() (rolelease.Listing, error) {
+	return w.leases.List(w.ctx, fmt.Sprintf("adm.%d.>", w.gen))
+}
+
 func (w *lrWorld) admission(key string) (rolelease.SendRecord, rolelease.Entry, error) {
 	entry, ok := w.leases.Peek(key)
 	if !ok || entry.Deleted {
@@ -928,7 +995,11 @@ func (w *lrWorld) findRecord(pub int64) (rolelease.SendRecord, error) {
 	if w.recovery != nil && !w.recovery.served && w.recovery.copy.Body.From != nil {
 		generation = *w.recovery.copy.Body.From
 	}
-	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, generation, lrIDHash(pub))
+	lease, err := rolelease.ReadRoleRecord(w.ctx, w.leases, generation, lrRole)
+	if err != nil {
+		return rolelease.SendRecord{}, err
+	}
+	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, lease, lrIDHash(pub))
 	switch {
 	case err != nil:
 		return rolelease.SendRecord{}, err
@@ -940,25 +1011,31 @@ func (w *lrWorld) findRecord(pub int64) (rolelease.SendRecord, error) {
 }
 
 func (w *lrWorld) decided(publicationID string) (rolelease.DecidedRecord, error) {
-	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(w.modelPub(publicationID)))
+	lease, err := w.record()
+	if err != nil {
+		return rolelease.DecidedRecord{}, err
+	}
+	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, lease, lrIDHash(w.modelPub(publicationID)))
 	if err != nil {
 		return rolelease.DecidedRecord{}, err
 	}
 	if !found {
 		return rolelease.DecidedRecord{}, fmt.Errorf("%w: no generation holds a record of %s", rolelease.ErrNotFound, publicationID)
 	}
-	decided := rolelease.DecidedRecord{Key: key, Read: read}
+	return rolelease.DecidedRecord{Key: key, Read: read}, nil
+}
+
+// storedCopy reads the message at the sequence that the record at key names, nil where none lies there.
+func (w *lrWorld) storedCopy(key string) (*rolelease.MailboxCopy, error) {
 	record, _, err := w.admission(key)
 	if err != nil || record.Copy == nil {
-		return decided, err
+		return nil, err
 	}
-	switch stored, err := w.mailbox.Get(w.ctx, record.Copy.Sequence); {
-	case err == nil:
-		decided.Stored = &stored
-	case !errors.Is(err, rolelease.ErrNotFound):
-		return decided, err
+	stored, err := w.mailbox.Get(w.ctx, record.Copy.Sequence)
+	if errors.Is(err, rolelease.ErrNotFound) {
+		return nil, nil
 	}
-	return decided, nil
+	return &stored, err
 }
 
 func (w *lrWorld) clear(batch *rolelease.Batch, publicationID string) error {
@@ -1038,8 +1115,9 @@ func (w *lrWorld) findNotice(slot rolelease.PendingSlot) *rolelease.MailboxCopy 
 	if err != nil {
 		return nil
 	}
+	start := w.start(slot)
 	for _, c := range w.notes.Stored() {
-		if rolelease.StoredAs(want, c) {
+		if rolelease.StoredAs(want, c, start) {
 			return &c
 		}
 	}
@@ -1051,8 +1129,9 @@ func (w *lrWorld) findMarker(project string, n rolelease.PendingNotice) *rolelea
 	if err != nil {
 		return nil
 	}
+	start := w.start(rolelease.PendingSlot{Notice: &n})
 	for _, c := range w.subjectCopies(project) {
-		if rolelease.StoredAs(want, c) {
+		if rolelease.StoredAs(want, c, start) {
 			return &c
 		}
 	}

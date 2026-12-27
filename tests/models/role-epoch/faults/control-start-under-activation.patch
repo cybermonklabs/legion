@@ -1,0 +1,11 @@
+# control-start-under-activation: an operation starts while an activation holds the role, which violates controlNoStartUnderActivation.
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -136,7 +136,6 @@
+   // reset holds the starts back until its own attempt ended.
+   pure def startAnswer(k: ControlKeys, r: ControlRecord, executor: ControlExecutor): str =
+     if (executor.instance == "") "no_instance"
+-    else if (k.head.closed != 0) "unavailable"
+     else if (k.head.clearing != 0 and not(k.operations.get(k.head.clearing).ended)) "unavailable"
+     else if (k.head.open >= CONTROL_OPEN_LIMIT) "unavailable"
+     else if (r.closedBy != 0) "closed"

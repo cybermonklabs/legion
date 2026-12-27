@@ -161,7 +161,10 @@ module lease_recovery {
     val owed = if (kind == "lost") untold
       else not(covers(pr.range, at.seq) or (bound and (not(untold) or kind == "refused"))) and (untold or r.owed or undecided(r) or not(decidedAt(pr, at.seq)) or unmarked)
     if (kind == "") r
-    else { ...r, state: kind, seq: at.seq, history: at.history, ended: r.ended or kind == "lost" or not(owed), bound: bound, owed: owed }
+    else {
+      ...r, state: kind, seq: at.seq, history: at.history, ended: r.ended or kind == "lost" or not(owed), bound: bound, owed: owed,
+      origin: if (kind != "lost") "" else if (r.origin != "") r.origin else "recovery",
+    }
   }
 
   // The turn of the record of pub: 0 with a decision and a kept copy, 1 with a refusal whose copy is
@@ -267,12 +270,13 @@ module lease_recovery {
   // A pending decision whose copy is gone keeps its reason and nonce and gets its evidence, stored
   // once. Where that is a lost marker, the slot and the record take the marker's coordinates: an
   // expiry's floor rises to it, and a refusal's position move passes it, never the copy's old
-  // sequence.
+  // sequence. Evidence that moves nothing writes no lease key.
   action pendingEvidence(p: str): bool = {
     val pr = lease.projects.get(p)
     val sl = pr.slot
     val d = slotPlace(lease, mailbox, bucket, p)
     val moves = slotMoves(mailbox, bucket, sl, d)
+    val seen = { ...sl, marker: sl.kind != "refused" or sl.marker }
     all {
       replicas.recovering,
       not(orphanLeft(lease, mailbox, bucket)),
@@ -284,11 +288,8 @@ module lease_recovery {
         ...now,
         mailbox: withEvidence(mailbox, p, sl.pub, d),
         bucket: if (moves and bucket.records.keys().contains(sl.pub)) { ...bucket, records: bucket.records.setBy(sl.pub, r => { ...r, seq: d.at, history: positionOf(mailbox, d).history }) } else bucket,
-        lease: setProject(lease, p, {
-          ...pr,
-          floor: if (moves and sl.kind == "expired") max2(pr.floor, d.at) else pr.floor,
-          slot: { ...sl, seq: if (moves) d.at else sl.seq, marker: sl.kind != "refused" or sl.marker },
-        }),
+        lease: if (moves) setProject(lease, p, { ...pr, floor: if (sl.kind == "expired") max2(pr.floor, d.at) else pr.floor, slot: { ...seen, seq: d.at } })
+        else slotSeen(lease, p, seen),
         outcome: { ...outcomeOf("pendingEvidence", "stored", lease), project: p, seq: if (moves) d.at else sl.seq, pub: sl.pub },
       }),
     }
@@ -383,24 +384,25 @@ module lease_recovery {
     }
   }
 
-  // A sender retries a publication it got an answer for: the answer from its record when the
-  // copy is stored or a lost marker stands in for it, a loss when recovery ended the record lost and
-  // that loss's notice is stored, no answer before it is, and a fresh decision when recovery lost
-  // both record and copy.
+  // A sender retries a publication it got an answer for, or one that ended lost: the answer from its
+  // record when the copy is stored or a lost marker stands in for it, a loss at once when the
+  // old-record rule ended the record, a loss when recovery ended it and that loss's own notice is
+  // stored, whether its slot is clear or not, no answer before it is, and a fresh decision when
+  // recovery lost both record and copy.
   action retrySend(pub: int): bool = {
     val previous = if (bucket.records.keys().contains(pub)) bucket.records.get(pub) else { ...openRecord("", 0, 0), generation: 0 }
     val p = if (previous.project != "") previous.project else ledger.answers.get(pub).project
     val s = mailbox.tail + 1
     all {
       not(replicas.recovering),
-      ledger.answers.keys().contains(pub),
+      ledger.answers.keys().contains(pub) or previous.state == "lost",
       seqOf(mailbox, pub) == 0 or previous.project != "",
       if (previous.project != "" and seqOf(mailbox, pub) > 0) commit({
         ...now,
         bucket: { ...bucket, records: bucket.records.setBy(pub, r => { ...r, answered: true }) },
         outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: seqOf(mailbox, pub), pub: pub, generation: lease.pair.generation },
       })
-      else if (previous.state == "lost" and previous.owed) commit({
+      else if (previous.state == "lost" and previous.origin == "recovery" and previous.owed and not(mailbox.notices.exists(n => n.pub == pub and n.nonce == decisionOn(ledger, pub).nonce))) commit({
         ...now,
         outcome: { ...outcomeOf("retrySend", "unavailable", lease), project: p, pub: pub },
       })
@@ -438,7 +440,7 @@ module lease_recovery {
     any { restoreStream(seq), restoreBoth(seq), reconcileOrphan(seq) },
     nondet pub = bucket.records.keys().oneOf()
     any { reconcileRecord(pub), installOwed(pub) },
-    nondet answer = ledger.answers.keys().oneOf()
+    nondet answer = ledger.answers.keys().union(bucket.records.keys()).oneOf()
     retrySend(answer),
     nondet project = PROJECTS.oneOf()
     pendingEvidence(project),

@@ -1,0 +1,12 @@
+# control-close-without-commit: a decision closes its id before its move commits, or after it aborts, which violates controlClosesWhatItDecided.
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -405,7 +405,7 @@
+   action controlClose(id: int): bool = {
+     val k = controlKeys
+     val r = controlRecord(id)
+-    val due = lease.state == "active" and k.stages.keys().contains(id) and k.stages.get(id).activation == controls.committed
++    val due = k.stages.keys().contains(id)
+     val closed = if (controlOpen(r)) withRecord(k, id, { ...r, state: closeOf(r), closedBy: k.stages.get(id).activation }) else k
+     all {
+       k.stages.keys().contains(id) or controls.admissions.get(id) > 1,

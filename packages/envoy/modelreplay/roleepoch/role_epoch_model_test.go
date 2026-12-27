@@ -48,6 +48,8 @@ var modelFoci = []modelFocus{
 	{"owner", []string{"ownerReplaced"}},
 	{"exposure", nil},
 	{"scan", nil},
+	{"forward", []string{"prefixedForwardStored"}},
+	{"control", nil},
 }
 
 func focusModule(focus string) string { return "role_epoch_lease_" + focus }
@@ -93,6 +95,17 @@ var modelProperties = []struct {
 	{"validClaimAuthorized", validClaimRefused},
 	{"noticeKeepsFrozenReadState", noticeChangesReadState},
 	{"activationGrantsNothingUntilCommit", activatingGrantsAuthority},
+	{"forwardRecordIsExact", forwardRecordIsWrong},
+	{"controlActsAtMostOnce", controlBreaks("controlActsAtMostOnce")},
+	{"controlClaimsHaveOneWinner", controlBreaks("controlClaimsHaveOneWinner")},
+	{"controlKnownResultReplays", controlBreaks("controlKnownResultReplays")},
+	{"controlUncertainNeverRunsAgain", controlBreaks("controlUncertainNeverRunsAgain")},
+	{"controlOnlyTheWinnerResolves", controlBreaks("controlOnlyTheWinnerResolves")},
+	{"controlReuseHasNoEffect", controlBreaks("controlReuseHasNoEffect")},
+	{"controlNoStartUnderActivation", controlBreaks("controlNoStartUnderActivation")},
+	{"controlHeadCountsOperations", controlBreaks("controlHeadCountsOperations")},
+	{"controlMoveDecidesEachOpenId", controlBreaks("controlMoveDecidesEachOpenId")},
+	{"controlClosesWhatItDecided", controlBreaks("controlClosesWhatItDecided")},
 }
 
 var modelWitnesses = []struct {
@@ -110,6 +123,7 @@ var modelWitnesses = []struct {
 	{"lossMarkerStored", lossMarkerStored},
 	{"knownDecisionKept", knownDecisionKept},
 	{"ownerReplaced", ownerReplaced},
+	{"prefixedForwardStored", prefixedForwardStored},
 }
 
 var stepRuleActions = []string{"writePresence", "renew", "readRole", "handBack"}
@@ -172,9 +186,24 @@ var wantFaults = map[string]struct{ property, focus string }{
 	"refusal-overwrites-pending-slot":           {"everyDecisionReachesSender", "refusal"},
 	"expiry-decides-pending-refusal":            {"oneDecisionPerMessage", "refusal"},
 	"refusal-earns-delivery-credit":             {"refusalEarnsNoCredit", "refusal"},
+	"prefixed-forward-changes-record":           {"forwardRecordIsExact", "forward"},
+	"moved-forward-keeps-barrier":               {"forwardRecordIsExact", "forward"},
+	"receipt-scan-stays-open":                   {"continuationCompletesWithinItsPages", "scan"},
+	"control-repeat-act":                        {"controlActsAtMostOnce", "control"},
+	"control-repeat-dispatch":                   {"controlClaimsHaveOneWinner", "control"},
+	"control-known-result-changes":              {"controlKnownResultReplays", "control"},
+	"control-uncertain-replays-inflight":        {"controlUncertainNeverRunsAgain", "control"},
+	"control-wrong-executor-result":             {"controlOnlyTheWinnerResolves", "control"},
+	"control-owner-reuse":                       {"controlReuseHasNoEffect", "control"},
+	"control-start-under-activation":            {"controlNoStartUnderActivation", "control"},
+	"control-head-forgets-open":                 {"controlHeadCountsOperations", "control"},
+	"control-commit-leaves-open-id":             {"controlMoveDecidesEachOpenId", "control"},
+	"control-decision-survives-its-close":       {"controlClosesWhatItDecided", "control"},
+	"control-close-without-commit":              {"controlClosesWhatItDecided", "control"},
+	"control-quiesce-beside-a-key":              {"controlNoStartUnderActivation", "control"},
 }
 
-const holdingGroups, faultGroups = 12, 4
+const holdingGroups, faultGroups = 14, 5
 
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci1(t *testing.T) {
 	t.Parallel()
@@ -237,6 +266,16 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci12(t *testing.T) {
 	holds(t, 11)
 }
 
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci13(t *testing.T) {
+	t.Parallel()
+	holds(t, 12)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci14(t *testing.T) {
+	t.Parallel()
+	holds(t, 13)
+}
+
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults1(t *testing.T) {
 	t.Parallel()
 	faultsBreak(t, 0)
@@ -255,6 +294,11 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults3(t *testing.T) 
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults4(t *testing.T) {
 	t.Parallel()
 	faultsBreak(t, 3)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults5(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 4)
 }
 
 func part[T any](items []T, k, n int) []T {
@@ -424,6 +468,8 @@ type modelState struct {
 	Ledger       ledger                          `json:"ledger"`
 	Outcome      outcome                         `json:"outcome"`
 	Replicas     replicas                        `json:"replicas"`
+	Forward      forwardState                    `json:"forward"`
+	Controls     lcState                         `json:"controls"`
 }
 
 type roleRecord struct {
@@ -536,6 +582,7 @@ type lease struct {
 	SideSeq      int64              `json:"sideSeq"`
 	Marked       bool               `json:"marked"`
 	Conservative bool               `json:"conservative"`
+	Gated        bool               `json:"gated"`
 	Boundary     int64              `json:"boundary"`
 	Activation   activation         `json:"activation"`
 	Rev          int64              `json:"rev"`
@@ -562,6 +609,40 @@ type record struct {
 	Owed       bool     `json:"owed"`
 	Ended      bool     `json:"ended"`
 	Bound      bool     `json:"bound"`
+	Origin     string   `json:"origin"`
+}
+
+type forwardState struct {
+	Started  bool                   `json:"started"`
+	Turn     int64                  `json:"turn"`
+	Barrier  int64                  `json:"barrier"`
+	Count    int64                  `json:"count"`
+	Switched bool                   `json:"switched"`
+	Sends    map[int64]forwardSend  `json:"sends"`
+	Frames   map[int64]forwardFrame `json:"frames"`
+	Observed []forwardObservation   `json:"observed"`
+}
+
+type forwardSend struct {
+	Form  string       `json:"form"`
+	State string       `json:"state"`
+	Frame int64        `json:"frame"`
+	Moved forwardMoved `json:"moved"`
+}
+
+type forwardMoved struct {
+	Frame int64 `json:"frame"`
+	Seen  int64 `json:"seen"`
+}
+
+type forwardFrame struct {
+	ID  int64 `json:"id"`
+	Own bool  `json:"own"`
+}
+
+type forwardObservation struct {
+	Pub int64 `json:"pub"`
+	At  int64 `json:"at"`
 }
 
 type stamp struct {
@@ -767,9 +848,9 @@ var claimVariables = []string{
 	"answered", "backup", "clock", "committed", "given", "inflight", "lastCommit", "phase", "raises", "routeCommits", "store", "stored",
 }
 
-var leaseVariables = slices.Concat(claimVariables, []string{"bucket", "lease", "ledger", "mailbox", "outcome", "replicas", "world"})
+var leaseVariables = slices.Concat(claimVariables, []string{"bucket", "forward", "lease", "ledger", "mailbox", "outcome", "replicas", "world"})
 
-var stateVariables = slices.Concat(leaseVariables, []string{"focus"})
+var stateVariables = slices.Sorted(slices.Values(slices.Concat(leaseVariables, []string{"controls", "focus"})))
 
 func (r roleRecord) servedEpoch() int64 {
 	if r.Kind == "claim" {
@@ -1224,7 +1305,7 @@ func laterMailBeforeGap(s modelState) string {
 		if !gapKind(d.Kind) || seqOf(s, d.Pub) > 0 {
 			continue
 		}
-		if r, ok := s.Bucket.Records[d.Pub]; ok && r.Seq <= s.Lease.Projects[d.Project].Handled {
+		if r, ok := s.Bucket.Records[d.Pub]; ok && (r.Origin == "old_record" || r.Seq <= s.Lease.Projects[d.Project].Handled) {
 			continue
 		}
 		for seq, e := range s.Mailbox.Entries {
@@ -1291,15 +1372,16 @@ func evidenceOutlivesCompactionLag(s modelState) string {
 }
 
 func continuationOverrunsItsPages(s modelState) string {
-	if s.Ledger.Pages > s.Ledger.Span {
-		return fmt.Sprintf("a prefix continuation scanned %d pages of a prefix that spans %d", s.Ledger.Pages, s.Ledger.Span)
+	open := s.Replicas.Scan.Target > 0
+	if s.Ledger.Pages > s.Ledger.Span || open && s.Ledger.Pages == s.Ledger.Span {
+		return fmt.Sprintf("a prefix continuation scanned %d pages of a prefix that spans %d, and is open: %t", s.Ledger.Pages, s.Ledger.Span, open)
 	}
 	return ""
 }
 
 func answerWithoutStoredCopy(s modelState) string {
 	o := s.Outcome
-	if !slices.Contains([]string{"publish", "writeIndex", "retrySend"}, o.Name) || o.Result != "stored" {
+	if !slices.Contains([]string{"publish", "publishDuplicate", "writeIndex", "retrySend"}, o.Name) || o.Result != "stored" {
 		return ""
 	}
 	e, ok := s.Mailbox.Entries[o.Seq]
@@ -1387,6 +1469,41 @@ func cancellationWithoutProof(s modelState) string {
 		}
 	}
 	return ""
+}
+
+func controlBreaks(property string) func(modelState) string {
+	return func(s modelState) string {
+		if lcProperty(s.Controls, s.World.Object.Generation, property) {
+			return ""
+		}
+		return fmt.Sprintf("after %+v, the CONTROL keys are %+v", s.Controls.Event, s.Controls.Keys)
+	}
+}
+
+func forwardRecordIsWrong(s modelState) string {
+	var open, last int64
+	for _, x := range s.Forward.Sends {
+		if x.Form == "legacy" && x.State == "accepting" {
+			open++
+		}
+	}
+	for _, o := range s.Forward.Observed {
+		if x := s.Forward.Sends[o.Pub]; x.Form == "legacy" && x.State == "stored" {
+			last = max(last, o.At)
+		}
+	}
+	if s.Forward.Count != open || s.Forward.Barrier != last {
+		return fmt.Sprintf("the forward record counts %d forwards with barrier %d; %d legacy-form forwards are open, and the last copy of another writer that settled one was seen at %d",
+			s.Forward.Count, s.Forward.Barrier, open, last)
+	}
+	return ""
+}
+
+func prefixedForwardStored(s modelState) bool {
+	return slices.ContainsFunc(s.Forward.Observed, func(o forwardObservation) bool {
+		x := s.Forward.Sends[o.Pub]
+		return x.Form == "prefixed" && x.State == "stored"
+	})
 }
 
 func cancelledInputAdmitted(s modelState) string {
