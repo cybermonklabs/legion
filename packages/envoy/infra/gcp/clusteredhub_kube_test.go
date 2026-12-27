@@ -384,8 +384,8 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	for _, row := range []struct {
 		name, natsMemory, memory, goMemLimit string
 	}{
-		{"default natsMemory", "", "83Gi", "57223MiB"},
-		{"natsMemory 84Gi", "84Gi", "84Gi", "57940MiB"},
+		{"default natsMemory", "", "85Gi", "58657MiB"},
+		{"natsMemory 86Gi", "86Gi", "86Gi", "59373MiB"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()

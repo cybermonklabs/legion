@@ -39,12 +39,14 @@ const (
 )
 
 // clusteredHubMessageIDBytes and clusteredHubSubjectEntryBytes are the largest heap rise, on any
-// one of three nats-server 2.15.4 servers, for each retained message id and for each subject-index
-// entry (dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz,
-// result-a.json and result-b.json), so the floor bounds every count they were read at.
+// one of three nats-server 2.15.4 servers, for each retained message id of the listener's longest
+// length, 127 bytes (dispatch://INFRA-7052/artifact/storage-v-memory-127-byte-ids-20261227-tar-gz,
+// result-b.json), and for each subject-index entry
+// (dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz, result-b.json), so the
+// floor bounds every count they were read at.
 var (
 	clusteredHubMeanMessageBytes  = big.NewRat(1682300, 809)
-	clusteredHubMessageIDBytes    = big.NewRat(343525786, 2064165)
+	clusteredHubMessageIDBytes    = big.NewRat(539932264, 2064165)
 	clusteredHubSubjectEntryBytes = big.NewRat(512179135, 1600000)
 	clusteredHubRaftHeadroom      = big.NewRat(1, 10)
 	clusteredHubServerMemory      = new(big.Rat).SetInt64(32 << 30)
