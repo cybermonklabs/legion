@@ -473,8 +473,8 @@ func (m *machine) start() {
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Executor{
-		ID: executorID, URL: "http://127.0.0.1:1", Token: "test",
+	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: executorID, URL: "http://127.0.0.1:1", Token: "test"},
 	})
 	if err != nil {
 		_ = ex.Close()

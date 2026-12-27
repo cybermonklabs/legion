@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -103,6 +104,42 @@ func rawAt(t *testing.T, st modelreplay.State, name string, key int64) int64 {
 	return 0
 }
 
+// supersededDrainRow is the public row the pinned model still commits for a drain challenge.
+// A3's names made the challenge private, so the corrected pin commits none.
+const supersededDrainRow = "drain_confirmed"
+
+// publicRows are the row kinds the agreed mapping lets a transaction commit, with the superseded
+// drain row while the pin still writes it. A witness that commits anything else is a change
+// nobody told N8 about.
+var publicRows = []string{
+	"input", "turn_started", "model_reply", "tool_planned", "tool_started", "tool_result",
+	"turn_ended", "cancel_requested", "cancel_applied", "checkpoint", "model_charge",
+	"stop_requested", "stop_children", "stop_complete", "launch_reserved",
+	"cgroup_retired", "processes_lost", "processes_ended", "calls_fenced", supersededDrainRow,
+}
+
+// Every row any witness commits is one the agreed mapping names.
+func TestWitnessesCommitOnlyKnownRows(t *testing.T) {
+	names, err := n7Rows.ReadDir("testdata/n7-rows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) == 0 {
+		t.Fatal("no row witness is embedded")
+	}
+	for _, f := range names {
+		action := strings.TrimSuffix(strings.TrimPrefix(f.Name(), "witness_"), ".itf.json")
+		t.Run(action, func(t *testing.T) {
+			_, after := rowWitness(t, action)
+			for _, r := range rows(t, after) {
+				if !slices.Contains(publicRows, r.Kind) {
+					t.Errorf("the witness of %s holds the row %s, which the agreed mapping does not name", action, r.Kind)
+				}
+			}
+		})
+	}
+}
+
 // Each case is one line of N7's action-to-row mapping (ImplA1, c526a6c): the kinds and their order
 // one step's transaction commits, and the fields the step's picks and the state after it fix.
 func TestStepCommitsItsRows(t *testing.T) {
@@ -156,13 +193,16 @@ func TestStepCommitsItsRows(t *testing.T) {
 			t.Fatalf("cgroupRetired(%d) committed %+v; want one cgroup_retired for incarnation %d, the pending request and its instance", i, got, i)
 		}
 	})
+	// The drain challenge is private (ImplA3 and ImplA1, 2026-12-27): it lives in a stop_drains
+	// row the session log does not publish, and its only public trace is a processes_ended's
+	// drain id. The pinned model still commits drain_confirmed, so this case holds that one
+	// superseded row and nothing else, and fails the moment the corrected pin drops it.
 	t.Run("confirmDrained", func(t *testing.T) {
 		before, after := rowWitness(t, "confirmDrained")
 		i := intPick(t, after, "i")
 		got := appended(t, before, after)
-		if len(got) != 1 || got[0].Kind != "drain_confirmed" || got[0].Inc != i || got[0].Request != rawNum(t, after, "stopCount") ||
-			got[0].Instance != rawAt(t, after, "instance", i) {
-			t.Fatalf("confirmDrained(%d) committed %+v; want one drain_confirmed for incarnation %d, the pending request and its instance", i, got, i)
+		if len(got) != 1 || got[0].Kind != supersededDrainRow {
+			t.Fatalf("confirmDrained(%d) committed %+v; want no public row once the challenge is private, and at this pin only the superseded %s", i, got, supersededDrainRow)
 		}
 	})
 	t.Run("processesLost", func(t *testing.T) {

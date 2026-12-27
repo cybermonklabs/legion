@@ -715,7 +715,7 @@ func (r *replayRun) compare(want modelState) error {
 			got[i].Epoch = 0
 		}
 	}
-	if !slices.Equal(got, want.Log) {
+	if !slices.EqualFunc(got, want.Log, func(a, b entry) bool { return a.String() == b.String() }) {
 		return fmt.Errorf("log\n  harness %v\n  model   %v", got, want.Log)
 	}
 	epoch, live, err := r.db.lease(r.ctx, r.sid)

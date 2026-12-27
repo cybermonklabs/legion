@@ -596,6 +596,21 @@ func (w *simWorld) dup(u string) {
 	}
 }
 
+// EndProcesses is the stop's own call on the executor: it retires the instance, kills what the
+// session left and answers each incarnation's outcome.
+func (e driverExec) EndProcesses(ctx context.Context, r executor.EndProcesses) ([]executor.IncarnationOutcome, error) {
+	if err := e.s.enter(); err != nil {
+		return nil, err
+	}
+	var out []executor.IncarnationOutcome
+	err := e.s.w.m.serve(func(ex *executor.Executor) error {
+		var err error
+		out, err = ex.EndProcesses(ctx, r)
+		return err
+	})
+	return out, err
+}
+
 func (w *simWorld) startDriver() *simDriver {
 	w.mu.Lock()
 	w.generation++
