@@ -56,11 +56,12 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 
 			migrated := make(chan error, 1)
 			go func() { migrated <- store.Migrate(ctx) }()
-			row.meet(t, store, fake, migrated, func() {
+			commit := func() {
 				if err := holder.Commit(ctx); err != nil {
 					t.Fatalf("commit the other session's creation: %v", err)
 				}
-			})
+			}
+			row.meet(t, store, fake, migrated, commit)
 			if err := testwait.Receive(t, "the boot's migrate run to end", migrated); err != nil {
 				t.Fatalf("migrate while another session creates pg_textsearch: %v", err)
 			}
@@ -68,6 +69,12 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 			if err != nil || ranking.Ranker() != row.ranker || !strings.Contains(ranking.Reason(), row.refusal) {
 				t.Errorf("SearchRanking answered ranker %v, reason %q, %v; want ranker %v and a reason with %q",
 					ranking.Ranker(), ranking.Reason(), err, row.ranker, row.refusal)
+			}
+			if row.ranker == RankerBuiltin {
+				commit()
+				if read, err := store.SearchRead(ctx, store.Pool); err != nil || !read.Builtin {
+					t.Errorf("once the extension came after the ranking was decided, SearchRead answered %+v, %v; want the built-in read", read, err)
+				}
 			}
 		})
 	}

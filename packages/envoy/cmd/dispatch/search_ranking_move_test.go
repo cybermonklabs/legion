@@ -174,6 +174,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 				t.Errorf("a search while the build is held open answers %+v, want 200 marked %q", building, contracts.SearchDegradedIndexesBuilding)
 			}
 			requireReadPath(t, session, building, "wide", "narrow")
+			requireRunningAnswersAsBefore()
 
 			if _, err := session.Exec(testwait.Context(t), "select pg_advisory_unlock($1)", store.SearchIndexLockKey); err != nil {
 				t.Fatalf("let the build's key go: %v", err)

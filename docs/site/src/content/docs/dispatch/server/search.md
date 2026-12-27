@@ -446,7 +446,7 @@ A database that ranks with the built-in text search moves to BM25 by itself once
 
 3. The boot logs `dispatch: keyword search ranks with BM25`, and Dispatch builds the BM25 indexes.
    Until every search index is built, an answer carries `degraded: indexes_building` and can miss the items of a kind whose index is missing, as in every other index build.
-   Wait for the line that starts `dispatch: built the search indexes`.
+   Wait until a search with `keywords_only` answers without `degraded`.
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one repack of `search_items` once its indexes are built, and Dispatch logs that at ERROR with each index it built.
 The store's README, [Repacking search_items after a bm25 index build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build), says why and gives the repair on Cloud SQL and on any other server.
