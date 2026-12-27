@@ -621,3 +621,10 @@ workspace_packages_repository(name = "legion_workspace_packages")
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
+
+go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_module_cache_repository")
+
+go_module_cache_repository(
+    name = "legion_release_modules",
+    definition = "@@//packages/daemon/cmd/legion:harness_boundary.bzl",
+)

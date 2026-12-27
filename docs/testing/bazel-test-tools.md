@@ -83,6 +83,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
 
+- `go_legion_release` is `go` with no module proxy: the wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the read-only tree `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`), so a listing fetches and unzips nothing and a module the tree lacks fails the listing.
+  The tree holds what `go list -deps` of `./cmd/legion` and `./cmd/legiond` in `packages/daemon` reads for each release platform of `harness_boundary.bzl`: the download cache's `.mod`, `.info` and `.ziphash` files without the zips, each package directory read, each embedded file, and the top-level files of each extracted module's root.
+  One build action makes it over `@go_module_proxy//:proxy` and `//packages/daemon/cmd/legion:release_import_skeleton`, so an edit below a file's imports leaves it as it was, and the action fails unless each listing over the kept tree, read-only and with `GOPROXY=off`, prints what it printed over the full module cache.
+  `legion_dependencies_<os>_<arch>_test` and `legiond_test` name it. `tools_refusal` refuses a target that names it beside `go` or `go_module_graph`, which give go a module proxy.
+
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
   The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
   Each action zeroes the time field of every Go index entry, which only go's test-result expiry reads, so its output does not depend on when it ran.

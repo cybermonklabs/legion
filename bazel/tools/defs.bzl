@@ -38,7 +38,10 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
+comes from the runner. go_legion_release is the same go with no proxy: GOPROXY=off and GOMODCACHE
+the read-only @legion_release_modules//:modcache, the modules that listing cmd/legion and
+cmd/legiond for each release platform reads (bazel/go/module_cache.bzl), so such a listing
+fetches and unzips nothing. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
 (bazel/go/stdlib_cache.bzl), which go reads in place through seedcache, a GOCACHEPROG
 (bazel/go/internal/seedcache), so a test that compiles a temporary module reuses the standard
 library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
@@ -109,6 +112,12 @@ TOOLS = {
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
+    ),
+    "go_legion_release": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_MODCACHE": "@legion_release_modules//:modcache"},
+        data = ["//:go_work"],
+        excludes = ["go", "go_module_graph"],
     ),
     "go_module_graph": struct(
         path = ["//bazel/tools:go"],
@@ -286,11 +295,15 @@ def linux_tool(name, repository, target, arm64 = True, row = True, macos = False
 
 def tools_refusal(tools):
     """Why a target may not name these tools together, or "" where it may: a tool whose struct
-    lists requires is named only beside each of those tools."""
+    lists requires is named only beside each of those tools, and one whose struct lists excludes
+    beside none of those."""
     for name in tools:
         for needed in getattr(TOOLS.get(name, struct()), "requires", []):
             if needed not in tools:
                 return "tool %s needs %s beside it: name %s too" % (name, needed, needed)
+        for other in getattr(TOOLS.get(name, struct()), "excludes", []):
+            if other in tools:
+                return "tools %s and %s give go two module sources: name one of them" % (name, other)
     return ""
 
 def tool_attributes(tools):
