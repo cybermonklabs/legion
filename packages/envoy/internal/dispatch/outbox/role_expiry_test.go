@@ -244,16 +244,13 @@ func TestARoleNeverHeldEndsRecordedUndeliveredOnTheIssueAfterTheBound(t *testing
 	}
 }
 
-// unreadableOnce answers bus.ErrUnreadableSubject the first time the notice at sequence is read, as
-// the stream's reader does for a record its server cannot open, and reads through the real reader
-// after that.
-type unreadableOnce struct {
+type unreadableNoticeOnce struct {
 	KeptExpiryNoticeReader
 	sequence uint64
 	refused  *bool
 }
 
-func (u unreadableOnce) Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error) {
+func (u unreadableNoticeOnce) Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error) {
 	notice, err := u.KeptExpiryNoticeReader.Next(ctx, sequence)
 	if err == nil && notice.Sequence == u.sequence && !*u.refused {
 		*u.refused = true
@@ -262,19 +259,43 @@ func (u unreadableOnce) Next(ctx context.Context, sequence uint64) (envoybus.Kep
 	return notice, err
 }
 
-// TestAnUnreadableExpiryNoticeIsReadAgainAndNoneIsPassedOver reads two notices whose first, and in a
-// second case whose second, the stream cannot open once. The pass that meets it fails, records what
-// comes before it and leaves the cursor there, and the next pass records both expiries once.
+type unreadableCopyOnce struct {
+	KeptLaneReader
+	sequence uint64
+	refused  *bool
+}
+
+func (u unreadableCopyOnce) NextStoredMessage(ctx context.Context, subject string, sequence uint64) (bus.StoredMessage, error) {
+	stored, err := u.KeptLaneReader.NextStoredMessage(ctx, subject, sequence)
+	if err == nil && stored.Sequence == u.sequence && !*u.refused {
+		*u.refused = true
+		return bus.StoredMessage{}, fmt.Errorf("read the kept copy at %d: %w", u.sequence, bus.ErrUnreadableSubject)
+	}
+	return stored, err
+}
+
+// TestAnUnreadableExpiryNoticeIsReadAgainAndNoneIsPassedOver reads two notices, of which the stream
+// cannot open once the first, the second, or the kept copy the first names (bus.ErrUnreadableSubject).
+// The pass that meets it fails, records what comes before it and leaves the cursor there, and the
+// next pass records both expiries once.
 func TestAnUnreadableExpiryNoticeIsReadAgainAndNoneIsPassedOver(t *testing.T) {
 	t.Parallel()
-	for unreadable, name := range []string{"the first notice", "the second notice"} {
-		t.Run(name, func(t *testing.T) {
+	for _, unreadable := range []struct {
+		name   string
+		notice int
+		copy   bool
+	}{
+		{name: "the first notice", notice: 0},
+		{name: "the second notice", notice: 1},
+		{name: "the copy the first notice names", notice: 0, copy: true},
+	} {
+		t.Run(unreadable.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			rig := newRoleRig(t)
 			keeper := holding(t, rig.deps())
 			roles := []string{"unreadable-notice-one", "unreadable-notice-two"}
-			sequences, events := make([]uint64, len(roles)), make([]int64, len(roles))
+			sequences, copies, events := make([]uint64, len(roles)), make([]uint64, len(roles)), make([]int64, len(roles))
 			for i, role := range roles {
 				rig.silent(t, contracts.RoleTopicPrefix+role)
 				events[i] = rig.routedEvent(t, fmt.Sprintf("T-%d", i+1), role, model.Actor{Kind: "user", ID: "alice"}).ID
@@ -284,16 +305,21 @@ func TestAnUnreadableExpiryNoticeIsReadAgainAndNoneIsPassedOver(t *testing.T) {
 					t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
 				}
 				notice := expiryNoticeOf(t, role, lane[0])
+				copies[i] = notice.Sequence
 				sequences[i] = storeNotice(t, rig.client, notice, bus.KeptExpiryMsgID(role, notice.Sequence))
 			}
 			deps := rig.deps()
-			deps.KeptExpiryNotices = unreadableOnce{deps.KeptExpiryNotices, sequences[unreadable], new(bool)}
+			if unreadable.copy {
+				deps.KeptLanes = unreadableCopyOnce{deps.KeptLanes, copies[unreadable.notice], new(bool)}
+			} else {
+				deps.KeptExpiryNotices = unreadableNoticeOnce{deps.KeptExpiryNotices, sequences[unreadable.notice], new(bool)}
+			}
 			outbox := holding(t, deps)
 
 			for pass, want := range []struct {
 				failed   bool
 				recorded int
-			}{{failed: true, recorded: unreadable}, {recorded: len(roles)}} {
+			}{{failed: true, recorded: unreadable.notice}, {recorded: len(roles)}} {
 				if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); full || failed != want.failed {
 					t.Errorf("pass %d ended full %t, failed %t; want full false, failed %t", pass+1, full, failed, want.failed)
 				}

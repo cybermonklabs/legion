@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -43,7 +42,8 @@ var sessionForms = []string{contracts.LegacyAgentSubject(namedSession), contract
 // session; an event recorded routed to either form of a Legion role's topic was routed to the
 // role; an event that reached either form of a session's destination sends it nothing again and
 // owes it nothing; and the publish of an event whose write recorded no recipients writes the row of
-// the session for a copy an earlier batch recorded in either form.
+// the session or the role for a copy an earlier batch recorded in either form, and none for an
+// address that batch was refused at.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	nodes := []struct{ form, kind, id string }{
@@ -197,40 +197,55 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		}
 	})
 
-	t.Run("the publish of an unmarked event writes the row of a copy an earlier batch recorded in either form", func(t *testing.T) {
+	t.Run("the publish of an unmarked event writes the row of what an earlier batch reached", func(t *testing.T) {
 		t.Parallel()
-		for _, form := range sessionForms {
-			database, publisher := storetest.Open(t), &recordingPublisher{}
-			seedIssue(t, database, "T-1", new("session:"+namedSession))
-			event := appendEvent(t, database, events.NewBroker(), model.Event{
-				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Take the flaky test next."}, Notify: true,
-			})
-			forgetRecipients(t, database, []int64{event.ID})
-			if _, err := database.Pool.Exec(t.Context(), `update events set published_destinations = array[$2] where id = $1`, event.ID, form); err != nil {
-				t.Fatalf("record the copy an earlier batch published to %s: %v", form, err)
-			}
-
-			holding(t, Deps{Store: database, Publisher: publisher}).scan(t.Context(), unfenced{})
-
-			var published bool
-			var addressees []string
-			if err := database.Pool.QueryRow(t.Context(), `
-				select published_at is not null,
-				       (select coalesce(array_agg(r.addressee_kind || ':' || r.addressee), '{}') from event_recipients r where r.event_id = e.id)
-				from events e where id = $1
-			`, event.ID).Scan(&published, &addressees); err != nil {
-				t.Fatal(err)
-			}
-			if !published || !slices.Equal(addressees, []string{"session:" + namedSession}) {
-				t.Errorf("with a copy recorded under %s, the event is published %t with the rows %q, want it published with the row of session %s",
-					form, published, addressees, namedSession)
-			}
-			for _, item := range publisher.all() {
-				if session, ok := subjectnames.AgentSession(item.Topic); ok {
-					t.Errorf("with a copy recorded under %s, the event sends session %s another on %s", form, session, item.Topic)
+		session, role := "session:"+namedSession, "role:"+namedLegion
+		for _, earlier := range []struct {
+			name, route string
+			published   []string
+			refused     map[string]string
+			rows        []string
+		}{
+			{"a session's copy in the old form", session, []string{sessionForms[0]}, map[string]string{}, []string{session}},
+			{"a session's copy under its project", session, []string{sessionForms[1]}, map[string]string{}, []string{session}},
+			{"a Legion role's copy under its project", role, []string{contracts.RoleSubject("TEST", namedLegion)}, map[string]string{}, []string{role}},
+			{"a session's address it was refused at", session, []string{}, map[string]string{sessionForms[0]: "refused"}, []string{}},
+		} {
+			t.Run(earlier.name, func(t *testing.T) {
+				t.Parallel()
+				database, publisher := storetest.Open(t), &recordingPublisher{}
+				seedIssue(t, database, "T-1", &earlier.route)
+				event := appendEvent(t, database, events.NewBroker(), model.Event{
+					IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Take the flaky test next."}, Notify: true,
+				})
+				forgetRecipients(t, database, []int64{event.ID})
+				if _, err := database.Pool.Exec(t.Context(), `
+					update events set published_destinations = $2, refused_destinations = $3 where id = $1
+				`, event.ID, earlier.published, earlier.refused); err != nil {
+					t.Fatalf("record the earlier batch: %v", err)
 				}
-			}
+
+				holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher})).scan(t.Context(), unfenced{})
+
+				var published bool
+				var rows []string
+				if err := database.Pool.QueryRow(t.Context(), `
+					select published_at is not null,
+					       (select coalesce(array_agg(r.addressee_kind || ':' || r.addressee), '{}') from event_recipients r where r.event_id = e.id)
+					from events e where id = $1
+				`, event.ID).Scan(&published, &rows); err != nil {
+					t.Fatal(err)
+				}
+				if !published || !slices.Equal(rows, earlier.rows) {
+					t.Errorf("the event is published %t with the rows %q, want it published with %q", published, rows, earlier.rows)
+				}
+				for _, item := range publisher.all() {
+					if kind, id, named := nodeOfSubject(item.Topic); named {
+						t.Errorf("the event sends %s %s a copy on %s, want none", kind, id, item.Topic)
+					}
+				}
+			})
 		}
 	})
 

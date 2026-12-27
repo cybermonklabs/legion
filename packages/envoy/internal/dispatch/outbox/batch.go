@@ -915,8 +915,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	}
 }
 
-// publishCopy stores a copy on a subject of a project-token form under the id its old form gives, so
-// the stream drops the second of two copies that two builds send while a release rolls.
 func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
 	old := item
 	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
