@@ -1,3 +1,4 @@
+import functools
 import json
 import os
 import shutil
@@ -35,7 +36,7 @@ class TestTargetProof(TestTargetFixture):
         def branch(**changed):
             return {"name": "topic", "commit": {"sha": self.tested_sha}, "protected": False} | changed
 
-        for number, (name, heads, comparison, given) in enumerate((
+        for name, heads, comparison, given in (
             ("the head of a branch", [branch()], {"status": "diverged"}, True),
             ("an earlier commit of main", [], {"status": "behind"}, True),
             ("the tip of main", [], {"status": "identical"}, True),
@@ -58,7 +59,7 @@ class TestTargetProof(TestTargetFixture):
             ("a list in place of the comparison", [], [], None),
             ("a comparison with no status", [], {}, None),
             ("an unknown standing against main", [], {"status": "merged"}, None),
-        )):
+        ):
             with self.subTest(name):
                 answer, decision = self.root / "github-output", self.output / "cache.json"
                 answer.write_text("")
@@ -68,7 +69,8 @@ class TestTargetProof(TestTargetFixture):
                     os.environ, PATH=path, HEADS=heads, COMPARISON=comparison,
                     TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
                 ):
-                    (self.command if number else self.command_line)("cache", "--output", self.output, succeeds=given is not None)
+                    command = self.command_line if name == "the head of a branch" else self.command
+                    command("cache", "--output", self.output, succeeds=given is not None)
                 if given is None:
                     self.assertEqual(answer.read_text(), "")
                     self.assertFalse(decision.exists())
@@ -333,7 +335,10 @@ class TestTargetProof(TestTargetFixture):
                 changed = json.loads(json.dumps(events))
                 next(event["testSummary"] for event in changed if "testSummary" in event).update(declaration)
                 self.save_events(changed)
-                self.collect(succeeds=False, command=self.command_line, memory_limit=256 * 1024 * 1024, timeout=10)
+                self.collect(
+                    succeeds=False,
+                    command=functools.partial(self.command_line, memory_limit=256 * 1024 * 1024, timeout=10),
+                )
                 proof = self.assert_refusal(files)
                 self.assertEqual(len(proof["report_evidence"][LABEL]), 1)
                 self.assertTrue(any("missing run or shard" in error for error in proof["errors"]))
