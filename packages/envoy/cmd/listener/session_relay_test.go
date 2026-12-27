@@ -1291,12 +1291,12 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 	}
 	var events int
 	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) from events where type = 'message.accepted' and payload ->> 'message_id' = $1
+		select count(*) from events where type = 'comment.accepted' and payload ->> 'comment_id' = $1
 	`, message.ID).Scan(&events); err != nil {
 		t.Fatalf("count the Send's acceptance events: %v", err)
 	}
 	if events != 1 {
-		t.Fatalf("message.accepted events for the Send = %d, want one", events)
+		t.Fatalf("comment.accepted events for the Send = %d, want one", events)
 	}
 }
 
