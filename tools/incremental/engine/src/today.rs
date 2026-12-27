@@ -86,7 +86,11 @@ pub struct Today {
     found: Map<Key, Found>,
     layers: Map<Key, Layer>,
     askers: Numbers<String>,
+    /// The answers that a host gave, in whatever form it writes them.
+    given: Set<Key>,
     began: Option<Moment>,
+    /// How many units had ended when this attempt began.
+    ended: u64,
     /// What the layers did.
     pub counts: Counts,
 }
@@ -104,6 +108,17 @@ pub struct Difference {
     pub now: Answer,
     /// What the layer rests on, each with the answer that it had and still has.
     pub rests_on: Vec<Fact>,
+}
+
+/// Which changes count for nothing when [`Today::since`] says how an answer is, because units of this build made them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    /// None. Whoever read the answer may have read something half made.
+    Counts,
+    /// Those that a plug-in names with [`Question::Made`]. They are none while no unit ends.
+    Named,
+    /// Those, and what is at the path of an output of a unit that ended.
+    All,
 }
 
 /// Where answers come from.
@@ -141,14 +156,21 @@ impl Today {
 
     /// Forgets each answer, but no layer. An answer counts for a unit only if it was given, or what it rests on was looked
     /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled.
-    pub fn begin(&mut self, now: Moment) {
+    pub fn begin(&mut self, now: Moment, ended: u64) {
+        self.ended = ended;
         self.found = Map::default();
+        self.given = Set::default();
         self.began = Some(now);
     }
 
-    /// How an answer that was found is since a moment, as far as that shows in what it rests on. `made` says that a change
-    /// counts for nothing which a unit of this build made.
-    pub fn since(&self, from: &Sources, key: Key, moment: Moment, made: bool, seen: &mut Map<Key, Since>) -> Since {
+    /// Which changes count for nothing among the answers of this attempt. A unit can end between two of them.
+    pub fn made(&self, from: &Sources) -> Made {
+        let ended = from.plugin.as_ref().map_or(0, |plugin| plugin.ended());
+        if ended == self.ended { Made::Named } else { Made::Counts }
+    }
+
+    /// How an answer that was found is since a moment, as far as that shows in what it rests on.
+    pub fn since(&self, from: &Sources, key: Key, moment: Moment, made: Made, seen: &mut Map<Key, Since>) -> Since {
         let key = self.key(key.0, key.1);
         if let Some(is) = seen.get(&key) {
             return *is;
@@ -156,13 +178,13 @@ impl Today {
         seen.insert(key, Since::CannotTell);
         let question = from.store.facts.questions.get(key.1);
         let is = match question {
-            Question::Made(()) if made => Since::Same,
+            Question::Made(()) if made != Made::Counts => Since::Same,
             Question::Output(unit, name) => match from.settled.get(unit).and_then(|one| one.outputs.get(name)) {
                 None => Since::CannotTell,
                 Some(Kept::Text(_)) => Since::Same,
                 Some(Kept::Path(path, content)) => match from.world.since(&question_of(path, content), moment, false) {
                     Since::Same => Since::Same,
-                    _ if made && from.world.has(path, content) => Since::Same,
+                    _ if made == Made::All && from.world.has(path, content) => Since::Same,
                     is => is,
                 },
             },
@@ -178,7 +200,7 @@ impl Today {
             Question::MayKeep(_) | Question::Made(()) => Since::CannotTell,
             _ => match from.world.since(question, moment, false) {
                 Since::Same => Since::Same,
-                _ if made && from.is_made(question) => Since::Same,
+                _ if made == Made::All && from.is_made(question) => Since::Same,
                 is => is,
             },
         };
@@ -193,22 +215,25 @@ impl Today {
         let mut seen = Map::default();
         for key in self.found.keys() {
             let question = from.store.facts.questions.get(key.1);
-            if World::answers(question) {
-                seen.insert(*key, from.world.since(question, began, true));
+            if World::answers(question) && !self.given.contains(key) {
+                let is_same = from.world.answer(question).as_ref() == Some(&self.found[key].answer);
+                seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
             }
         }
-        let changed = |key: &&Key| self.since(from, **key, began, false, &mut seen) == Since::Changed;
+        let changed = |key: &&Key| {
+            !self.given.contains(*key) && self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed
+        };
         self.found.keys().filter(changed).copied().collect()
     }
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
     /// Such a layer rests on too little: something changed the answer and nothing that it rests on. It is dropped.
-    pub fn check(&mut self, from: &mut Sources, now: Moment) -> Result<(usize, Vec<Difference>)> {
+    pub fn check(&mut self, from: &mut Sources, now: Moment, ended: u64) -> Result<(usize, Vec<Difference>)> {
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
         for (asker, question) in self.layers.keys() {
             of_asker.entry(*asker).or_default().push(*question);
         }
-        self.begin(now);
+        self.begin(now, ended);
         for (asker, questions) in &of_asker {
             self.find(from, *asker, questions)?;
         }
@@ -257,6 +282,7 @@ impl Today {
                 return false;
             }
         }
+        self.given.insert((asker, question));
         let before = self.found.insert((asker, question), found.clone());
         let is_open = |before: &Found| before.by_asker && before.answer == Answer::Unknown && found.by_asker;
         before.is_none_or(|before| before.is_as(&found) || is_open(&before))
@@ -493,12 +519,13 @@ impl Today {
             self.found.insert(*key, found.clone());
         }
         let mut seen = Map::default();
+        let made = self.made(from);
         for (key, found, rests_on) in layers {
             let mut steady = found.answer != Answer::Unknown || found.by_asker;
             let mut notes = Vec::with_capacity(rests_on.len());
             for rest in rests_on {
                 let answer = self.answer(asker, rest).clone();
-                let since = self.began.map(|began| self.since(from, (asker, rest), began, false, &mut seen));
+                let since = self.began.map(|began| self.since(from, (asker, rest), began, made, &mut seen));
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
             }

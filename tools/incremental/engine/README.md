@@ -58,6 +58,9 @@ Four questions exist for every language:
   Name them by what they ask, not by who asks or how you came to them.
 
 The engine itself answers `file`, `link`, `dir`, `dir_without`, `tree`, `variable`, `program` and `output`.
+Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if the file may be executed.
+It says nothing of the other rights, the owner or the times of the file.
+If a unit depends on one of those, ask a question of your own.
 
 You can say more than the answer:
 
@@ -87,6 +90,8 @@ Beside `"by_asker": true` give the answer for all: what every module of the proj
 While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
 Say for both answers what they rest on, or the engine has to ask the asker each time.
 If they change only when a unit ends, that is `"rests_on": [{"made": null}], "complete": true`.
+A unit has ended when you have written its `ran` line, so let your answers change only after that.
+The records of units with a standpoint are written together, once a minute at the latest, so an engine that is killed can lose the results of a minute.
 
 ### `run`: do this work
 
@@ -109,9 +114,16 @@ Your program lives until the engine ends, so it can keep workers warm between re
   A question that the engine answers can also stand alone, and the engine then looks after the run.
   Do that only if the process read it after you were asked to run the unit, and not if a warm process had read it before.
   If the engine cannot tell that it stayed the same during the run, it says so and the unit runs once more.
+  This happens on a first run with a file that was not there, in a directory where the unit writes, or with one below two directories in which it makes something.
+  If the unit makes and removes files in a directory that it lists, ask `dir_without` with their names, or it runs each time.
+  It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
+
+- What comes and goes again while the unit runs is not always seen, if you leave the answer to the engine.
+  So give `false` for a file that the run looked for and did not find, and say what each of your own questions rests on.
 
 - For an output of another unit, name that unit in `needs`.
   Without that, the two can run at the same time, and the record is not used.
+  Name also each unit whose output one of your own questions can rest on, because the engine cannot see that for you.
 
 - `complete` says that nothing is missing from `asked`.
   Give a text instead of `true` to say what is missing, and the result is never used again.
@@ -123,6 +135,7 @@ Your program lives until the engine ends, so it can keep workers warm between re
 
 - `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions that belong to no unit alone, such as those of the start-up of one process.
   They count for each unit that names them.
+  Write the line before the `ran` lines that name it, or the results are lost if a time limit ends your program in between.
 
 - `parts` names files that the process opened and used only in part, with one list of questions that stand for them all: `[{"files": ["words.idx"], "asked": [0, 1]}]`.
   These questions count, and the files as a whole do not.
@@ -134,12 +147,18 @@ Use them only if the new result is the same as one from nothing.
 
 An output that is a symbolic link is kept as what it points to.
 
+An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
+Elsewhere the engine removes nothing.
+An output has to be below the project, and no two units can have the same one, or one inside the other.
+If an older result comes back, what a newer run made besides stays where it is, and a unit that lists the directory sees it.
+
 Stop all work at once when your input ends.
 The engine is gone then, and the next one works in the same directory.
 
 `time_ms` on a unit limits its time.
 A request may take as long as its units together.
-Then the engine ends your program and starts it again, and asks for each unit that had no end alone.
+Then the engine kills your program and starts it again, and asks for each unit that had no end alone.
+See to it that what your program started ends with it.
 
 ### When there is much to say
 
@@ -187,4 +206,5 @@ The store is a directory.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.
+A program that writes a file through a memory map may leave its times as they were, and the engine then does not see the change.
 The engine compares file times, so the store and the project have to be on file systems with the same clock.

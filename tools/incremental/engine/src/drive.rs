@@ -117,7 +117,8 @@ pub struct Rerun {
 }
 
 /// Runs up to `count` of these units again that hold now, and gives how many ran and which gave something else. Such a
-/// unit gives another result for the same answers, or its record misses something. That record is withdrawn.
+/// unit gives another result for the same answers, or its record misses something. That record is withdrawn, with each that
+/// says the same.
 pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) -> Result<(usize, Vec<Rerun>)> {
     let holds = status(engine, wanted)?.into_iter().filter(|(_, now)| matches!(now, Now::Holds(_)));
     let holds: Vec<String> = holds.map(|(unit, _)| unit).collect();
@@ -134,8 +135,9 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
     for (unit, record) in sample.iter().zip(before) {
         let failed = match ends.remove(unit) {
             Some(end) if end.is_good() => None,
-            Some(End::Failed(_, why) | End::CannotRun(why)) => Some(why),
-            _ => Some("it did not run".to_owned()),
+            Some(End::Failed(_, why)) => Some(why),
+            // It did not run, because of another one.
+            _ => continue,
         };
         let now = engine.outputs(unit).filter(|_| failed.is_none()).cloned().unwrap_or_default();
         if failed.is_some() || now != record.outputs {
@@ -186,6 +188,8 @@ struct Drive<'a, 'b> {
     queue: Vec<(Unit, Why)>,
     /// The units of a request that took too long, and that nobody knows to be the one that did.
     alone: BTreeSet<String>,
+    /// The units that were decided again.
+    twice: BTreeSet<String>,
     open: HashMap<u64, Open>,
 }
 
@@ -202,6 +206,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             count: 0,
             queue: Vec::new(),
             alone: BTreeSet::new(),
+            twice: BTreeSet::new(),
             open: HashMap::new(),
         }
     }
@@ -237,23 +242,32 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// Asks for all units again, because what ran may have changed which there are and what they need. False where nothing
     /// is left to do. A unit is decided again where it needs one that got its result after this one was decided.
     fn list_again(&mut self) -> Result<bool> {
+        // What each unit made is read from its record.
+        self.engine.flush()?;
         self.plan = Plan::default();
         self.list(None)?;
         loop {
             let ready = self.plan.take(true);
             if ready.is_empty() {
+                self.engine.only(self.plan.all());
                 return Ok(self.plan.release() || self.plan.waiting().next().is_some());
             }
             for unit in ready {
                 let one = self.settled.get(&unit.unit);
-                let before = |one: &&Settled| {
-                    let mut needs = unit.needs.iter().map(|need| self.settled.get(need));
-                    needs.all(|need| need.is_some_and(|need| need.settled <= one.decided))
+                let is_before = |one: &Settled, other: &str| {
+                    self.settled.get(other).is_some_and(|other| other.settled <= one.decided)
                 };
-                let Some(one) = one.filter(before) else {
+                let needs = |one: &&Settled| unit.needs.iter().all(|need| is_before(one, need));
+                let Some(one) = one.filter(needs) else {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 };
+                // Two units can read from each other, so this counts once.
+                let is_read_late = self.plan.reads(&unit.unit).any(|other| !is_before(one, other));
+                if is_read_late && self.twice.insert(unit.unit.clone()) {
+                    self.plan.hold_back(&unit.unit)?;
+                    continue;
+                }
                 let is_good = one.end.is_good();
                 if is_good && unit.makes {
                     self.list(Some(&unit.unit))?;
