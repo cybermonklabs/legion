@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/e2e/internal/stepreport/stepreport.go
++++ b/packages/daemon/internal/agentsession/e2e/internal/stepreport/stepreport.go
+@@ -11,7 +11,7 @@
+ }
+ 
+ func Measure(s Sample) (harness, withTool time.Duration) {
+-	withTool = s.NextRequest.Sub(s.Answered)
++	withTool = s.NextRequest.Sub(s.Received)
+ 	harness = withTool - s.ToolRun
+ 	return harness, withTool
+ }
