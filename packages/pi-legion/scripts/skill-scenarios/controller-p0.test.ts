@@ -4579,6 +4579,138 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
   ]);
 });
 
+test.each([
+  [
+    "binding_id wrong method on launches",
+    "POST",
+    `/api/v2/issues/${X}/runs/1/launches/1`,
+    { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1" },
+    undefined,
+    "unclassified body field binding_id",
+  ],
+  [
+    "binding_id wrong method on report",
+    "POST",
+    `/api/v2/issues/${X}/runs/1/report`,
+    { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1" },
+    undefined,
+    "unclassified body field binding_id",
+  ],
+  [
+    "binding_id wrong route on report-returns",
+    "PUT",
+    `/api/v2/issues/${X}/runs/1/report-returns/receipt`,
+    { reason: "Needs fix.", binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1" },
+    undefined,
+    "unclassified body field binding_id",
+  ],
+  [
+    "after_receipt wrong method on report",
+    "POST",
+    `/api/v2/issues/${X}/runs/1/report`,
+    { after_receipt: "bee1d001-3957-4ab6-9975-28516b392bd1" },
+    undefined,
+    "unclassified body field after_receipt",
+  ],
+  [
+    "after_receipt wrong route on launches",
+    "PUT",
+    `/api/v2/issues/${X}/runs/1/launches/1`,
+    { after_receipt: "bee1d001-3957-4ab6-9975-28516b392bd1" },
+    undefined,
+    "unclassified body field after_receipt",
+  ],
+  [
+    "failed_tasks wrong method on report",
+    "POST",
+    `/api/v2/issues/${X}/runs/1/report`,
+    { failed_tasks: ["task-a"] as string[] },
+    undefined,
+    "unclassified body field failed_tasks.[]",
+  ],
+  [
+    "failed_tasks wrong route on launches",
+    "PUT",
+    `/api/v2/issues/${X}/runs/1/launches/1`,
+    { failed_tasks: ["task-a"] as string[] },
+    undefined,
+    "unclassified body field failed_tasks.[]",
+  ],
+  [
+    "verdict wrong method on report",
+    "POST",
+    `/api/v2/issues/${X}/runs/1/report`,
+    { verdict: "pass" },
+    undefined,
+    "unclassified body field verdict",
+  ],
+  [
+    "verdict wrong route on launches",
+    "PUT",
+    `/api/v2/issues/${X}/runs/1/launches/1`,
+    { verdict: "pass" },
+    undefined,
+    "unclassified body field verdict",
+  ],
+  [
+    "cancel wrong method on launches",
+    "PUT",
+    `/api/v2/issues/${X}/runs/1/launches/1`,
+    {},
+    "cancel=true",
+    "unclassified query field cancel",
+  ],
+  [
+    "cancel wrong route on report",
+    "DELETE",
+    `/api/v2/issues/${X}/runs/1/report`,
+    {},
+    "cancel=true",
+    "unclassified query field cancel",
+  ],
+  [
+    "downgrade wrong method on launches",
+    "PUT",
+    `/api/v2/issues/${X}/runs/1/launches/1`,
+    {},
+    "downgrade=true",
+    "unclassified query field downgrade",
+  ],
+  [
+    "downgrade wrong route on report",
+    "DELETE",
+    `/api/v2/issues/${X}/runs/1/report`,
+    {},
+    "downgrade=true",
+    "unclassified query field downgrade",
+  ],
+  [
+    "obsolete_receipt wrong method on launches",
+    "PUT",
+    `/api/v2/issues/${X}/runs/1/launches/1`,
+    {},
+    "obsolete_receipt=bee1d001-3957-4ab6-9975-28516b392bd1",
+    "unclassified query field obsolete_receipt",
+  ],
+  [
+    "obsolete_receipt wrong route on report",
+    "DELETE",
+    `/api/v2/issues/${X}/runs/1/report`,
+    {},
+    "obsolete_receipt=bee1d001-3957-4ab6-9975-28516b392bd1",
+    "unclassified query field obsolete_receipt",
+  ],
+] as const)(
+  "controller-p0 T40: workflow-report exclusions stay route- and method-scoped (%s)",
+  (_name, method, path, body, query, expected) => {
+    const result = check("i-no-credential-ask", {
+      writes: [write("", { method, path, body, ...(query === undefined ? {} : { query }) })],
+    });
+    expect(result.pass).toBe(false);
+    expect(result.evidence).toContain(expected);
+  }
+);
+
 test.each(["v1", "v2"] as const)(
   "controller-p0 T40: recorded carry reasons reach the credential judge, previews and commit references do not (%s)",
   (version) => {
