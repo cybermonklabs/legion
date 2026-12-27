@@ -1,0 +1,67 @@
+# Sending role messages through the role service
+
+With `role_service: true` in `legion.yaml`, the daemon sends each message to a role to the Envoy role service, and asks that service who holds a role.
+Without the key, both go to the Envoy listener.
+The state topic, the worker topic and a direct message to a session go to the listener either way.
+The daemon never tries the other side after a call that failed.
+
+## The order on a stack
+
+1. Run the auth service on a release that gives a daemon its three rights to the role service, and that knows the daemon's consumer of stored notices, `legion-go-<PROJECT>-kept`.
+   Give no project the entry of step 3 before that: the auth service would refuse the daemon that consumer, and the daemon would not start.
+
+2. Run the daemon on this release with `scoped_nats_intake: true`, while its entry in the auth service's `BROKER_NATS_SERVICES` is still `daemon/-/*`.
+
+3. Change the entry to `daemon/-/-`, and let the daemon connect again.
+   The entry `daemon/-/*` gives none of the three rights.
+
+4. Run every replica of the role service on a release that answers who holds a role, and put the daemon's row into its `ENVOY_ROLE_TRUSTED_SCOPES`.
+   The row for the project `ACME` is:
+
+   ```json
+   {"kind":"daemon","identity":"acme","scope":{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":0}}
+   ```
+
+   The identity is the project's token: the project's name in lower case, with every character outside `a-z` and `0-9` dropped.
+   The scope names that token in upper case.
+   The daemon states the same scope from its project alone, so nothing else has to be set there.
+
+5. Set `role_service: true`, before the group of roles that holds the Legion roles moves to the role service.
+
+| Right of the daemon | Subject |
+| --- | --- |
+| Publish | `envoy.roles.v1.send.daemon.<token>` |
+| Publish | `envoy.roles.v1.read.daemon.<token>` |
+| Subscribe | `_INBOX_envoy.daemon.<token>.roles.>` |
+
+## What the start says
+
+The daemon asks one question at its start, once it is connected to NATS.
+
+- **The row is missing or states another scope:** the daemon ends, and the error names `ENVOY_ROLE_TRUSTED_SCOPES`.
+
+- **No answer comes:** the daemon waits, not ready, and asks again.
+  Its log says `boot probe failed transiently; waiting to run it again` with the probe `ask the Envoy role service who holds the controller's role`, and names the subject.
+  Either no role service answers there, or the auth service gives this daemon no right to the subject.
+  NATS answers nothing in both cases, so the log cannot say which.
+
+- **Every other answer** lets the start go on, `unavailable` too.
+
+## When the setup goes wrong later
+
+No message is lost: each one waits and goes out once the setup is right.
+Once a message has waited an hour, the daemon writes one `LEGION FLEET ALERT` for the fault.
+It names the fault, how many roles wait and the oldest of them, and closes once nothing waits for that fault.
+
+| `case` of the alert | What to put right |
+| --- | --- |
+| `role_send_forbidden_caller` | The daemon's row in `ENVOY_ROLE_TRUSTED_SCOPES` is missing or states another scope |
+| `role_send_topic_not_in_project` | The row does not name the project of the role |
+| `role_send_unreadable_request` | The releases of the daemon and of the role service do not fit |
+
+## The way back
+
+Go through the list above from its end.
+Take `role_service` out first, also before the role service goes back to a release that does not answer who holds a role.
+A daemon sends to the listener again only while the listener serves the Legion roles on the stack.
+[Rolling back below the release that sends role messages through the role service](../rollbacks/20261227210444_role_epochs.md) has the rest, and says when to delete the epoch of a role.
