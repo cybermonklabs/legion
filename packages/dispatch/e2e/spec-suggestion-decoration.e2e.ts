@@ -7,7 +7,6 @@ import {
   createIssueArtifact,
   createProject,
   editArtifact,
-  listIssueAsks,
 } from "./api";
 import { documentEditor, markSpan } from "./editor";
 import { expect, test } from "./test";
@@ -135,11 +134,6 @@ Should we ship now?
     { ops: [{ op: "replace", find: "Use HTTP.", with: "Use gRPC." }] },
     { as: "agent" }
   );
-  await expect
-    .poll(async () => (await listIssueAsks(key)).filter((ask) => ask.block_artifact).length, {
-      message: "the Spec's own question was not opened",
-    })
-    .toBe(1);
 
   const alice = await asUser(browser, "alice");
   try {

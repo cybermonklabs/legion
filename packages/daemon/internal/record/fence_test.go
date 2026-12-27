@@ -355,8 +355,6 @@ var openTables = map[string]string{
 	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
 	"claims_queued_from_retired":  "the migration's rollback record, not read or written by facts",
-	"daemon_task_writes_removed":  "the migration's rollback record of removed task writes, read only by its way back",
-	"task_branch_rows_removed":    "the migration's rollback record of removed task branches, read only by its way back",
 }
 
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {

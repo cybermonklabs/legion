@@ -325,7 +325,9 @@ command runs as the Claude Code session that called it: the `open-asks` hook nam
 (`DISPATCH_HOST=claude`), and the command reads the session id from `CLAUDE_CODE_SESSION_ID`,
 which Claude Code sets fresh in every Bash command and moves to the new id on `/clear`, so a
 `DISPATCH_SESSION_ID` inherited from a parent session is ignored. A write that makes the session
-follow an ask prints `Following ask <id> on <issue>: …` once per ask, after its result; a result
+follow an ask prints `Following ask <id> on <issue>: …` once per ask, after its result, and a
+comment that first makes it follow a comment thread says `You now follow this thread`, with the
+`dispatch unfollow --comment <id>` that leaves it; a result
 longer than 25,000 characters is written to a file the output names. It reads the envoy.json
 below on every call. `dispatch login` acts as no session and reads no envoy.json, and
 `dispatch proxy` reads it only under `DISPATCH_TOKEN_BROKER=1`.
@@ -620,7 +622,7 @@ The `ended` case starts B only after A's first turn ends and an owner entry is p
 It requires A's plugin server to be the owner before A unloads.
 After that unload, it checks B's listing and nonce delivery, not the successor's identity.
 It prints the observed successor PID and command.
-The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
+The `first-prompt` case waits for all earlier standbys to stop before B's first prompt.
 The `single-mcp` case runs on 0.172.0, 0.173.0 and 0.174.0, with B's first prompt after A's first turn ends.
 It requires exactly one plugin MCP server and observes a standby start.
 After A unloads, A must leave both rosters while B stays listed and receives its nonce.

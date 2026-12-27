@@ -1,12 +1,6 @@
 kind: Fixed
 body: |-
-  The Inbox keeps its list mounted when its last row is dismissed, so the focus stays on the same element.
-  A short Inbox row's checkbox takes a press across its full 44 pixel square beside the reading pane.
-  Going Back to an issue before the page left it puts the focus on the issue page's opening row again, unless the reader has moved the focus.
-  The new issue page's Dashboard tab reuses the issue and coverage reads the page already made, so opening it no longer reads either a second time.
-  Browser tests follow the issue page's ten tabs, its document-scoped and batched reads and a sent message's first pending state, and the two-build test reads the previous release's Delivery list and closes the answer card.
   The draft stream tests hold the model's reply until a draft was sent, so a slow database read cannot hide it.
-  The test of the Spec page's Decision and ask reads waits for the Spec's own question to open before it opens the page.
   The two-process tests that stop a server retry the stop while a background job, such as the search upkeep, briefly holds the issue's lock.
   The two-process editing test measures its one-second deliveries with no other test beside it.
   The two-build tests that need the previous release skip before they set anything up when both builds are this one.

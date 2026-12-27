@@ -24,10 +24,6 @@ Each file's header says what it holds.
 | Dispatch | the stand-in the other live proofs use, which the daemon reads; where a proof asks, also a real scratch Dispatch that publishes its events on the rig's NATS as Dispatch's user, which every pane is told | `r.board`, `rigOptions.dispatch`, `r.scratch` |
 | The run's mark | `LEGION_E2E_RUN`, the run's work directory, which `lib/live-rig.sh` exports; the panes are told it (`localRuntime.environment`), and the listener and the nats-server carry it from the driver | `rigRunEnv`, `marked_processes` |
 
-The operator API serves public claim words and `inTurn` to callers that state the current contract; legacy callers receive stored supervision states without `inTurn`.
-The shared daemon HTTP helper declares the current contract; a direct request that reads a claim word declares it too, and one that sends no contract reads the stored state.
-A predicate that must tell ready from idle uses `claimHeldIn` with `r.d.stored(token)`, because the two share one public word and both run no turn.
-
 ## The inputs
 
 `lib/live-rig.sh` reads these:

@@ -164,10 +164,7 @@ interface Seeded {
   readonly priority: string;
 }
 
-async function seedEveryRoute(dist: Dist): Promise<Seeded> {
-  if (emits(dist, goingCardChunk)) {
-    expect(process.env.DISPATCH_E2E_MODELS, "the walk asks the stand-in answer model").toBe("fake");
-  }
+async function seedEveryRoute(): Promise<Seeded> {
   await setModelRules([
     {
       model: "stand-in-command-bar",
@@ -264,17 +261,6 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
-  if (emits(dist, deliveryPageChunk)) {
-    await sql(
-      `INSERT INTO delivery_pull_requests (
-         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-       ) VALUES
-         ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
-          '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, null, ARRAY[]::text[], false),
-         ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
-          '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`
-    );
-  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -293,7 +279,6 @@ interface Visit {
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
   readonly asks?: string;
-  readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
 
@@ -320,35 +305,6 @@ async function pressFor(page: Page, visit: Visit): Promise<void> {
   }
 }
 
-const deliveryWindow = { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" };
-
-async function dismissAnswer(page: Page): Promise<void> {
-  const bar = searchBar(page);
-  await expect(bar.getByTestId("going-answer-text")).toHaveText(shown.answer);
-  await page.keyboard.press("Escape");
-  await expect(bar).toBeHidden();
-}
-
-async function listDeliveries(page: Page): Promise<void> {
-  await page.getByRole("button", { exact: true, name: "List" }).click();
-  await expect(page).toHaveURL(
-    (url) =>
-      url.pathname === "/delivery" &&
-      url.searchParams.get("from") === deliveryWindow.from &&
-      url.searchParams.get("to") === deliveryWindow.to &&
-      url.searchParams.get("mode") === "list"
-  );
-  await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
-  for (const [row, title] of [
-    ["acme/widgets#1", "feat: a shipped widget"],
-    ["acme/widgets#2", "fix: a waiting widget"],
-  ] as const) {
-    await expect(
-      page.locator(`tbody tr[data-pr-row="${row}"]`).getByText(title, { exact: true })
-    ).toBeVisible();
-  }
-}
-
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 function highlightsCode(dist: Dist): boolean {
@@ -363,12 +319,6 @@ const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
-const deliveryPageChunk = /^\/assets\/DeliveryPage-[A-Za-z0-9_-]+\.js$/;
-
-function emits(dist: Dist, chunk: RegExp): boolean {
-  return [...dist.files.keys()].some((file) => chunk.test(file));
-}
-
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -376,8 +326,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
-  const answersInBar = emits(dist, goingCardChunk);
-  const deliveryPage = emits(dist, deliveryPageChunk);
+  const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -670,20 +619,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
-      after: async (page) => {
-        if (deliveryPage) await listDeliveries(page);
-        else await expect(page).toHaveURL(new URL("/", baseUrl).href);
-      },
-      loads: ["delivery-timeline", "delivery-list"],
       route: "/delivery",
-      shows: (page) =>
-        deliveryPage
-          ? [
-              heading(page, "Delivery timeline"),
-              page.getByTestId("delivery-chart").locator("canvas").first(),
-            ]
-          : [heading(page, "Inbox")],
-      url: deliveryPage ? `/delivery?${new URLSearchParams(deliveryWindow)}` : "/delivery",
+      shows: (page) => [
+        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
+      ],
+      url: "/delivery",
     },
     {
       route: "*",
@@ -700,9 +640,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {
-      after: async (page) => {
-        if (answersInBar) await dismissAnswer(page);
-      },
       asks: askedInBar,
       loads: ["answer-card"],
       press: (page) => page.getByRole("button", { name: /^Search/ }),
@@ -835,7 +772,7 @@ async function walk(
   assetProcess: DispatchProcess
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(dist), dist);
+  const planned = walkOf(await seedEveryRoute(), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -945,14 +882,13 @@ async function walk(
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
-          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0 || visit.after !== undefined) problems.push(String(error));
+        if (problems.length === 0) problems.push(String(error));
       }
       if (problems.length > 0) failures.push({ problems, url: visit.url });
     }
@@ -1154,7 +1090,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
+  const planned = walkOf(await seedEveryRoute(), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1304,12 +1240,11 @@ async function roll(
             { intervals: [20, 50, 100] }
           )
           .toBe(true);
-        if (refused.length === before.refused) await visit.after?.(page);
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0 || visit.after !== undefined) problems.push(String(error));
+        if (problems.length === 0) problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
       if (problems.length > 0) {

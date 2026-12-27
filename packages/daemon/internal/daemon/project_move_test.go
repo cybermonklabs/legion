@@ -292,23 +292,16 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		_, agent, _ := token.Cut()
 		role := claim.Role(agent)
 		key := idleRigKey(c.issue, string(role))
-		var carried []idleRigStart
-		if start, ok := rd.carried[token]; ok {
-			carried = []idleRigStart{start}
-		}
-		rows, err := moveStartsFor(r.project, token, carried, starts[key])
-		if err != nil {
-			t.Errorf("read the starts of %s: %v", token, err)
-			continue
+		rows := starts[key]
+		held, retried := rd.retried[token]
+		if retried {
+			rows = append([]idleRigStart{held}, rows...)
 		}
 		if len(rows) != 1 {
 			t.Errorf("%s was given %d starts from the %s release to the boot's, want one: %+v", key, len(rows), rd.name, rows)
 			continue
 		}
-		if len(carried) != 0 {
-			if token == r.token(m.unstarted) {
-				m.checkCarriedStartDelivered(t, rd, token, rows[0])
-			}
+		if retried {
 			continue
 		}
 		start := rows[0]
@@ -493,64 +486,6 @@ func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, 
 		seen.Registered != want || seen.RegisteredAt.Before(rd.restarted) {
 		t.Errorf("the claim of %s, whose launch the %s release cut short, stands %+v, its role process registered %d times, last at %s; want it running in the cluster %s on registration %d, made after the restart at %s",
 			issue.name, rd.name, c, seen.Registered, seen.RegisteredAt, cluster.prefix, want, rd.restarted)
-	}
-}
-
-func (m *projectMove) checkCarriedStartDelivered(t *testing.T, rd *moveRelease, token claim.Token, start idleRigStart) {
-	t.Helper()
-	before := rd.before[token]
-	if before.session != "" || before.registered != 0 || before.prompts != 0 {
-		t.Fatalf("the carried original start of %s had session %q, %d registrations and %d prompts before the release, want none",
-			token, before.session, before.registered, before.prompts)
-	}
-	delivery := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.id)
-	session := m.claimsNow()[token].session
-	var seen idleRigRole
-	moveEventually(t, "the moved claim "+string(token)+" taking and completing its original task "+delivery, func() bool {
-		seen = m.rig.agents.role(start.issue, string(start.request.Role))
-		return slices.ContainsFunc(seen.Prompts[before.prompts:], func(message idleRigMessage) bool {
-			return message.Delivery == delivery
-		}) && slices.ContainsFunc(seen.Turns, func(message idleRigMessage) bool {
-			return message.Delivery == delivery && message.Text == "turn_end"
-		})
-	})
-	var prompts, starts, ends int
-	var prompted, started, ended time.Time
-	check := func(message idleRigMessage) {
-		if message.Session != session || message.At.Before(rd.restarted) || message.At.Before(seen.RegisteredAt) {
-			t.Errorf("the original task %s of %s was recorded %+v, want session %q after the restart at %s and registration at %s",
-				delivery, token, message, session, rd.restarted, seen.RegisteredAt)
-		}
-	}
-	for _, message := range seen.Prompts[before.prompts:] {
-		if message.Delivery != delivery {
-			continue
-		}
-		prompts++
-		prompted = message.At
-		check(message)
-		if !strings.HasPrefix(message.Text, start.request.Task) {
-			t.Errorf("the moved claim %s was served task %q for %s, want its original task %q first, before the step's guidance",
-				token, message.Text, delivery, start.request.Task)
-		}
-	}
-	for _, message := range seen.Turns {
-		if message.Delivery != delivery {
-			continue
-		}
-		check(message)
-		switch message.Text {
-		case "turn_start":
-			starts++
-			started = message.At
-		case "turn_end":
-			ends++
-			ended = message.At
-		}
-	}
-	if prompts != 1 || starts != 1 || ends != 1 || started.Before(prompted) || ended.Before(started) {
-		t.Errorf("the moved claim %s recorded %s as %d prompts at %s, %d turn starts at %s and %d turn ends at %s, want one prompt followed by one completed turn",
-			token, delivery, prompts, prompted, starts, started, ends, ended)
 	}
 }
 

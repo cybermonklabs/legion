@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -835,86 +834,6 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 		t.Fatalf("the tester's processes outlived its stop: its beat moved from %s to %s while the reviewer's beats went on for half a second", stopped, again)
 	}
 	f.role("reviewer").stop(2)
-}
-
-func TestSingleRoleCredentialReplayUsesItsConfiguredGitHubDirectory(t *testing.T) {
-	t.Parallel()
-	root := credentialFiles(t, "ghs_first", "implement")
-	sibling := credentialFiles(t, "ghs_sibling", "review")
-	siblingBefore := filesUnder(t, sibling)
-	g := newSessionRig(t, Config{GHDir: root})
-	hosts := filepath.Join(root, "sjawhar", ghconfig.HostsFile)
-	before, err := os.Open(hosts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer before.Close()
-	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: map[string]string{
-		"sjawhar/config.yml": ghconfig.Config,
-		"sjawhar/hosts.yml":  ghconfig.Hosts("ghs_refreshed"),
-	}}
-	if answer, ok := g.answer(refresh).(shimwire.LauncherRefreshGitHubResult); !ok || !answer.OK || answer.ID != refresh.ID {
-		t.Fatalf("refresh answer %+v, want the single-role launcher to acknowledge its configured directory's update", answer)
-	}
-	marker := filepath.Join(t.TempDir(), "credential")
-	start := shimwire.LauncherStart{
-		ID: "start", Generation: 1,
-		Argv: []string{"/bin/sh", "-c", `cat "$LEGION_GH_OWNERS_DIR/sjawhar/hosts.yml" > "$1"`, "probe", marker},
-		Env:  []string{"LEGION_GH_OWNERS_DIR=" + root},
-	}
-	start.GitHubCredential = credentialFor("ghs_refreshed", waitBound(t))
-	if answer := g.start(start); !answer.OK {
-		t.Fatalf("start on the refreshed credential: %+v", answer)
-	}
-	if exit := g.awaitExit(1); exit.Code != 0 || exit.Signal != "" {
-		t.Fatalf("credential reader exit = %+v; launcher log: %s", exit, g.stderr.String())
-	}
-	body, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if token, err := ghconfig.TokenFromHosts(body); err != nil || token != "ghs_refreshed" {
-		t.Fatalf("the child read credential %q, %v, want ghs_refreshed", token, err)
-	}
-	body, err = io.ReadAll(before)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if token, err := ghconfig.TokenFromHosts(body); err != nil || token != "ghs_first" {
-		t.Fatalf("the open file before refresh holds credential %q, %v, want ghs_first", token, err)
-	}
-	if info, err := os.Stat(hosts); err != nil || info.Mode().Perm() != adoptedFileMode {
-		t.Errorf("refreshed hosts file: %v, %v, want an owner-read-only file", info, err)
-	}
-	if siblingAfter := filesUnder(t, sibling); !maps.Equal(siblingBefore, siblingAfter) {
-		t.Fatal("the single-role refresh changed the sibling's GitHub files")
-	}
-}
-
-func TestSingleRoleCredentialReplayRefusesAMissingGitHubDirectory(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"unconfigured", "missing configured directory"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := ""
-			if name == "missing configured directory" {
-				root = filepath.Join(t.TempDir(), "missing")
-			}
-			g := newSessionRig(t, Config{GHDir: root})
-			refresh := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: map[string]string{
-				"sjawhar/hosts.yml": ghconfig.Hosts("ghs_refreshed"),
-			}}
-			answer, ok := g.answer(refresh).(shimwire.LauncherRefreshGitHubResult)
-			if !ok || answer.OK || answer.ID != refresh.ID || !strings.HasPrefix(answer.Error, "write GitHub file sjawhar/hosts.yml: ") {
-				t.Fatalf("refresh answer %+v, want a refusal naming the unwritten GitHub file", answer)
-			}
-			if root != "" {
-				if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("the refresh created its missing root directory: %v", err)
-				}
-			}
-		})
-	}
 }
 
 func TestCredentialReplayUpdatesOnlyTheRunningSlotsOwnFiles(t *testing.T) {

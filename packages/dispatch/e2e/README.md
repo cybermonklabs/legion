@@ -625,10 +625,6 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
   bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
-The walks and the rolls choose two visits by the files of the web app the page came from.
-Where it holds GoingCard, the search visit reads the whole scripted answer and closes Search with Escape.
-Where it holds DeliveryPage, the `/delivery` visit opens a seeded window, requires the timeline's heading and chart, then opens List and reads its two pull requests; elsewhere `/delivery` must land on the Inbox.
-
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
 It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
 The walk and focus rows run either kind.

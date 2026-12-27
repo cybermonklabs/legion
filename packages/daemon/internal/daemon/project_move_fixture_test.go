@@ -42,7 +42,7 @@ type projectMove struct {
 	deliveryReady                                                          *atomic.Pointer[claim.Token]
 	push, answer, silent, clean, turn, stopped, old, unstarted, restarting idleRigIssue
 	retries                                                                map[string]chan idleRigCommand
-	carriedStarts                                                          map[claim.Token]idleRigStart
+	retryStarts                                                            map[claim.Token]idleRigStart
 }
 
 type moveWakeClock struct {
@@ -69,7 +69,6 @@ func (c moveWakeClock) At(at time.Time, f func()) supervise.Cancel {
 
 func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
-	legion := buildLegion(t)
 	setupBegan := time.Now()
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
@@ -107,11 +106,11 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
 	t.Logf("initial fixture and boot: %s", time.Since(setupBegan))
-	m := &projectMove{rig: rig, legion: legion, boundClock: boundClock, deliveryReady: &deliveryReady,
+	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady,
 		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), retries: map[string]chan idleRigCommand{},
-		carriedStarts: map[claim.Token]idleRigStart{}}
+		retryStarts: map[claim.Token]idleRigStart{}}
 	rig.launchIssues(slices.DeleteFunc(m.issues(), func(issue idleRigIssue) bool {
 		return issue.heldBack != nil
 	})...)
@@ -156,14 +155,11 @@ func (m *projectMove) retryInFlight(t *testing.T, issue idleRigIssue) {
 	if err != nil {
 		t.Fatalf("read the outbox's start rows after the retry of %s: %v", token, err)
 	}
-	written, err := moveStartsFor(r.project, token, seen[idleRigKey(issue.key, string(issue.role))])
-	if err != nil {
-		t.Fatalf("read the starts of the retry of %s: %v", token, err)
-	}
+	written := seen[idleRigKey(issue.key, string(issue.role))]
 	if len(written) != 1 {
 		t.Fatalf("the retry of %s wrote the start rows %+v, want the one start of its phase", token, written)
 	}
-	m.carriedStarts[token] = written[0]
+	m.retryStarts[token] = written[0]
 }
 
 func (m *projectMove) awaitLaunchInFlight(t *testing.T, issue idleRigIssue) {
@@ -418,7 +414,7 @@ type moveRelease struct {
 	restarted   time.Time
 	entryTask   string
 	heldThrough int64
-	carried     map[claim.Token]idleRigStart
+	retried     map[claim.Token]idleRigStart
 }
 
 func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
@@ -426,19 +422,8 @@ func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 	r := m.rig
 	r.awaitReportsSinceLastTurn()
 	rd := &moveRelease{name: name, before: m.claimsNow(), running: map[string][]claim.Role{}, asksBefore: m.askCounts(),
-		created: len(r.aimed().createdNames()), starts: r.watchStarts(), carried: m.carriedStarts}
-	m.carriedStarts = map[claim.Token]idleRigStart{}
-	token := r.token(m.unstarted)
-	if c := rd.before[token]; moveStarting(c.state) && c.session == "" && c.registered == 0 {
-		if start, queued := r.queuedStartFor(t, token); queued {
-			delivery := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.id)
-			if start.request.Task == "" || c.pending != "" && (c.pending != delivery || c.pendingTask != start.request.Task) {
-				t.Fatalf("the unfinished claim %s holds delivery %q, task %q. Queued start row %d carries task %q",
-					token, c.pending, c.pendingTask, start.id, start.request.Task)
-			}
-			rd.carried[token] = start
-		}
-	}
+		created: len(r.aimed().createdNames()), starts: r.watchStarts(), retried: m.retryStarts}
+	m.retryStarts = map[claim.Token]idleRigStart{}
 	for _, issue := range m.issues() {
 		rd.running[issue.key] = m.runningRoles(issue, rd.before)
 	}

@@ -51,9 +51,6 @@ Each concern goes through one module (paths under `web/src/`):
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
-  After a navigation the shell focuses the page's `main` (`focusPageMain` in `features/shell/roving.ts`), and the issue page may take that focus for its opening row (`ownPageMainFocus`).
-  That permission belongs to one arrival, the router's location object: Back to an issue whose page is still mounted is a new arrival with a permission of its own, and a navigation that continues the page the reader is on keeps the one it had.
-  A reader who acts or moves the focus ends the permission until the next arrival, so no late row or `main` focus takes the reader's place.
 
 ## What not to do
 

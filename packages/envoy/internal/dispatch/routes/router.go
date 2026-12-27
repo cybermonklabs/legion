@@ -58,6 +58,9 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
+// AppContext holds shared dependencies for the HTTP handlers. All fields are
+// read-only after BuildAppContext returns; per-request state lives on
+// *router.
 type AppContext struct {
 	SigningKey                     auth.SigningKeys
 	WebDistDir                     string
@@ -86,6 +89,9 @@ type AppContext struct {
 	rumIntakeURL                   url.URL
 }
 
+// AppContextOptions is the explicit-injection bundle startup_services.go assembles
+// after deciding which storage / config sources to use. The router takes
+// what it's given; selection logic stays in cmd/dispatch/startup_services.go.
 type AppContextOptions struct {
 	SigningKey                   auth.SigningKeys
 	WebDistDir                   string
@@ -151,6 +157,7 @@ type AppContextOptions struct {
 	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
+	IssueStreamBound             time.Duration
 	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
@@ -182,9 +189,13 @@ type AppContextOptions struct {
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
-	GitHubFacts                  githubapi.Facts
+	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
+	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
+	// answer.
+	GitHubFacts githubapi.Facts
 }
 
+// BuildAppContext bundles the shared HTTP-handler state.
 func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if opts.SigningKey.Empty() {
 		return nil, fmt.Errorf("BuildAppContext: SigningKey required")
@@ -283,6 +294,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		IssueStreamBound:             opts.IssueStreamBound,
 		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
@@ -372,6 +384,7 @@ type apiAssets struct {
 	store AssetStore
 }
 
+// DashboardAsset reads key alone from the store.
 func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, error) {
 	_, content, err := a.store.GetAsset(ctx, []string{key})
 	if errors.Is(err, ErrAssetNotFound) {
@@ -380,18 +393,30 @@ func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, erro
 	return content, err
 }
 
+// APIDeps is the API's dependencies that BuildAppContext parsed and New registers the routes
+// with. A pass that does what a route does outside a request (api.RunIssueAskRepair, which
+// restores the approval requests a reopen restores) runs on these, so it holds every field the
+// routes hold, the roots of The Spec among them.
 func (ctx *AppContext) APIDeps() api.Deps {
 	return ctx.apiDeps
 }
 
+// Architecture is the shared architecture importer the HTTP routes use, so
+// the server's five-minute sync ticker, the Refresh route and the sync tool
+// drive one importer, and so share one flight per source instead of each
+// fetching that source for itself.
 func (ctx *AppContext) Architecture() *architecture.Importer {
 	return ctx.apiDeps.Architecture
 }
 
+// GitHub is the shared GitHub App client the HTTP routes use (the architecture importer, the
+// REST proxy and the Settings access checks), so LEGION-567's delivery intake and reconcile sign
+// their own calls as the same App rather than loading credentials a second time.
 func (ctx *AppContext) GitHub() *githubapp.Client {
 	return ctx.apiDeps.GitHub
 }
 
+// ConflictWorker is the client the API and the merge-window evaluator share.
 func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
 	return ctx.apiDeps.ConflictWorker
 }
@@ -427,6 +452,14 @@ func (r *router) now() time.Time {
 	return time.Now()
 }
 
+// New returns an http.Handler that serves all dispatch routes, and the API server's background
+// work (api.Background): its Wait returns once every keyed write's handler and every delivery a
+// request left running past its answer has settled, and the delivery hub, every live socket and
+// their subscriptions, and the event stream relay have ended after the process lifetime is
+// cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
+// publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
+// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
+// everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux)
@@ -926,6 +959,8 @@ func pageTag(page []byte) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// DashboardBuild names the dashboard build (processes.Instance): the pageTag of the compiled
+// index.html, independent of any runtime configuration. It is "" when there is no readable index.
 func DashboardBuild(webDistDir string) string {
 	if webDistDir == "" {
 		return ""
@@ -947,6 +982,10 @@ func compressibleAsset(path string) bool {
 	return false
 }
 
+// CompressedCopyOf reports whether key names a compressed copy the build writes beside an asset
+// (assetEncodings), and returns the key of that asset. A copy is named for its asset, not for its
+// own bytes, and two compressors write different bytes for one asset, so two builds that share an
+// asset can hold different copies of it under one key (dashboard.Publish).
 func CompressedCopyOf(key string) (asset string, ok bool) {
 	for _, encoding := range assetEncodings {
 		if asset, ok := strings.CutSuffix(key, encoding.suffix); ok && compressibleAsset(asset) {
@@ -1157,6 +1196,7 @@ const (
 
 var apiV2Roots = []string{"/api/v2"}
 
+// RefuseWhileStarting answers an application request before the server opens its routes.
 func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
 }

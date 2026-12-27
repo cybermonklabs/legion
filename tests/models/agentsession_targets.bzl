@@ -4,7 +4,7 @@ load("//bazel/sh:defs.bzl", "deadline_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _AGENTSESSION_PARTS = {
-    "scripted": ["cpu:16", "exclusive-if-local"],
+    "scripted": ["cpu:16"],
     "inductive-init": ["cpu:2"],
     "inductive-false-init": ["cpu:2"],
     "inductive-gateway": ["cpu:2"],
@@ -45,7 +45,10 @@ def agentsession_targets(catalog_reads):
             ],
             data = catalog_reads + ["matrix-leg.sh"],
             deadline = 59,
-            tags = ["block-network"] + tags,
+            # Each part runs after all other work, alone. `bazel test` analyses the graph a second time
+            # when its options differ from those of the `bazel build` before it (ci.yaml), and a part
+            # that starts meanwhile gets half a CPU and runs out of its deadline.
+            tags = ["block-network", "exclusive-if-local"] + tags,
             test = "//bazel/sh:checkout.sh",
             tools = [
                 "git",

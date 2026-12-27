@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -79,7 +78,6 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	if op.Bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+op.Bearer)
 	}
-	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

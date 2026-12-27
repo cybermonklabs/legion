@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -239,68 +238,6 @@ func (w *startWatcher) seen() (map[string][]idleRigStart, error) {
 		byRole[key] = append(byRole[key], start)
 	}
 	return byRole, rows.Err()
-}
-
-func (r *idleWakeRig) queuedStartFor(t *testing.T, token claim.Token) (idleRigStart, bool) {
-	t.Helper()
-	rows, err := r.pool.Query(t.Context(),
-		`select id, issue, payload::text from outbox where kind = 'supervise' and payload->>'op' = 'start' order by id`)
-	if err != nil {
-		t.Fatalf("read the queued start of %s: %v", token, err)
-	}
-	defer rows.Close()
-	var found []idleRigStart
-	for rows.Next() {
-		var start idleRigStart
-		var payload string
-		if err := rows.Scan(&start.id, &start.issue, &payload); err != nil {
-			t.Fatalf("read a queued start row: %v", err)
-		}
-		if err := json.Unmarshal([]byte(payload), &start.request); err != nil {
-			t.Fatalf("decode queued start row %d: %v", start.id, err)
-		}
-		named, err := start.request.ClaimOf(r.project, start.issue)
-		if err != nil {
-			t.Fatalf("resolve the claim of queued start row %d: %v", start.id, err)
-		}
-		if named == token {
-			found = append(found, start)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the queued start of %s: %v", token, err)
-	}
-	if len(found) > 1 {
-		t.Fatalf("the unfinished launch of %s has the queued starts %+v, want at most one", token, found)
-	}
-	if len(found) == 0 {
-		return idleRigStart{}, false
-	}
-	return found[0], true
-}
-
-func moveStartsFor(project string, token claim.Token, batches ...[]idleRigStart) ([]idleRigStart, error) {
-	byID := map[int64]idleRigStart{}
-	var found []idleRigStart
-	for _, batch := range batches {
-		for _, start := range batch {
-			if previous, seen := byID[start.id]; seen {
-				if !reflect.DeepEqual(previous, start) {
-					return nil, fmt.Errorf("start row %d was recorded inconsistently: %+v and %+v", start.id, previous, start)
-				}
-				continue
-			}
-			byID[start.id] = start
-			named, err := start.request.ClaimOf(project, start.issue)
-			if err != nil {
-				return nil, fmt.Errorf("resolve the claim of start row %d: %w", start.id, err)
-			}
-			if named == token {
-				found = append(found, start)
-			}
-		}
-	}
-	return found, nil
 }
 
 func (r *idleWakeRig) letStart(issue idleRigIssue) {
