@@ -16,8 +16,10 @@ toolchain or module versions differ from a build's gives that build nothing and 
 package, and `seedcache exec` fails a build that took nothing.
 
 The action builds that test twice, the second time in another directory and from the seed, and keeps
-what the second build took (`seedcache keep`): go keys some of its entries by the paths of the build
-that wrote them, which no later action can take.
+what the second build took and does not name the first one's directory (`seedcache keep`): go keys
+some of its entries by the paths of the build that wrote them, which no later action can take, and
+writes such a path into the source it generates for a package with cgo. So two builds of a seed give
+the same bytes.
 
 go does not check an entry's content again when it reads it. Like every output of a build action, a
 seed is what the action that wrote it says it is.
@@ -87,7 +89,7 @@ mv -- "$first" "$first.moved"
 ln -s "${go%/bin/go}" "$first.moved/sdk"
 go=$first.moved/sdk/bin/go
 use "$first.moved"
-"$seedcache" keep "$out" "$go" test "$@" -c -o /dev/null ./module_seed
+"$seedcache" keep "$out" "${first##*/}" "$go" test "$@" -c -o /dev/null ./module_seed
 echo "go_module_seed: $(find "$out" -type f | wc -l) files, $(du -sm -- "$out" | cut -f1) MB, of $(($(wc -l <module_seed/seed_test.go) - 2)) packages and what they import" >&2
 """
 

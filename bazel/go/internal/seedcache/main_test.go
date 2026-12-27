@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -568,7 +569,7 @@ func TestKeepLeavesWhatTheCommandTook(t *testing.T) {
 	}
 	run(seed, "go", "build", "-trimpath", "container/list", "container/ring", "unicode", "unicode/utf8", "unicode/utf16")
 	before := len(snapshot(t, seed))
-	kept := run(filepath.Join(dir, "kept"), self, "keep", seed, "go", "build", "-trimpath", "math/bits")
+	kept := run(filepath.Join(dir, "kept"), self, "keep", seed, "a directory no entry names", "go", "build", "-trimpath", "math/bits")
 	after := snapshot(t, seed)
 	if len(after) == 0 || len(after) >= before/2 {
 		t.Fatalf("a seed of %d files holds %d once it keeps what math/bits takes\n%s", before, len(after), kept)
@@ -593,5 +594,30 @@ func TestKeepLeavesWhatTheCommandTook(t *testing.T) {
 	}
 	if again := run(filepath.Join(dir, "again"), self, "exec", seed, "go", "build", "-trimpath", "math/bits"); served(again) != served(kept) {
 		t.Fatalf("the kept seed serves another count:\n%s\nbefore it kept only that:\n%s", again, kept)
+	}
+}
+
+// TestKeepLeavesOutAnEntryThatNamesTheBuild keeps two taken entries, one of which holds a path of the
+// build that made it: that one would give each build of the seed other bytes.
+func TestKeepLeavesOutAnEntryThatNamesTheBuild(t *testing.T) {
+	seed := store(t.TempDir())
+	seedEntry(t, seed, id(1), id(2), []byte("an archive"), "")
+	seedEntry(t, seed, id(3), id(4), []byte("//line /sandbox/9/module-seed.kzCeBo/modcache/a.go:1:1"), "")
+	filepath.WalkDir(string(seed), func(path string, _ fs.DirEntry, _ error) error { return os.Chmod(path, 0o755) })
+	if err := seed.keep(map[string]bool{fmt.Sprintf("%x", id(1)): true, fmt.Sprintf("%x", id(3)): true}, "module-seed.kzCeBo"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := openSeed(string(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := held.get(id(1)); !ok {
+		t.Error("the seed lost the entry that names no path of its build")
+	}
+	if e, ok := held.get(id(3)); ok {
+		t.Errorf("the seed kept the entry that names its build's directory: %+v", e)
+	}
+	if _, err := os.Stat(seed.file(id(4), "-d")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the file of the entry left out: %v, want none", err)
 	}
 }

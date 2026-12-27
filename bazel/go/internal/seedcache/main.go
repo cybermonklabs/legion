@@ -10,11 +10,13 @@
 // and how many the seed did not hold, and fails a command that took none: the seed was then built
 // with other flags, another toolchain or other module versions, and the action compiled everything.
 //
-// "seedcache keep <seed> <command> [argument]..." does the same for the action that makes a seed, and
-// then leaves in the seed only the entries the command took. go keys some entries by the paths of the
-// build that wrote them, so a second build at other paths takes just what a later action can take, and
-// the seed's bytes do not depend on where it was built. The index entries, a small file each in a
-// GOCACHE, become the lines of one file, index, without their times: a seed is fetched file by file.
+// "seedcache keep <seed> <built in> <command> [argument]..." does the same for the action that makes a
+// seed, and then leaves in the seed only the entries the command took. go keys some entries by the
+// paths of the build that wrote them, so a second build at other paths takes just what a later action
+// can take. An entry whose content names <built in>, the directory the seed was built in, is left out
+// too: go writes that path into the source it generates for a package with cgo. So the seed's bytes do
+// not depend on where it was built. The index entries, a small file each in a GOCACHE, become the
+// lines of one file, index, without their times: a seed is fetched file by file.
 //
 // The paths seedcache returns are joined, not cleaned, and the seed is reached through a symbolic
 // link under GOCACHE: go copies, rather than renames after a chmod, a cached file it exports with
@@ -476,9 +478,9 @@ func readUses(dir string) (seeded, missed map[string]bool, err error) {
 	return actions["seeded"], actions["missed"], nil
 }
 
-func execute(name string, args []string) (seeded map[string]bool, err error) {
+func execute(args []string) (seeded map[string]bool, err error) {
 	if len(args) < 2 {
-		return nil, fmt.Errorf("usage: seedcache %s <seed> <command> [argument]...", name)
+		return nil, errors.New("usage: seedcache exec <seed> <command> [argument]..., or seedcache keep <seed> <built in> <command> [argument]...")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -513,7 +515,7 @@ func execute(name string, args []string) (seeded map[string]bool, err error) {
 	return seeded, nil
 }
 
-func (s store) keep(actions map[string]bool) error {
+func (s store) keep(actions map[string]bool, builtIn string) error {
 	kept := map[string]bool{}
 	var index []byte
 	for _, name := range slices.Sorted(maps.Keys(actions)) {
@@ -524,6 +526,13 @@ func (s store) keep(actions map[string]bool) error {
 		e, ok := s.get(action)
 		if !ok {
 			return fmt.Errorf("seedcache: the seed no longer holds %s", name)
+		}
+		content, err := os.ReadFile(e.path)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(content, []byte(builtIn)) {
+			continue
 		}
 		index = fmt.Appendf(index, "v1 %x %x %d 0\n", action, e.output, e.size)
 		kept[s.file(e.output, "-d")] = true
@@ -548,14 +557,19 @@ func (s store) keep(actions map[string]bool) error {
 }
 
 func command(args []string) error {
-	if len(args) == 0 || args[0] != "exec" && args[0] != "keep" {
-		return run(args)
-	}
-	seeded, err := execute(args[0], args[1:])
-	if err != nil || args[0] == "exec" {
+	switch {
+	case len(args) > 0 && args[0] == "exec":
+		_, err := execute(args[1:])
 		return err
+	case len(args) > 2 && args[0] == "keep":
+		seed, builtIn := args[1], args[2]
+		seeded, err := execute(append([]string{seed}, args[3:]...))
+		if err != nil {
+			return err
+		}
+		return store(seed).keep(seeded, builtIn)
 	}
-	return store(args[1]).keep(seeded)
+	return run(args)
 }
 
 func main() {
