@@ -138,11 +138,14 @@ func grantGitHubAppKMS(t *testing.T, signers secrets.KMSSigners) kmsGrant {
 
 // TestAFailedKMSReleaseQuotesNeitherCloudKMSNorItsLibrary: a release that Cloud KMS does not sign
 // is 502 MINT_FAILED with the bound key version and, where there is one, a status code, and one
-// line for the operator. A deadline is named by whichever of the call and its context ends first,
-// and kmssigntest.OtherVersion answers with the bound version's name and a "0" after it. Controls:
-// quote Cloud KMS's refusal, and "refused" is answered the fake's text; quote the key name that
-// Cloud KMS answered with, and "another key version" is answered it; wrap the library's error, and
-// "no client" is answered the file's path.
+// line for the operator, whose error field names that version too. A deadline is named by whichever
+// of the call and its context ends first, and kmssigntest.OtherVersion answers with the bound
+// version's name and a "0" after it. The warning of a public key that could not be read is another
+// line, and is not read here. Controls: quote Cloud KMS's refusal, and "refused" is answered the
+// fake's text; quote the key name that Cloud KMS answered with, and "another key version" is
+// answered it; wrap the library's error, and "no client" is answered the file's path. Quote all
+// three in the line's error alone, and the same rows fail on the line; log no error, and every
+// failed release's line misses the version.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -199,13 +202,20 @@ func TestAFailedKMSReleaseQuotesNeitherCloudKMSNorItsLibrary(t *testing.T) {
 				if len(row.codes) > 0 && !slices.ContainsFunc(row.codes, func(code string) bool { return strings.Contains(refused.Error, code) }) {
 					t.Errorf("POST values = %s, want one of the codes %q", body, row.codes)
 				}
+				if lines := errorLines(capture, "read grant values", requests.MintFailedMessage); !slices.Equal(lines, []string{requests.MintFailedMessage}) {
+					t.Fatalf("the failed release logged %q, want the one %q line", lines, requests.MintFailedMessage)
+				}
+				line := loggedAs(capture, requests.MintFailedMessage)[0]
+				if said := fmt.Sprint(line["error"]); !strings.Contains(said, g.version) {
+					t.Errorf("the failed release's line has the error %q, want one naming %s", said, g.version)
+				}
 				for _, foreign := range []string{kmssigntest.RefusalText, g.version + "0", path} {
 					if strings.Contains(string(body), foreign) {
 						t.Errorf("POST values = %s, want no %q, which is not the broker's own text", body, foreign)
 					}
-				}
-				if lines := errorLines(capture, "read grant values", requests.MintFailedMessage); !slices.Equal(lines, []string{requests.MintFailedMessage}) {
-					t.Errorf("the failed release logged %q, want the one %q line", lines, requests.MintFailedMessage)
+					if logged := fmt.Sprint(line); strings.Contains(logged, foreign) {
+						t.Errorf("the failed release logged %s, want no %q, which is not the broker's own text", logged, foreign)
+					}
 				}
 			})
 		}
