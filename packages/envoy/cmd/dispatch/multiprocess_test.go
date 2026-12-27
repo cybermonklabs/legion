@@ -5842,6 +5842,17 @@ func (h *listenerHold) next(t *testing.T, what string) heldRequest {
 	return testwait.Receive(t, what+" to reach the listener", h.arrived)
 }
 
+func (h *listenerHold) nextMatching(t *testing.T, what string, match func(string) bool, seen *[]heldRequest) heldRequest {
+	t.Helper()
+	for {
+		request := h.next(t, what)
+		*seen = append(*seen, request)
+		if match(request.subject) {
+			return request
+		}
+	}
+}
+
 func requireAbandoned(t *testing.T, held ...heldRequest) {
 	t.Helper()
 	for _, request := range held {
@@ -6250,24 +6261,38 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		pair.a.createProject(t, project, "Resumed deliveries")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned while sending", "spec")
 
+		var held []heldRequest
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"A direct message","delivery":"steer"}`)
 		direct := sends.next(t, "the direct message's send")
+		held = append(held, direct)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			fmt.Sprintf(`{"body":"A mention","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
-		mention := sends.next(t, "the mention's send")
-		pair.a.call(t, http.MethodPost, "/api/v1/broadcasts", fmt.Sprintf(
+		mention := sends.nextMatching(t, "the mention's send", func(subject string) bool {
+			return strings.Contains(subject, ":session:"+resumeSession.SessionID+":")
+		}, &held)
+		var created struct {
+			Recipients []struct {
+				Message struct {
+					ID string `json:"id"`
+				} `json:"message"`
+			} `json:"recipients"`
+		}
+		answer := pair.a.call(t, http.MethodPost, "/api/v1/broadcasts", fmt.Sprintf(
 			`{"body":"A broadcast","delivery":"steer","session_ids":[%q]}`,
 			resumeSession.SessionID), http.StatusCreated)
-		broadcast := sends.next(t, "the broadcast recipient's send")
+		if err := json.Unmarshal(answer, &created); err != nil || len(created.Recipients) != 1 || created.Recipients[0].Message.ID == "" {
+			t.Fatalf("decode the broadcast response: %v: %s", err, answer)
+		}
+		broadcast := model.MessageIdempotencyKey(created.Recipients[0].Message.ID, "steer")
 
 		holder.kill(t)
-		requireAbandoned(t, direct, mention, broadcast)
+		requireAbandoned(t, held...)
 		sends.Release()
 		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the direct message", direct.subject),
 			mentionDelivery("the mention", mention.subject),
-			messageDelivery("the broadcast recipient's message", broadcast.subject),
+			messageDelivery("the broadcast recipient's message", broadcast),
 		)
 	})
 
