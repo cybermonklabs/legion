@@ -359,49 +359,103 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	}
 }
 
-func TestAKeptDeliverysExpiryOfACarriedPostNoSessionOwnsSettlesItWithNoReceipt(t *testing.T) {
+// TestReleaseOnesExpiryPassSettlesAKeptRoleCopyWithNoIssue: one expiry pass settles, in the order
+// their kept copies ended, the queued attempt of a carried message to a role on no issue, that of
+// an issue message to the role behind it, and that of a moved issue message whose edit gave it a
+// mention of the role, whose attempt a comment intent names. The first has no owner to lock and
+// none to append a receipt on, so it is settled with no receipt. The cursor moves past all three.
+//
+// Production change that fails it: lock the owner of the first notice's post as of any other post.
+// The lock refuses a post with no owner, so the cursor stays and no notice is settled.
+func TestReleaseOnesExpiryPassSettlesAKeptRoleCopyWithNoIssue(t *testing.T) {
 	rig := newRoleRig(t)
+	ctx := context.Background()
 	role := "kept-delivery-unowned"
 	seedIssue(t, rig.database, "T-1", nil)
-	unowned := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage}
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'For the role, on no issue.', $1)
-		returning id::text
-	`, "role:"+role).Scan(&unowned.ID); err != nil {
-		t.Fatalf("create the message to role %s on no issue: %v", role, err)
+	message := func(issue *string, target string) string {
+		var id string
+		if err := rig.database.Pool.QueryRow(ctx, `
+			insert into messages (issue_key, author, body, target) values ($1, '{"kind":"user","id":"alice"}', 'For the role.', $2)
+			returning id::text
+		`, issue, target).Scan(&id); err != nil {
+			t.Fatalf("create the message to %s: %v", target, err)
+		}
+		return id
 	}
+	unowned := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message(nil, "role:"+role)}
 	owned := seedRolePost(t, rig.database, listenerwire.DispatchPostMessage, role)
-	queuedUnder := func(kept bus.StoredMessage) roleAttempt {
-		return roleAttempt{attempt: 1, delivery: "aside", session: "", envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull}
+	edited := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: message(new("T-1"), "session:ses_first_target")}
+	kept := map[string]bus.StoredMessage{}
+	queued := func(post listenerwire.DispatchPost, unpinned string) []roleAttempt {
+		return []roleAttempt{{attempt: 1, delivery: "aside", session: unpinned, envelope: envelopeOf(t, kept[post.ID]).EventID, state: model.DeliveryStateQueued, failure: sqlNull}}
 	}
-	keptUnowned, keptOwned := keepDelivery(t, rig, role, unowned), keepDelivery(t, rig, role, owned)
-	seedRoleAttempts(t, rig.database, unowned, role, queuedUnder(keptUnowned))
-	seedRoleAttempts(t, rig.database, owned, role, queuedUnder(keptOwned))
+	expired := func(attempts []roleAttempt) []roleAttempt { return []roleAttempt{expiredAttempt(attempts[0])} }
+	for _, post := range []listenerwire.DispatchPost{unowned, owned, edited} {
+		kept[post.ID] = keepDelivery(t, rig, role, post)
+	}
+	seedRoleAttempts(t, rig.database, unowned, role, queued(unowned, "")...)
+	seedRoleAttempts(t, rig.database, owned, role, queued(owned, "")...)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into comment_mentions (comment_id, target, delivery, added_at) values ($1, $2, 'aside', now())
+	`, edited.ID, "role:"+role); err != nil {
+		t.Fatalf("add the edit's mention: %v", err)
+	}
+	attempts := beginPostAttemptFixture(t, rig.database, edited.ID)
+	number, local := reservePostAttemptFixture(t, attempts, edited.ID, "role:"+role, 1, 1)
+	if _, err := attempts.Exec(ctx, `
+		insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, envelope_id, state)
+		values ($1, $2, $3, $4, 'aside', $5, 'queued')
+	`, edited.ID, "role:"+role, local, number, envelopeOf(t, kept[edited.ID]).EventID); err != nil {
+		t.Fatalf("seed the attempt of the edit's mention: %v", err)
+	}
+	commitPostAttemptFixture(t, attempts)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, state, settled_at)
+		values ('comment', $1, $2, 1, null, 'issue:T-1', 0, $3, 'mention', 'aside', false, $1 || ':aside', now(), 'queued', now())
+	`, edited.ID, "role:"+role, role); err != nil {
+		t.Fatalf("seed the comment intent of the edit's mention: %v", err)
+	}
 	outbox := holding(t, rig.deps())
 	subscription, unsubscribe := rig.broker.Subscribe()
 	defer unsubscribe()
-	expire(t, rig.client, role, keptUnowned)
-	expire(t, rig.client, role, keptOwned)
+	for _, post := range []listenerwire.DispatchPost{unowned, owned, edited} {
+		expire(t, rig.client, role, kept[post.ID])
+	}
 	notice := lastNotice(t, rig, bus.KeptExpiredSubject(role))
 
 	passExpiries(t, outbox)
 
-	if got, want := roleAttempts(t, rig.database, unowned), []roleAttempt{expiredAttempt(queuedUnder(keptUnowned))}; !slices.Equal(got, want) {
+	if got, want := roleAttempts(t, rig.database, unowned), expired(queued(unowned, "")); !slices.Equal(got, want) {
 		t.Fatalf("the carried post's attempts are %+v, want %+v", got, want)
 	}
 	if receipts := deliveryReceipts(t, rig.database, unowned); len(receipts) != 0 {
 		t.Fatalf("the carried post no session owns has receipts %+v, want none", receipts)
 	}
 	var owner *string
-	if err := rig.database.Pool.QueryRow(context.Background(), `select direct_session_id from comments where id = $1`, unowned.ID).Scan(&owner); err != nil || owner != nil {
+	if err := rig.database.Pool.QueryRow(ctx, `select direct_session_id from comments where id = $1`, unowned.ID).Scan(&owner); err != nil || owner != nil {
 		t.Fatalf("the carried post's owner session is %v (%v), want none still", owner, err)
 	}
-	checkKeptDeliverySettled(t, rig, subscription, owned, role,
-		[]roleAttempt{expiredAttempt(queuedUnder(keptOwned))}, []roleAttempt{queuedUnder(keptOwned)})
+	var appended []int64
+	for _, post := range []struct {
+		listenerwire.DispatchPost
+		unpinned string
+	}{{owned, ""}, {edited, sqlNull}} {
+		before := queued(post.DispatchPost, post.unpinned)
+		if got := roleAttempts(t, rig.database, post.DispatchPost); !slices.Equal(got, expired(before)) {
+			t.Fatalf("%s %s's attempts are %+v, want %+v", post.Kind, post.ID, got, expired(before))
+		}
+		receipts := deliveryReceipts(t, rig.database, post.DispatchPost)
+		checkExpiredReceipts(t, receipts, post.DispatchPost, role, before, model.KeptDeliveryExpiredError(false))
+		appended = append(appended, receiptIDs(receipts)...)
+	}
+	if published := publishedReceipts(subscription, receiptType); !slices.Equal(published, appended) {
+		t.Fatalf("the expiry pass published receipts %v, want the ones it appended, %v", published, appended)
+	}
 	if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
-		t.Fatalf("the expiry cursor is %d, want it past both notices, at %d", cursor, notice)
+		t.Fatalf("the expiry cursor is %d, want it past the three notices, at %d", cursor, notice)
 	}
 }
+
 func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
