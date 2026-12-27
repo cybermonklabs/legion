@@ -8,7 +8,7 @@ import type { Scenarios } from "./host-records-scenarios";
 
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-async function startBusyTurn({ model }: Scenarios, host: Host): Promise<string> {
+export async function startBusyTurn({ model }: Scenarios, host: Host): Promise<string> {
   const busy = `HOST-RECORDS-TERMINAL-BUSY-${randomUUID()}`;
   model.hold(busy);
   await host.prompt(busy);
@@ -170,7 +170,7 @@ async function busyNote(scenarios: Scenarios, host: Host, { name, hold }: (typeo
 }
 
 async function failedAppend(scenarios: Scenarios, host: Host): Promise<void> {
-  const { model, relay } = scenarios;
+  const { relay } = scenarios;
   const marker = `HOST-RECORDS-TERMINAL-busy-picture-${randomUUID()}`;
   const words = `${marker}\n${await uploadPicture(scenarios)}`;
   const busy = await startBusyTurn(scenarios, host);

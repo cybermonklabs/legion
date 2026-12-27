@@ -23,7 +23,10 @@ After SQL captures finish, the schedule releases the hold and requires `done`.
 It also requires the real keeper to refuse a capability request for another session.
 `startup-proof.json` retains both boundaries, the row, completion, capability and ordered relay answer.
 
-The remaining schedules cover burst ordering, bridge echoes, follows, record loss, keeper fencing and save behaviour.
+The remaining schedules cover bridge echoes, follows, record loss, keeper fencing and save behaviour.
+After an outage, `again` brings each message at a new sequence, so that a second row written late fails the schedule.
+`burst-admission` runs behind a busy reply, first through the bridge, which gives Claude Code one message for each step and has to keep their order, and then at a terminal, which writes them into the running turn, so that the next model request has to hold all 16 in order.
+After its records are deleted, a session or its fork also gets a new message of its own.
 `marked-card-fork` forks at a terminal, because the bridge of a Legion pane takes no second session id.
 `bridge-repeat-echo` sends its first message until Claude Code takes it, because Claude Code can end its step before it takes the line.
 The [Claude handled helper](host-records-claude-handled.md), and the transition and terminal helpers, hold the longer schedules.

@@ -176,6 +176,8 @@ export class CodexScenarios {
     await host.capture("outage-held");
     host.clearControl();
     for (const sent of [first, later]) { await this.shown(host, sent.words); await this.committed(host, sent.delivery); await this.relay.done(sent.delivery); }
+    await host.idle();
+    for (const sent of [first, later]) await this.repeated(host, sent);
     await host.capture("outage-recovered");
   }
   private async burst(host: CodexHost): Promise<void> {

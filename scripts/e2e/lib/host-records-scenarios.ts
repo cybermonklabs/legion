@@ -10,7 +10,7 @@ import { measureReceipts, readReceiptWorkload, RECEIPT_LIMIT_MS, type ReceiptWor
 import { Relay } from "./host-records-relay-wire";
 import { returnAndBack } from "./host-records-return";
 import { eligible, type Json, jsonl, matching, record, Refusal, rowText, until } from "./host-records-runtime";
-import { originCollision, sourceCollisions, terminalRetained } from "./host-records-terminal";
+import { originCollision, sourceCollisions, startBusyTurn, terminalRetained } from "./host-records-terminal";
 import { databaseRestore, expiryLosses, legacyTakeover, lossesTold, quotedNative, reconnectLosses, requireKeyedGaps, rollback, stopRetry } from "./host-records-transitions";
 import { unreadLosses } from "./host-records-unread-losses";
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
@@ -103,6 +103,13 @@ export class Scenarios {
       rowBoundary, recordBoundary, durableBeforeDoneAt, done, wrongSession: rejected,
     }, null, 2), { mode: 0o600 });
   }
+  /** Brings a message again at a new sequence, and requires its one row. */
+  async again(host: Host, delivery: Json, words: string): Promise<void> {
+    const floor = this.relay.deliveries.length;
+    await this.relay.replay(delivery, host.id);
+    await this.relay.done(await this.relay.delivery(host.id, words, floor));
+    await this.shown(host, words);
+  }
   async outage(host: Host, operation: string, exposed = false): Promise<void> {
     const words = marker(operation);
     const from = jsonl(await host.file("events")).length;
@@ -116,6 +123,7 @@ export class Scenarios {
     await host.clearControl();
     await this.shown(host, words); await this.shown(host, second);
     await this.committed(host, delivery); await this.relay.done(delivery); await this.relay.done(queued);
+    await this.again(host, delivery, words); await this.again(host, queued, second);
     await host.capture("outage-recovered");
   }
   async crash(host: Host, operation: string, input: CrashInput = "session", queueControl = false, evidence = ""): Promise<void> {
@@ -227,24 +235,30 @@ export class Scenarios {
       target.forkFrom = host.id;
       await target.start();
     } else await host.start(true);
-    const floor = this.relay.deliveries.length;
-    await this.relay.replay(delivery, target.id);
-    const replay = await this.relay.delivery(target.id, words, floor);
-    await this.relay.done(replay);
+    await this.again(target, delivery, words);
     await target.capture("rebuilt-records");
-    const shown = matching(await target.stored("transcript"), target.id, words).length;
-    assert.equal(shown, 1, `The card of the lost record showed ${shown} times`);
+    const own = marker("after-record-loss");
+    const mail = await this.send(target, own);
+    await this.shown(target, own); await this.committed(target, mail); await this.relay.done(mail);
   }
-  async burst(host: Host): Promise<void> {
-    const busy = marker("busy"); this.model.hold(busy);
-    await host.prompt(busy);
-    await until("the real model request held busy", () => this.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy)) ? true : undefined);
+  /** Behind a busy reply, the bridge gives Claude Code one message for each step. A terminal writes them into the turn, so the next step holds them all. */
+  async burst(host: Host, atTerminal = false): Promise<void> {
+    const busy = await startBusyTurn(this, host);
     const messages = Array.from({ length: 16 }, (_, index) => marker(`burst-${String(index).padStart(2, "0")}`));
     const deliveries: Json[] = [];
     for (const words of messages) deliveries.push(await this.send(host, words));
-    for (const delivery of deliveries) this.relay.assertHeld(delivery);
+    if (atTerminal) for (const words of messages) await this.shown(host, words);
+    else for (const delivery of deliveries) this.relay.assertHeld(delivery);
+    const before = this.model.requests.length;
     this.model.release(busy);
-    for (let index = 0; index < messages.length; index++) { await this.shown(host, messages[index]!); await this.relay.done(deliveries[index]!); }
+    for (const [index, words] of messages.entries()) { await this.shown(host, words); await this.relay.done(deliveries[index]!); }
+    if (atTerminal) await until("the whole burst, in order, in the first step that follows the reply", () => {
+      const next = this.model.requests.slice(before).map((row) => JSON.stringify(row.input.messages)).find((sent) => messages.some((words) => sent.includes(words)));
+      if (next === undefined) return undefined;
+      const places = messages.map((words) => next.indexOf(words));
+      assert(places.every((place, index) => place >= 0 && (index === 0 || place > places[index - 1]!)), `The step after the reply did not hold the whole burst in order: ${JSON.stringify(places)}`);
+      return true;
+    });
     const raw = await host.stored("transcript");
     const positions = messages.map((words) => raw.indexOf(words));
     assert(positions.every((position, index) => index === 0 || position > positions[index - 1]!), "The admitted burst reordered messages");
@@ -367,7 +381,13 @@ export class Scenarios {
         case "queue-operation-only": await this.crash(host, "after-confirmRow", "session", true); break;
         case "replacement-fence": await this.replacement(host); break;
         case "record-deleted": case "marked-card-fork": await this.loss(host, schedule.name); break;
-        case "burst-admission": await this.burst(host); break;
+        case "burst-admission": {
+          await this.burst(host);
+          const terminalHost = this.host(join(host.dir, "terminal"), true);
+          await terminalHost.start();
+          await this.burst(terminalHost, true);
+          break;
+        }
         case "bridge-repeat-echo": await this.echo(host); break;
         case "restart-backlog": await this.follows(host, false); break;
         case "new-session": await this.follows(host, true); break;
@@ -384,7 +404,7 @@ export class Scenarios {
         }
         case "after-answer": {
           const words = marker("after-answer"); const delivery = await this.send(host, words); await this.shown(host, words); await this.committed(host, delivery); await this.relay.done(delivery);
-          const pWords = marker("after-answer-person"); const pSent = await this.relay.person(host.id, pWords, "steer"); const pDelivery = await this.relay.delivery(host.id, pWords); await this.shown(host, pWords); await this.committed(host, pDelivery); await this.relay.done(pDelivery);
+          const pWords = marker("after-answer-person"); await this.relay.person(host.id, pWords, "steer"); const pDelivery = await this.relay.delivery(host.id, pWords); await this.shown(host, pWords); await this.committed(host, pDelivery); await this.relay.done(pDelivery);
           await host.capture("after-answer"); const uid = host.uid; await host.kill(); await host.start(true);
           if (host.placement === "pod") assert.notEqual(host.uid, uid, "A restart reused the old pod and disposable disk");
           for (const [sent, text] of [[delivery, words], [pDelivery, pWords]] as const) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { follow, handled } from "./host-records-claude-handled";
+import { follow, handled, interests } from "./host-records-claude-handled";
 import { NatsGate } from "./host-records-codex-nats";
 import { eligible, type Json, jsonl, matching, record, Refusal, rowText, until } from "./host-records-runtime";
 import { Host, type Rig } from "./host-records-host";
@@ -402,6 +402,8 @@ export async function rollback(scenarios: Scenarios, host: Host): Promise<void> 
     const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
     return interests.topics?.includes(topic1) ? true : undefined;
   });
+  const topic0 = `notifications.team.host-records-rb0-${randomUUID()}`;
+  await follow(scenarios, host, topic0);
   const m1 = tag("rb-new-1");
   const d1 = await scenarios.send(host, m1);
   await scenarios.shown(host, m1, 1);
@@ -421,13 +423,16 @@ export async function rollback(scenarios: Scenarios, host: Host): Promise<void> 
     const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
     return interests.topics?.includes(topic2) ? true : undefined;
   });
+  await follow(scenarios, oldHost, topic0, true);
   const m2 = tag("rb-old-2");
-  await scenarios.send(oldHost, m2);
+  const d2 = await scenarios.send(oldHost, m2);
   await until("old image periodic save wrote m2 to SQL", async () => matching(await oldHost.stored("transcript"), host.id, m2).length === 1 ? true : undefined, 90_000);
   await oldHost.capture("old-image-active");
 
   const t2Backlog = tag("rb-t2-backlog");
   await scenarios.relay.publish(host.id, t2Backlog, {}, topic2);
+  const t0Backlog = tag("rb-t0-left-on-the-old-image");
+  await scenarios.relay.publish(host.id, t0Backlog, {}, topic0);
 
   await scenarios.stackCommand("listener-stop");
   const newHost = scenarios.host(join(host.dir, "reupgraded"), false, host.id, host.run);
@@ -441,8 +446,10 @@ export async function rollback(scenarios: Scenarios, host: Host): Promise<void> 
   await newHost.awaitRegistered();
 
   await scenarios.shown(newHost, t2Backlog, 1);
-  assert.equal(matching(await newHost.stored("transcript"), host.id, m1).length, 1);
-  assert.equal(matching(await newHost.stored("transcript"), host.id, m2).length, 1);
+  await scenarios.again(newHost, d1, m1);
+  await scenarios.again(newHost, d2, m2);
+  assert.equal(matching(await newHost.stored("transcript"), host.id, t0Backlog).length, 0, "A post showed on a topic that the agent left on the old image");
+  assert(!(await interests(scenarios, newHost)).includes(topic0), "The listener's row took a topic back that the agent left on the old image");
 
   const staleOldWords = tag("rb-old-keeper-stale");
   await oldHost.prompt(staleOldWords);

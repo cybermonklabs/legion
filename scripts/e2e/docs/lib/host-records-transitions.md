@@ -15,6 +15,7 @@ Claude Code lists every command to the model with its description, so the probe 
 `quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
 
 `rollback` requires pod placement and an immutable base image.
+On the base image the agent leaves a topic, and under the candidate again a post on that topic does not show, the listener does not list it, and the messages of both images show nothing when they come again.
 It runs candidate, base and candidate hosts against the isolated SQL session store, checks that listener unavailability delays takeover, and checks that an old live keeper cannot overwrite the replacement's saved bytes.
 `expiryLosses` uses real JetStream expiry for two losses, checks stable gap counts after restart, and keeps a quiet-session control.
 `reconnectLosses` instead cuts only the losing session's NATS route twice, and uses the schedule's own host as the quiet control.
