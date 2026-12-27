@@ -26,7 +26,9 @@ export class Relay {
       if (message.reply) relay.replySubjects.add(message.reply);
       record(evidence, { kind: "delivery", ...row });
     } });
-    for (const subject of ["notifications.envoy.relayreply.>", "_INBOX.>"]) relay.connection.subscribe(subject, { callback(error, message) {
+    // NATS gives the next message to an ended pull's request for as long as anyone listens on that pull's inbox,
+    // `_INBOX.<id>`. These subjects reach every reply, `_INBOX.<id>.<session>.<token>`, and no such inbox.
+    for (const subject of ["notifications.envoy.relayreply.>", "_INBOX.*.*.>"]) relay.connection.subscribe(subject, { callback(error, message) {
       if (error) { relay.failure = error; return; }
       if (!relay.receiptObserver && !relay.replySubjects.has(message.subject)) return;
       const row = { at: Date.now(), subject: message.subject, data: codec.decode(message.data) };
@@ -116,7 +118,8 @@ export class Relay {
     return { envelope, ack };
   }
   async deliverDirectly(session: string, rawEnvelope: string, options: { subject?: string; streamId?: string; streamSeq?: number; storedAt?: string } = {}): Promise<Json> {
-    const reply = `_INBOX.hostrecords.${randomUUID()}`;
+    // A session's NATS grant lets it answer only on a reply subject of its own.
+    const reply = `_INBOX.hostrecords.${session}.${randomUUID()}`;
     this.replySubjects.add(reply);
     const hdr = natsHeaders();
     hdr.set("Envoy-Subject", options.subject ?? `notifications.agent.${session}`);

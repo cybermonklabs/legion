@@ -3,6 +3,9 @@
 `Relay` publishes test mail and observes the real relay in the [local proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
 `Relay.open(rig, evidence)` connects to `rig.localNats` and subscribes to delivery, reply and host-frame subjects.
 It records deliveries and replies, matching answers only to reply subjects seen in a delivery.
+It subscribes to `_INBOX.*.*.>`, which reaches the listener's reply subjects (`_INBOX.<id>.<session>.<token>`, or one token more), and never to `_INBOX.>`.
+That wider subject also covers the inbox of a consumer pull, and NATS keeps an ended pull's request for as long as anything listens there.
+After a host's restart the next message then goes to that request, and the session gets it only after the consumer's 60-second ack wait.
 It does not implement the listener or host's settlement rules.
 
 `agent`, `person`, `retryPerson`, `messageThread` and `interrupt` call the isolated listener or scratch Dispatch APIs.
@@ -14,6 +17,7 @@ HTTP requests have a 30-second deadline; the shared `post` and `get` methods ret
 
 `publish` stores a fresh envelope in JetStream; `replay` republishes the same envelope at a new sequence as an ordinary repeat.
 `deliverDirectly` sends a relay-shaped frame to the host with an independent reply inbox and caller-selectable stream metadata.
+Its reply subject names the session, because a session that connects with a broker token may answer only on `_INBOX.*.<session>.>`.
 This direct path tests host decisions that stream or listener deduplication could otherwise conceal; it is not operator replay.
 Unless the caller names another stream, the frame names the stream `direct-host-delivery`, so its high sequence never becomes a position in the real stream.
 The host therefore tells its agent, correctly, that the stream was recreated, and that notice in a transcript is no fault.

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 
@@ -105,19 +105,6 @@ const server = Bun.serve({ hostname: launch.bind ?? "127.0.0.1", port: launch.co
     if (body.requestedSave !== "periodic-only") return new Response("requestedSave must be periodic-only", { status: 400 });
     writeFileSync(`${root}/proof/keeper-control.json`, JSON.stringify(body));
     return Response.json({ written: true });
-  }
-  if (request.method === "POST" && url.pathname === "/signal") {
-    const { signal } = await request.json();
-    if (signal !== "SIGSTOP" && signal !== "SIGCONT") return new Response("signal must be SIGSTOP or SIGCONT", { status: 400 });
-    const pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
-      try {
-        const own = readFileSync(`/proc/${name}/environ`, "utf8").split("\0").includes(`HOST_RECORDS_RUN=${launch.run}`);
-        return own && /\/claude(?: \(deleted\))?$/.test(readlinkSync(`/proc/${name}/exe`)) ? [Number(name)] : [];
-      } catch (error) { if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return []; throw error; }
-    });
-    if (pids.length !== 1) return new Response(`Expected one native Claude process, found ${pids.length}`, { status: 409 });
-    process.kill(pids[0]!, signal);
-    return Response.json({ pids, signal });
   }
   if (request.method === "POST" && url.pathname === "/control") {
     const body = await request.json();
