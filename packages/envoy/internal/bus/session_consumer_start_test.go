@@ -232,6 +232,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		waitForAckPending(t, consumers, session, 1)
 		capture.take(t, replyAfterDelivery, consumerAPI("INFO", name))
 		waitForStoredState(t, owner, session)
+		leaveARequestWaiting(t, owner.Conn, consumers, session)
 		before := consumerInfo(t, consumers, session)
 		capture.take(t, replyBeforeRecreation, consumerAPI("INFO", name))
 
@@ -372,6 +373,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		waitForStoredState(t, owner, session)
+		leaveARequestWaiting(t, owner.Conn, consumers, session)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 		_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
 		consumers.SetCreateFault(nil)

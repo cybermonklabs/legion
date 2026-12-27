@@ -25,8 +25,43 @@ import (
 
 var errCreateFault = errors.New("create fault injected by the test")
 
+func leaveARequestWaiting(t *testing.T, conn *natsgo.Conn, sessionID string) {
+	t.Helper()
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("no consumer name for %s", sessionID)
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	waiting := func() int {
+		t.Helper()
+		info, err := js.ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return info.NumWaiting
+	}
+	inbox := conn.NewInbox()
+	sub, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatalf("subscribe the waiting request's inbox: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	before := waiting()
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, []byte(`{"batch":1000}`)); err != nil {
+		t.Fatalf("send the pull request that waits: %v", err)
+	}
+	testwait.Until(t, "the server to hold one more pull request of "+sessionID, func() (string, bool) {
+		now := waiting()
+		return fmt.Sprintf("%d requests waiting, %d before", now, before), now > before
+	})
+}
+
 func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan struct{} {
 	t.Helper()
+	leaveARequestWaiting(t, rig.harness.client.Conn, sessionID)
 	name, _ := bus.SessionConsumerName(sessionID)
 	failed := make(chan struct{}, n)
 	var mu sync.Mutex

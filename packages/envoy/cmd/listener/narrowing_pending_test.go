@@ -156,6 +156,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
 		}
+		leaveARequestWaiting(t, raw, session)
 		name, _ := bus.SessionConsumerName(session)
 		consumers := rig.deps.consumers.consumers
 		consumers.SetCreateFault(func(consumer string) error {
@@ -207,6 +208,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			if info, err := rig.consumers.Info(ctx, tc.session); err != nil || info.NumAckPending != 1 {
 				t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", tc.session, info, err)
 			}
+			leaveARequestWaiting(t, raw, tc.session)
 			name, _ := bus.SessionConsumerName(tc.session)
 			consumers := rig.deps.consumers.consumers
 			restartCtx, endRestart := context.WithCancel(ctx)
@@ -278,6 +280,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
 		}
+		leaveARequestWaiting(t, raw, session)
 		name, _ := bus.SessionConsumerName(session)
 		consumers := rig.deps.consumers.consumers
 		consumers.SetDeleteSendFault(func(consumer string) error {

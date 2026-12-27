@@ -259,13 +259,13 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 	p.a.Control.Release(t, hold.ID)
 	for _, text := range []string{"O1 f", "O1 g"} {
 		if frame := nextOf(t, stand, text); frame.Msg.Header.Get(bus.RelayHeaderDelivered) != "1" {
-			t.Errorf("the copy of %s after recreation has Envoy-Delivered %q, want 1", text, frame.Msg.Header.Get(bus.RelayHeaderDelivered))
+			t.Errorf("the copy of %s after the reset has Envoy-Delivered %q, want 1", text, frame.Msg.Header.Get(bus.RelayHeaderDelivered))
 		}
 	}
 	p.settled(t, id, g)
-	recreated := awaitLogRecords(t, p.a, relayEventConsumerRecreated, map[string]any{"session_id": id}, 1)[0]
-	if h := recordNumber(t, recreated, "boundary"); h < g {
-		t.Errorf("A's recreation reports H %d below g at %d", h, g)
+	reset := awaitLogRecords(t, p.a, relayEventConsumerReset, map[string]any{"session_id": id}, 1)[0]
+	if h := recordNumber(t, reset, "boundary"); h < g {
+		t.Errorf("A's reset reports H %d below g at %d", h, g)
 	}
 	requireLiveRewinds(t, p.a, id, relayRewindReply.String())
 	p.delta(t, p.a, before, outcomeCounts{
@@ -313,8 +313,8 @@ func (p *outcomesProof) replacement(t *testing.T) {
 	}
 	p.a.Control.Release(t, hold.ID)
 	started := p.a.Control.AwaitReached(t, mark, newStart)
-	if started.RunID != replacement.RunID || started.Boundary == nil || !started.Boundary.Created {
-		t.Fatalf("the new run did not recreate its consumer: %+v", started)
+	if started.RunID != replacement.RunID || started.Boundary == nil || !started.Boundary.Created && !started.Boundary.Redeliver {
+		t.Fatalf("the new run neither recreated its consumer nor reset it to send its unacknowledged messages again: %+v", started)
 	}
 	reconnect := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id, RunID: replacement.RunID})
 	p.a.Control.Release(t, newStart.ID)
@@ -908,8 +908,8 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	mark = p.a.Control.Seq(t)
 	p.registerAt(t, p.b, first, "epoch-2")
 	started := p.b.Control.AwaitReached(t, 0, bStart)
-	if started.Boundary == nil || !started.Boundary.Created || started.Boundary.LastSeq < f2 {
-		t.Fatalf("UNKNOWN: B's start reported %+v, want a recreation that read H at or above f2 at %d", started.Boundary, f2)
+	if started.Boundary == nil || !started.Boundary.Created && !started.Boundary.Redeliver || started.Boundary.LastSeq < f2 {
+		t.Fatalf("UNKNOWN: B's start reported %+v, want a recreation or a reset that read H at or above f2 at %d", started.Boundary, f2)
 	}
 	p.b.Control.Release(t, bStart.ID)
 	completeFirst := []listenertest.Frame{
@@ -933,8 +933,8 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	mark = p.a.Control.Seq(t)
 	registerAnswer(t, p.a.Port, consumerRegistration(second, "epoch-2"))
 	replaced := p.a.Control.AwaitReached(t, mark, newRun)
-	if replaced.Boundary == nil || !replaced.Boundary.Created {
-		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer recreated", second, replaced.Boundary)
+	if replaced.Boundary == nil || !replaced.Boundary.Created && !replaced.Boundary.Redeliver {
+		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer recreated or reset", second, replaced.Boundary)
 	}
 	if records := listenerRecords(p.a, relayEventRunReplaced, map[string]any{"session_id": second}); len(records) != 1 {
 		t.Fatalf("UNKNOWN: A's records of %s's new epoch: %v, want one run_replaced", second, records)
@@ -1211,9 +1211,13 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	p.d = p.listener(t, outcomesMachineA, true, "")
 	startedTo := serverNow(t, p.publisher)
 	p.registerAt(t, p.d, older, "epoch-1")
+	restart := p.c.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: recreated})
 	seq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(recreated), "recreated by C")
 	nextOf(t, recreatedStand, "recreated by C")
 	nextOf(t, recreatedStand, "recreated by C")
+	p.c.Control.AwaitReached(t, 0, restart)
+	leaveARequestWaiting(t, testnats.Connect(t, p.uri), recreated)
+	p.c.Control.Release(t, restart.ID)
 	nextOf(t, recreatedStand, "recreated by C")
 	p.settled(t, recreated, seq)
 	if info := sessionConsumerInfo(t, p.publisher, recreated); !info.Created.After(startedTo) || info.Delivered.Consumer == 0 {

@@ -75,6 +75,14 @@ func requireSameConsumer(t *testing.T, what string, before, after *jetstream.Con
 	}
 }
 
+func requireResetConsumer(t *testing.T, what string, before, after *jetstream.ConsumerInfo, again relayedFrame) {
+	t.Helper()
+	requireSameConsumer(t, what, before, after)
+	if got := again.msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
+		t.Fatalf("%s sent the message at %d again as delivery %q, want 1: a restart at the ack floor resets the consumer, which counts its deliveries anew", what, again.seq, got)
+	}
+}
+
 func requireRewinds(t *testing.T, rig *relayRig, sessionID string, causes ...string) {
 	t.Helper()
 	logs := rig.harness.logs.String()
@@ -146,10 +154,9 @@ func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *test
 	expireReceiptWait(t, fake)
 
 	requireFrames(t, silent.receive(t, 1), followed)
-	requireFrames(t, silent.receive(t, 2), e1, e2)
-	if after := rig.sessionConsumer(t, sessionID); after.Name == before.Name && after.Created.Equal(before.Created) {
-		t.Fatalf("a registration that followed %s kept consumer %s (created %s) rather than restarting it at its ack floor", topic, before.Name, before.Created)
-	}
+	again := silent.receive(t, 2)
+	requireFrames(t, again, e1, e2)
+	requireResetConsumer(t, "a registration that followed "+topic, before, rig.sessionConsumer(t, sessionID), again[0])
 	requireRewinds(t, rig, sessionID, "wake_filter_changed")
 }
 

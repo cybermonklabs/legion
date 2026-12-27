@@ -452,12 +452,8 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 		}
 		awaitAcked(t, rig.consumers, sessionID, seq)
 
-		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
-		if err != nil {
-			t.Fatalf("read the session consumer after reconnect %d: %v", attempt, err)
-		}
-		if info.Config.OptStartSeq != floor+1 {
-			t.Fatalf("after reconnect %d the relay restarted at sequence %d, want %d just after the old ack floor", attempt, info.Config.OptStartSeq, floor+1)
+		if got := frames[0].msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
+			t.Fatalf("after reconnect %d the message above the old ack floor %d came again as delivery %q, want 1: a restart at the floor counts its deliveries anew", attempt, floor, got)
 		}
 		floor = seq
 	}
@@ -1841,10 +1837,7 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 	} else {
 		requireFrames(t, frames, barrier, hidden, later)
 	}
-	after := readConsumer()
-	if after.Name == before.Name && after.Created.Equal(before.Created) {
-		t.Fatal("responsive delivery reused the consumer that held an unseen prefetched message")
-	}
+	requireResetConsumer(t, "the responsive delivery with an unseen prefetched message", before, readConsumer(), frames[len(frames)-2])
 	for _, frame := range frames {
 		standIn.reply(frame, bus.RelayReplyDone)
 	}
@@ -3543,10 +3536,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	}
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, first, later)
-	after := readConsumer()
-	if after.Name == before.Name && after.Created.Equal(before.Created) {
-		t.Fatal("the NAK delay ended without the required full rewind")
-	}
+	requireResetConsumer(t, "the full rewind after the NAK delay", before, readConsumer(), frames[0])
 	for _, replayed := range frames {
 		standIn.reply(replayed, bus.RelayReplyDone)
 	}

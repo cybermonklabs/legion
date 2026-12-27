@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A session no longer loses a message when a listener stops in the middle of a relay restart. A restart
+  with messages that await an acknowledgement now resets the session's consumer in one server call
+  (`CONSUMER.RESET`) instead of deleting and creating it. The listener's NATS user needs that call in
+  its grant. A restart still deletes and creates the consumer where a pull request waits on it, where the
+  stream lost messages and left it past the stream's end or its floor below its configured start, with
+  fresh consumer names, and on a server older than nats-server 2.14.0.
+time: 2026-12-27T07:16:12Z
+custom:
+  Issue: INFRA-9932

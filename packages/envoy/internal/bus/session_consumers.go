@@ -382,6 +382,11 @@ func mayKeepAtFloor(info *jetstream.ConsumerInfo, dropRequests bool) bool {
 	return info.NumAckPending == 0 && (!dropRequests || info.NumWaiting == 0)
 }
 
+func (s *SessionConsumers) mayResetAtFloor(info *jetstream.ConsumerInfo) bool {
+	return info.NumAckPending > 0 && info.NumWaiting == 0 && ackFloor(info)+1 >= info.Config.OptStartSeq &&
+		serverResetsConsumers(s.client.Connection().ConnectedServerVersion())
+}
+
 func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, dropRequests)
@@ -393,8 +398,9 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
-	if err == nil && mayKeepAtFloor(info, dropRequests) {
-		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+	reset := err == nil && s.mayResetAtFloor(info)
+	if err == nil && (reset || mayKeepAtFloor(info, dropRequests)) {
+		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, filters, stream, reset)
 		if keepErr != nil || kept {
 			return start, keepErr
 		}
@@ -442,7 +448,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	return start, nil
 }
 
-func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, bool, *judgedEnd, error) {
+func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead, reset bool) (SessionConsumerStart, bool, *judgedEnd, error) {
 	state, err := stream.wait(ctx)
 	if err != nil {
 		return SessionConsumerStart{}, false, nil, err
@@ -455,11 +461,19 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	if past {
 		return SessionConsumerStart{}, false, &judgedEnd{seq: startSeq, read: state}, nil
 	}
-	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
+	if reset {
+		s.setPendingStart(name, startSeq)
+	}
+	if _, err := s.updateFrom(ctx, sessionID, name, info, filters, startSeq); err != nil {
 		return SessionConsumerStart{}, false, nil, err
 	}
+	if reset {
+		if err := s.reset(ctx, name, startSeq); err != nil {
+			return SessionConsumerStart{}, false, nil, err
+		}
+	}
 	s.setPendingStart(name, 0)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}.withPrior(info), true, nil, nil
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, Redeliver: reset}.withPrior(info), true, nil, nil
 }
 
 type judgedEnd struct {
@@ -940,11 +954,15 @@ func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filte
 }
 
 func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (bool, error) {
+	return s.updateFrom(ctx, sessionID, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
+}
+
+func (s *SessionConsumers) updateFrom(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) (bool, error) {
 	next, changed := s.updated(info.Config, filters)
 	if !changed {
 		return false, nil
 	}
-	passedOver, err := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
+	passedOver, err := s.passedOverBy(ctx, name, info, filters, from)
 	if err != nil {
 		return false, err
 	}
