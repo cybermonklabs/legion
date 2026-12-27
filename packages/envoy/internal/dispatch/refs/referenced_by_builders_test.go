@@ -199,6 +199,12 @@ func referencedByHiddenBlock(name string, hidden func(referencedByReader) bool, 
 	return item
 }
 
+func referencedByBlockPlacementRemoval(kind, id, block string) referencedByRemoval {
+	return referencedByRemoval{`
+		delete from graph_tuples
+		where from_kind = $1 and from_id = $2 and kind = 'part_of' and to_kind = 'block' and to_id = $3`, []any{kind, id, block}}
+}
+
 func referencedByHiddenNode(name string, hidden func(referencedByReader) bool, kind, id string) referencedByItem {
 	return referencedByItem{name: name, hidden: hidden, removal: []referencedByRemoval{
 		{`delete from refs where from_kind = $1 and from_id = $2`, []any{kind, id}},

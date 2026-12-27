@@ -66,15 +66,16 @@ func unreservedBlockNode(address string) referencedByItem {
 // key, read from the document at that address, none for him; a risk on the address a document
 // reserved for alice still holds after it moved away and a readable document since removed from
 // its version 3, pinned for bob to that document's version 2; a risk on the address of a block,
-// reserved for alice, that a readable document removed, pinned to its version 2 for every reader,
-// that reservation no part of a block with no row; a risk on the address a readable document's
-// block left when the block index moved it and a readable document's block reserved for alice
-// holds now, whose parent for bob is the moved block, never tested by the reservation its address
-// names; a risk on a block of a comment reserved for alice, which answers bob neither the block nor
-// the comment's issue key read through it; a lens placed on that comment itself, which answers bob
-// no issue key read from the comment; and a finding of a readable lens placed on a risk, reserved
-// for alice, that is placed on an issue, which answers bob no issue key read through the risk. Each
-// list is read at 20 rows a page.
+// reserved for alice, that a readable document removed, pinned to its version 2 for alice and
+// answering bob no parent, version or issue key, the reservation staying on the block's node after
+// its row is gone; a risk on the address a readable document's block left when the block index
+// moved it and a readable document's block reserved for alice holds now, which answers bob no
+// parent and no issue key, since the reserved block holds that address now and the moved block
+// only its old node id; a risk on a block of a comment reserved for alice, which answers bob
+// neither the block nor the comment's issue key read through it; a lens placed on that comment
+// itself, which answers bob no issue key read from the comment; and a finding of a readable lens
+// placed on a risk, reserved for alice, that is placed on an issue, which answers bob no issue key
+// read through the risk. Each list is read at 20 rows a page.
 func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -119,14 +120,17 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 	s.reserveBlock(reservedRemoved, "b1")
 	s.indexedBlockLinks(reservedRemoved, 2, s.at(41), "A note reserved for alice, changed.\n")
 	s.indexedBlockLinks(reservedRemoved, 3, s.at(42))
-	items = append(items, unreservedBlockNode(removedAddress))
+	items = append(items, referencedByItem{name: "the reserved removed block placement " + removedAddress, hidden: reservedForAlice,
+		removal: []referencedByRemoval{referencedByBlockPlacementRemoval(graphstore.KindRisk, "55555555-5555-4555-8555-555555555610", removedAddress)}})
 	s.placedRisk("55555555-5555-4555-8555-555555555610", removedAddress, "ACME-10", 43)
 
 	rehomed, _ := s.indexedDocument("ACME-111", "rehomed-md", s.at(50), "A note that moved.\n")
 	s.moveDocument(rehomed, "ACME-112")
 	s.indexedBlockLinks(rehomed, 2, s.at(51), "A note that moved, indexed again.\n")
 	holding, _ := s.indexedDocument("ACME-111", "rehomed-md", s.at(52), "A note reserved for alice.\n")
-	items = append(items, s.reserveBlock(holding, "b1"))
+	hiddenBlock := s.reserveBlock(holding, "b1")
+	hiddenBlock.removal = append(hiddenBlock.removal, referencedByBlockPlacementRemoval(graphstore.KindRisk, "55555555-5555-4555-8555-555555555611", "ACME-111/rehomed-md#b1"))
+	items = append(items, hiddenBlock)
 	s.placedRisk("55555555-5555-4555-8555-555555555611", "ACME-111/rehomed-md#b1", "ACME-11", 53)
 
 	comment := s.comment("ACME-121", nil, s.at(60))
@@ -166,15 +170,19 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 }
 
 // The block a document's own mention of the issue stores its excerpt from, where the document holds
-// no row of that block now, has no reservation of its own: the document's rule decides it, for the
-// excerpt the pages and the footnote documents read and for whether the mention is held behind the
-// blocks that link to the issue (writtenBlockReadable). The lists: a readable document's mention
-// whose excerpt calls a footnote and is cut from a block, reserved for alice, that the document has
-// since removed, which gives bob the document's footnote place as it gives alice; and a readable
-// document whose block reserved for alice links to the issue, its mention's excerpt cut from a
-// block the document has since removed, which bob's pages and count hold in place of the reserved
-// block's row. Alice reads every item; bob none reserved for her. Each list is read at 20 rows a
-// page; each answers each reader what R3 answers (referencedByR3).
+// no row of that block now, keeps the reservation of its node: the pages and the footnote documents
+// read that excerpt only where the whole read does (StoredExcerptsOf) and the document's rule lets
+// the reader read the block (writtenBlockReadable), while whether the mention is held behind the
+// blocks that link to the issue is the document's rule alone. The lists: a readable document's
+// mention whose excerpt calls a footnote and is cut from a block, reserved for alice, that the
+// document has since removed, which gives alice the cut and the document's footnote place, on the
+// whole read and on the pages, and gives bob neither, beside a readable document's mention whose
+// excerpt calls a footnote and is cut from a block open to every reader that the document has since
+// removed, which gives each of them both; and a readable document whose block reserved for alice
+// links to the issue, its mention's excerpt cut from a block the document has since removed, which
+// bob's pages and count hold in place of the reserved block's row. Alice reads every item; bob none
+// reserved for her. Each list is read at 20 rows a page; each answers each reader what R3 answers
+// (referencedByR3).
 func TestReferencedByPagesReadAnExcerptsBlockWithNoRowByItsDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -191,17 +199,22 @@ func TestReferencedByPagesReadAnExcerptsBlockWithNoRowByItsDocument(t *testing.T
 	}
 
 	footnoted, _ := s.indexedDocument("", "footnoted-md", s.at(1), "An open note.\n", "A reserved note.\n")
-	removedAddress := s.blockNode(footnoted, "b2")
 	s.reserveBlock(footnoted, "b2")
 	s.indexedBlockLinks(footnoted, 2, s.at(2), "An open note.\n")
-	items = append(items, unreservedBlockNode(removedAddress))
 	mentionWithExcerpt(footnoted, "ACME-13", "b2", "A reserved note[^1].", 3)
+	unreserved, _ := s.indexedDocument("", "unreserved-md", s.at(4), "An open note.\n", "An open removed note.\n")
+	s.indexedBlockLinks(unreserved, 2, s.at(5), "An open note.\n")
+	mentionWithExcerpt(unreserved, "ACME-13", "b2", "An open removed note[^1].", 6)
 
 	held, _ := s.indexedDocument("", "held-md", s.at(10), "A note on dispatch://ACME-14.\n", "An open note.\n", "A third note.\n")
 	s.indexedBlockLinks(held, 2, s.at(11), "A note on dispatch://ACME-14.\n", "An open note.\n")
 	items = append(items, s.reserveBlock(held, "b1"))
 	mentionWithExcerpt(held, "ACME-14", "b3", "A third note.", 12)
 	s.commit()
+
+	requireRemovedBlockCuts(t, database, "ACME-13",
+		removedBlockCut{document: footnoted, blockID: "b2", text: "A reserved note[^1].", reserved: true},
+		removedBlockCut{document: unreserved, blockID: "b2", text: "An open removed note[^1]."})
 
 	requirePartsAnswerR3(t, partsSeed{database: database, items: items, cases: []partsCase{
 		{"a footnoted excerpt cut from a removed block reserved for alice", "ACME-13"},
