@@ -150,8 +150,8 @@ type Deps struct {
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
 	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
-	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
-	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// the earliest back-off of a delivery intent it can take, or its next adoption
+	// (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace), the
 	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
@@ -606,11 +606,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
-	// neither costs it the pass's two reads and no more: the intents due now, through
-	// delivery_intents_pending, and the two moments it is next due for, each over the pending
-	// rows of a delivery table (loadDuePassIntents, nextIntentPass). The adoption is no part of
-	// that cost: it runs in the pass of the hold's first turn and in the pass its own timer
-	// starts, never in a pass a batch woke (intentPasses).
+	// neither costs it the pass's two reads: the intents due now and the moment it is next due
+	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
+	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
