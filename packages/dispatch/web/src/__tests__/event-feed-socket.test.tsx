@@ -293,13 +293,53 @@ test("an out-of-order lower id never lowers the cursor", () => {
     receive(socket, eventFrame(sub, quietEvent(101)), eventFrame(sub, quietEvent(100)));
     const again = rotate();
     expect(again.subscribed("events").resume).toEqual({ since: "101" });
-
-    receive(again, { type: "events_start", sub, since: "100", replay_complete: false });
-    expect(rotate().subscribed("events").resume).toEqual({ since: "101" });
   } finally {
     hook.unmount();
   }
 });
+
+test.each(["1800000000000", "3", "0"])(
+  "an incomplete replay adopts %s and a second reconnect without events refreshes nothing",
+  async (replacement) => {
+    jest.useFakeTimers();
+    const queryClient = newClient();
+    const wholeCache = countWholeCacheRefreshes(queryClient);
+    const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 100 }), {
+      wrapper: wrapperFor(queryClient),
+    });
+    try {
+      const { socket, sub } = openFeed("5");
+      receive(socket, eventFrame(sub, quietEvent(7)));
+      await advance(200);
+      const restored = rotate();
+      expect(restored.subscribed("events").resume).toEqual({ since: "7" });
+      receive(restored, {
+        type: "events_start",
+        sub,
+        since: replacement,
+        replay_complete: false,
+      });
+      await advance(200);
+      expect(wholeCache.count()).toBe(1);
+
+      const again = rotate();
+      const resume = again.subscribed("events").resume;
+      receive(again, {
+        type: "events_start",
+        sub,
+        since: replacement,
+        replay_complete: resume !== undefined && "since" in resume && resume.since === replacement,
+      });
+      await advance(200);
+      expect(wholeCache.count()).toBe(1);
+      expect(resume).toEqual({ since: replacement });
+    } finally {
+      hook.unmount();
+      wholeCache.restore();
+      realClock();
+    }
+  }
+);
 
 const advance = (ms: number) => tick(ms, 50);
 
