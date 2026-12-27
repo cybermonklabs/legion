@@ -925,6 +925,54 @@ func TestPodUpdateAnEndTheStoreTookBeforeItsMachineShowsItReopensNoRound(t *test
 	}
 }
 
+func TestPodUpdateAnEndAMemberCouldNotTakeReachesItAtALaterWalk(t *testing.T) {
+	t.Parallel()
+	const implementer, tester = claim.RoleImplementer, claim.RoleTester
+	refused := &pgconn.PgError{Code: "23514", Message: "the write violates the claim constraint", ConstraintName: "claims_state_check"}
+	for _, tc := range []struct {
+		name  string
+		break_ func(rig *podUpdateRig, st *seamStore)
+	}{
+		{name: "the store refused the write of the end", break_: func(rig *podUpdateRig, st *seamStore) {
+			st.set(func(s *seamStore) { s.token, s.putErr, s.putOnce = rig.tokens[tester], refused, true })
+		}},
+		{name: "the end came while the member's row could not be read", break_: func(rig *podUpdateRig, st *seamStore) {
+			st.set(func(s *seamStore) {
+				s.token, s.putErr, s.putOnce, s.readErr = rig.tokens[tester], refused, true, errors.New("the store does not answer")
+			})
+			rig.s.supervisor.post(rig.tokens[tester], supervise.PodUpdateSettled{Claim: rig.tokens[tester]})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := &seamStore{}
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(inner supervise.Store) supervise.Store {
+				st.Store = inner
+				return st
+			}}, readyWorker(implementer), readyWorker(tester))
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			rig.awaitAsked(tester, podUpdateRound)
+			rig.settleAll()
+			tc.break_(rig, st)
+
+			rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+			rig.awaitClaim(implementer, "the end to reach the other member", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			rig.settleAll()
+			if c := rig.claimOf(tester); c.UpdateRound != podUpdateRound {
+				t.Fatalf("the tester records round %q after an end the store did not take, want %q, or this case proves nothing", c.UpdateRound, podUpdateRound)
+			}
+
+			st.set(func(s *seamStore) { s.putErr, s.readErr = nil, nil })
+			rig.drifts("")
+			rig.clock.advance(2 * time.Second)
+			rig.settleAll()
+			rig.tick()
+			rig.awaitClaim(tester, "the round's end to reach the member once its row can be written", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		})
+	}
+}
+
 func TestPodUpdateADeliveredAskWithARefusedMarkIsTheOneAskOfItsOpening(t *testing.T) {
 	t.Parallel()
 	const implementer, tester = claim.RoleImplementer, claim.RoleTester
@@ -1359,6 +1407,7 @@ type seamStore struct {
 	token        claim.Token
 	putErr       error
 	putOnce      bool
+	readErr      error
 	otherProcess bool
 	reads        int
 	landed       func(supervise.Claim)
@@ -1393,6 +1442,9 @@ func (s *seamStore) ReadClaim(ctx context.Context, token claim.Token) (supervise
 		return row, found, err
 	}
 	s.reads++
+	if s.readErr != nil {
+		return supervise.Claim{}, false, s.readErr
+	}
 	if s.otherProcess && found && row.Locator != nil && row.Locator.Sandbox != nil {
 		s.otherProcess = false
 		other, sandbox := *row.Locator, *row.Locator.Sandbox
