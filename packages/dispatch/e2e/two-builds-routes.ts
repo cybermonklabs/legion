@@ -20,6 +20,10 @@ export const walkRoutes = ROUTES.flatMap((route) => {
 export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 
 export const lazyPieces = {
+  "answer-card":
+    "the search bar's answer card (features/search/GoingCard.tsx), which the bar shows above " +
+    "its hits once a reader who turned the card on pauses on words that are no issue key and " +
+    "no hit's title, on a Dispatch with an answer model (features/search/SearchPalette.tsx)",
   "code-highlighting":
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
@@ -47,9 +51,6 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
-  "search-answer":
-    "Search's answer card (features/search/GoingCard.tsx), which Search fetches once an answer " +
-    "model is configured, the reader has turned the card on and they pause on a question",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;
