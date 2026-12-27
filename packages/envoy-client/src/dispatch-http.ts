@@ -1154,9 +1154,9 @@ const UNKEYED_REQUESTS = {
   deliveryRank: { method: "POST", writes: false },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
-type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, WriteMethod>;
+type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
 
-type WriteMethod = "POST" | "PATCH";
+type WriteMethod = "POST" | "PATCH" | "PUT";
 
 type WriteRow = ZodType;
 
@@ -1164,7 +1164,7 @@ interface WriteOptions {
   readonly query?: object | undefined;
   readonly key?: string | undefined;
   readonly via?: ProxyTransport | undefined;
-  readonly beforeFirstSend?: (() => void) | undefined;
+  readonly beforeSend?: (() => void) | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -2269,7 +2269,7 @@ export class DispatchClient {
       readonly actor: Actor;
       readonly firstHandling?: { readonly token: string; readonly key: string };
     },
-    beforeFirstSend?: () => void,
+    beforeSend?: () => void,
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
@@ -2283,7 +2283,7 @@ export class DispatchClient {
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
-      { beforeFirstSend, key: proof?.key ?? retainedKey }
+      { beforeSend, key: proof?.key ?? retainedKey }
     );
   }
 
@@ -2293,12 +2293,15 @@ export class DispatchClient {
    *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
    *  session itself; any refusal throws a `DispatchServiceError` naming the check. A process of a
    *  build without the route answers no route, and the take goes again after each of
-   *  `NO_ROUTE_RETRY_DELAYS_MS`. Optional timing is only for logs. `firstHandling`, the proof of
-   *  the listener's first-handling record, goes as `first_handling` with its key as the
-   *  request's Idempotency-Key, so Dispatch takes an attempt older than a minute that the
-   *  listener saw this session receive in time. The take goes to /api/v2 because Dispatch keys a
-   *  PUT only there: at /api/v1 the key is dropped and such a late take is refused. If
-   *  `beforeFirstSend` throws after the credential is ready, no PUT is sent. */
+   *  `NO_ROUTE_RETRY_DELAYS_MS`. After a lost answer or a 5xx it goes again under its key, and
+   *  Dispatch answers the session that already took the attempt with what it stored. Optional
+   *  timing is only for logs. `firstHandling`, the proof of the listener's first-handling record,
+   *  goes as `first_handling` with its key as the request's Idempotency-Key, so Dispatch takes an
+   *  attempt older than a minute that the listener saw this session receive in time. The take goes
+   *  to /api/v2 because Dispatch keys a PUT only there: at /api/v1 the key is dropped and such a
+   *  late take is refused. `beforeSend` runs before each send while none can have reached
+   *  Dispatch, and nothing more is sent once it throws. A take that may be stored is sent to its
+   *  end without it, since its answer is what lets a session that closed tell the person. */
   async acceptCommentDelivery(
     id: string,
     attempt: number,
@@ -2306,7 +2309,7 @@ export class DispatchClient {
       readonly actor: Actor;
       readonly firstHandling?: { readonly token: string; readonly key: string };
     },
-    beforeFirstSend?: () => void,
+    beforeSend?: () => void,
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
@@ -2314,21 +2317,17 @@ export class DispatchClient {
     retainedKey?: string
   ): Promise<AcceptedCommentDelivery> {
     const proof = input.firstHandling;
-    const key = proof?.key ?? retainedKey;
-    return this.#json(
+    return this.#write(
       "PUT",
       ["api", "v2", "comments", id, "deliveries", String(attempt), "state"],
+      WRITE_ROWS.acceptCommentDelivery,
       {
         state: "accepted",
         actor: input.actor,
         ...timing,
         ...(proof === undefined ? {} : { first_handling: proof.token }),
       },
-      undefined,
-      undefined,
-      {},
-      key === undefined ? undefined : { [IDEMPOTENCY_KEY_HEADER]: key },
-      beforeFirstSend
+      { beforeSend, key: proof?.key ?? retainedKey }
     );
   }
 
@@ -2955,7 +2954,7 @@ export class DispatchClient {
       undefined,
       write,
       options.via,
-      options.beforeFirstSend
+      options.beforeSend
     );
     return {
       status: answer.response.status,
@@ -3024,17 +3023,13 @@ export class DispatchClient {
     query?: object,
     signal?: AbortSignal,
     read: DocumentRead = {},
-    headers?: Readonly<Record<string, string>>,
-    beforeFirstSend?: () => void
+    headers?: Readonly<Record<string, string>>
   ): Promise<T> {
     const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
-    let beforeSend = beforeFirstSend;
     return this.#noRoute(async () => {
-      const first = beforeSend;
-      beforeSend = undefined;
       const { answer: response } = await this.#send(
         method,
         url,
@@ -3042,8 +3037,7 @@ export class DispatchClient {
         encoded,
         undefined,
         signal,
-        headers,
-        first
+        headers
       );
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
@@ -3296,23 +3290,13 @@ export class DispatchClient {
     body?: EncodedBody,
     accept = "application/json",
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>,
-    beforeFirstSend?: () => void
+    headers?: Readonly<Record<string, string>>
   ): Promise<SentRequest> {
     const earlierPresentations: Readonly<Record<string, string>>[] = [];
     let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
-      let sent = await this.#sendOnce(
-        method,
-        url,
-        body,
-        accept,
-        signal,
-        headers,
-        writes,
-        attempt === 1 ? beforeFirstSend : undefined
-      );
+      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
       if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
         toldStale = true;
         this.#credential.stale(undefined, sent.presented);
@@ -3387,8 +3371,7 @@ export class DispatchClient {
     accept: string,
     signal: AbortSignal | undefined,
     headers: Readonly<Record<string, string>> | undefined,
-    writes: boolean,
-    beforeSend?: () => void
+    writes: boolean
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
     const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const presented = await this.#credential.headers(
@@ -3397,7 +3380,6 @@ export class DispatchClient {
       undefined,
       this.#credentialSignal(limit)
     );
-    beforeSend?.();
     this.#sent.note(presented);
     const requested = {
       Accept: accept,
@@ -3464,7 +3446,7 @@ export class DispatchClient {
     signal: AbortSignal | undefined,
     write: WriteCall,
     via?: ProxyTransport,
-    beforeFirstSend?: () => void
+    beforeSend?: () => void
   ): Promise<WriteAnswer> {
     let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
@@ -3534,7 +3516,7 @@ export class DispatchClient {
           presented,
         };
       }
-      if (progress.sent === 0) beforeFirstSend?.();
+      if (state === "nothing-sent") beforeSend?.();
       const sent = { as: identity, with: presented, at: this.#now() };
       progress.sent += 1;
       let response: Response;

@@ -49,6 +49,7 @@ import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
+import { isDirectPost } from "./inbound-card";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -125,25 +126,16 @@ export type DispatchDelivery = {
   readonly id: string;
   readonly attempt: number;
   readonly mode: DeliveryCapability;
-  readonly replyPath: string;
   readonly replyFields: Readonly<Record<string, string>>;
   readonly issueKey: string | null;
   readonly body: string;
   readonly bodyTruncated?: boolean;
   readonly broadcastId?: string;
-  /** A comment that no issue or document owns, such as a post of a session's direct conversation:
-   *  it is answered at `POST /api/v1/comments/{id}/direct-replies`. */
+  /** A comment that no issue or document owns (`isDirectPost`). It is answered at
+   *  `POST /api/v1/comments/{id}/direct-replies`, with no `target`: such a post was sent to one
+   *  target alone, so its attempt number names one delivery. */
   readonly direct?: true;
 };
-
-function dispatchReplyPath(
-  resource: DispatchDelivery["resource"],
-  id: string,
-  direct = false
-): string {
-  const collection = resource === "message" ? "messages" : "comments";
-  return `/api/v1/${collection}/${encodeURIComponent(id)}/${direct ? "direct-replies" : "reply"}`;
-}
 
 export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
   readonly body?: string;
@@ -169,7 +161,7 @@ export async function postDeliveryReply(
     {
       actor: { kind: "session", id: sessionId },
       attempt: delivery.attempt,
-      ...delivery.replyFields,
+      ...(delivery.direct === true ? {} : delivery.replyFields),
       ...reply,
     },
     {
@@ -427,6 +419,7 @@ function carriedBodyNote(event: DispatchEvent): string | undefined {
 
 export interface WholeBody {
   readonly body: string;
+  readonly editedAt?: string;
   readonly mark?: string;
 }
 
@@ -461,7 +454,8 @@ export async function wholeCarriedBody(
     }
     const body: string | undefined = post.body;
     if (body === undefined) return undefined;
-    return post.edited_at == null ? { body } : { body, mark: editedMark(post.edited_at) };
+    const { edited_at: editedAt } = post;
+    return editedAt == null ? { body } : { body, editedAt, mark: editedMark(editedAt) };
   } catch {
     return undefined;
   }
@@ -968,10 +962,14 @@ function withoutAttributionInputs(payload: unknown): unknown {
   return shown;
 }
 
-function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
-  if (body === undefined || !isObject(event.payload)) return event;
+function withWholeBody(event: DispatchEvent, whole: WholeBody | undefined): DispatchEvent {
+  if (whole === undefined || !isObject(event.payload)) return event;
   const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
-  return { ...event, payload: { ...carried, body } };
+  const { body, editedAt } = whole;
+  return {
+    ...event,
+    payload: { ...carried, body, ...(editedAt === undefined ? {} : { edited_at: editedAt }) },
+  };
 }
 
 function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): DispatchFrame {
@@ -986,7 +984,7 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
     case "event": {
       const { notify, quiet, follows_thread: followsThread } = reading.wireEvent;
       return {
-        event: withWholeBody(reading.event, wholeBody?.body),
+        event: withWholeBody(reading.event, wholeBody),
         notify,
         quiet,
         followsThread,
@@ -1004,7 +1002,6 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
           id,
           attempt: delivery.attempt,
           mode: delivery.mode,
-          replyPath: dispatchReplyPath(resource, id),
           replyFields: commentDelivery ? { target: delivery.target } : {},
           issueKey: event.issue_key,
           body: event.payload.body ?? "",
@@ -1256,7 +1253,6 @@ export function renderInbound(
               id: message.data.id,
               attempt: requested.attempt,
               mode: requested.mode,
-              replyPath: dispatchReplyPath("message", message.data.id),
               replyFields: {},
               issueKey: frame.event.issue_key,
               body: message.data.body,
@@ -1277,20 +1273,13 @@ export function renderInbound(
           const comment = DispatchTargetedCommentPayloadSchema.safeParse(frame.event.payload);
           const requested = frame.delivery;
           if (comment.success && requested !== undefined && isCommentTargetedDelivery(requested)) {
-            const {
-              direct_session_id: directSession,
-              broadcast_id: broadcastId,
-              issue_key: issueKey,
-              artifact_id: artifactID,
-            } = comment.data;
-            const direct =
-              typeof directSession === "string" || (issueKey === null && artifactID === null);
+            const { broadcast_id: broadcastId } = comment.data;
+            const direct = isDirectPost(comment.data);
             delivery = {
               resource: "comment",
               id: requested.comment_id,
               attempt: requested.attempt,
               mode: requested.mode,
-              replyPath: dispatchReplyPath("comment", requested.comment_id, direct),
               replyFields: { target: requested.target },
               issueKey: frame.event.issue_key,
               body: comment.data.body,

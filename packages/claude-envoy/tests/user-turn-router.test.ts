@@ -724,7 +724,6 @@ test("a direct post's command is answered on its direct delivery", async () => {
         resource: "comment",
         id: MESSAGE,
         direct: true,
-        replyPath: `/api/v1/comments/${MESSAGE}/direct-replies`,
       },
     })
   } finally {
