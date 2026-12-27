@@ -162,16 +162,16 @@ func TestARunLeavesOutAProjectThatDoesNotExist(t *testing.T) {
 					t.Errorf("%s: bob reads the run as %d, want %d", when, code, want)
 				}
 			}
-			require("every project is public", http.StatusOK)
-
-			by := model.Actor{Kind: "user", ID: brokerTestPerson}
-			rig.makePrivate(t)
-			seedMember(t, rig.database, rig.deps, "bob", "full", privateTestProject)
 			if _, err := readRoster(run); err != nil {
 				t.Errorf("the worker reads on: %v", err)
 			}
 			run.write(t, "The run goes on.")
 			run.end(t)
+			require("every project is public", http.StatusOK)
+
+			by := model.Actor{Kind: "user", ID: brokerTestPerson}
+			rig.makePrivate(t)
+			seedMember(t, rig.database, rig.deps, "bob", "full", privateTestProject)
 			require("bob sees the private project", http.StatusOK)
 
 			requireTaken(t, "create the project of the missing name",

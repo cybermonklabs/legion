@@ -722,6 +722,29 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 	}
 }
 
+func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+		{sql: "select public.session_content_visible($1, $2::jsonb), public.dispatch_search_sees_every_project()",
+			place: "prod.caller (caller.go:1)", args: []any{"absent-session", `{"open":true,"sees":[]}`}, kept: true},
+	}, nil, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := faultsOf(report.faults, "dispatch_search_sees_every_project"); !slices.ContainsFunc(got, func(f IndexFault) bool { return f.Table == "projects" && f.Whole }) {
+		t.Fatalf("the function that reads every project answered %v, so the statement shows no whole read to lay on another", got)
+	}
+	if got := faultsOf(report.faults, "session_content_visible"); len(got) != 0 {
+		t.Errorf("the function beside it answered %v, want no fault", got)
+	}
+	if !slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
+		return d.function == "session_content_visible" && d.table == "projects"
+	}) {
+		t.Errorf("the check left %+v to the catalogue, want how session_content_visible reads projects", report.deferred)
+	}
+}
+
 func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyApprovedReasons(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `
