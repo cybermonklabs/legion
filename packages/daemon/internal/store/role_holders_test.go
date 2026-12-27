@@ -51,8 +51,8 @@ func queuedRoleHolders(t *testing.T, s *Store) []string {
 		if err != nil {
 			t.Fatalf("decode the role-holder publication of %s as the executor does: %v", row.Issue, err)
 		}
-		if payload != (record.RoleHoldersPublish{Issue: row.Issue}) {
-			t.Fatalf("the role-holder publication of %s carries %+v, want the issue alone", row.Issue, payload)
+		if got, ok := payload.(record.RoleHoldersPublish); !ok || got.Issue != row.Issue {
+			t.Fatalf("the role-holder publication of %s carries %+v, want the publication of that issue", row.Issue, payload)
 		}
 		issues = append(issues, row.Issue)
 	}
@@ -113,12 +113,11 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 	}, none)
 	step("the registration of the admitted claim", put(holderClaim(supervise.StateRegistered, "ses-2")), none)
 	died := holderClaim(supervise.StateRegistered, "ses-2")
-	died.LastDeathCause, died.LastDeathAt = "the process exited", at(4).Add(123*time.Nanosecond)
-	step("a death beside the same holder", put(died), queued)
-	step("the same death written again", put(died), none)
-	failed := died
-	failed.LastStartFailure, failed.LastStartFailureAt = "launch: the pod never became ready", at(5)
-	step("a start failure beside the same holder", put(failed), queued)
+	died.LastDeathCause, died.LastDeathAt = "the process exited", at(4)
+	step("a death column written with no failure the machine captured", put(died), none)
+	died.Failures = []supervise.RoleFailure{{Claim: died.Token, Role: died.Role, Kind: supervise.RoleDied, Cause: died.LastDeathCause,
+		At: died.LastDeathAt, Session: "ses-2"}}
+	step("a write carrying a failure, beside the same holder", put(died), queued)
 
 	task := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
 	step("a confirmed task", func() error {
@@ -580,5 +579,44 @@ func TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain(t *testing.T) {
 	end("lane-c's run, whose lease lane-d took after it lapsed", "lane-c", false)
 	if row := read("lane-c's late end"); row.token != "lane-d" || !row.held {
 		t.Fatalf("lane-c's late end left the lease %q (held %t), want lane-d's, still held", row.token, row.held)
+	}
+}
+
+func TestTheFailuresClaimWritesQueueStayOnThePublicationUntilItIsSent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := publishingStore(t)
+	openHolderTree(t, s)
+	put := func(name string, c supervise.Claim) {
+		t.Helper()
+		if _, err := s.PutClaim(ctx, c); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	failure := func(kind supervise.RoleFailureKind, cause string, minute int, session string) supervise.RoleFailure {
+		return supervise.RoleFailure{Claim: holderClaim("", "").Token, Role: claim.RoleTester, Kind: kind, Cause: cause, At: at(minute), Session: session}
+	}
+	first := failure(supervise.RoleFailedToStart, "launch: the pod never became ready", 1, "ses-1")
+	second := failure(supervise.RoleDied, "the process exited", 2, "ses-1")
+	failed := holderClaim(supervise.StateLaunching, "ses-1")
+	failed.Failures = []supervise.RoleFailure{first}
+	put("the first failure", failed)
+	failed.Failures = []supervise.RoleFailure{second}
+	put("the second failure, before any publication ran", failed)
+	put("the ready of a new session, which clears the claim's failure columns", holderClaim(supervise.StateReady, "ses-2"))
+
+	var payload []byte
+	if err := s.pool.QueryRow(ctx, `select payload from outbox where kind = $1 and issue = $2`,
+		string(record.OutboxKindRoleHoldersPublish), holderIssue).Scan(&payload); err != nil {
+		t.Fatalf("read the queued publication: %v", err)
+	}
+	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindRoleHoldersPublish, Issue: holderIssue, Payload: payload})
+	if err != nil {
+		t.Fatalf("decode the queued publication as the executor does: %v", err)
+	}
+	got := decoded.(record.RoleHoldersPublish).Failures
+	if len(got) != 2 || got[0].ID() != first.ID() || got[1].ID() != second.ID() || got[0].Session != "ses-1" || got[1].Session != "ses-1" {
+		t.Fatalf("the queued publication carries failures %+v, want both failures in order, each with the session that failed (R50: "+
+			"Dispatch records failed or unproductive exits so the replacement sees prior failures)", got)
 	}
 }
