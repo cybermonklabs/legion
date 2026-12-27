@@ -49,6 +49,7 @@ var processHolds = map[string][]string{
 	"CommitPullReads": {"mu", "holds", "completions"},
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	t.Parallel()
 	t.Run("each read sends its one statement given a request's answers", func(t *testing.T) {
@@ -141,6 +142,7 @@ func (q foldQuestion) String() string {
 	return q.read + "(" + strings.Join(q.args, ", ") + ")"
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	t.Parallel()
 	wants := foldStoredAtWants()
@@ -478,7 +480,7 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	for _, read := range resultsHeadsReads {
 		switch read.read {
 		case "sharedPullRequestHeadRepoQuery":
-			continue
+			continue // The stored pair read refuses request answers.
 		case "headsAttributedQuery", "mergeOfIssueQuery", "NewestPullRequestHead":
 			for _, issue := range []string{foldIssue, foldLinkingIssue} {
 				questions = append(questions, foldQuestion{read: read.read, args: []string{issue}})
