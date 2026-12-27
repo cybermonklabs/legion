@@ -1,0 +1,5 @@
+kind: Removed
+body: >-
+  Legion no longer ships the unused prompt for a task sub-owner in its parent's pod.
+  Child architects still use their own prompt.
+time: 2026-12-23T19:00:10Z
