@@ -10,7 +10,17 @@ body: |-
   its answer `watermark` holds the mailbox stream's `stream_id` and the watermark's `sequence`.
   SEND admissions keep replay answers for 72 hours from the first committed conditional decision
   to return the outcome to an authorized caller, and until settlement. Retries preserve that
-  horizon, and missing answer evidence prevents purge.
+  horizon, and missing answer evidence prevents purge. An imported record, and one that a recovery
+  made again from its copy, count as answered from the end of that move or recovery. A move carries
+  every record that had no first answer, and a lookup counts a record of an earlier generation only
+  while its 72 hours run.
+  A keep-again send that joins an imported message gets its own record (state `bound`), which stores
+  no copy and answers what the message's owner answers now: `unavailable` while a loss still owes
+  its notice, then `refused` with `lost`. The purge, the move or the import that ends or leaves the
+  owner writes its outcome into the import group, whose final state can now be `lost`. The pair
+  lookup answers by the same rule.
+  A first move's lease states the live-push context `unknown` for the holder that it takes from the
+  old claim. The holder's next claim records its context and keeps the epoch.
   Marker collection starts each pass with a conditional checkpoint write, validates the observed
   stream history and sequence bounds, and resets unusable frontiers without rewriting malformed
   checkpoints. Only acknowledged writes supply age samples.
@@ -81,12 +91,27 @@ body: |-
   only the first undecided copy, and the old-record end needs a complete read of the mailbox. A
   receipt or an input claim needs the copy together with its record. A same-id retry answers `lost`
   as soon as that loss's own notice is stored.
-  A send is admitted only on a lookup made after a read of its role's lease and no older than that
-  lease. Removing an aborted move's copy first claims the copy's index key (`disposed`). A recovery
-  decides nothing until its lists were read whole. A lease read that is behind the holder that the
-  listener named is unavailable.
+  A send is admitted only on a lookup made after a read of its role's lease, and its write depends
+  on the revision of that lease. Removing an aborted move's copy first claims the copy's index key
+  (`disposed`). A recovery decides nothing until its lists were read whole. A lease read that is
+  behind the holder that the listener named is unavailable.
   Clearing a decided slot does not depend on the message stored at its sequence, so a new stream
   history that reuses the sequence leaves no project blocked.
+  Every lease-bucket write of a recovery is conditioned on the `moving` stamp that its helper read
+  first, and so is the serving stamp: a helper that another one overtook changes nothing. An
+  imported copy's message id names the activation that first stored it, so a message whose earlier
+  copy was deleted can be imported again. A copy that no import committed is delivered to nobody
+  and holds back no later mail. A recovery finishes a pending import under that import's own
+  activation id, whatever its size.
+  `complete.<generation>` names the stream identities of the lease bucket (`stream_id`) and of the
+  mailbox stream (`mailbox_stream_id`) beside `from`. A recovery can have lost records unless the
+  generation before it completed, the lease bucket still has the identity that this key names, and
+  the mailbox stream has another one, with the recovery record of it. The key `stamp` names both
+  identities too, as `moving:<generation>:<token>:<lease>:<mailbox>` and
+  `serving:<generation>:<token>:<nonce>:<lease>:<mailbox>`: a start that finds another identity
+  under its own generation raises the generation. A role's
+  guard, pending import and lease name the recovery that wrote them. A role that keeps no lease keeps
+  its guard, in the phase `unleased`, until that key is written.
   A message of no project is visible to every caller in claims, sends, retries, receipts and
   refusals, by the rule that reads already had.
   Model holding cases run one focus each, and independent legacy replay traces use isolated

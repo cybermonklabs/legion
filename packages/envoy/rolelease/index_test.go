@@ -44,14 +44,25 @@ func recRunRows[I any](t *testing.T, real I, rows []recRow[I], faults []recFault
 		}
 	}
 	for _, row := range rows {
-		recBubble(t, row.name, func(t *testing.T) {
-			if err := row.check(real); err != nil {
-				t.Fatalf("row %s: %v", row.name, err)
-			}
-			for _, fault := range faults {
-				if fault.row == row.name && row.check(fault.variant) == nil {
-					t.Errorf("planted fault %q: row %s passes with it", fault.name, row.name)
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				if err := row.check(real); err != nil {
+					t.Fatalf("row %s: %v", row.name, err)
 				}
+			})
+			for _, fault := range faults {
+				if fault.row != row.name {
+					continue
+				}
+				t.Run(fault.name, func(t *testing.T) {
+					t.Parallel()
+					synctest.Test(t, func(t *testing.T) {
+						if row.check(fault.variant) == nil {
+							t.Errorf("planted fault %q: row %s passes with it", fault.name, row.name)
+						}
+					})
+				})
 			}
 		})
 	}

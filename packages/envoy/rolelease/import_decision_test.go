@@ -107,7 +107,7 @@ func (w *stagedWorld) putStage(action, activation string) {
 
 func (w *stagedWorld) commit() error {
 	committed, err := w.impl.commit(rolelease.CommitRequest{
-		Lease: stageReadLease(w.t, w.b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID,
+		Lease: stageReadLease(w.t, w.b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Scan: scanOver(drainEvidence()),
 		Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(w.t, w.b), Drain: drainRead(w.b, s3Gen, recRole, recActivation, nil),
 	})
 	if err != nil {
@@ -133,6 +133,78 @@ func (w *stagedWorld) apply(owed rolelease.StagedDecision) error {
 
 func (w *stagedWorld) committed() error {
 	return errors.Join(w.stage(w.keep), w.stage(w.control), w.commit())
+}
+
+func (w *stagedWorld) refuseKeep() error {
+	read, _ := w.b.Peek(w.keep)
+	action, err := rolelease.DecodeAdmissionRecord(w.keep, read.Value)
+	if err != nil {
+		return err
+	}
+	act, err := rolelease.DecideAct(*action.Send, s3PastTurn(rolelease.ExecutionEvidence{TooLarge: true}))
+	if err != nil {
+		return err
+	}
+	refused, err := rolelease.ApplyExecutionResult(w.keep, read, rolelease.ExecutionResult{Outcome: rolelease.ExecutionBound, Binding: act.Binding}, rolelease.ActionSettlement{})
+	if err != nil || refused == nil {
+		return fmt.Errorf("the execution of the staged action decides %v, %v", refused, err)
+	}
+	_, err = w.b.Apply(context.Background(), *refused)
+	return err
+}
+
+func (w *stagedWorld) purgeKeep() error {
+	read, _ := w.b.Peek(w.keep)
+	answered, err := rolelease.AnswerSendRetry(w.keep, read, s3Retry(), recAt(0))
+	if err != nil || answered.Write == nil {
+		return fmt.Errorf("the first answer of the refused action decides %+v, %v", answered, err)
+	}
+	if _, err := w.b.Apply(context.Background(), *answered.Write); err != nil {
+		return err
+	}
+	read, _ = w.b.Peek(w.keep)
+	beforeThePrepare := rolelease.LeaseRead{Key: s3LeaseKey(s3Gen, recRole), Absent: true}
+	purge, err := rolelease.PurgeSendRecord(w.keep, read, nil, nil, beforeThePrepare, recAt(rolelease.AnswerWindow))
+	if err != nil {
+		return err
+	}
+	_, err = w.b.Apply(context.Background(), purge)
+	return err
+}
+
+func (w *stagedWorld) next() (rolelease.ImportCompletion, error) {
+	read := stageReads(w.t, w.b)
+	read.Fence = stageFence(recActivation)
+	return w.impl.complete(stageReadLease(w.t, w.b), recActivation, read, recAt(time.Minute))
+}
+
+func (w *stagedWorld) finish(applications int) error {
+	applied := 0
+	for range 10 {
+		step, err := w.next()
+		switch {
+		case err != nil:
+			return err
+		case step.Apply != nil:
+			applied++
+			err = w.apply(*step.Apply)
+		case step.Done:
+			keep, control := w.read(w.stageKey(w.keep)), w.read(w.stageKey(w.control))
+			return s2Expect(applied == applications && !keep.Found && !control.Found, "the import ended after %d applications, want %d, with the stages held: %t, %t", applied, applications, keep.Found, control.Found)
+		default:
+			_, err = w.b.Apply(context.Background(), *step.Write)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return errors.New("the import did not end in 10 steps")
+}
+
+func deletesDecision(batch *rolelease.Batch) bool {
+	return batch != nil && slices.ContainsFunc(batch.Ops, func(op rolelease.KeyOp) bool {
+		return op.Op == rolelease.OpDelete && strings.HasPrefix(op.Key, "kdec.")
+	})
 }
 
 func withoutDecisions(read rolelease.ImportStageRead) rolelease.ImportStageRead {
@@ -163,6 +235,22 @@ func TestAMoveStagesEachDecisionBeforeItsCommitAndAppliesItBeforeItsImportEnds(t
 			}
 			return w.commit()
 		})},
+		{"commit-needs-its-own-decision", run(func(w *stagedWorld) error {
+			if err := errors.Join(w.stage(w.keep), w.stage(w.control)); err != nil {
+				return err
+			}
+			other, err := rolelease.EncodeMoveDecision(w.stageKey(w.control), rolelease.MoveDecision{ActivationID: recActivation, Digest: recDigest, Close: rolelease.ControlNeverExecuted})
+			if err != nil {
+				return err
+			}
+			own := w.read(w.stageKey(w.control)).Entry.Value
+			w.b.Put(w.stageKey(w.control), other)
+			if err := w.commit(); !errors.Is(err, rolelease.ErrIncompleteEvidence) {
+				return fmt.Errorf("a commit over a stage that holds another action's decision answers %v, want ErrIncompleteEvidence", err)
+			}
+			w.b.Put(w.stageKey(w.control), own)
+			return w.commit()
+		})},
 		{"disposal-of-an-aborted-decision", run(func(w *stagedWorld) error {
 			if err := w.stage(w.keep); err != nil {
 				return err
@@ -187,38 +275,18 @@ func TestAMoveStagesEachDecisionBeforeItsCommitAndAppliesItBeforeItsImportEnds(t
 			if err := w.committed(); err != nil {
 				return err
 			}
-			applied := 0
-			for range 10 {
-				read := stageReads(w.t, w.b)
-				read.Fence = stageFence(recActivation)
-				step, err := w.impl.complete(stageReadLease(w.t, w.b), recActivation, read, recAt(time.Minute))
-				switch {
-				case err != nil:
-					return err
-				case step.Apply != nil:
-					applied++
-					err = w.apply(*step.Apply)
-				case step.Done:
-					keep, control := w.read(w.stageKey(w.keep)), w.read(w.stageKey(w.control))
-					if applied != 2 || keep.Found || control.Found {
-						return fmt.Errorf("the import ended after %d applications, with the stages held: %t, %t", applied, keep.Found, control.Found)
-					}
-					return nil
-				default:
-					_, err = w.b.Apply(context.Background(), *step.Write)
-				}
-				if err != nil {
-					return err
-				}
-			}
-			return errors.New("the import did not end in 10 steps")
+			return w.finish(2)
 		})},
 		{"generation-copy-carries-a-committed-decision", run(func(w *stagedWorld) error {
 			if err := w.committed(); err != nil {
 				return err
 			}
+			undone := w.decision(w.keep, recOtherMove)
+			if err := w.refuseKeep(); err != nil {
+				return err
+			}
 			aborted := w.stageKey(s3Key(92))
-			value, err := rolelease.EncodeMoveDecision(aborted, w.decision(w.keep, recOtherMove))
+			value, err := rolelease.EncodeMoveDecision(aborted, undone)
 			if err != nil {
 				return err
 			}
@@ -235,20 +303,90 @@ func TestAMoveStagesEachDecisionBeforeItsCommitAndAppliesItBeforeItsImportEnds(t
 			var carried []string
 			for _, batch := range plan.Batches {
 				for _, op := range batch.Ops {
-					if strings.HasPrefix(op.Key, "kdec.") {
+					if strings.HasPrefix(op.Key, "kdec.") || strings.HasPrefix(op.Key, "adm.") {
 						carried = append(carried, op.Key)
 					}
 				}
 			}
 			slices.Sort(carried)
-			want := []string{strings.Replace(w.stageKey(w.keep), "kdec.3.", "kdec.4.", 1), strings.Replace(w.stageKey(w.control), "kdec.3.", "kdec.4.", 1)}
+			want := []string{w.stageKey(w.keep), w.stageKey(w.control), w.keep, w.control}
+			for i, key := range want {
+				want[i] = strings.Replace(key, ".3.", ".4.", 1)
+			}
 			slices.Sort(want)
-			return s2Expect(slices.Equal(carried, want), "the copy carries the decisions %v, want %v", carried, want)
+			return s2Expect(slices.Equal(carried, want), "the copy carries the decisions and actions %v, want %v", carried, want)
 		})},
+		{"completion-ends-a-decision-whose-action-is-gone", func(impl stagedDecisions) error {
+			early, err := newStagedWorld(t, impl)
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(early.stage(early.keep), early.stage(early.control), early.refuseKeep(), early.purgeKeep()); err != nil {
+				return err
+			}
+			uncommitted := early.commit()
+			errs := []error{s2Expect(errors.Is(uncommitted, rolelease.ErrIncompleteEvidence), "a commit over a stage whose action is gone answers %v, want ErrIncompleteEvidence", uncommitted)}
+			for _, reused := range []bool{false, true} {
+				w, err := newStagedWorld(t, impl)
+				if err != nil {
+					return err
+				}
+				if err := errors.Join(w.stage(w.keep), w.stage(w.control), w.refuseKeep(), w.commit(), w.purgeKeep()); err != nil {
+					return err
+				}
+				if reused {
+					send := s3Send("pub-91")
+					_, batch, err := rolelease.AdmitSend(send, s3NewIn(w.b, w.keep, send), s3Selected())
+					if err != nil {
+						return err
+					}
+					if _, err := w.b.Apply(context.Background(), batch); err != nil {
+						return err
+					}
+				}
+				held, _ := w.b.Peek(w.keep)
+				step, err := w.next()
+				if err != nil || step.Write == nil {
+					errs = append(errs, fmt.Errorf("with the id sent again %t, the completion over the stage of a purged action decides %+v and answers %v, want the stage's delete", reused, step, err))
+					continue
+				}
+				lease := stageReadLease(w.t, w.b)
+				value, err := rolelease.EncodeLease(lease.Lease)
+				if err != nil {
+					return err
+				}
+				w.b.Put(lease.Key, value)
+				_, late := w.b.Apply(context.Background(), *step.Write)
+				ended := w.finish(1)
+				after, _ := w.b.Peek(w.keep)
+				errs = append(errs, ended,
+					s2Expect(errors.Is(late, rolelease.ErrConditionFailed), "with the id sent again %t, the delete lands on another version of the lease: %v", reused, late),
+					s2Expect(after.Revision == held.Revision, "with the id sent again %t, the completion wrote its key", reused))
+			}
+			return errors.Join(errs...)
+		}},
 	}
 	recRunRows(t, real, rows, []recFault[stagedDecisions]{
 		{"commit-without-a-decision", "commit-needs-each-decision", stagedDecisions{dispose: real.dispose, complete: real.complete, copy: real.copy, commit: func(r rolelease.CommitRequest) (rolelease.Committed, error) {
 			r.Stages.Listing.Entries = slices.DeleteFunc(slices.Clone(r.Stages.Listing.Entries), func(e rolelease.Entry) bool { return strings.HasPrefix(e.Key, "adm.") })
+			return rolelease.DecideCommit(r)
+		}}},
+		{"count-any-decision-under-the-action", "commit-needs-its-own-decision", stagedDecisions{dispose: real.dispose, complete: real.complete, copy: real.copy, commit: func(r rolelease.CommitRequest) (rolelease.Committed, error) {
+			var own string
+			for _, e := range r.Stages.Listing.Entries {
+				if record, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value); err == nil && record.Control != nil {
+					own = s3AdmissionDigest(*record.Control)
+				}
+			}
+			r.Stages.Listing.Entries = slices.Clone(r.Stages.Listing.Entries)
+			for n, e := range r.Stages.Listing.Entries {
+				if d, err := rolelease.DecodeMoveDecision(e.Key, e.Value); err == nil && d.Close != "" {
+					d.Digest = own
+					if r.Stages.Listing.Entries[n].Value, err = rolelease.EncodeMoveDecision(e.Key, d); err != nil {
+						return rolelease.Committed{}, err
+					}
+				}
+			}
 			return rolelease.DecideCommit(r)
 		}}},
 		{"keep-an-aborted-decision", "disposal-of-an-aborted-decision", stagedDecisions{commit: real.commit, complete: real.complete, copy: real.copy, dispose: func(lease rolelease.RoleRecord, activation string, read rolelease.ImportStageRead) (rolelease.StageDisposal, error) {
@@ -267,6 +405,32 @@ func TestAMoveStagesEachDecisionBeforeItsCommitAndAppliesItBeforeItsImportEnds(t
 		}}},
 		{"drop-the-decisions-of-a-committed-move", "generation-copy-carries-a-committed-decision", stagedDecisions{commit: real.commit, dispose: real.dispose, complete: real.complete, copy: func(c rolelease.GenerationCopy, ack uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
 			return rcMoveCopy(c, ack, withoutDecisions(rolelease.ImportStageRead{Listing: listing}).Listing, at)
+		}}},
+		{"wait-for-a-purged-action", "completion-ends-a-decision-whose-action-is-gone", stagedDecisions{commit: real.commit, dispose: real.dispose, copy: real.copy, complete: func(lease rolelease.RoleRecord, activation string, read rolelease.ImportStageRead, now time.Time) (rolelease.ImportCompletion, error) {
+			step, err := rolelease.DecideImportCompletion(lease, activation, read, now)
+			if deletesDecision(step.Write) {
+				return rolelease.ImportCompletion{}, rolelease.ErrIncompleteEvidence
+			}
+			return step, err
+		}}},
+		{"delete-the-stage-with-no-condition-on-the-lease", "completion-ends-a-decision-whose-action-is-gone", stagedDecisions{commit: real.commit, dispose: real.dispose, copy: real.copy, complete: func(lease rolelease.RoleRecord, activation string, read rolelease.ImportStageRead, now time.Time) (rolelease.ImportCompletion, error) {
+			step, err := rolelease.DecideImportCompletion(lease, activation, read, now)
+			if deletesDecision(step.Write) {
+				step.Write, err = s3DropKind(step.Write, err, rolelease.KindLease)
+			}
+			return step, err
+		}}},
+		{"commit-beside-a-stage-whose-action-is-gone", "completion-ends-a-decision-whose-action-is-gone", stagedDecisions{dispose: real.dispose, complete: real.complete, copy: real.copy, commit: func(r rolelease.CommitRequest) (rolelease.Committed, error) {
+			held := map[string]bool{}
+			for _, e := range r.Stages.Listing.Entries {
+				if strings.HasPrefix(e.Key, "adm.") && !e.Deleted {
+					held[e.Key[strings.LastIndex(e.Key, ".")+1:]] = true
+				}
+			}
+			r.Stages.Listing.Entries = slices.DeleteFunc(slices.Clone(r.Stages.Listing.Entries), func(e rolelease.Entry) bool {
+				return strings.HasPrefix(e.Key, "kdec.") && !held[e.Key[strings.LastIndex(e.Key, ".")+1:]]
+			})
+			return rolelease.DecideCommit(r)
 		}}},
 	})
 }

@@ -36,10 +36,17 @@ type ImportOccurrence struct {
 // ImportFinal is an import group's retained final state.
 type ImportFinal string
 
-// The final states of an import group; an open group has none.
+// The final states of an import group; an open group has none. Whatever ends the record that owns the
+// group's copy in the serving generation writes them: its purge, a move that leaves it behind, or an
+// import that joins it from an earlier generation. A lost one says that its loss owes no notice any
+// more, since a record that still owes one stays.
+//
+// The group outlives every bound record that names it: once the owner is gone, nothing else answers
+// for them. So no committed group is ever deleted, and every move of its role's lease carries it.
 const (
 	ImportSettled ImportFinal = "settled"
 	ImportExpired ImportFinal = "expired"
+	ImportLost    ImportFinal = "lost"
 )
 
 // ImportOutcome is an import group's recorded outcome: the recorded answer and the retained final
@@ -223,6 +230,9 @@ func DecodeImportGroup(key string, data []byte) (ImportGroup, error) {
 	}
 	if c.present("outcome", wire.Outcome != nil) {
 		group.Outcome = importOutcomeFromWire(&c, "outcome", *wire.Outcome)
+		if group.Outcome.Answer.Outcome == OutcomeRefused && group.Outcome.Final == "" {
+			c.fail("a group that is refused as lost holds no final state")
+		}
 	}
 	group.StagedBy = stageFromWire(&c, wire.StagedBy)
 	if c.present("occurrences", wire.Occurrences != nil) {
@@ -281,9 +291,15 @@ func importOutcomeFromWire(c *recordCheck, member string, w importOutcomeWire) I
 	}
 	if w.Final != nil {
 		outcome.Final = ImportFinal(c.text(member+".final", w.Final))
-		if outcome.Final != ImportSettled && outcome.Final != ImportExpired {
+		if outcome.Final != ImportSettled && outcome.Final != ImportExpired && outcome.Final != ImportLost {
 			c.fail("member %q is %q, no final state", member+".final", outcome.Final)
 		}
+	}
+	switch refused := outcome.Answer.Outcome == OutcomeRefused; {
+	case refused && outcome.Answer.Reason != ReasonLost:
+		c.fail("member %q is refused with the reason %q, and a send that owns a copy is refused only as lost", member+".answer", outcome.Answer.Reason)
+	case outcome.Final != "" && refused != (outcome.Final == ImportLost):
+		c.fail("member %q is %q beside the answer %q, and a lost group alone is refused", member+".final", outcome.Final, outcome.Answer.Outcome)
 	}
 	return outcome
 }
@@ -346,11 +362,14 @@ type KeepAgainSend struct {
 }
 
 // GroupRead is a lookup of the import group of one pair: the group, or none after a complete
-// lookup, or Failed when the lookup failed or could not decide.
+// lookup, or Failed when the lookup failed or could not decide. Lease is the role's lease, read
+// before it. Owner is what ReadGroupOwner gave for the group, with its notice, and only a pair
+// lookup's answer needs it.
 type GroupRead struct {
 	Group  *ImportGroup
 	Failed bool
 	Lease  RoleRecord
+	Owner  OwnerRead
 }
 
 // JoinCase names the case of the keep-again join that applies to a send.
@@ -369,15 +388,16 @@ const (
 	JoinNoGroup           JoinCase = "no_group"
 )
 
-// KeepAgainJoin is the keep-again join's decision. A bound join names the group's canonical copy,
-// original deadline and recorded outcome, which the send's admission record takes; it appends no
-// copy and restarts no retention. Group is the key that JoinKeepAgain read.
+// KeepAgainJoin is the keep-again join's decision. A bound join names the group's canonical copy and
+// original deadline; it appends no copy and restarts no retention, and AdmitJoined records it. It
+// names no outcome, because the group's recorded one can be older than a loss (SendLookup.Owner).
+// Group is the key that JoinKeepAgain read, and Read what it held.
 type KeepAgainJoin struct {
 	Case     JoinCase
 	Copy     StoredCopy
 	Deadline time.Time
-	Outcome  ImportOutcome
 	Group    string
+	Read     Entry
 }
 
 // Unavailable reports whether the send answers unavailable and records nothing.
@@ -391,9 +411,12 @@ func (j KeepAgainJoin) Ordinary() bool { return j.Case == JoinNotKeepAgain || j.
 // IsKeepAgainSend reports whether send is a keep-again send: from Dispatch's verified caller, with
 // source dispatch, EventID dispatch-N and SourceEventID the canonical decimal N of a positive int64.
 func IsKeepAgainSend(send KeepAgainSend) bool {
-	_, ok := parseEventNumber(send.SourceEventID)
-	return send.Caller.Kind == CallerDispatch && send.Source == KeepAgainSource && ok &&
-		send.EventID == keepAgainEventPrefix+send.SourceEventID
+	return send.Caller.Kind == CallerDispatch && isKeepAgainPair(send.Source, send.EventID, send.SourceEventID)
+}
+
+func isKeepAgainPair(source, eventID, sourceEventID string) bool {
+	_, ok := parseEventNumber(sourceEventID)
+	return source == KeepAgainSource && ok && eventID == keepAgainEventPrefix+sourceEventID
 }
 
 // DecideKeepAgainJoin joins a Dispatch send whose publication id has no admission record to the
@@ -417,12 +440,13 @@ func DecideKeepAgainJoin(send KeepAgainSend, read GroupRead) KeepAgainJoin {
 	if !same || !held {
 		return KeepAgainJoin{Case: JoinMismatch}
 	}
-	return KeepAgainJoin{Case: JoinBound, Copy: group.Target, Deadline: group.Deadline, Outcome: group.Outcome}
+	return KeepAgainJoin{Case: JoinBound, Copy: group.Target, Deadline: group.Deadline}
 }
 
 // JoinKeepAgain takes the keep-again join of a send that lookup shows new, and returns lookup with
-// the decision. It reads the group of the send's pair after the lease that lookup followed, by the
-// rule of FindAdmission: a group that counts as absent on an older reading is ErrReadBehind.
+// the decision, and for a bound join with the Owner that the group answers from. It reads the group
+// of the send's pair after the lease that lookup followed, by the rule of FindAdmission: a group that
+// counts as absent on an older reading is ErrReadBehind.
 func JoinKeepAgain(ctx context.Context, bucket Bucket, lookup SendLookup, send KeepAgainSend) (SendLookup, error) {
 	if lookup.Step != LookupNew {
 		return SendLookup{}, fmt.Errorf("%w: it found %q", ErrLookupUnbound, lookup.Step)
@@ -453,11 +477,16 @@ func JoinKeepAgain(ctx context.Context, bucket Bucket, lookup SendLookup, send K
 	}
 	join := DecideKeepAgainJoin(send, group)
 	if join.Case == JoinNoGroup {
-		if err := absentSince(lookup.Lease, read); err != nil {
+		if err := reflects(read, lookup.Lease.Revision); err != nil {
 			return SendLookup{}, err
 		}
 	}
-	join.Group = key
+	join.Group, join.Read = key, read
+	if join.Case == JoinBound {
+		if lookup.Owner, err = ReadGroupOwner(ctx, bucket, lookup.Lease, *group.Group); err != nil {
+			return SendLookup{}, err
+		}
+	}
 	lookup.Join = &join
 	return lookup, nil
 }
@@ -610,7 +639,8 @@ func EncodePairLookupAnswer(a PairLookupAnswer) ([]byte, error) {
 
 // DecodePairLookupAnswer strictly decodes a pair lookup answer. It refuses any form but the four,
 // any other basis, a recorded outcome with basis coverage, and basis group without its recorded
-// outcome.
+// outcome. The final state lost is a stored group's alone: here the answer refused with the reason
+// lost says it.
 func DecodePairLookupAnswer(data []byte) (PairLookupAnswer, error) {
 	var wire pairLookupAnswerWire
 	if err := decodeStrict(KindImportGroup, "", data, &wire); err != nil {
@@ -630,6 +660,8 @@ func DecodePairLookupAnswer(data []byte) (PairLookupAnswer, error) {
 	case a.Result == LookupCarried && a.Basis == BasisGroup:
 		if a.Outcome == nil {
 			c.fail("a carried answer on basis group holds the group's recorded outcome")
+		} else if a.Outcome.Final == ImportLost {
+			c.fail("member \"outcome.final\" is %q, no final state of a pair lookup answer", ImportLost)
 		}
 	case a.Result == LookupCarried && a.Basis == BasisCoverage:
 		if a.Outcome != nil {
@@ -650,11 +682,12 @@ func DecodePairLookupAnswer(data []byte) (PairLookupAnswer, error) {
 	return a, nil
 }
 
-// DecidePairLookup answers a pair lookup from the read of the pair's group and the role's coverage
-// record, nil when absent, unreadable or undecodable, taking the first case that applies: the
-// group's recorded outcome, whatever the row's dedupe identity; unavailable for a row with no
-// stream_id, a failed group read or no usable coverage; carried for a row inside the coverage;
-// not_seen for a row outside it; unavailable for a row above the captured upper sequence.
+// DecidePairLookup answers a pair lookup from the read of the pair's group with its owner and the
+// role's coverage record, nil when absent, unreadable or undecodable, taking the first case that
+// applies: what the group's owner answers now, whatever the row's dedupe identity, and unavailable
+// while it gives no answer; unavailable for a row with no stream_id, a failed group read or no usable
+// coverage; carried for a row inside the coverage; not_seen for a row outside it; unavailable for a
+// row above the captured upper sequence.
 func DecidePairLookup(r PairLookupRequest, group GroupRead, coverage *ImportCoverage) PairLookupAnswer {
 	if group.Group != nil && group.Group.StagedBy != "" && !group.Lease.Commits(group.Group.StagedBy) {
 		group.Group = nil
@@ -664,8 +697,7 @@ func DecidePairLookup(r PairLookupRequest, group GroupRead, coverage *ImportCove
 	}
 	switch {
 	case !group.Failed && group.Group != nil:
-		outcome := group.Group.Outcome
-		return PairLookupAnswer{Result: LookupCarried, Basis: BasisGroup, Outcome: &outcome}
+		return group.answer()
 	case r.StreamID == "" || group.Failed || coverage == nil:
 		return PairLookupAnswer{Result: LookupUnavailable}
 	case coverage.Covers(r.StreamID, r.CopySequence):
@@ -674,4 +706,20 @@ func DecidePairLookup(r PairLookupRequest, group GroupRead, coverage *ImportCove
 		return PairLookupAnswer{Result: LookupNotSeen}
 	}
 	return PairLookupAnswer{Result: LookupUnavailable}
+}
+
+func (g GroupRead) answer() PairLookupAnswer {
+	s, _ := g.Owner.situation(g.Lease)
+	if s.Condition == ConditionPending {
+		return PairLookupAnswer{Result: LookupUnavailable}
+	}
+	outcome := ImportOutcome{Answer: SelectedAnswer{Outcome: Outcome(s.Condition), Reason: s.Reason, Holder: s.Holder}}
+	switch owner := g.Owner.Send; {
+	case s.Condition == ConditionRefused:
+	case owner == nil:
+		outcome.Final = g.Owner.Group.Outcome.Final
+	case owner.State == SendSettled:
+		outcome.Final = owner.finalOutcome().Final
+	}
+	return PairLookupAnswer{Result: LookupCarried, Basis: BasisGroup, Outcome: &outcome}
 }

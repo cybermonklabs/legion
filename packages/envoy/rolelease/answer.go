@@ -13,8 +13,8 @@ import (
 // current projects, the condition that completing an accepting record reached ("" before the
 // completion runs), and the settings and role state that decide a move's start. The record it
 // answers from is the one that LookUpSend found for the retry's caller, so the decision compares no
-// caller. Notice is the stored sender notice that the caller read back for a loss that the record
-// still owes, as the service's notice decoder reads it, nil where it found none.
+// caller. Lease is the role's lease as that lookup followed it. Owner is what ReadOwner gave for the
+// record, with the notice of the loss that it owes; an ordinary record needs only that notice of it.
 type SendRetry struct {
 	Projects        []string
 	Waiting         SendCondition
@@ -22,7 +22,7 @@ type SendRetry struct {
 	FirstUseMoves   bool
 	NoLease         bool
 	Lease           RoleRecord
-	Notice          *SentNotice
+	Owner           OwnerRead
 }
 
 // RetryStep is what a same-id SEND retry does.
@@ -37,11 +37,14 @@ const (
 	RetryPersistAnswer RetryStep = "persist_answer"
 )
 
-// RetryDecision is a same-id SEND retry's next step. Answer is set only for RetryAnswer, and
-// Write only for RetryPersistAnswer. StartMove requests the role's first-use move.
+// RetryDecision is a same-id SEND retry's next step. Answer is set only for RetryAnswer, and Write
+// only for RetryPersistAnswer. Copy is the coordinate of a stored or delivered answer, and the only
+// one that such an answer may name: the send's copy, or for a bound record the copy that it joined.
+// StartMove requests the role's first-use move.
 type RetryDecision struct {
 	Step      RetryStep
 	Answer    RoleSendAnswer
+	Copy      *StoredCopy
 	StartMove bool
 	Write     *Batch
 }
@@ -56,13 +59,14 @@ type RetryDecision struct {
 // stored or settled record answers its selected answer and holder when it holds one, and stored
 // otherwise; a refused or ended record answers its refusal, apart from a record that a recovery
 // ended, which answers unavailable with PendingRetryAfterMS and anchors nothing while the loss is
-// owed and retry holds no stored notice of it. That notice is this loss's by its id under the
-// decision's nonce, or by the send's own copy that it states, under the send's publication digest;
-// with it the retry answers at once, and the slot and the debt stay for their clear. The first
-// authorized outcome decision returns RetryPersistAnswer with no outcome; its conditional write must
-// commit before the caller reads and decides again. That commit issues the logical answer even if
-// the physical reply waits or is lost. Later attempts reuse the winning anchor. A CONTROL record
-// refuses the SEND.
+// owed and retry holds no stored notice of it. That notice is this loss's by its reason and
+// publication digest, and by its id under the decision's nonce or the send's own copy that it states;
+// where no record names that copy, by the nonce alone. With it the retry answers at once, and the
+// slot and the debt stay for their clear. A bound record answers by the same rules from retry.Owner,
+// and unavailable where that holds no evidence. The first authorized outcome decision returns
+// RetryPersistAnswer with no outcome; its conditional write must commit before the caller reads and
+// decides again. That commit issues the logical answer even if the physical reply waits or is lost.
+// Later attempts reuse the winning anchor. A CONTROL record refuses the SEND.
 func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (RetryDecision, error) {
 	record, err := readAdmission(key, read)
 	if err != nil {
@@ -78,20 +82,6 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 	}
 	if !ImportRecordEffective(retry.Lease, send) {
 		return answer(SendSituation{Condition: ConditionPending})
-	}
-	outcome := func(s SendSituation) (RetryDecision, error) {
-		if !send.AnsweredAt.IsZero() {
-			return answer(s)
-		}
-		if now.IsZero() {
-			return RetryDecision{}, fmt.Errorf("%w: the first answer has no time", ErrInvalidRequest)
-		}
-		send.AnsweredAt = now
-		batch, err := sendUpdate(key, read.Revision, send, WriteAdmissionTransition)
-		if err != nil {
-			return RetryDecision{}, err
-		}
-		return RetryDecision{Step: RetryPersistAnswer, Write: &batch}, nil
 	}
 	forbidden := send.State == SendRefused && send.Answer.Reason == ReasonForbiddenCaller
 	switch {
@@ -109,15 +99,28 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 			return answer(SendSituation{Condition: retry.Waiting, LegacyRoleRoute: retry.LegacyRoleRoute})
 		}
 		return RetryDecision{}, fmt.Errorf("rolelease: %q is no condition that a completion waits at", retry.Waiting)
-	case send.State == SendStored || send.State == SendSettled:
-		if send.Answer != nil {
-			return outcome(SendSituation{Condition: SendCondition(send.Answer.Outcome), Holder: send.Answer.Holder})
-		}
-		return outcome(SendSituation{Condition: ConditionStored})
-	case send.State == SendEnded && send.Decision.Origin == LossRecovery && send.Decision.Owed && !send.Unaddressed() && !lossTold(send, retry.Notice):
-		return answer(SendSituation{Condition: ConditionPending})
 	}
-	return outcome(SendSituation{Condition: ConditionRefused, Reason: send.Answer.Reason, Holder: send.Answer.Holder})
+	s, copy := send.situation(retry.Owner.Notice)
+	if send.Binding != nil {
+		if o := retry.Owner; o.Send != nil && !send.Binding.owns(o.Key) {
+			return RetryDecision{}, fmt.Errorf("%w: %q is not the key of the owner that %s names", ErrInvalidRequest, o.Key, key)
+		}
+		s, copy = retry.Owner.situation(retry.Lease)
+	}
+	if s.Condition == ConditionPending || !send.AnsweredAt.IsZero() {
+		d, err := answer(s)
+		d.Copy = copy
+		return d, err
+	}
+	if now.IsZero() {
+		return RetryDecision{}, fmt.Errorf("%w: the first answer has no time", ErrInvalidRequest)
+	}
+	send.AnsweredAt = now
+	batch, err := sendUpdate(key, read.Revision, send, WriteAdmissionTransition)
+	if err != nil {
+		return RetryDecision{}, err
+	}
+	return RetryDecision{Step: RetryPersistAnswer, Write: &batch}, nil
 }
 
 func lossTold(send SendRecord, notice *SentNotice) bool {
@@ -128,17 +131,18 @@ func lossTold(send SendRecord, notice *SentNotice) bool {
 	if err != nil {
 		return false
 	}
-	original := send.OriginalCopy()
-	r := recovery{in: RecoveryInput{Notices: []SentNotice{*notice}}}
-	return r.told(PendingNotice{PublicationID: send.PublicationID, Digest: digest.String()}, original, begun(send, original), NoticeLost, send.Decision.Nonce) != nil
+	n := PendingNotice{PublicationID: send.PublicationID, Digest: digest.String(), Reason: NoticeLost}
+	return n.toldBy(*notice, send.OriginalCopy(), send.Decision.Nonce)
 }
 
-// SendIdentity is a send as its lookup takes it: its verified sender, its publication id and the
-// stated sender that the shared stated-sender reader gives.
+// SendIdentity is a send as its lookup takes it: its verified sender, its publication id, the stated
+// sender that the shared stated-sender reader gives, and the time of the send, which decides whether
+// an answer of an earlier generation still counts.
 type SendIdentity struct {
 	Sender        VerifiedSender
 	PublicationID string
 	StatedSender  string
+	At            time.Time
 }
 
 // LookupStep is what the lookup of a send found.
@@ -158,7 +162,7 @@ const (
 // SendLookup is what LookUpSend found: its step, the key that it read and the leader read and
 // record there, or for LookupNew the send's own key in the serving generation and no record. Lease
 // is the role's lease that the lookup followed, and Join the decision of JoinKeepAgain, nil until
-// it ran.
+// it ran. Owner is what a bound join answers from, which AdmitJoined takes with its notice.
 type SendLookup struct {
 	Step   LookupStep
 	Key    string
@@ -166,6 +170,7 @@ type SendLookup struct {
 	Record AdmissionRecord
 	Lease  RoleRecord
 	Join   *KeepAgainJoin
+	Owner  OwnerRead
 }
 
 // LookUpSend looks a send up in the generation of lease, the lease of the send's role as its caller
@@ -176,21 +181,24 @@ type SendLookup struct {
 // over the record found there. A sender that admission rejects has no key and is refused with
 // ErrInvalidRequest. ErrReadBehind asks the caller for another lookup (FindAdmission).
 //
-// The order of the two reads is what makes LookupNew safe for a leased role. An Active lease stays
-// Active for its generation, and one write commits all that its move imported, so a lookup after a
-// read of the Active lease finds every record that the lease commits. A recovery alone commits an
-// import onto a lease that is Active already: the service admits no send before its recovery is done.
+// An Active lease stays Active for its generation, and one write commits all that a move or a recovery
+// imported under it, so a lookup after a read of the lease finds every record that this version of the
+// lease commits. LookupNew holds for that version alone: a recovery can commit an import onto a lease
+// that is Active already, and the read can be an old one. AdmitSend therefore writes on that version.
 func LookUpSend(ctx context.Context, bucket Bucket, lease RoleRecord, send SendIdentity) (SendLookup, error) {
 	caller, _, ok := SendingCallerOf(send.Sender)
 	if !ok {
 		return SendLookup{}, fmt.Errorf("%w: the send has no verified sending caller", ErrInvalidRequest)
+	}
+	if send.At.IsZero() {
+		return SendLookup{}, fmt.Errorf("%w: the lookup of a send has no time", ErrInvalidRequest)
 	}
 	info, err := keyOf(KindLease, lease.Key)
 	if err != nil {
 		return SendLookup{}, err
 	}
 	own := SendKeyHash(caller.sending(), send.PublicationID)
-	found, ok, err := findRecord(ctx, bucket, lease, own)
+	found, ok, err := findRecord(ctx, bucket, lease, own, send.At)
 	switch {
 	case err != nil:
 		return SendLookup{}, err
@@ -202,7 +210,7 @@ func LookUpSend(ctx context.Context, bucket Bucket, lease RoleRecord, send SendI
 	if err != nil {
 		return SendLookup{}, err
 	}
-	imported, ok, err := findRecord(ctx, bucket, lease, ImportedKeyHash(send.PublicationID))
+	imported, ok, err := findRecord(ctx, bucket, lease, ImportedKeyHash(send.PublicationID), send.At)
 	switch {
 	case err != nil:
 		return SendLookup{}, err
@@ -220,8 +228,8 @@ func LookUpSend(ctx context.Context, bucket Bucket, lease RoleRecord, send SendI
 	return imported, nil
 }
 
-func findRecord(ctx context.Context, bucket Bucket, lease RoleRecord, idHash string) (SendLookup, bool, error) {
-	key, read, found, err := FindAdmission(ctx, bucket, lease, idHash)
+func findRecord(ctx context.Context, bucket Bucket, lease RoleRecord, idHash string, now time.Time) (SendLookup, bool, error) {
+	key, read, found, err := FindAdmission(ctx, bucket, lease, idHash, now)
 	if err != nil || !found {
 		return SendLookup{}, false, err
 	}
@@ -269,16 +277,22 @@ func DecideImportedLookup(imported SendRecord, send SendIdentity) (LookupStep, e
 	return LookupImported, nil
 }
 
-// FindAdmission finds the admission record of idHash for a retry served in the generation of lease:
-// the record of that generation, or else of each earlier generation that the complete keys' from
-// links name, in order. found is false when no generation of the chain holds a record that counts;
-// a staged import counts once its role's lease commits it.
+// FindAdmission finds the admission record of idHash for a retry served at now in the generation of
+// lease: the record of that generation, or else of each earlier generation that the complete keys'
+// from links name, in order. found is false when no generation of the chain holds a record that
+// counts; a staged import counts once its role's lease commits it.
+//
+// In an earlier generation a SEND record counts only while it keeps a first answer (answersAt). A
+// move carries every other record that a retry can need, so where none counts, the id is new: its
+// answer window has ended, or its record was purged in the generation that served it. An answered
+// record that is not finished counts there too, since a restored bucket can lack its newer version.
+// now is zero only for a caller that asks who owns a copy, to which an answer's age means nothing.
 //
 // A get can come from a replica that lags, so absence needs a reading that is current: a not-found
 // answer is confirmed at the leader, and a delete marker or a stage that does not count must reflect
 // the stream up to lease's revision at least, or the answer is ErrReadBehind. An older one can miss
 // the import that lease commits.
-func FindAdmission(ctx context.Context, bucket Bucket, lease RoleRecord, idHash string) (key string, read Entry, found bool, err error) {
+func FindAdmission(ctx context.Context, bucket Bucket, lease RoleRecord, idHash string, now time.Time) (key string, read Entry, found bool, err error) {
 	role, err := keyOf(KindLease, lease.Key)
 	if err != nil {
 		return "", Entry{}, false, err
@@ -297,7 +311,7 @@ func FindAdmission(ctx context.Context, bucket Bucket, lease RoleRecord, idHash 
 			if err != nil {
 				return "", Entry{}, false, err
 			}
-			effective := true
+			counts := true
 			if send := record.Send; send != nil && (send.StagedBy != "" || send.StageDebt) {
 				held := lease
 				if g != role.Generation || send.Role != role.Role {
@@ -305,13 +319,16 @@ func FindAdmission(ctx context.Context, bucket Bucket, lease RoleRecord, idHash 
 						return "", Entry{}, false, err
 					}
 				}
-				effective = ImportRecordEffective(held, *send)
+				counts = ImportRecordEffective(held, *send)
 			}
-			if effective {
+			if send := record.Send; send != nil && g != role.Generation && !send.answersAt(now) {
+				counts = false
+			}
+			if counts {
 				return key, read, true, nil
 			}
 		}
-		if err := absentSince(lease, read); err != nil {
+		if err := reflects(read, lease.Revision); err != nil {
 			return "", Entry{}, false, err
 		}
 		completeKey, err := CompleteKey(g)
@@ -331,11 +348,11 @@ func FindAdmission(ctx context.Context, bucket Bucket, lease RoleRecord, idHash 
 	return "", Entry{}, false, nil
 }
 
-// absentSince checks a leaderRead whose value counts as absent. The empty Entry is an absence that
-// the leader confirmed after lease was read.
-func absentSince(lease RoleRecord, read Entry) error {
-	if read.Key != "" && read.UpTo < lease.Revision {
-		return fmt.Errorf("%w: %s was read up to %d, and %s is at %d", ErrReadBehind, read.Key, read.UpTo, lease.Key, lease.Revision)
+// reflects checks that a leaderRead shows the bucket at revision or later. The empty Entry is an
+// absence that the leader confirmed after that revision was read.
+func reflects(read Entry, revision uint64) error {
+	if read.Key != "" && read.UpTo < revision {
+		return fmt.Errorf("%w: %s was read up to %d, before %d", ErrReadBehind, read.Key, read.UpTo, revision)
 	}
 	return nil
 }

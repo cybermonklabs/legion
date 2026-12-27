@@ -487,12 +487,78 @@ func TestLegacyRetirementPreservesTerminalAnswerAndUnreadTarget(t *testing.T) {
 			}
 			return w.targetUnchanged()
 		}},
+		{"single-notifier", func(decide retireDecide) error {
+			ctx := context.Background()
+			w := newS2World(s2Real())
+			w.put(s2Lease(true))
+			t0 := storedNow()
+			u := unreadDecisions{decide: rolelease.DecideImport, record: rolelease.ImportDecision.ImportedRecord, retire: decide, expire: rolelease.DecideExpiry}
+			x, err := u.importTarget(ctx, w, t0)
+			if err != nil {
+				return err
+			}
+			pKey := recKey(s3Gen, rolelease.SendRecord{Caller: &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}, PublicationID: "legacy-p"})
+			keep := legacyForward()
+			keep.PublicationID, keep.SenderKind, keep.Caller, keep.Notice = "legacy-p", rolelease.CallerDispatch, &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}, nil
+			keep.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: importSubject, Envelope: admissionEnvelope, MessageID: importDedupe + ":" + importSubject, Mode: rolelease.ModeOrdinary}
+			keep.State = rolelease.SendStored
+			original := importEvidence(t0).Occurrences[0]
+			keep.Copy = &rolelease.StoredCopy{StreamID: original.StreamID, Sequence: original.Sequence, StoredAt: original.StoredAt}
+			w.leases.Put(pKey, encodeSend(t, pKey, keep))
+			w.change(func(a *rolelease.Active) {
+				a.PendingImport = &rolelease.ImportDescriptor{ActivationID: recActivation, Boundary: rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, LegacyBase: rolelease.LegacyBase{Revision: 812}, ScanID: recWakeID}
+			})
+			d, err := rolelease.DecideImport(s3Gen, importEvidence(t0), rolelease.StoredCopy{StreamID: s3MailboxStream, Sequence: x.seq, StoredAt: x.copy.StoredAt})
+			if err != nil {
+				return err
+			}
+			entry, _ := w.leases.Peek(pKey)
+			lease, err := w.read().Record()
+			if err != nil {
+				return err
+			}
+			read := stageReads(t, w.leases, x.copy)
+			read.Fence = stageFence(recActivation)
+			retired, err := decide(w.leases, rolelease.RetirementRequest{Key: pKey, Record: rolelease.AdmissionRecord{Send: &keep}, Revision: entry.Revision, Lease: lease, Group: d.Group, Target: d.Group.Target, ActivationID: recActivation, Reads: read})
+			if err != nil || retired == nil {
+				return fmt.Errorf("retiring P to unread X answers %v, %v", retired, err)
+			}
+			if err := w.apply(ctx, retired); err != nil {
+				return err
+			}
+			w.change(func(a *rolelease.Active) { a.PendingImport = nil })
+			afterP, _, err := w.record(pKey)
+			if err != nil {
+				return err
+			}
+			synctest.Sleep(rolelease.ExpiryWindow)
+			if _, err := w.expire(ctx, recProject); err != nil {
+				return err
+			}
+			if afterP.Retired == nil {
+				_, _ = w.notes.Publish(ctx, rolelease.Publish{Subject: s2NoticeTopic, MsgID: "role-expired:" + x.pub + ":retired-source", Body: []byte(`{"event_id":"retired"}`)})
+			}
+			return s2Expect(w.noticeCount(x.pub) == 1, "at X's deadline the fake recorded %d notices for %s, want one canonical notice and none from retired P", w.noticeCount(x.pub), x.pub)
+		}},
 	}
 	faults := []recFault[retireDecide]{
 		{"settle-x-from-retirement", "retires-only-the-transport", settlesTarget},
 		{"retire-the-last-copy", "a-gone-target-needs-its-own-end", func(_ *leasetest.Bucket, r rolelease.RetirementRequest) (*rolelease.Batch, error) {
 			r.Reads.Copies = append(r.Reads.Copies, keptCopy(r.Target))
 			return rolelease.DecideRetirement(r)
+		}},
+		{"let-retired-source-notify-too", "single-notifier", func(_ *leasetest.Bucket, r rolelease.RetirementRequest) (*rolelease.Batch, error) {
+			batch, err := rolelease.DecideRetirement(r)
+			if batch == nil {
+				return batch, err
+			}
+			record, err := rolelease.DecodeAdmissionRecord(r.Key, batch.Ops[0].Value)
+			if err != nil {
+				return nil, err
+			}
+			record.Send.Retired = nil
+			batch.Ops[0].Value, err = rolelease.EncodeAdmissionRecord(r.Key, record)
+			return batch, err
 		}},
 	}
 	recRunRows(t, real, rows, faults)
@@ -517,8 +583,11 @@ func (u unreadDecisions) world() *s2World {
 
 func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.Time) (s2Msg, error) {
 	base := importBase()
-	plan := rolelease.PlannedImport{Candidate: rolelease.ImportCandidate{Evidence: importEvidence(t0), SenderKey: base.PublicationID, Send: base}, PublicationID: base.PublicationID}
-	copied, err := plan.Copy(s3MailboxStream, w.lastOn(ctx, w.mailbox, s2Subject(base.Project)))
+	plan := rolelease.PlannedImport{
+		Candidate: rolelease.ImportCandidate{Evidence: importEvidence(t0), SenderKey: base.PublicationID, Send: base}, PublicationID: base.PublicationID,
+		ActivationID: recActivation, Predecessor: w.lastOn(ctx, w.mailbox, s2Subject(base.Project)),
+	}
+	copied, err := plan.Copy(s3MailboxStream)
 	if err != nil {
 		return s2Msg{}, err
 	}
@@ -531,7 +600,9 @@ func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.T
 		return s2Msg{}, err
 	}
 	base.OriginSubject = importSubject
-	target, err := rolelease.VerifyRoleCopy(base, published, stored)
+	verify := base
+	verify.Anchor = &rolelease.ImportAnchor{}
+	target, err := rolelease.VerifyRoleCopy(verify, published, stored)
 	if err != nil {
 		return s2Msg{}, err
 	}
@@ -544,11 +615,12 @@ func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.T
 	if err != nil {
 		return s2Msg{}, err
 	}
-	listing, err := w.leases.List(ctx, ">")
+	listing, err := w.leases.List(ctx)
 	if err != nil {
 		return s2Msg{}, err
 	}
-	batch, err := d.Batch(rolelease.ImportBatchInput{Lease: lease, ActivationID: recActivation, Key: key, Record: base, Reads: rolelease.ImportStageRead{Read: true, Listing: listing, Copies: []rolelease.MailboxCopy{stored}}})
+	mailbox := rolelease.StreamPosition{StreamID: stored.StreamID, Sequence: stored.Sequence}
+	batch, err := d.Batch(rolelease.ImportBatchInput{Lease: lease, ActivationID: recActivation, Key: key, Record: base, Reads: rolelease.ImportStageRead{Read: true, Listing: listing, Mailbox: mailbox, Copies: []rolelease.MailboxCopy{stored}}})
 	if err != nil {
 		return s2Msg{}, err
 	}
@@ -563,11 +635,11 @@ func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.T
 		if err != nil {
 			return s2Msg{}, err
 		}
-		listing, err = w.leases.List(ctx, ">")
+		listing, err = w.leases.List(ctx)
 		if err != nil {
 			return s2Msg{}, err
 		}
-		completion, err := rolelease.DecideImportCompletion(lease, recActivation, rolelease.ImportStageRead{Read: true, Listing: listing, Copies: []rolelease.MailboxCopy{stored}, Fence: stageFence(recActivation)}, time.Now())
+		completion, err := rolelease.DecideImportCompletion(lease, recActivation, rolelease.ImportStageRead{Read: true, Listing: listing, Mailbox: mailbox, Copies: []rolelease.MailboxCopy{stored}, Fence: stageFence(recActivation)}, time.Now())
 		if err != nil {
 			return s2Msg{}, err
 		}

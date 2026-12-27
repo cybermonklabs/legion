@@ -243,9 +243,12 @@ type ControlClaim struct {
 	At   time.Time
 }
 
-// MaxControlOpen is the highest N_ctl. The server answers the drain's one request with at most 1,024
-// messages, which must hold the head, every counted operation, the reserved clearing reset and the
-// delete markers that their collector has not purged yet.
+// maxDrainMessages is the most matching subjects that the server gives in the drain's one answer.
+const maxDrainMessages = 1024
+
+// MaxControlOpen is the highest N_ctl. The drain's one answer must hold the head, every counted
+// operation, the reserved clearing reset and the delete markers that their collector has not purged
+// yet, all within maxDrainMessages.
 const MaxControlOpen = 1000
 
 // ControlStart is the input of DecideControlStart: the role's head as read (nil when absent) at its
@@ -284,7 +287,8 @@ type ControlStart struct {
 // as it is, and deletes the key of an ended clearing reset, whose place it takes. It answers
 // ErrControlUnavailable over a listing older than the head, or one that does not account for it, as
 // many counted keys as Open says and a clearing reset's key exactly when Clearing names it, since
-// such a listing can omit a live key.
+// such a listing can omit a live key. Each batch that creates or deletes an operation key also writes
+// the head, so the head's condition covers every key that the start was decided from.
 func DecideControlStart(s ControlStart) (Batch, error) {
 	if s.Operation.Kind == ControlOperationCaller && s.Instance == "" {
 		return Batch{}, fmt.Errorf("%w: the start states no executor instance", ErrInvalidRequest)
@@ -633,6 +637,9 @@ func (a DrainAnswer) whole() error {
 	if a.End == nil {
 		return fmt.Errorf("%w: the server did not end it", ErrDrainAnswer)
 	}
+	if len(a.Messages) > maxDrainMessages {
+		return fmt.Errorf("%w: it holds %d messages, and one answer has at most %d", ErrDrainAnswer, len(a.Messages), maxDrainMessages)
+	}
 	var last uint64
 	named := make(map[string]bool, len(a.Messages))
 	for _, m := range a.Messages {
@@ -652,11 +659,27 @@ func (a DrainAnswer) whole() error {
 
 // DrainState is the drain decided from one answer: the head that the answer held, complete when every
 // operation key is gone by a real result or is effect-unknown with its attempt ended, and those
-// remaining keys.
+// remaining keys. Reset is the claim reset of the activation, whose answer is also the legacy base
+// that the move quiesces and commits on: zero until WithReset states it, and carried from each decision
+// to the next.
 type DrainState struct {
 	Head      HeadRead
 	Complete  bool
 	Remaining []LiveOperation
+	Reset     LegacyBase
+}
+
+// WithReset states the leader read that the activation's claim reset answered. An activation has one:
+// another read than the one that an earlier slice of its deletes named is refused.
+func (d DrainState) WithReset(reset LegacyBase) (DrainState, error) {
+	if reset.Revision == 0 {
+		return DrainState{}, fmt.Errorf("%w: the claim reset names no leader revision", ErrIncompleteEvidence)
+	}
+	if d.Reset != (LegacyBase{}) && d.Reset != reset {
+		return DrainState{}, fmt.Errorf("%w: the claim reset is %+v, and the drain's deletes name %+v", ErrIncompleteEvidence, reset, d.Reset)
+	}
+	d.Reset = reset
+	return d, nil
 }
 
 func (d DrainState) empty(activationID string) error {
@@ -672,8 +695,10 @@ func (d DrainState) empty(activationID string) error {
 // no key but the role's, holds the head, closed by this activation, at or above the prepare's
 // acknowledged sequence, and accounts for it: as many counted keys as Open says, and a clearing
 // reset's key exactly when Clearing names it. A delete marker is not a key. A key whose attempt has
-// not ended, by ended, keeps the drain open.
-func DecideDrain(generation uint64, role, activationID string, prepareAck uint64, answer DrainAnswer, ended map[string]bool) (DrainState, error) {
+// not ended, by ended, keeps the drain open. before is the activation's drain as decided last, the
+// zero state at first: its claim reset stays the activation's own, and one of another activation is
+// refused.
+func DecideDrain(generation uint64, role, activationID string, prepareAck uint64, answer DrainAnswer, ended map[string]bool, before DrainState) (DrainState, error) {
 	headKey, err := FormatKey(KeyInfo{Kind: KindControlHead, Generation: generation, Role: role})
 	if err != nil {
 		return DrainState{}, err
@@ -709,6 +734,8 @@ func DecideDrain(generation uint64, role, activationID string, prepareAck uint64
 		return DrainState{}, fmt.Errorf("%w: its head at %d predates the prepare at %d", ErrDrainAnswer, head.Revision, prepareAck)
 	case head.Head.Closed != activationID:
 		return DrainState{}, fmt.Errorf("%w: its head is closed by %q", ErrDrainAnswer, head.Head.Closed)
+	case before.Reset != (LegacyBase{}) && before.Head.Head.Closed != activationID:
+		return DrainState{}, fmt.Errorf("%w: the drain before it is of activation %q", ErrInvalidRequest, before.Head.Head.Closed)
 	}
 	set, err := readOperationSet(generation, role, operations)
 	if err == nil {
@@ -718,27 +745,27 @@ func DecideDrain(generation uint64, role, activationID string, prepareAck uint64
 		return DrainState{}, fmt.Errorf("%w: %w", ErrDrainAnswer, err)
 	}
 	if slices.ContainsFunc(operations, func(op LiveOperation) bool { return !op.Ended }) {
-		return DrainState{Head: head}, nil
+		return DrainState{Head: head, Reset: before.Reset}, nil
 	}
-	return DrainState{Head: head, Complete: true, Remaining: operations}, nil
+	return DrainState{Head: head, Complete: true, Remaining: operations, Reset: before.Reset}, nil
 }
 
 // DrainDelete is one slice of the delete, after the claim reset's answer, of the remaining
 // effect-unknown keys of a complete drain, with the compare-and-set of its head. That lowers Open by
 // the number of the slice's keys other than a clearing reset's, and clears Clearing when the slice
-// deletes the clearing reset's key. reset is the leader read that the claim reset answered. A slice
-// deletes at most what one batch holds beside the head: after each one the caller reads the whole set
-// again and decides its drain anew. It refuses a drain of another activation, role or generation, one
-// that is not complete or does not account for its head, and a reset with no revision.
-func DrainDelete(generation uint64, role, activationID string, drain DrainState, reset LegacyBase) (Batch, error) {
+// deletes the clearing reset's key. A slice deletes at most what one batch holds beside the head: after
+// each one the caller reads the whole set again and decides its drain anew from this one. It refuses a
+// drain of another activation, role or generation, and one that is not complete, does not account for
+// its head or names no claim reset.
+func DrainDelete(generation uint64, role, activationID string, drain DrainState) (Batch, error) {
 	head := drain.Head.Head
 	switch {
 	case !drain.Head.Found || head.Closed == "" || head.Closed != activationID:
 		return Batch{}, fmt.Errorf("%w: the drain's head, found %t, is closed by %q, not by %q", ErrControlHead, drain.Head.Found, head.Closed, activationID)
 	case !drain.Complete || slices.ContainsFunc(drain.Remaining, func(op LiveOperation) bool { return !op.Ended }):
 		return Batch{}, fmt.Errorf("%w: the attempts of the role's operations have not all ended", ErrIncompleteEvidence)
-	case reset.Revision == 0:
-		return Batch{}, fmt.Errorf("%w: the claim reset names no leader revision", ErrIncompleteEvidence)
+	case drain.Reset.Revision == 0:
+		return Batch{}, fmt.Errorf("%w: the drain names no claim reset", ErrIncompleteEvidence)
 	}
 	set, err := readOperationSet(generation, role, drain.Remaining)
 	if err != nil {

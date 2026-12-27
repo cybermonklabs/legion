@@ -16,8 +16,9 @@ import (
 
 type moveSteps struct {
 	raise      func(ctx context.Context, object rolelease.Object, read rolelease.GenerationCopy, putAck uint64, listing rolelease.Listing) (rolelease.GenerationCopy, error)
+	moving     func(copy rolelease.GenerationCopy, streams rolelease.StreamIdentities, put rolelease.Batch, read rolelease.KeyRead) (rolelease.Batch, error)
 	copy       func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error)
-	serving    func(copy rolelease.GenerationCopy, stampRevision uint64, nonce string) (rolelease.Batch, rolelease.Stamp, error)
+	serving    func(copy rolelease.GenerationCopy, pin rolelease.RecoveryPin, listing rolelease.Listing, nonce string) (rolelease.Batch, rolelease.Stamp, error)
 	answer     func(started rolelease.GenerationBody, writeAck uint64, read rolelease.KeyRead) rolelease.RightToAnswer
 	keep       func(started rolelease.GenerationBody, read rolelease.GenerationCopy, err error) bool
 	reads      func(r *replica, ctx context.Context) (rolelease.StartReads, error)
@@ -26,6 +27,9 @@ type moveSteps struct {
 	raiseStart func(ctx context.Context, object rolelease.Object, raise rolelease.StartDecision) error
 	serveFrom  func(copy rolelease.GenerationCopy, anchor string) rolelease.StartDecision
 	object     func(obj *leasetest.GenerationObject) rolelease.Object
+	// ownSequences has steps 2 and 4 rest on the helper's own write before them, not on a new read, and
+	// has a helper that loses either begin again at step 1.
+	ownSequences bool
 }
 
 func rcMoveCopy(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
@@ -34,6 +38,7 @@ func rcMoveCopy(copy rolelease.GenerationCopy, movingAck uint64, listing rolelea
 
 var realMove = moveSteps{
 	raise:      rolelease.MoveRaise,
+	moving:     rolelease.MoveStampMoving,
 	copy:       rcMoveCopy,
 	serving:    rolelease.MoveServingStamp,
 	answer:     rolelease.DecideRightToAnswer,
@@ -51,17 +56,32 @@ func (s moveSteps) with(change func(*moveSteps)) moveSteps {
 	return s
 }
 
+var testStreams = rolelease.StreamIdentities{Lease: leaseStream, Mailbox: s3MailboxStream}
+
 type helper struct {
-	b      *leasetest.Bucket
-	obj    *leasetest.GenerationObject
-	steps  moveSteps
-	copy   rolelease.GenerationCopy
-	moving uint64
-	plan   rolelease.CopyPlan
+	streams rolelease.StreamIdentities
+	before  func(batch *rolelease.Batch) error
+	listed  func(listing *rolelease.Listing)
+	basis   rolelease.RecoveryBasis
+	b       *leasetest.Bucket
+	obj     *leasetest.GenerationObject
+	steps   moveSteps
+	copy    rolelease.GenerationCopy
+	put     rolelease.Batch
+	putAck  uint64
+	moving  uint64
+	plan    rolelease.CopyPlan
 }
 
 func newHelper(b *leasetest.Bucket, obj *leasetest.GenerationObject, steps moveSteps) *helper {
-	return &helper{b: b, obj: obj, steps: steps}
+	return &helper{b: b, obj: obj, steps: steps, streams: testStreams}
+}
+
+func (h *helper) recovery() rolelease.RecoveryBasis {
+	if h.basis.Generation != 0 {
+		return h.basis
+	}
+	return rolelease.RecoveryBasis{Generation: h.copy.Body.Generation, LeaseStreamID: h.streams.Lease, StreamID: h.streams.Mailbox}
 }
 
 func stampRead(ctx context.Context, b *leasetest.Bucket) (rolelease.KeyRead, error) {
@@ -96,14 +116,16 @@ func (h *helper) begin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	put, err := rolelease.MoveStampPut(read, stamp)
+	put, err := rolelease.MoveStampPut(read, h.streams, stamp)
 	if err != nil {
 		return err
 	}
+	h.put = put
 	ack, err := applyMoveBatch(ctx, h.b, put)
 	if err != nil {
 		return err
 	}
+	h.putAck = ack
 	listing, err := h.b.List(ctx)
 	if err != nil {
 		return err
@@ -113,8 +135,11 @@ func (h *helper) begin(ctx context.Context) error {
 }
 
 func (h *helper) markMoving(ctx context.Context) error {
-	entry, _ := h.b.Peek(rolelease.StampKey)
-	batch, err := rolelease.MoveStampMoving(h.copy, entry.Revision)
+	entry, ok := h.b.Peek(rolelease.StampKey)
+	if h.steps.ownSequences {
+		entry.Revision = h.putAck
+	}
+	batch, err := h.steps.moving(h.copy, h.streams, h.put, rolelease.KeyRead{Entry: entry, Found: ok})
 	if err != nil {
 		return err
 	}
@@ -144,20 +169,89 @@ func (h *helper) copyNow(ctx context.Context) error {
 	return h.copyFrom(ctx, listing)
 }
 
+func (h *helper) pin() (rolelease.RecoveryPin, error) {
+	entry, ok := h.b.Peek(rolelease.StampKey)
+	if h.steps.ownSequences {
+		entry.Revision = h.moving
+	}
+	return rolelease.PinRecovery(h.recovery(), rolelease.KeyRead{Entry: entry, Found: ok})
+}
+
 func (h *helper) complete(ctx context.Context) error {
-	key, _ := rolelease.CompleteKey(h.copy.Body.Generation)
-	entry, ok := h.b.Peek(key)
-	batch, err := rolelease.MoveComplete(h.copy, rolelease.KeyRead{Entry: entry, Found: ok})
-	if err != nil || batch == nil {
+	pin, err := h.pin()
+	if err != nil {
 		return err
 	}
-	_, err = applyMoveBatch(ctx, h.b, *batch)
+	if pin, err = h.completeAt(ctx, pin); err != nil {
+		return err
+	}
+	_, err = h.finishAt(ctx, pin)
 	return err
 }
 
+func (h *helper) moveKeys(ctx context.Context) (rolelease.Listing, error) {
+	listing, err := h.b.List(ctx, rolelease.MoveFilters(h.copy.Body.Generation)...)
+	if err == nil && h.listed != nil {
+		h.listed(&listing)
+	}
+	return listing, err
+}
+
+func (h *helper) applyAt(ctx context.Context, pin rolelease.RecoveryPin, batch rolelease.Batch) (rolelease.RecoveryPin, error) {
+	if h.before != nil {
+		if err := h.before(&batch); err != nil {
+			return pin, err
+		}
+	}
+	applied, err := h.b.Apply(ctx, batch)
+	if err != nil {
+		return pin, err
+	}
+	return pin.Advance(batch, applied)
+}
+
+func (h *helper) completeAt(ctx context.Context, pin rolelease.RecoveryPin) (rolelease.RecoveryPin, error) {
+	listing, err := h.moveKeys(ctx)
+	if err != nil {
+		return pin, err
+	}
+	batch, err := rolelease.MoveComplete(h.copy, pin, listing)
+	if err != nil || batch == nil {
+		return pin, err
+	}
+	return h.applyAt(ctx, pin, *batch)
+}
+
+func (h *helper) finishAt(ctx context.Context, pin rolelease.RecoveryPin) (rolelease.RecoveryPin, error) {
+	for {
+		listing, err := h.moveKeys(ctx)
+		if err != nil {
+			return pin, err
+		}
+		batch, err := rolelease.MoveFinish(h.copy, pin, listing, time.Now())
+		if err != nil || batch == nil {
+			return pin, err
+		}
+		if pin, err = h.applyAt(ctx, pin, *batch); err != nil {
+			return pin, err
+		}
+	}
+}
+
 func (h *helper) servingStamp(ctx context.Context, nonce string) (rolelease.Stamp, error) {
-	entry, _ := h.b.Peek(rolelease.StampKey)
-	batch, stamp, err := h.steps.serving(h.copy, entry.Revision, nonce)
+	pin, err := h.pin()
+	if err != nil {
+		return rolelease.Stamp{}, err
+	}
+	return h.stampAt(ctx, pin, nonce)
+}
+
+func (h *helper) stampAt(ctx context.Context, pin rolelease.RecoveryPin, nonce string) (rolelease.Stamp, error) {
+	listing, err := h.moveKeys(ctx)
+	if err != nil {
+		return rolelease.Stamp{}, err
+	}
+	batch, stamp, err := h.steps.serving(h.copy, pin, listing, nonce)
 	if err != nil {
 		return rolelease.Stamp{}, err
 	}
@@ -207,6 +301,7 @@ type replica struct {
 	leaders    []*leasetest.Bucket
 	stamps     []*leasetest.Bucket
 	early      *rolelease.LeaderRead
+	streams    []rolelease.StreamIdentities
 	afterFirst func()
 	anchor     string
 	trace      []string
@@ -264,6 +359,19 @@ func (r *replica) readStamp(ctx context.Context) (rolelease.KeyRead, error) {
 	return rolelease.KeyRead{}, err
 }
 
+// readStreams reads both identities: the next of streams, and the last of them from then on.
+func (r *replica) readStreams() rolelease.StreamIdentities {
+	r.trace = append(r.trace, "streams")
+	if len(r.streams) == 0 {
+		return testStreams
+	}
+	next := r.streams[0]
+	if len(r.streams) > 1 {
+		r.streams = r.streams[1:]
+	}
+	return next
+}
+
 func (r *replica) attemptReads(ctx context.Context) (rolelease.StartReads, error) {
 	var reads rolelease.StartReads
 	var err error
@@ -278,6 +386,7 @@ func (r *replica) attemptReads(ctx context.Context) (rolelease.StartReads, error
 	if reads.Stamp, err = r.readStamp(ctx); err != nil {
 		return reads, err
 	}
+	reads.Streams = r.readStreams()
 	reads.Second = r.readObject(ctx)
 	return reads, nil
 }
@@ -305,6 +414,7 @@ func (r *replica) attempt(ctx context.Context) (rolelease.StartDecision, error) 
 				return d, err
 			}
 		}
+		f.Streams = r.readStreams()
 		f.Again = r.readObject(ctx)
 		fenced, err := r.steps.fenced(f)
 		if err != nil || fenced.Answer != rolelease.StartReadAgain {
@@ -367,7 +477,7 @@ func putValue(t testing.TB, b *leasetest.Bucket, key string, value []byte, err e
 func putComplete(t testing.TB, b *leasetest.Bucket, generation, from uint64) {
 	t.Helper()
 	key, _ := rolelease.CompleteKey(generation)
-	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: generation, From: from})
+	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: generation, From: from, StreamID: leaseStream, MailboxStreamID: s3MailboxStream})
 	putValue(t, b, key, value, err)
 }
 
@@ -484,6 +594,24 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 			return plan, err
 		}
 	})
+	dropsUnknownHolder := realMove.with(func(s *moveSteps) {
+		s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
+			plan, err := rcMoveCopy(copy, movingAck, listing, at)
+			for _, batch := range plan.Batches {
+				for i, op := range batch.Ops {
+					lease, err := rolelease.DecodeLease(op.Key, op.Value)
+					if err != nil || lease.Active == nil || lease.Active.Holder == nil || lease.Active.Holder.LivePushContext != rolelease.UnknownContext {
+						continue
+					}
+					lease.Active.Holder = nil
+					if batch.Ops[i].Value, err = rolelease.EncodeLease(lease); err != nil {
+						return plan, err
+					}
+				}
+			}
+			return plan, err
+		}
+	})
 	type world struct {
 		b   *leasetest.Bucket
 		obj *leasetest.GenerationObject
@@ -492,10 +620,12 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 	setup := func(s moveSteps) (world, error) {
 		b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 		putComplete(t, b, from, 2)
-		putStamp(t, b, rolelease.ServingStamp(from, "11", leaseNonce))
+		putStamp(t, b, rolelease.ServingStamp(from, "11", leaseNonce, testStreams))
 		held := fullActive(from)
 		putLease(t, b, rolelease.Lease{Generation: from, Role: recRole, Active: held})
 		pending := vacantActive(from)
+		pending.Holder = actHolder()
+		pending.Holder.LivePushContext, pending.Holder.ClaimedAt = rolelease.UnknownContext, leaseTime(1)
 		pending.PendingImport = &rolelease.ImportDescriptor{ActivationID: recActivation, Boundary: rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, LegacyBase: rolelease.LegacyBase{Revision: 812}, ScanID: recWakeID}
 		putLease(t, b, rolelease.Lease{Generation: from, Role: "INFRA.author", Active: pending})
 		putLease(t, b, rolelease.Lease{Generation: from, Role: "INFRA.tester", Activating: prepared(recOtherMove, rolelease.MoverFirstUse, recAt(time.Minute))})
@@ -582,6 +712,7 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 	}
 	faults := []recFault[moveSteps]{
 		{"abort-an-active-lease", "committed-is-not-aborted", abortsActive},
+		{"drop-a-holder-with-no-known-context", "active-carries-evidence", dropsUnknownHolder},
 	}
 	recRunRows(t, realMove, rows, faults)
 }
@@ -596,7 +727,7 @@ func newStartWorld(t testing.TB, generation uint64) startWorld {
 	t.Helper()
 	journal := leasetest.NewJournal()
 	b := leasetest.NewBucket(rolelease.LeaseBucket, journal)
-	stamp := rolelease.ServingStamp(generation, "40", leaseNonce)
+	stamp := rolelease.ServingStamp(generation, "40", leaseNonce, testStreams)
 	putComplete(t, b, generation, generation-1)
 	putStamp(t, b, stamp)
 	putLease(t, b, rolelease.Lease{Generation: generation, Role: recRole, Active: heldActive(generation, 1, 10)})
@@ -657,8 +788,8 @@ func startOrderAndAnchor(t testing.TB, s moveSteps) error {
 	if err := r.serve(ctx, 5); err != nil {
 		return err
 	}
-	if want := []string{"object", "leader", "stamp", "object"}; !slices.Equal(r.trace[:4], want) {
-		return fmt.Errorf("an attempt reads %v, want %v", r.trace[:4], want)
+	if want := []string{"object", "leader", "stamp", "streams", "object"}; !slices.Equal(r.trace[:5], want) {
+		return fmt.Errorf("an attempt reads %v, want %v", r.trace[:5], want)
 	}
 	if puts, raises := w.probePuts(), w.startRaises(); puts != 0 || len(raises) != 0 {
 		return fmt.Errorf("a serving start with the bucket's stamp put probe %d times and raised %q", puts, raises)
@@ -696,7 +827,7 @@ func startMovingAndMissing(t testing.TB, s moveSteps) error {
 func startTwoReplicas(t testing.TB, s moveSteps) error {
 	ctx := context.Background()
 	w := newStartWorld(t, 5)
-	older := rolelease.ServingStamp(4, "33", actID(4))
+	older := rolelease.ServingStamp(4, "33", actID(4), testStreams)
 	putStamp(t, w.b, older)
 	want := "lease-bucket:" + older.String() + ":" + w.current().Token
 	a, b := newReplica(w.b, w.obj, s), newReplica(w.b, w.obj, s)
@@ -947,8 +1078,8 @@ func startMisreads(t testing.TB, s moveSteps) error {
 func startRollback(t testing.TB, s moveSteps) error {
 	ctx := context.Background()
 	w := newStartWorld(t, 7)
-	stamp7 := rolelease.ServingStamp(7, "40", leaseNonce)
-	stamp3, from := rolelease.ServingStamp(3, "20", actID(3)).String(), uint64(2)
+	stamp7 := rolelease.ServingStamp(7, "40", leaseNonce, testStreams)
+	stamp3, from := rolelease.ServingStamp(3, "20", actID(3), testStreams).String(), uint64(2)
 	rolled := w.obj.Rollback(rolelease.GenerationBody{Generation: 3, RecoveryID: "operator-3", State: rolelease.GenerationServing, From: &from, Stamp: &stamp3})
 	d, err := newReplica(w.b, w.obj, s).start(ctx)
 	if err := expectAnswer(d, err, rolelease.StartMove, 4); err != nil {
@@ -1033,7 +1164,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			}
 			for generation := range named {
 				key, _ := rolelease.CompleteKey(generation)
-				value, _ := rolelease.EncodeComplete(rolelease.Complete{Generation: generation, From: generation - 1})
+				value, _ := rolelease.EncodeComplete(rolelease.Complete{Generation: generation, From: generation - 1, StreamID: leaseStream, MailboxStreamID: s3MailboxStream})
 				listing.Entries = append(listing.Entries, rolelease.Entry{Key: key, Value: value, Revision: listing.LastSequence})
 			}
 			return rolelease.MoveRaise(ctx, object, read, putAck, listing)
@@ -1045,8 +1176,8 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 		}
 	})
 	sharedNonce := realMove.with(func(s *moveSteps) {
-		s.serving = func(copy rolelease.GenerationCopy, stampRevision uint64, _ string) (rolelease.Batch, rolelease.Stamp, error) {
-			return rolelease.MoveServingStamp(copy, stampRevision, keyHash32)
+		s.serving = func(copy rolelease.GenerationCopy, pin rolelease.RecoveryPin, listing rolelease.Listing, _ string) (rolelease.Batch, rolelease.Stamp, error) {
+			return rolelease.MoveServingStamp(copy, pin, listing, keyHash32)
 		}
 	})
 	skipsValidation := realMove.with(func(s *moveSteps) {
@@ -1070,7 +1201,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 		{"move-raises-above-bucket-keys", func(s moveSteps) error {
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			putComplete(t, b, 7, 6)
-			putStamp(t, b, rolelease.ServingStamp(7, "40", leaseNonce))
+			putStamp(t, b, rolelease.ServingStamp(7, "40", leaseNonce, testStreams))
 			putLease(t, b, rolelease.Lease{Generation: 7, Role: recRole, Active: heldActive(7, 3, 20)})
 			obj := leasetest.NewGenerationObject()
 			obj.Rollback(rolelease.GenerationBody{Generation: 3, RecoveryID: "bootstrap", State: rolelease.GenerationMoving})
@@ -1090,7 +1221,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 
 			b = leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			putComplete(t, b, 5, 4)
-			putStamp(t, b, rolelease.ServingStamp(5, "40", leaseNonce))
+			putStamp(t, b, rolelease.ServingStamp(5, "40", leaseNonce, testStreams))
 			putLease(t, b, rolelease.Lease{Generation: 5, Role: recRole, Active: heldActive(5, 3, 20)})
 			obj = leasetest.NewGenerationObject()
 			advanced(obj, 6)
@@ -1135,7 +1266,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 		{"moving-stamp-precedes-copying", func(s moveSteps) error {
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			putComplete(t, b, 6, 5)
-			serving6 := rolelease.ServingStamp(6, "40", leaseNonce)
+			serving6 := rolelease.ServingStamp(6, "40", leaseNonce, testStreams)
 			putStamp(t, b, serving6)
 			putLease(t, b, rolelease.Lease{Generation: 6, Role: recRole, Active: heldActive(6, 1, 10)})
 			obj := servingObject(t, 6, serving6, 5)
@@ -1183,7 +1314,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 				putLease(t, b, rolelease.Lease{Generation: 5, Role: role, Active: heldActive(5, 2, 30)})
 			}
 			putLease(t, b, rolelease.Lease{Generation: 6, Role: recRole, Active: heldActive(6, 2, 30)})
-			putStamp(t, b, rolelease.MovingStamp(6, "41"))
+			putStamp(t, b, rolelease.MovingStamp(6, "41", testStreams))
 			obj := leasetest.NewGenerationObject()
 			advanced(obj, 7)
 			h := newHelper(b, obj, s)
@@ -1203,7 +1334,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 		{"distinct-nonces", func(s moveSteps) error {
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			putComplete(t, b, 6, 5)
-			serving6 := rolelease.ServingStamp(6, "40", leaseNonce)
+			serving6 := rolelease.ServingStamp(6, "40", leaseNonce, testStreams)
 			putStamp(t, b, serving6)
 			putLease(t, b, rolelease.Lease{Generation: 6, Role: recRole, Active: heldActive(6, 1, 10)})
 			obj := servingObject(t, 6, serving6, 5)
@@ -1212,23 +1343,28 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			if err := a.begin(ctx); err != nil {
 				return err
 			}
-			for _, h := range []*helper{late, a} {
-				if h == late {
-					if err := late.begin(ctx); err != nil {
-						return err
-					}
-				}
-				for _, step := range []func(context.Context) error{h.markMoving, h.copyNow, h.complete} {
-					if err := step(ctx); err != nil {
-						return err
-					}
+			for _, step := range []func(context.Context) error{late.begin, late.markMoving, late.copyNow, late.complete} {
+				if err := step(ctx); err != nil {
+					return err
 				}
 			}
-			stampA, err := a.servingStamp(ctx, actID(10))
+			if err := a.markMoving(ctx); !errors.Is(err, rolelease.ErrStampChanged) {
+				return fmt.Errorf("step 2 over the stamp that another helper moved on answers %v, want ErrStampChanged", err)
+			}
+			pin, err := late.pin()
 			if err != nil {
 				return err
 			}
-			if err := a.serve(ctx, stampA); err != nil {
+			listing, err := late.moveKeys(ctx)
+			if err != nil {
+				return err
+			}
+			inFlight, _, err := s.serving(late.copy, pin, listing, actID(11))
+			if err != nil {
+				return err
+			}
+			before := b.Cut()
+			if err := a.run(ctx, actID(10)); err != nil {
 				return err
 			}
 			started := a.copy.Body
@@ -1241,8 +1377,12 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			if err := next.markMoving(ctx); err != nil {
 				return err
 			}
-			if _, err := late.servingStamp(ctx, actID(11)); err != nil {
-				return err
+			if _, err := b.Apply(ctx, inFlight); !errors.Is(err, rolelease.ErrConditionFailed) {
+				return fmt.Errorf("the late helper's serving stamp answers %v, want its condition failed", err)
+			}
+			b.Restore(before)
+			if _, err := b.Apply(ctx, inFlight); err != nil {
+				return fmt.Errorf("the late serving stamp on the restored bucket: %w", err)
 			}
 
 			key, _ := rolelease.LeaseKey(7, recRole)
@@ -1254,13 +1394,13 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			}
 			read, _ := stampRead(ctx, b)
 			if right := s.answer(started, ack, read); right != rolelease.AnswerEndAttempt {
-				return fmt.Errorf("a generation-7 write after the move to 8 began, under a late helper's stamp %s, gets %q; want the attempt ended", read.Entry.Value, right)
+				return fmt.Errorf("a generation-7 write on a restored bucket, under a late helper's stamp %s, gets %q; want the attempt ended", read.Entry.Value, right)
 			}
 			return nil
 		}},
 		{"right-to-answer", func(s moveSteps) error {
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
-			serving6 := rolelease.ServingStamp(6, "40", leaseNonce)
+			serving6 := rolelease.ServingStamp(6, "40", leaseNonce, testStreams)
 			putStamp(t, b, serving6)
 			putLease(t, b, rolelease.Lease{Generation: 6, Role: recRole, Active: heldActive(6, 1, 10)})
 			obj := servingObject(t, 6, serving6, 5)
@@ -1288,7 +1428,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			if right := s.answer(started.Body, ack, read); right != rolelease.AnswerPermitted {
 				return fmt.Errorf("an accepted read of the attempt's own stamp gets %q", right)
 			}
-			putStamp(t, b, rolelease.ServingStamp(7, "52", actID(4)))
+			putStamp(t, b, rolelease.ServingStamp(7, "52", actID(4), testStreams))
 			ack = write(12)
 			read, _ = stampRead(ctx, b)
 			if right := s.answer(started.Body, ack, read); right != rolelease.AnswerEndAttempt {
@@ -1297,14 +1437,14 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			return nil
 		}},
 		{"minute-read", func(s moveSteps) error {
-			serving6 := rolelease.ServingStamp(6, "40", leaseNonce)
+			serving6 := rolelease.ServingStamp(6, "40", leaseNonce, testStreams)
 			obj := servingObject(t, 6, serving6, 5)
 			started, _ := obj.Read(ctx)
 			read, err := obj.Read(ctx)
 			if !s.keep(started.Body, read, err) {
 				return errors.New("an unchanged object ends serving")
 			}
-			old := rolelease.ServingStamp(6, "33", actID(5)).String()
+			old := rolelease.ServingStamp(6, "33", actID(5), testStreams).String()
 			five := uint64(4)
 			for name, body := range map[string]rolelease.GenerationBody{
 				"rolled-back-stamp":   {Generation: 6, RecoveryID: started.Body.RecoveryID, State: rolelease.GenerationServing, From: started.Body.From, Stamp: &old},
@@ -1357,7 +1497,10 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			if read.Body.Stamp == nil || *read.Body.Stamp == stampA.String() {
 				return errors.New("the failed serve's stamp reached the object")
 			}
-			stale, _ := rolelease.MoveStampMoving(a.copy, 1)
+			stale, err := rolelease.MoveStampMoving(a.copy, a.streams, a.put, rolelease.KeyRead{Entry: rolelease.Entry{Key: rolelease.StampKey, Value: a.put.Ops[0].Value, Revision: 1}, Found: true})
+			if err != nil {
+				return err
+			}
 			if _, err := b.Apply(ctx, stale); !errors.Is(err, rolelease.ErrConditionFailed) {
 				return fmt.Errorf("a stamp write at a stale revision answers %v", err)
 			}
@@ -1367,7 +1510,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			const from, to = 7, 8
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			putComplete(t, b, from, 6)
-			putStamp(t, b, rolelease.ServingStamp(from, "40", leaseNonce))
+			putStamp(t, b, rolelease.ServingStamp(from, "40", leaseNonce, testStreams))
 			putLease(t, b, rolelease.Lease{Generation: from, Role: recRole, Active: fullActive(from)})
 			carried := map[string]string{}
 			var dropped []string
@@ -1383,10 +1526,16 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 				key := recKey(from, record)
 				value := encodeSend(t, key, record)
 				b.Put(key, value)
-				open := record.State == rolelease.SendAccepting || record.State == rolelease.SendStored || record.State == rolelease.SendUncertain
-				if open || record.Decision != nil && record.Decision.Owed {
+				open := record.State == rolelease.SendAccepting || record.State == rolelease.SendStored || record.State == rolelease.SendUncertain || record.State == rolelease.SendBound ||
+					record.WakePending || record.Decision != nil && record.Decision.Owed
+				if record.Rebuilt {
+					ended := record
+					ended.Rebuilt, ended.AnsweredAt = false, time.Now().UTC()
+					value = encodeSend(t, recKey(to, ended), ended)
+				}
+				if open || record.AnsweredAt.IsZero() {
 					carried[recKey(to, record)] = string(value)
-					if record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted) {
+					if open && record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted) {
 						stored[record.Copy.Sequence] = recKey(to, record)
 					}
 				} else {
@@ -1496,19 +1645,119 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			return nil
 		}},
 		{"generation-object", func(s moveSteps) error { return generationObjectRuns(t, s) }},
+		{"replaced-stream", func(s moveSteps) error { return replacedStreamRuns(t, s) }},
+		{"serving-over-another-token", func(s moveSteps) error { return servingOverAnotherToken(t, s) }},
+		{"three-replicas-on-one-long-move", func(s moveSteps) error { return threeReplicasOnOneMove(t, s) }},
+		{"moved-bucket", func(s moveSteps) error {
+			const gen = 7
+			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+			stamp := rolelease.ServingStamp(gen, "40", leaseNonce, testStreams)
+			b.Skip(4)
+			putComplete(t, b, gen, gen-1)
+			b.Skip(3)
+			putStamp(t, b, stamp)
+			b.Skip(5)
+			fwdRev := putValue(t, b, rolelease.ForwardKey(gen), encodeForwardValue(t, gen), nil)
+			b.Skip(2)
+			markersRev := putValue(t, b, rolelease.MarkersKey(gen), encodeMarkersValue(t, rolelease.LeaseBucket, gen), nil)
+			b.Skip(4)
+			rebuiltRev := putValue(t, b, rolelease.RebuiltKey(gen), encodeRebuiltValue(t, gen), nil)
+			b.Skip(3)
+			leaseRev := putLease(t, b, rolelease.Lease{Generation: gen, Role: recRole, Active: heldActive(gen, 1, 10)})
+			moved, err := rcMove(b, rolelease.LeaseBucket, "")
+			if err != nil {
+				return err
+			}
+			obj := servingObject(t, gen, stamp, gen-1)
+			r := newReplica(moved, obj, s)
+			if err := r.serve(ctx, gen); err != nil {
+				return err
+			}
+			succession, succMarkersRev, err := rcSuccessionBucket()
+			if err != nil {
+				return err
+			}
+			movedSuccession, err := rcMove(succession, rolelease.SuccessionBucket, "")
+			if err != nil {
+				return err
+			}
+			markersEntry, _ := moved.Peek(rolelease.MarkersKey(gen))
+			fwdEntry, _ := moved.Peek(rolelease.ForwardKey(gen))
+			rebuiltEntry, _ := moved.Peek(rolelease.RebuiltKey(gen))
+			leaseKey, err := rolelease.LeaseKey(gen, recRole)
+			if err != nil {
+				return err
+			}
+			leaseEntry, _ := moved.Peek(leaseKey)
+			succMarkers, _ := movedSuccession.Peek(rolelease.SuccessionMarkersKey)
+			pinned := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteGenerationStamp}, rolelease.UpdateOp(rolelease.StampKey, mustPeek(b, rolelease.StampKey).Value, mustPeek(b, rolelease.StampKey).Revision))
+			kept, refused := rcPinned(b, rolelease.StampKey, pinned)
+			return errors.Join(kept, refused,
+				s2Expect(len(r.raises) == 0, "the serving start on a moved bucket raised %v, want no higher generation", r.raises),
+				s2Expect(fwdEntry.Revision == fwdRev && markersEntry.Revision == markersRev && rebuiltEntry.Revision == rebuiltRev && leaseEntry.Revision == leaseRev && succMarkers.Revision == succMarkersRev,
+					"revisions after the move: fwd %d/%d, markers %d/%d, rebuilt %d/%d, lease %d/%d, succession markers %d/%d",
+					fwdEntry.Revision, fwdRev, markersEntry.Revision, markersRev, rebuiltEntry.Revision, rebuiltRev, leaseEntry.Revision, leaseRev, succMarkers.Revision, succMarkersRev))
+		}},
 	}
 	faults := []recFault[moveSteps]{
 		{"use-only-the-rolled-back-object-generation", "move-raises-above-bucket-keys", onlyObjectGeneration},
 		{"choose-partial-source-keys", "complete-keys-select-the-source", partialSource},
 		{"copy-too-early", "moving-stamp-precedes-copying", copiesEarly},
 		{"share-a-serving-stamp", "distinct-nonces", sharedNonce},
+		{"put-the-moving-stamp-over-any-value", "distinct-nonces", realMove.with(func(s *moveSteps) {
+			s.moving = func(copy rolelease.GenerationCopy, streams rolelease.StreamIdentities, _ rolelease.Batch, read rolelease.KeyRead) (rolelease.Batch, error) {
+				own := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteGenerationStamp}, rolelease.UpdateOp(rolelease.StampKey, read.Entry.Value, read.Entry.Revision))
+				return rolelease.MoveStampMoving(copy, streams, own, read)
+			}
+		})},
 		{"skip-post-write-stamp-validation", "right-to-answer", skipsValidation},
 		{"ignore-changed-object-fields", "minute-read", ignoresFields},
+		{"raise-a-higher-generation-on-a-moved-bucket", "moved-bucket", realMove.with(func(s *moveSteps) {
+			s.start = func(reads rolelease.StartReads, anchor string) (rolelease.StartDecision, error) {
+				reads.Stamp = rolelease.KeyRead{}
+				reads.Leader.StampAbsent = true
+				return rolelease.DecideStart(reads, anchor)
+			}
+		})},
 	}
 	for _, fault := range startFaults(onlyObjectGeneration) {
 		faults = append(faults, recFault[moveSteps]{fault.name, "generation-object", fault.variant})
 	}
+	faults = append(faults, replacedStreamFaults()...)
 	recRunRows(t, realMove, rows, faults)
+}
+
+func encodeForwardValue(t testing.TB, generation uint64) []byte {
+	t.Helper()
+	value, err := rolelease.EncodeForwardRecord(rolelease.ForwardKey(generation), rolelease.ForwardRecord{Generation: generation, Barrier: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func encodeMarkersValue(t testing.TB, bucket string, generation uint64) []byte {
+	t.Helper()
+	key := rolelease.MarkersKey(generation)
+	value, err := rolelease.EncodeMarkerCollectionCheckpoint(key, rolelease.MarkerCollectionCheckpoint{Bucket: bucket, Generation: generation, StreamID: s3MailboxStream, StreamCreated: time.Now().Add(-time.Hour), Frontier: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func encodeRebuiltValue(t testing.TB, generation uint64) []byte {
+	t.Helper()
+	value, err := rolelease.EncodeRebuiltRecord(rolelease.RebuiltKey(generation), rolelease.RebuiltRecord{CheckedAt: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func mustPeek(b *leasetest.Bucket, key string) rolelease.Entry {
+	entry, _ := b.Peek(key)
+	return entry
 }
 
 type startFault struct {

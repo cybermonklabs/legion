@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,24 +34,90 @@ func (e *RecoveryRefusal) Error() string {
 func (e *RecoveryRefusal) Unwrap() []error { return []error{ErrRecoveryRefused, e.Err} }
 
 // RecoveryBasis is what a recovery into Generation captures while role-service admission is held
-// and before it stores any loss marker: the mailbox stream's current identity, its recovered tail T
-// (the stream's last sequence at the capture), whether the recovery can lose acknowledged lease
-// writes, and the recovery's start.
+// and before it stores any loss marker: the recovery id of the generation's object, the lease bucket's
+// stream identity, the mailbox stream's current identity, its recovered tail T (the stream's last
+// sequence at the capture), whether the recovery can have lost a record, and the recovery's start.
 type RecoveryBasis struct {
-	Generation uint64
-	StreamID   string
-	Tail       uint64
-	Lossy      bool
-	Start      time.Time
+	Generation    uint64
+	RecoveryID    string
+	LeaseStreamID string
+	StreamID      string
+	Tail          uint64
+	Lossy         bool
+	Start         time.Time
 }
 
-// CaptureRecovery captures the basis of a recovery into generation from info, the leader's read of
-// the mailbox stream. The caller reads info after it holds admission and before the recovery stores
-// any marker, so no marker lies at or below the tail.
-func CaptureRecovery(generation uint64, info MailboxInfo, lossy bool, start time.Time) (RecoveryBasis, error) {
+func (b RecoveryBasis) streams() StreamIdentities {
+	return StreamIdentities{Lease: b.LeaseStreamID, Mailbox: b.StreamID}
+}
+
+func (b RecoveryBasis) names(ref *RecoveryRef) bool {
+	return ref != nil && ref.Generation == b.Generation && ref.RecoveryID == b.RecoveryID
+}
+
+// RecoveryEvidence is what the streams themselves show of the writes that a recovery's cause kept. The
+// command that recovers a stream gives it a new identity, with a recovery record, whenever the recovery
+// can have lost an acknowledged write of it. A recovery can have lost a record unless three facts hold:
+//
+//   - The generation before it completed: the object's from names it, and Complete, the leader's read of
+//     its complete key, holds the value. A recovery that stopped early left work undone.
+//   - The mailbox stream is the one that was recovered: its present identity is another than the one that
+//     Complete kept, and it is MailboxRecord, the identity that the stream's recovery record says it was
+//     given. The record alone shows nothing, since an older recovery can have left it.
+//   - The lease bucket still has the identity that Complete kept: LeaseStreamID, as its leader gives it.
+//
+// A field that could not be read stays empty, and a Complete that does not decode proves nothing either.
+// So the zero value proves none of the facts, and the recovery counts as one that can have lost records.
+// An advance of the generation is no evidence. LeaseStreamID is needed in any case, since PinRecovery
+// refuses a basis without it.
+type RecoveryEvidence struct {
+	Complete      KeyRead
+	LeaseStreamID string
+	MailboxRecord string
+}
+
+func (e RecoveryEvidence) kept(copy GenerationCopy, mailbox string) bool {
+	before := copy.Body.Generation - 1
+	if before == 0 || *copy.Body.From != before || e.MailboxRecord != mailbox {
+		return false
+	}
+	complete, err := readComplete(before, e.Complete)
+	return err == nil && complete != nil && complete.StreamID == e.LeaseStreamID && complete.MailboxStreamID != mailbox
+}
+
+func readComplete(generation uint64, read KeyRead) (*Complete, error) {
+	key, err := CompleteKey(generation)
+	if err != nil {
+		return nil, err
+	}
+	value, ok := read.valueUnder(key)
+	if !ok {
+		return nil, nil
+	}
+	complete, err := DecodeComplete(key, value)
+	if err != nil {
+		return nil, err
+	}
+	return &complete, nil
+}
+
+// CaptureRecovery captures the basis of the recovery of copy, the object's copy that MoveRaise returned,
+// from info, the leader's read of the mailbox stream. The caller reads info after it holds admission and
+// before the recovery stores any marker, so no marker lies at or below the tail. It decides once, from
+// evidence, whether the recovery can have lost a record. The guard, the pending import and the lease of
+// each role that the recovery imports keep that result with the recovery's name (RecoveryRef), and
+// DecideRecovery turns it to a possible loss where the bucket was lost since, or where another helper
+// stored it so, but never back.
+func CaptureRecovery(copy GenerationCopy, info MailboxInfo, evidence RecoveryEvidence, start time.Time) (RecoveryBasis, error) {
+	if err := checkMoveCopy(copy); err != nil {
+		return RecoveryBasis{}, err
+	}
+	generation := copy.Body.Generation
 	switch {
 	case generation == 0 || generation > MaxCounter:
 		return RecoveryBasis{}, fmt.Errorf("%w: %d is no generation", ErrInvalidRequest, generation)
+	case !isRecoveryID(copy.Body.RecoveryID):
+		return RecoveryBasis{}, fmt.Errorf("%w: the recovery id of generation %d is not 1 to %d bytes of plain text", ErrInvalidRequest, generation, MaxRecoveryIDBytes)
 	case !isStreamID(info.StreamID):
 		return RecoveryBasis{}, fmt.Errorf("%w: %q is no stream identity", ErrInvalidRequest, info.StreamID)
 	case info.LastSequence > MaxCounter:
@@ -58,7 +125,10 @@ func CaptureRecovery(generation uint64, info MailboxInfo, lossy bool, start time
 	case !RecordTime(start).valid():
 		return RecoveryBasis{}, fmt.Errorf("%w: the recovery start %s is no record time", ErrInvalidRequest, start)
 	}
-	return RecoveryBasis{Generation: generation, StreamID: info.StreamID, Tail: info.LastSequence, Lossy: lossy, Start: start.UTC()}, nil
+	return RecoveryBasis{
+		Generation: generation, RecoveryID: copy.Body.RecoveryID, LeaseStreamID: evidence.LeaseStreamID, StreamID: info.StreamID, Tail: info.LastSequence,
+		Lossy: !evidence.kept(copy, info.StreamID), Start: start.UTC(),
+	}, nil
 }
 
 // ReconcileCopy rewrites plan, the copy of a move that recovers the lease bucket, before any of its
@@ -197,27 +267,176 @@ type SequenceRead struct {
 	Empty    bool
 }
 
+// The refusals of a recovery whose view of the generation is over. ErrRecoveryOver is a generation
+// that has left its move: it serves, or a later move began. The helper stops, since a step of it could
+// then change what a served caller was already told. ErrPinLost is a pin that another helper's write
+// passed, or whose own write got no answer: the helper starts again with a new pin, new reads and
+// scans, and every role.
+var (
+	ErrRecoveryOver = errors.New("rolelease: the recovery's generation has left its move")
+	ErrPinLost      = errors.New("rolelease: another write has passed the recovery's pin")
+)
+
+// RecoveryPin is a helper's hold on the key stamp through its recovery of a generation. PinRecovery
+// takes it from a read that says moving for the generation over the streams of the helper's basis, and
+// every other read of the recovery is made after that one. Each batch of a recovery step writes the
+// stamp again, with its own bytes, at the pin's revision, and only the helper's own acknowledged batch
+// moves the pin (Advance). So while a pin holds, no other helper has written a step of any role and the
+// generation has not served, and MoveComplete and MoveServingStamp write at the pin once every role was
+// found ready under it. A lost condition or a lost answer ends the pin.
+type RecoveryPin struct {
+	generation uint64
+	streams    StreamIdentities
+	stamp      string
+	taken      uint64
+	revision   uint64
+}
+
+// PinRecovery takes the pin of the recovery of basis from a leader read of the key stamp. A moving stamp
+// of its generation that names another stream than basis is ErrStreamReplaced: the leases that were copied
+// under it can hold positions of the stream that is gone.
+func PinRecovery(basis RecoveryBasis, read KeyRead) (RecoveryPin, error) {
+	value, ok := read.valueUnder(StampKey)
+	if !ok {
+		return RecoveryPin{}, fmt.Errorf("%w: the read holds no stamp", ErrIncompleteEvidence)
+	}
+	stamp, err := movingStamp(basis.Generation, value)
+	streams := basis.streams()
+	switch {
+	case err != nil:
+		return RecoveryPin{}, err
+	case !streams.known():
+		return RecoveryPin{}, fmt.Errorf("%w: the basis names the streams %q and %q", ErrIncompleteEvidence, streams.Lease, streams.Mailbox)
+	case stamp.Streams != streams:
+		return RecoveryPin{}, fmt.Errorf("%w: the stamp is %s, and the recovery began on %q and %q", ErrStreamReplaced, stamp, streams.Lease, streams.Mailbox)
+	}
+	return RecoveryPin{generation: basis.Generation, streams: streams, stamp: string(value), taken: read.Entry.Revision, revision: read.Entry.Revision}, nil
+}
+
+func movingStamp(generation uint64, value []byte) (Stamp, error) {
+	stamp, err := DecodeStamp(StampKey, value)
+	switch {
+	case err != nil:
+		return Stamp{}, err
+	case stamp.Generation < generation:
+		return Stamp{}, fmt.Errorf("%w: the stamp %s is older than generation %d", ErrReadBehind, stamp, generation)
+	case stamp.Generation > generation || stamp.State != GenerationMoving:
+		return Stamp{}, fmt.Errorf("%w: the stamp is %s", ErrRecoveryOver, stamp)
+	}
+	return stamp, nil
+}
+
+// Advance moves the pin past batch, a recovery step's own write, by the store's answer to it.
+func (p RecoveryPin) Advance(batch Batch, applied Applied) (RecoveryPin, error) {
+	at := slices.IndexFunc(batch.Ops, func(op KeyOp) bool { return op.Key == StampKey })
+	if at < 0 || batch.Ops[at].Revision != p.revision || len(applied.Revisions) != len(batch.Ops) {
+		return RecoveryPin{}, fmt.Errorf("%w: the batch did not carry the pin at %d", ErrInvalidRequest, p.revision)
+	}
+	p.revision = applied.Revisions[at]
+	return p, nil
+}
+
+func (p RecoveryPin) op() KeyOp { return UpdateOp(StampKey, []byte(p.stamp), p.revision) }
+
+func (p RecoveryPin) of(copy GenerationCopy) error {
+	if p.generation != copy.Body.Generation {
+		return fmt.Errorf("%w: the pin is of generation %d, and the move goes to %d", ErrInvalidRequest, p.generation, copy.Body.Generation)
+	}
+	put, err := EncodeStamp(MovingStamp(copy.Body.Generation, copy.Token, p.streams))
+	switch {
+	case err != nil:
+		return err
+	case p.stamp != string(put):
+		return fmt.Errorf("%w: %s, and the move put %s", ErrStampChanged, p.stamp, put)
+	}
+	return nil
+}
+
+func (p RecoveryPin) hold(step *RecoveryStep) (RecoveryStep, error) {
+	if step.Write == nil {
+		return *step, nil
+	}
+	batch := *step.Write
+	batch.Ops = append(slices.Clone(batch.Ops), p.op())
+	if len(batch.Ops) > MaxBatchOps {
+		return RecoveryStep{}, fmt.Errorf("%w: the step %s needs %d", ErrBatchTooLarge, step.Action, len(batch.Ops))
+	}
+	step.Write = &batch
+	return *step, nil
+}
+
+func (p RecoveryPin) holds(listing Listing) error {
+	entry := listing.live(StampKey)
+	if entry == nil {
+		return fmt.Errorf("%w: the listing holds no stamp", ErrReadBehind)
+	}
+	if _, err := movingStamp(p.generation, entry.Value); err != nil {
+		return err
+	}
+	if entry.Revision != p.revision {
+		return fmt.Errorf("%w: the listing holds the stamp at %d, and the pin is at %d", ErrPinLost, entry.Revision, p.revision)
+	}
+	return nil
+}
+
+func (l Listing) live(key string) *Entry {
+	for i, e := range l.Entries {
+		if e.Key == key && !e.Deleted {
+			return &l.Entries[i]
+		}
+	}
+	return nil
+}
+
+// RecoveryFilters are the filters of a listing that RecoveryInput.Keys takes: the key stamp, every key
+// of role in generation (RoleFilters), the generation's forward record and complete key, the admission
+// records of every generation, since a terminal record stays in the generation that ended it, the role's
+// import groups of every generation, and the complete key of the generation just below. An aborted
+// stage's group stays in its own generation, and it can be all that names an attempt which has left the
+// old lanes. The object's from still names the generation below after a loss of the bucket inside the
+// present move, and its key is then gone: without it a recovery counts as one that can have lost records.
+func RecoveryFilters(generation uint64, role string) []string {
+	g := strconv.FormatUint(generation, 10)
+	filters := append(RoleFilters(generation, role), StampKey, "fwd."+g, "complete."+g, "adm.>", "kimp.*."+role+".*")
+	if generation > 1 {
+		filters = append(filters, "complete."+strconv.FormatUint(generation-1, 10))
+	}
+	return filters
+}
+
 // RecoveryInput is what the recovery decisions read of one role after its move's copy: the basis,
 // the role key, the read of the role's lease in the recovery generation, a leader listing of the
-// lease bucket that holds the recovery generation's keys and the earlier generations' admission
-// records, the leader-stored records of the role's mailbox subjects in sequence order, the
-// leader-stored role dead letters of its projects, and the leader-stored sender notices of the
-// role's sends. Read certifies that each of these lists was read whole; without it no recovery
-// decides or is ready, and the step is RecoverStages, since a copy that a partial list omits reads as
-// lost, and an absent marker, dead letter or notice is stored again. Sequences holds the reads that
-// RecoverSequence steps asked for, and starts empty.
+// lease bucket (RecoveryFilters), the leader-stored records of the role's mailbox subjects in
+// sequence order, the leader-stored role dead letters of its projects, and the leader-stored sender
+// notices of the role's sends. Read certifies that each of these lists was read whole; without it no
+// recovery decides or is ready, and the step is RecoverStages, since a copy that a partial list omits
+// reads as lost, and an absent marker, dead letter or notice is stored again. Sequences holds the
+// reads that RecoverSequence steps asked for, and starts empty.
 //
-// The rest is of the role's old path, and a recovery that can lose acknowledged writes or that finds
-// no lease needs it. Activation is the
-// recovery's own activation id for the role: a retry and another replica of the same recovery
-// give the same one, and every other recovery another. Fence is the read of the role's fence
-// subject, Lanes the scan of its old lanes, Actions the evidence that RecoverActionRead steps asked
-// for, and Now the recovery's time.
+// Pin is the helper's pin, taken before every one of these reads. Keys holds the stamp too, at the
+// pin's revision, so it shows no write of the serving generation, and the version of the lease that
+// Lease reads. The caller reads the mailbox, the dead letters and the notices after Keys: a read from
+// before a send that Keys shows would take what that send stored for lost. Mailbox is the mailbox
+// stream's identity and last sequence, as its leader gave both before Copies were read. An index key is
+// written with the record of a stored copy, and the move drops the index key of a copy that the current
+// history lacks, so one above Mailbox can only mean a mailbox read older than Keys (ErrReadBehind). A
+// record above it can also name a copy that the stream lost, which no later read reaches.
+//
+// The rest is of the role's old path, and a recovery that can lose acknowledged writes, or that finds
+// no lease or a pending import, needs it. Activation is the activation id that the recovery is given for
+// the role: a retry and another replica of the same recovery give the same one, and every other recovery
+// another. The recovery imports a role under it where a restore brought the lease back. A role with no
+// lease is imported under the id that its guard drew, which is another one after each loss of the bucket,
+// so that what the import before the loss stored, or still deletes, is never taken for the new one's.
+// Fence is the read of the role's fence subject, Lanes the scan of its old lanes, Actions the evidence
+// that RecoverActionRead steps asked for, and Now the recovery's time.
 type RecoveryInput struct {
 	Basis       RecoveryBasis
 	Role        string
+	Pin         RecoveryPin
 	Lease       LeaseRead
 	Keys        Listing
+	Mailbox     StreamPosition
 	Copies      []MailboxCopy
 	DeadLetters []MailboxCopy
 	Notices     []SentNotice
@@ -228,6 +447,58 @@ type RecoveryInput struct {
 	Lanes       RecoveryLanes
 	Actions     []RecoveryActionRead
 	Now         time.Time
+}
+
+func (in RecoveryInput) current(lease RoleRecord) error {
+	b := in.Basis
+	if in.Pin.generation != b.Generation || in.Pin.streams != b.streams() {
+		return fmt.Errorf("%w: the pin is of generation %d over %+v, and the recovery of %d over %+v", ErrInvalidRequest, in.Pin.generation, in.Pin.streams, b.Generation, b.streams())
+	}
+	if err := in.Keys.whole(RecoveryFilters(b.Generation, in.Role)...); err != nil {
+		return err
+	}
+	if err := in.Pin.holds(in.Keys); err != nil {
+		return err
+	}
+	var listed uint64
+	if entry := in.Keys.live(lease.Key); entry != nil {
+		listed = entry.Revision
+	}
+	if listed != lease.Revision {
+		return fmt.Errorf("%w: the lease was read at %d, and the listing holds it at %d", ErrReadBehind, lease.Revision, listed)
+	}
+	if in.Mailbox.StreamID != b.StreamID {
+		return fmt.Errorf("%w: the mailbox read is of stream %q, and the basis of %q", ErrIncompleteEvidence, in.Mailbox.StreamID, b.StreamID)
+	}
+	return in.Mailbox.reached(b.Tail)
+}
+
+func (in RecoveryInput) lossy(lease RoleRecord) (bool, error) {
+	if ref := storedRecovery(lease.Lease); in.Basis.Lossy || in.Basis.names(ref) && !ref.Kept {
+		return true, nil
+	}
+	key, err := CompleteKey(in.Basis.Generation - 1)
+	if err != nil {
+		return false, err
+	}
+	var read KeyRead
+	if entry := in.Keys.live(key); entry != nil {
+		read = KeyRead{Entry: *entry, Found: true}
+	}
+	complete, err := readComplete(in.Basis.Generation-1, read)
+	return complete == nil || complete.StreamID != in.Basis.LeaseStreamID, err
+}
+
+func storedRecovery(lease Lease) *RecoveryRef {
+	switch a := lease.Active; {
+	case lease.Activating != nil:
+		return lease.Activating.Recovery
+	case a != nil && a.PendingImport != nil:
+		return a.PendingImport.Recovery
+	case a != nil:
+		return a.Recovered
+	}
+	return nil
 }
 
 // RecoveryAction is what one step of a recovery does.
@@ -266,13 +537,12 @@ const (
 // read that the input lacks: the bucket's and the mailbox's lists, the fence subject, the scan and
 // the evidence of the open legacy SEND at Key. Guard stores the admission guard of a role with no
 // lease, and Fence the recovery's own fence. StageDebt records the report that a staged copy with an
-// unknown past can owe its sender, and Unguard ends the guard of a role that keeps no lease. Restage
-// binds the stages of the import that a restored lease holds to the recovery. Disposal removes a
-// stage that the scan does not take: the copy that Delete names, then its keys. ImportCopy stores an
-// original's canonical copy, Import and Coverage stage its records, and Lease, for a guard, or
-// Commit, for a restored lease, commits them. Mark stores the recovery's commit mark, Action decides
-// an open legacy SEND, Retire ends an original's old transport, and ImportCompletion clears one
-// stage and, last, the pending import.
+// unknown past can owe its sender, and Unleased stores in the guard that the role keeps no lease. Disposal
+// removes a stage that the scan does not take: the copy that Delete names, then its keys. ImportCopy
+// stores an original's canonical copy, Import and Coverage stage its records, and Lease, for a guard,
+// or Commit, for a restored lease, commits them. Mark stores the commit mark of the lease's pending
+// import, Action decides an open legacy SEND, Retire ends an original's old transport, and
+// ImportCompletion clears one stage and, last, the pending import.
 const (
 	RecoverStages           RecoveryAction = "read_stages"
 	RecoverFenceRead        RecoveryAction = "read_fence"
@@ -281,8 +551,7 @@ const (
 	RecoverGuard            RecoveryAction = "guard"
 	RecoverFence            RecoveryAction = "fence"
 	RecoverStageDebt        RecoveryAction = "stage_debt"
-	RecoverUnguard          RecoveryAction = "remove_guard"
-	RecoverRestage          RecoveryAction = "restage_import"
+	RecoverUnleased         RecoveryAction = "decide_unleased"
 	RecoverDisposal         RecoveryAction = "dispose_stage"
 	RecoverImportCopy       RecoveryAction = "import_copy"
 	RecoverImport           RecoveryAction = "import"
@@ -296,12 +565,13 @@ const (
 )
 
 // RecoveryStep is one step of a recovery: its action and the project it concerns, with the batch to
-// apply, the message to publish or the mailbox copy to delete. A Fence and a Mark are published on
-// the notification stream, and every other message in the mailbox stream; an ImportCopy keeps the
-// condition that it states, and a marker is bound by BindRoleGapPredecessor. A step that names
-// none of them asks for a read. Lost holds, as diagnostics only, the old coordinates of a lost copy.
-// Sequence is the one that a RecoverSequence step asks for, and Key the admission key that a step of
-// the old path concerns.
+// apply, the message to publish or the mailbox copy to delete. The batch holds the recovery's pin, and
+// its answer moves the pin (RecoveryPin.Advance). A Fence and a Mark are published on the notification
+// stream, and every other message in the mailbox stream; an ImportCopy keeps the condition that it
+// states, and one that is refused is planned again from a new read; a marker is bound by
+// BindRoleGapPredecessor. A step that names none of them asks for a read. Lost holds, as diagnostics
+// only, the old coordinates of a lost copy. Sequence is the one that a RecoverSequence step asks for,
+// and Key the admission key that a step of the old path concerns.
 type RecoveryStep struct {
 	Action   RecoveryAction
 	Project  string
@@ -324,20 +594,22 @@ type recoveredRecord struct {
 }
 
 type recovery struct {
-	in         RecoveryInput
-	lease      RoleRecord
-	activation string
-	proved     bool
-	records    []recoveredRecord
-	inactive   map[string]bool
-	forward    *ForwardRead
-	copies     []MailboxCopy
+	in        RecoveryInput
+	lease     RoleRecord
+	proved    bool
+	completed bool
+	records   []recoveredRecord
+	inactive  map[string]bool
+	disposed  map[uint64]bool
+	forward   *ForwardRead
+	copies    []MailboxCopy
 }
 
 // DecideRecovery decides the next step of one role's recovery before it serves, after its move's
-// copy; the caller applies it, reads again and decides again until Ready, and only then completes
-// the move and serves. Each step is conditioned on the revisions read or stored under a stable id,
-// so a crash repeats or finds it. Readiness waits for no notice.
+// copy; the caller applies it, reads again and decides again until Ready, and only when every role is
+// ready under one pin does it complete the move and serve. Each step is conditioned on the pin and on
+// the revisions read, or stored under a stable id, so a crash repeats or finds it. Readiness waits for
+// no notice.
 //
 // A recovery that can lose acknowledged writes first closes the role's old path and takes its mail,
 // since a lost lease let that path accept messages, and a restored one does not show them. A role
@@ -347,13 +619,23 @@ type recovery struct {
 // role makes, or where the scan proves the original of an imported copy gone before its deadline; an
 // imported copy or a lost marker alone proves nothing. Without that proof the role keeps no lease:
 // each staged copy that is not known to be uncommitted leaves its debt in its record, and the guard
-// goes. With it, and for every restored lease, the recovery imports each eligible original as a
-// first move does, joins one whose message has a canonical copy or record, commits them by one
-// compare-and-set of the lease, stores its own commit mark, and only then retires the originals. An
-// import that a restored lease already holds is finished first, under the recovery's mark, and the
-// role's own repairs precede the new copies, so no marker, floor or descriptor of the repair
-// passes one. Open legacy SENDs take a move's decision, and an imported copy past its original
-// deadline is decided expired, so it is never delivered.
+// then stores the decision itself (PhaseUnleased), so that another helper or a later pass reads it and
+// scans nothing again. The guard stands until the move has its complete key (MoveFinish). So an absent
+// lease key shows the decision only beside that key. Without it nothing was decided, or the bucket was
+// lost since, and the role is guarded and decided behind the new guard's own fence. No role whose fence
+// subject holds a commit mark ends without a lease.
+//
+// With the proof, and for every restored lease, the recovery imports each eligible original as a first
+// move does, joins one whose message has a canonical copy or record, commits them by one compare-and-set
+// of the lease, stores its own commit mark, and only then retires the originals. The guard, the pending
+// import and, once that import is complete, the lease itself name the recovery (RecoveryRef), and only
+// that stored name shows that an import is this recovery's or that its work on the role is done. An
+// import that a restored lease already holds and that names no recovery, or another one, is finished
+// first, under the activation id that the lease names, with its own staged decisions; the recovery
+// stores its commit mark behind its own fence where none is stored, and then does its own work. The
+// role's own repairs precede the new copies, so no marker, floor or descriptor of the repair passes one.
+// Open legacy SENDs take a move's decision, and an imported copy past its original deadline is decided
+// expired, so it is never delivered.
 //
 // The repairs need, in order, the recovered projects; each descriptor rebased onto the current
 // history, through a lost marker where it ends above T, before any other marker; and fwd.
@@ -380,9 +662,18 @@ type recovery struct {
 // Last, each retained role data copy through T that no receipt handled and no record names gets its
 // record rebuilt from its wrapper, with read_state unknown and the origin subject of the copy's
 // Envoy-Origin-Subject header, under the key of the wrapper's verified sending caller, or under the
-// key of its publication id alone for an imported copy's wrapper, which keeps no caller. A copy
-// whose wrapper does not decode or attribute, or a message under a marker's id that is not that
-// marker, refuses readiness with its sequence.
+// key of its publication id alone for an imported copy's wrapper, which keeps no caller. An imported
+// copy gets one only in a recovery that can have lost one, and only where the copy is not settled: it
+// lies above the positions of its project, or its pending slot names it; no disposal claimed it; no
+// eligible original of its message stands on the old lanes; no canonical copy and no effective record
+// holds the message; and it is the highest such copy. The message is the publication id, the stated
+// sender and the original event, since the digests of a canonical and an imported copy cover other
+// origin subjects. Every other imported copy with no record is told to nobody and delivered to nobody.
+// An ordinary recovery can have lost one only for a role that it guarded and gave a lease again. A copy
+// whose wrapper does not decode or attribute, or a message under a marker's id that is not that marker,
+// refuses readiness with its sequence. A rebuilt record says so (SendRecord.Rebuilt) until MoveFinish
+// gives it the time from which it counts as answered: nobody knows whether its sender was, and a sender
+// that never asks again would keep it for ever.
 func DecideRecovery(in RecoveryInput) (RecoveryStep, error) {
 	if !in.Read {
 		return RecoveryStep{Action: RecoverStages}, nil
@@ -397,24 +688,20 @@ func DecideRecovery(in RecoveryInput) (RecoveryStep, error) {
 	}
 	for _, decide := range decisions {
 		step, err := decide()
-		if err != nil || step != nil {
-			return derefStep(step), err
+		if err != nil {
+			return RecoveryStep{}, err
+		}
+		if step != nil {
+			return in.Pin.hold(step)
 		}
 	}
 	return RecoveryStep{Action: RecoverReady}, nil
 }
 
-func derefStep(s *RecoveryStep) RecoveryStep {
-	if s == nil {
-		return RecoveryStep{}
-	}
-	return *s
-}
-
 func readRecovery(in RecoveryInput) (*recovery, error) {
 	b := in.Basis
 	switch {
-	case b.Generation == 0 || !isStreamID(b.StreamID):
+	case b.Generation == 0 || !isStreamID(b.StreamID) || !isRecoveryID(b.RecoveryID):
 		return nil, fmt.Errorf("%w: the recovery basis %+v is not captured", ErrInvalidRequest, b)
 	case !isRoleKeyToken(in.Role):
 		return nil, fmt.Errorf("%w: %q is no role key", ErrInvalidRequest, in.Role)
@@ -430,10 +717,13 @@ func readRecovery(in RecoveryInput) (*recovery, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &recovery{in: in, lease: lease, activation: in.Activation, proved: lease.State == RecordActive, inactive: map[string]bool{}}
-	if pending := r.pendingImport(); pending != "" && pending != in.Activation {
-		r.activation = RecoveryPriorActivation(in.Activation)
+	if err := in.current(lease); err != nil {
+		return nil, err
 	}
+	if in.Basis.Lossy, err = in.lossy(lease); err != nil {
+		return nil, err
+	}
+	r := &recovery{in: in, lease: lease, proved: lease.State == RecordActive, inactive: map[string]bool{}, disposed: map[uint64]bool{}}
 	for _, e := range in.Keys.Entries {
 		info, err := ParseKey(e.Key)
 		if err != nil {
@@ -443,12 +733,23 @@ func readRecovery(in RecoveryInput) (*recovery, error) {
 		case e.Deleted && info.Kind == KindAdmission:
 			r.records = append(r.records, recoveredRecord{key: e.Key, idHash: info.IDHash, generation: info.Generation, deleted: true})
 		case e.Deleted:
+		case info.Kind == KindIndex && info.Generation == b.Generation && info.Role == in.Role:
+			if err := in.Mailbox.reached(info.Sequence); err != nil {
+				return nil, err
+			}
+			index, err := DecodeIndexEntry(e.Key, e.Value)
+			if err != nil {
+				return nil, err
+			}
+			r.disposed[info.Sequence] = index.Disposed
 		case info.Kind == KindForward && info.Generation == b.Generation:
 			record, err := DecodeForwardRecord(e.Key, e.Value)
 			if err != nil {
 				return nil, err
 			}
 			r.forward = &ForwardRead{Record: record, Revision: e.Revision}
+		case info.Kind == KindComplete && info.Generation == b.Generation:
+			r.completed = true
 		case info.Kind == KindAdmission:
 			record, err := DecodeAdmissionRecord(e.Key, e.Value)
 			if err != nil {
@@ -634,7 +935,7 @@ func (r *recovery) evidencePending() (*RecoveryStep, error) {
 			continue
 		}
 		slot := *state.Pending
-		record := r.slotRecord(slot)
+		record := r.slotRecord(project, slot)
 		n := r.slotEvidence(slot)
 		if n.Reason != NoticeLost && (passed(state, n.Sequence) || r.slotOriginal(project, &slot) != nil) {
 			if step, err := r.keepIndex(record); err != nil || step != nil {
@@ -664,9 +965,9 @@ func (r *recovery) evidencePending() (*RecoveryStep, error) {
 	return nil, nil
 }
 
-func (r *recovery) slotRecord(slot PendingSlot) *recoveredRecord {
+func (r *recovery) slotRecord(project string, slot PendingSlot) *recoveredRecord {
 	for i, record := range r.records {
-		if !record.deleted && record.generation == r.in.Basis.Generation && slotNames(&slot, record.send) {
+		if !record.deleted && record.generation == r.in.Basis.Generation && record.send.Project == project && slotNames(&slot, record.send) {
 			return &r.records[i]
 		}
 	}
@@ -805,6 +1106,12 @@ func (r *recovery) write(action RecoveryAction, record recoveredRecord, want Sen
 	}
 	if len(kinds) == 1 && kinds[0] == WriteIndexKey {
 		action = RecoverIndex
+	} else if want.Decision != nil && want.Decision.Owed {
+		value, err := EncodeLease(r.lease.Lease)
+		if err != nil {
+			return nil, err
+		}
+		ops = append([]KeyOp{UpdateOp(r.lease.Key, value, r.lease.Revision)}, ops...)
 	}
 	batch := NewBatch(LeaseBucket, kinds, ops...)
 	batch.UnknownSender = want.Unaddressed() && want.Decision != nil && !want.Decision.Owed &&
@@ -892,7 +1199,7 @@ func (r *recovery) decideRecord(record recoveredRecord, turn recordTurn) (*Recov
 	s := record.send
 	state := r.active().Projects[s.Project]
 	switch {
-	case s.State == SendRefused, openAction(s), s.State != SendAccepting && s.State != SendEnded && !roleMailCopy(s), slotNames(state.Pending, s):
+	case s.State == SendRefused, openAction(s), s.State != SendAccepting && s.State != SendEnded && !roleMailCopy(s), slotNames(state.Pending, s), r.toldAtItsStage(s):
 		return nil, nil
 	}
 	original := s.OriginalCopy()
@@ -963,6 +1270,15 @@ func (r *recovery) decideRecord(record recoveredRecord, turn recordTurn) (*Recov
 	}
 	want.Decision = d
 	return r.write(RecoverDecision, record, want)
+}
+
+func (r *recovery) toldAtItsStage(s SendRecord) bool {
+	d := s.Decision
+	return s.Anchor != nil && d != nil && d.Reason == NoticeLost && !d.Owed && d.Evidence == nil && !s.Unaddressed() &&
+		!slices.ContainsFunc(r.in.Lanes.Candidates, func(c ImportCandidate) bool {
+			_, _, _, err := importOccurrences(c.Evidence)
+			return err == nil && candidateAnchor(c.Evidence, s.Anchor)
+		})
 }
 
 func (r *recovery) endLost(record recoveredRecord, state ProjectState, original *StoredCopy, n PendingNotice, d SendDecision) (*RecoveryStep, error) {
@@ -1141,7 +1457,7 @@ func (r *recovery) acceptedCopy(s SendRecord) *StoredCopy {
 	}
 	for _, c := range r.copies {
 		project, ok := copyProjectOf(s.Role, c)
-		if ok && project == s.Project && c.Sequence <= r.in.Basis.Tail && c.MsgID == native.RoleCopyMsgIDPrefix+digest.String() && c.Digest == digest {
+		if ok && project == s.Project && c.Sequence <= r.in.Basis.Tail && c.isRoleCopy(digest, false) {
 			return &StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt}
 		}
 	}
@@ -1199,6 +1515,10 @@ func exactCopy(copies []MailboxCopy, basis RecoveryBasis, s SendRecord, at Store
 
 func (r *recovery) rebuildOrphans() (*RecoveryStep, error) {
 	b := r.in.Basis
+	counts, err := r.countingImports()
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range r.copies {
 		project, ok := copyProjectOf(r.in.Role, c)
 		if !ok || c.Sequence > b.Tail {
@@ -1221,9 +1541,13 @@ func (r *recovery) rebuildOrphans() (*RecoveryStep, error) {
 		}) {
 			continue
 		}
-		if r.inactive[key] || r.awaitsImport(record.Anchor) {
+		if r.inactive[key] {
 			continue
 		}
+		if record.Anchor != nil && !counts[c.Sequence] {
+			continue
+		}
+		record.Rebuilt = true
 		value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &record})
 		if err != nil {
 			return nil, &RecoveryRefusal{Sequence: c.Sequence, Err: err}
@@ -1236,6 +1560,71 @@ func (r *recovery) rebuildOrphans() (*RecoveryStep, error) {
 		return &RecoveryStep{Action: RecoverRebuild, Project: project, Write: &batch}, nil
 	}
 	return nil, nil
+}
+
+type importedMessage struct {
+	publicationID, statedSender    string
+	eventID, source, sourceEventID string
+}
+
+func messageOf(s SendRecord) (importedMessage, bool) {
+	source, err := s.NoticeInputs()
+	return importedMessage{
+		publicationID: s.PublicationID, statedSender: s.StatedSender,
+		eventID: source.EventID, source: source.Source, sourceEventID: source.SourceEventID,
+	}, err == nil
+}
+
+func (r *recovery) countingImports() (map[uint64]bool, error) {
+	counts := map[uint64]bool{}
+	if !r.in.Basis.Lossy && !r.imported() {
+		return counts, nil
+	}
+	held, named := map[importedMessage]bool{}, map[StreamPosition]bool{}
+	for _, record := range r.records {
+		if record.deleted {
+			continue
+		}
+		s := record.send
+		if original := s.OriginalCopy(); original != nil {
+			named[StreamPosition{StreamID: original.StreamID, Sequence: original.Sequence}] = true
+		}
+		if message, ok := messageOf(s); ok && (s.Path != PathAction || s.Converted) {
+			held[message] = true
+		}
+	}
+	highest := map[importedMessage]uint64{}
+	for _, c := range r.copies {
+		project, ok := copyProjectOf(r.in.Role, c)
+		if !ok || c.Sequence > r.in.Basis.Tail {
+			continue
+		}
+		_, send, err := r.orphanRecord(project, c)
+		if err != nil {
+			continue
+		}
+		message, ok := messageOf(send)
+		if ok && send.Anchor == nil {
+			held[message] = true
+		}
+		if !ok || send.Anchor == nil || named[StreamPosition{StreamID: storedStreamID(c), Sequence: c.Sequence}] || r.disposed[c.Sequence] ||
+			importPassed(r.lease, project, c.Sequence) {
+			continue
+		}
+		stands, err := originalStands(r.in.Lanes.Candidates, send)
+		if err != nil {
+			return nil, err
+		}
+		if !stands {
+			highest[message] = max(highest[message], c.Sequence)
+		}
+	}
+	for message, sequence := range highest {
+		if !held[message] {
+			counts[sequence] = true
+		}
+	}
+	return counts, nil
 }
 
 func (r *recovery) named(c MailboxCopy, current bool) bool {
@@ -1268,7 +1657,7 @@ func (r *recovery) orphanRecord(project string, c MailboxCopy) (string, SendReco
 	if err != nil {
 		return "", SendRecord{}, err
 	}
-	if digest != c.Digest || c.MsgID != native.RoleCopyMsgIDPrefix+digest.String() {
+	if !c.isRoleCopy(digest, wrapper.Anchor != nil) {
 		return "", SendRecord{}, fmt.Errorf("the copy's id %q and digest are not those of the wrapper's publication from %q", c.MsgID, origin)
 	}
 	record := SendRecord{

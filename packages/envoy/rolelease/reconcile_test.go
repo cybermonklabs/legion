@@ -68,9 +68,13 @@ func (w *rcWorld) endOld(ctx context.Context, seq uint64) error {
 func rcEndID(seq uint64) string { return fmt.Sprintf("envoy.kept-expired.%s.%d", recRole, seq) }
 
 func (w *rcWorld) fenceLog(ctx context.Context) (rolelease.FenceLog, error) {
+	return w.roleFence(ctx, recRole)
+}
+
+func (w *rcWorld) roleFence(ctx context.Context, role string) (rolelease.FenceLog, error) {
 	info, err := w.old.Info(ctx)
-	log := rolelease.FenceLog{Read: true, Role: recRole, Subject: classFenceSubject, StreamID: info.StreamID}
-	for _, c := range w.subjectCopies(ctx, w.old, classFenceSubject) {
+	log := rolelease.FenceLog{Read: true, Role: role, Subject: "notifications.envoy.kept.fence." + role, StreamID: info.StreamID}
+	for _, c := range w.subjectCopies(ctx, w.old, log.Subject) {
 		turn, decodeErr := rolelease.DecodeRoleTurn(c.Body)
 		if decodeErr != nil {
 			return log, decodeErr
@@ -144,7 +148,7 @@ func (w *rcWorld) scanOld(ctx context.Context) (rolelease.RecoveryLanes, error) 
 	}
 	stored := w.old.Stored()
 	lanes := rolelease.RecoveryLanes{
-		Scan: rolelease.MoveScan{Complete: true, CapturedAt: time.Now()}, ScanID: s3Hex(0x5ca0 + len(stored)), First: info.LastSequence + 1,
+		Scan: rolelease.MoveScan{Complete: true, CapturedAt: time.Now()}, ScanID: s3Hex(0x5ca0 + len(stored)), Pin: w.pin, First: info.LastSequence + 1,
 		Boundary: rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence}, LegacyBase: rolelease.LegacyBase{Revision: 812, Absent: true}, LostNothingSince: w.lossless,
 	}
 	var events []string
@@ -301,14 +305,12 @@ func rcOnce(ctx context.Context, w *rcWorld, events ...string) error {
 	var errs []error
 	for _, event := range events {
 		n, err := w.deliveries(ctx, event)
-		errs = append(errs, err,
-			s2Expect(n == 1, "message %s is delivered on %d paths, want one", event, n),
-			s2Expect(w.lease().Active == nil || len(w.eventCopies(event)) == 1, "the mailbox holds %d copies of message %s, want one", len(w.eventCopies(event)), event))
+		errs = append(errs, err, s2Expect(n == 1, "message %s is delivered on %d paths from %d stored copies, want one", event, n, len(w.eventCopies(event))))
 	}
 	return errors.Join(errs...)
 }
 
-func rcCommitted(ctx context.Context, w *rcWorld, marks ...string) error {
+func rcCommitted(ctx context.Context, w *rcWorld, imports int) error {
 	log, err := w.fenceLog(ctx)
 	if err != nil {
 		return err
@@ -320,9 +322,12 @@ func rcCommitted(ctx context.Context, w *rcWorld, marks ...string) error {
 		}
 	}
 	active := w.lease().Active
+	if active == nil || active.PendingImport != nil {
+		return fmt.Errorf("the recovery left the lease %+v, want an Active one with no pending import", w.lease())
+	}
 	return errors.Join(
-		s2Expect(active != nil && active.PendingImport == nil, "the recovery left the lease %+v, want an Active one with no pending import", w.lease()),
-		s2Expect(slices.Equal(stored, marks), "the fence subject holds the recovery's marks %v, want %v", stored, marks),
+		s2Expect(len(stored) == imports, "the fence subject holds the recoveries' marks %v, want %d", stored, imports),
+		s2Expect(imports == 0 || w.recovered(), "the lease names the recovery %+v as complete, want %s into generation %d", active.Recovered, w.basis.RecoveryID, w.basis.Generation),
 	)
 }
 
@@ -357,7 +362,7 @@ func (w *rcWorld) lose(ctx context.Context) error {
 		if err := w.apply(ctx, batch); err != nil {
 			return err
 		}
-		if w.lease().Active == nil {
+		if left, held := w.leases.Peek(entry.Key); w.lease().Active == nil && held && !left.Deleted {
 			if err := w.tellUnleased(ctx, entry.Key); err != nil {
 				return err
 			}
@@ -367,16 +372,15 @@ func (w *rcWorld) lose(ctx context.Context) error {
 }
 
 func (w *rcWorld) lossInput(ctx context.Context, entry rolelease.Entry, lanes rolelease.RecoveryLanes) (rolelease.StageLossInput, error) {
-	in := rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Copies: w.roleCopies(), OldEndRead: true, Notices: w.sentNotices(), Now: time.Now()}
-	for _, c := range lanes.Candidates {
-		for _, o := range c.Evidence.Occurrences {
-			if o.Left == rolelease.ImportEnded {
-				in.Ended = append(in.Ended, o.ImportOccurrence)
-			}
-		}
+	info, err := w.mailbox.Info(ctx)
+	if err != nil {
+		return rolelease.StageLossInput{}, err
 	}
-	var err error
-	in.Keys, err = w.leases.List(ctx, fmt.Sprintf("kimp.%d.>", w.gen))
+	in := rolelease.StageLossInput{
+		Key: entry.Key, Read: entry, CanonicalRead: true, Mailbox: rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence}, Copies: w.roleCopies(),
+		OldEndRead: true, Lanes: lanes.Candidates, Notices: w.sentNotices(), Now: time.Now(),
+	}
+	in.Keys, err = w.leases.List(ctx, append(rolelease.RoleFilters(w.gen, recRole), "adm.>")...)
 	return in, err
 }
 
@@ -409,7 +413,7 @@ func (w *rcWorld) tellUnleased(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	batch, err := rolelease.DischargeNotice(key, read, w.read(), marker, stored)
+	batch, err := rolelease.DischargeNotice(key, read, w.read(), w.basis.StreamID, marker, stored)
 	if err != nil {
 		return err
 	}
@@ -470,7 +474,7 @@ func rcMarkAlone(impl rcImpl) error {
 		if err := errors.Join(w.moved(ctx, rcMover), w.recover(ctx, true)); err != nil {
 			return err
 		}
-		return errors.Join(rcCommitted(ctx, w, rcActivation(w.gen)),
+		return errors.Join(rcCommitted(ctx, w, 1),
 			s2Expect(w.lease().Active != nil && len(w.lease().Active.Projects) == 0 && w.lease().Active.Holder == nil, "the rebuilt lease holds %+v, want a vacant one with no project", w.lease().Active))
 	})
 }
@@ -499,7 +503,7 @@ func rcCommittedMove(impl rcImpl) error {
 			return err
 		}
 		_, fresh := w.ledger["key-a"]
-		return errors.Join(retried, rcCommitted(ctx, w, rcActivation(w.gen)), rcOnce(ctx, w, "a", "b"),
+		return errors.Join(retried, rcCommitted(ctx, w, 1), rcOnce(ctx, w, "a", "b"),
 			s2Expect(!fresh, "a same-id retry between the commit and the import's completion was admitted as a new send"))
 	})
 }
@@ -510,7 +514,8 @@ func rcStagedAlone(impl rcImpl) error {
 		if err != nil {
 			return err
 		}
-		if _, err := w.keep(ctx, rcFormerLane, rolelease.OccurrenceForward, "key-former", "former"); err != nil {
+		former, err := w.keep(ctx, rcFormerLane, rolelease.OccurrenceForward, "key-former", "former")
+		if err != nil {
 			return err
 		}
 		if err := w.abortedMove(ctx, "a", "former"); err != nil {
@@ -526,7 +531,10 @@ func rcStagedAlone(impl rcImpl) error {
 		served := errors.Join(w.unleased(), rcOnce(ctx, w, "a", "former"))
 		late, lateErr := w.oldSend(ctx, "key-late", "late")
 		synctest.Sleep(time.Until(sent[0].StoredAt.Add(rolelease.CopyWindow + time.Hour)))
-		if err := errors.Join(served, w.lose(ctx)); err != nil {
+		if err := errors.Join(served, w.old.Delete(sent[0].Sequence), w.old.Delete(former.Sequence)); err != nil {
+			return err
+		}
+		if err := w.lose(ctx); err != nil {
 			return err
 		}
 		return errors.Join(
@@ -535,35 +543,52 @@ func rcStagedAlone(impl rcImpl) error {
 	})
 }
 
+func rcStands(lanes rolelease.RecoveryLanes, event string) bool {
+	return slices.ContainsFunc(lanes.Candidates, func(c rolelease.ImportCandidate) bool {
+		return c.Evidence.EventID == event && slices.ContainsFunc(c.Evidence.Occurrences, func(o rolelease.ImportedOccurrence) bool { return o.Left == "" })
+	})
+}
+
 func rcUncertainStage(impl rcImpl) error {
+	unproved := func(_ context.Context, w *rcWorld, _ rolelease.MailboxCopy) error {
+		w.lossless = time.Time{}
+		return nil
+	}
+	newestLost := func(_ context.Context, w *rcWorld, _ rolelease.MailboxCopy) error {
+		w.lossless = time.Now()
+		return nil
+	}
 	var errs []error
 	for _, c := range []struct {
-		name  string
-		plant func(ctx context.Context, w *rcWorld, original rolelease.MailboxCopy) error
-		ended bool
-		want  int
+		name                 string
+		plant                func(ctx context.Context, w *rcWorld, original rolelease.MailboxCopy) error
+		twice, ended, stands bool
+		early                bool
+		want                 int
 	}{
-		{name: "no recovery record", want: 1, plant: func(_ context.Context, w *rcWorld, _ rolelease.MailboxCopy) error {
-			w.lossless = time.Time{}
-			return nil
-		}},
-		{name: "the newest part lost", want: 1, plant: func(_ context.Context, w *rcWorld, _ rolelease.MailboxCopy) error {
-			w.lossless = time.Now()
-			return nil
-		}},
-		{name: "older than 72 hours", want: 1, plant: func(_ context.Context, w *rcWorld, original rolelease.MailboxCopy) error {
+		{name: "no recovery record, its original stands", plant: unproved, stands: true},
+		{name: "no recovery record, its original gone", plant: unproved, want: 1},
+		{name: "the newest part lost, its original stands", plant: newestLost, stands: true},
+		{name: "the newest part lost, its original gone", plant: newestLost, want: 1},
+		{name: "older than 72 hours", want: 1, plant: func(context.Context, *rcWorld, rolelease.MailboxCopy) error {
 			synctest.Sleep(rolelease.CopyWindow + time.Hour)
-			return w.old.Delete(original.Sequence)
-		}},
-		{name: "ended by the old path", ended: true, plant: func(_ context.Context, w *rcWorld, _ rolelease.MailboxCopy) error {
-			w.lossless = time.Time{}
 			return nil
 		}},
+		{name: "ended by the old path", plant: unproved, ended: true},
+		{name: "one of two attempts ended, the other stands", plant: unproved, twice: true, ended: true, stands: true},
+		{name: "one of two attempts ended, the other gone", plant: unproved, twice: true, ended: true, want: 1},
+		{name: "one of two attempts ended and the other gone before the scan", plant: unproved, twice: true, ended: true, early: true, want: 1},
 	} {
 		if err := rcOldRun(impl, func(ctx context.Context, w *rcWorld) error {
 			sent, err := rcOldSends(ctx, w, "a")
 			if err != nil {
 				return err
+			}
+			last := sent[0]
+			if c.twice {
+				if last, err = w.keep(ctx, rcFormerLane, rolelease.OccurrenceTakeover, "key-a", "a"); err != nil {
+					return err
+				}
 			}
 			if err := w.abortedMove(ctx, "a"); err != nil {
 				return err
@@ -572,33 +597,70 @@ func rcUncertainStage(impl rcImpl) error {
 			if err := c.plant(ctx, w, sent[0]); err != nil {
 				return err
 			}
+			if c.early {
+				if err := w.halfEnd(ctx, sent[0], last); err != nil {
+					return err
+				}
+			}
 			for range 2 {
 				if err := w.recover(ctx, true); err != nil {
 					return err
 				}
 				record, err := w.recordAt("key-a")
-				if err := errors.Join(err, w.unleased(), s2Expect(record.StageDebt && record.Decision == nil, "the released guard left the uncertain copy's record with debt %t and decision %+v", record.StageDebt, record.Decision)); err != nil {
+				if err := errors.Join(err, w.unleased(), s2Expect(record.StageDebt && record.Decision == nil, "the decision for no lease left the uncertain copy's record with debt %t and decision %+v", record.StageDebt, record.Decision)); err != nil {
 					return err
 				}
 			}
-			if c.ended {
+			if c.ended && !c.early {
 				if err := w.endOld(ctx, sent[0].Sequence); err != nil {
 					return err
 				}
 			}
+			if !c.stands && !c.early && (!c.ended || c.twice) {
+				if err := w.old.Delete(last.Sequence); err != nil {
+					return err
+				}
+			}
 			synctest.Sleep(max(0, time.Until(sent[0].StoredAt.Add(rolelease.CopyWindow))))
+			lanes, err := w.scanOld(ctx)
+			if err := errors.Join(err, s2Expect(rcStands(lanes, "a") == c.stands, "at the deadline the old lanes hold the original %t, want %t", !c.stands, c.stands)); err != nil {
+				return err
+			}
 			if err := errors.Join(w.lose(ctx), w.lose(ctx)); err != nil {
 				return err
 			}
-			record, err := w.recordAt("key-a")
-			if err != nil {
+			entry, held := w.leases.Peek(w.byPub["key-a"])
+			if c.stands {
+				if err := errors.Join(
+					s2Expect(!held || entry.Deleted, "beside its standing original the stage kept its record"),
+					s2Expect(w.noticeCount("key-a") == 0, "beside its standing original the stage told its sender %d times", w.noticeCount("key-a"))); err != nil {
+					return err
+				}
+			} else {
+				record, err := w.recordAt("key-a")
+				if err != nil {
+					return err
+				}
+				notice, body, _ := w.noticeOf("key-a")
+				if err := errors.Join(
+					s2Expect(w.noticeCount("key-a") == c.want, "the sender got %d notices, want %d", w.noticeCount("key-a"), c.want),
+					s2Expect(c.want == 0 || s2Header(notice, s2ReasonHeader) == string(rolelease.NoticeLost) && body["read_state"] == string(rolelease.ReadUnknown), "the notice is a %q one with read_state %q", s2Header(notice, s2ReasonHeader), body["read_state"]),
+					s2Expect(record.State == rolelease.SendEnded && record.Decision != nil && record.Decision.Origin == rolelease.LossRecovery && !record.Decision.Owed, "the uncertain copy's record ends %s with %+v", record.State, record.Decision)); err != nil {
+					return err
+				}
+			}
+			if err := errors.Join(w.moved(ctx, recOtherMove), w.recover(ctx, true)); err != nil {
 				return err
 			}
-			_, body, _ := w.noticeOf("key-a")
-			return errors.Join(
-				s2Expect(w.noticeCount("key-a") == c.want, "the sender got %d notices, want %d", w.noticeCount("key-a"), c.want),
-				s2Expect(c.want == 0 || body["read_state"] == string(rolelease.ReadUnknown), "the lost notice says read_state %q", body["read_state"]),
-				s2Expect(record.State == rolelease.SendEnded && record.Decision != nil && record.Decision.Origin == rolelease.LossRecovery && !record.Decision.Owed, "the uncertain copy's record ends %s with %+v", record.State, record.Decision))
+			if err := w.finish(ctx); err != nil {
+				return err
+			}
+			if c.stands {
+				notice, _, _ := w.noticeOf("key-a")
+				return s2Expect(w.noticeCount("key-a") == 1 && s2Header(notice, s2ReasonHeader) == string(rolelease.NoticeExpired),
+					"after a later recovery took the standing original its sender has %d notices, the first %q, want one expired", w.noticeCount("key-a"), s2Header(notice, s2ReasonHeader))
+			}
+			return s2Expect(w.noticeCount("key-a") == c.want, "after a later recovery the sender has %d notices, want still %d", w.noticeCount("key-a"), c.want)
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", c.name, err))
 		}
@@ -636,11 +698,14 @@ func rcDebtUnderLease(impl rcImpl) error {
 			}
 			copies := w.eventCopies("a")
 			n, err := w.deliveries(ctx, "a")
-			if err := errors.Join(err, rcCommitted(ctx, w, rcActivation(w.gen)),
-				s2Expect(n == c.copies && len(copies) == c.copies, "the uncertain copy is delivered %d times and stored %d times, want %d", n, len(copies), c.copies)); err != nil {
+			if err := errors.Join(err, rcCommitted(ctx, w, 1),
+				s2Expect(n == c.copies, "the uncertain copy is delivered %d times from %d stored copies, want %d", n, len(copies), c.copies)); err != nil {
 				return err
 			}
 			for _, copy := range copies {
+				if w.recordOfCopy(copy) == nil {
+					continue
+				}
 				lease, held := w.lease(), s2Lease(true).Active
 				lease.Active.Holder, lease.Active.Side, lease.Active.Pair.Count = held.Holder, held.Side, held.Pair.Count
 				w.put(lease)
@@ -664,7 +729,7 @@ func rcDebtUnderLease(impl rcImpl) error {
 
 func rcCommitRacesLoss(impl rcImpl) error {
 	var errs []error
-	for _, lossFirst := range []bool{false, true} {
+	for _, c := range []struct{ lossFirst, stands bool }{{false, true}, {false, false}, {true, true}, {true, false}} {
 		if err := rcOldRun(impl, func(ctx context.Context, w *rcWorld) error {
 			sent, err := rcOldSends(ctx, w, "a")
 			if err != nil {
@@ -678,9 +743,17 @@ func rcCommitRacesLoss(impl rcImpl) error {
 			var loss *rolelease.Batch
 			var raced error
 			decideLoss := func() error {
+				if !c.stands {
+					if err := w.old.Delete(sent[0].Sequence); err != nil {
+						return err
+					}
+				}
 				lanes, err := w.scanOld(ctx)
 				if err != nil {
 					return err
+				}
+				if rcStands(lanes, "a") != c.stands {
+					return fmt.Errorf("the scan of the loss holds the original %t, want %t", !c.stands, c.stands)
 				}
 				in, err := w.lossInput(ctx, w.entry(w.byPub["key-a"]), lanes)
 				if err != nil {
@@ -696,13 +769,13 @@ func rcCommitRacesLoss(impl rcImpl) error {
 				if raced = decideLoss(); raced == nil && loss == nil {
 					raced = errors.New("the staged copy owed no loss at its deadline")
 				}
-				if raced == nil && lossFirst {
+				if raced == nil && c.lossFirst {
 					raced = w.apply(ctx, loss)
 				}
 				return false
 			}
 			w.after = func(step rolelease.RecoveryStep) error {
-				if step.Action == rolelease.RecoverLease && !lossFirst {
+				if step.Action == rolelease.RecoverLease && !c.lossFirst {
 					w.after = nil
 					if err := w.apply(ctx, loss); !errors.Is(err, rolelease.ErrConditionFailed) {
 						return fmt.Errorf("the loss after the commit answers %w", errors.Join(err, errors.New("want a failed condition")))
@@ -715,12 +788,15 @@ func rcCommitRacesLoss(impl rcImpl) error {
 			}
 			n, err := w.deliveries(ctx, "a")
 			notice, _, _ := w.noticeOf("key-a")
-			want := map[bool]rolelease.NoticeReason{false: rolelease.NoticeExpired, true: rolelease.NoticeLost}[lossFirst]
-			return errors.Join(err, rcCommitted(ctx, w, rcActivation(w.gen)),
+			want := rolelease.NoticeExpired
+			if c.lossFirst && !c.stands {
+				want = rolelease.NoticeLost
+			}
+			return errors.Join(err, rcCommitted(ctx, w, 1),
 				s2Expect(n == 0, "the copy that ended is delivered %d times", n),
 				s2Expect(w.noticeCount("key-a") == 1 && s2Header(notice, s2ReasonHeader) == string(want), "the sender got %d notices, the first a %s one, want one %s", w.noticeCount("key-a"), s2Header(notice, s2ReasonHeader), want))
 		}); err != nil {
-			errs = append(errs, fmt.Errorf("loss first %t: %w", lossFirst, err))
+			errs = append(errs, fmt.Errorf("loss first %t, its original stands %t: %w", c.lossFirst, c.stands, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -739,21 +815,27 @@ func rcSurvivorBesideMissing(impl rcImpl) error {
 		if err := errors.Join(w.old.Delete(sent[1].Sequence), w.recover(ctx, true)); err != nil {
 			return err
 		}
-		return errors.Join(rcCommitted(ctx, w, rcActivation(w.gen)), rcOnce(ctx, w, "older", "gone"))
+		return errors.Join(rcCommitted(ctx, w, 1), rcOnce(ctx, w, "older", "gone"))
 	})
 }
 
 func rcCopyAlone(impl rcImpl) error {
-	return rcOldRun(impl, func(ctx context.Context, w *rcWorld) error {
-		sent, err := rcOldSends(ctx, w, "a")
-		if err != nil {
-			return err
+	var errs []error
+	for _, lossy := range []bool{true, false} {
+		if err := rcOldRun(impl, func(ctx context.Context, w *rcWorld) error {
+			sent, err := rcOldSends(ctx, w, "a")
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.abortedMove(ctx, "a"), w.moved(ctx, rcMover), w.old.Delete(sent[0].Sequence), w.recover(ctx, lossy)); err != nil {
+				return err
+			}
+			return errors.Join(rcCommitted(ctx, w, 1), rcOnce(ctx, w, "a"))
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("a recovery that can lose writes %t: %w", lossy, err))
 		}
-		if err := errors.Join(w.abortedMove(ctx, "a"), w.moved(ctx, rcMover), w.old.Delete(sent[0].Sequence), w.recover(ctx, true)); err != nil {
-			return err
-		}
-		return errors.Join(rcCommitted(ctx, w, rcActivation(w.gen)), rcOnce(ctx, w, "a"))
-	})
+	}
+	return errors.Join(errs...)
 }
 
 func rcOverdueCopyAlone(impl rcImpl) error {
@@ -776,7 +858,7 @@ func rcOverdueCopyAlone(impl rcImpl) error {
 			return err
 		}
 		notice, _, _ := w.noticeOf("key-a")
-		return errors.Join(rcCommitted(ctx, w, rcActivation(w.gen)),
+		return errors.Join(rcCommitted(ctx, w, 1),
 			s2Expect(served == 0, "at readiness the overdue copy is delivered on %d paths, want none", served),
 			s2Expect(w.noticeCount("key-a") == 1 && s2Header(notice, s2ReasonHeader) == string(rolelease.NoticeExpired),
 				"the overdue copy's sender got %d notices, the first %q, want one expired", w.noticeCount("key-a"), s2Header(notice, s2ReasonHeader)))
@@ -801,7 +883,7 @@ func rcRestoredActive(impl rcImpl) error {
 		}); err != nil {
 			return err
 		}
-		first := []error{rcCommitted(ctx, w, rcActivation(w.gen)), rcOnce(ctx, w, "a"),
+		first := []error{rcCommitted(ctx, w, 1), rcOnce(ctx, w, "a"),
 			s2Expect(w.lease().Active.Holder != nil && w.lease().Active.Holder.Session == s2Holder, "the import changed the restored holder to %+v", w.lease().Active.Holder)}
 		committed, retired := -1, -1
 		for i, s := range w.steps {
@@ -818,6 +900,33 @@ func rcRestoredActive(impl rcImpl) error {
 	})
 }
 
+func rcEarlierRecovery(impl rcImpl) error {
+	var errs []error
+	for _, sameID := range []bool{false, true} {
+		if err := rcOldRun(impl, func(ctx context.Context, w *rcWorld) error {
+			if _, err := rcOldSends(ctx, w, "a"); err != nil {
+				return err
+			}
+			if err := errors.Join(w.moved(ctx, rcMover), w.recover(ctx, true), rcCommitted(ctx, w, 1)); err != nil {
+				return err
+			}
+			if sameID {
+				w.obj.Rollback(rolelease.GenerationBody{Generation: w.gen + 1, RecoveryID: w.basis.RecoveryID, State: rolelease.GenerationMoving})
+			}
+			if err := rcRestored(ctx, w, func() error {
+				_, err := w.keep(ctx, rcKeptLane, rolelease.OccurrenceOriginal, "key-b", "b")
+				return err
+			}); err != nil {
+				return err
+			}
+			return errors.Join(rcCommitted(ctx, w, 2), rcOnce(ctx, w, "a", "b"))
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("the later recovery has the earlier one's id %t: %w", sameID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func rcNothingToImport(impl rcImpl) error {
 	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
 		m, err := w.post(ctx, recProject)
@@ -827,7 +936,7 @@ func rcNothingToImport(impl rcImpl) error {
 		if err := w.recover(ctx, true); err != nil {
 			return err
 		}
-		return errors.Join(rcCommitted(ctx, w), s2Expect(w.delivers(m), "the restored role no longer delivers its unread copy"),
+		return errors.Join(rcCommitted(ctx, w, 0), s2Expect(w.delivers(m), "the restored role no longer delivers its unread copy"),
 			s2Expect(len(w.actions(rolelease.RecoverFence)) == 1, "the recovery stored %d fences, want its own", len(w.actions(rolelease.RecoverFence))),
 			s2Expect(len(w.actions(rolelease.RecoverCommit)) == 0, "the recovery wrote a pending import with no original"))
 	})
@@ -942,8 +1051,8 @@ func rcStagedAction(impl rcImpl, decide func(rolelease.SendRecord) rolelease.Mov
 			return err
 		}
 		committed, err := rolelease.DecideCommit(rolelease.CommitRequest{
-			Lease: lease, ActivationID: rcMover, Mover: rolelease.MoverFirstUse, At: time.Now(), ScanID: lanes.ScanID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase},
-			Stages: rolelease.ImportStageRead{Read: true, Listing: listing, Copies: w.roleCopies()},
+			Lease: lease, ActivationID: rcMover, Mover: rolelease.MoverFirstUse, At: time.Now(), ScanID: lanes.ScanID, Scan: scanOver(drainEvidence()), Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase},
+			Stages: rolelease.ImportStageRead{Read: true, Listing: listing, Mailbox: rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: rolelease.MaxCounter}, Copies: w.roleCopies()},
 			Drain:  drainRead(w.leases, w.gen, recRole, rcMover, nil),
 		})
 		if err != nil {
@@ -959,7 +1068,16 @@ func rcStagedAction(impl rcImpl, decide func(rolelease.SendRecord) rolelease.Mov
 			return err
 		}
 		record, err := w.recordAt("pub-open")
-		return errors.Join(err, rcCommitted(ctx, w, rolelease.RecoveryPriorActivation(rcActivation(w.gen)), rcActivation(w.gen)), rcOnce(ctx, w, "a", "b"), check(record))
+		if err != nil {
+			return err
+		}
+		log, err := w.fenceLog(ctx)
+		if err != nil {
+			return err
+		}
+		fence, mark := log.Find(rolelease.TurnFence, rcActivation(w.gen)), log.Find(rolelease.TurnCommit, rcMover)
+		return errors.Join(rcCommitted(ctx, w, 1), rcOnce(ctx, w, "a", "b"), check(record),
+			s2Expect(fence != nil && mark != nil && mark.Sequence > fence.Sequence, "the prior import's own mark is %+v and the recovery's fence %+v, want the mark behind it", mark, fence))
 	})
 }
 
@@ -1040,7 +1158,7 @@ func rcLegacyRecordAlone(impl rcImpl) error {
 			return err
 		}
 		copies := w.eventCopies("event-pub-kept")
-		return errors.Join(rcCommitted(ctx, w, rcActivation(w.gen)), rcOnce(ctx, w, "event-pub-kept"),
+		return errors.Join(rcCommitted(ctx, w, 1), rcOnce(ctx, w, "event-pub-kept"),
 			s2Expect(len(copies) == 1 && legacy.Retired != nil && legacy.Retired.Sequence == copies[0].Sequence && legacy.State == rolelease.SendStored,
 				"the legacy record is %s and retired to %+v, want its transport retired to the canonical copy", legacy.State, legacy.Retired))
 	})
@@ -1059,13 +1177,21 @@ func rcCollision(impl rcImpl) error {
 		if err := errors.Join(w.moved(ctx, rcMover), w.recover(ctx, true), rcOnce(ctx, w, "first", "second")); err != nil {
 			return err
 		}
-		held := w.eventCopies("second")[0].PublicationID
+		held := w.eventCopies("second")[0]
 		w.leases.Recreate()
-		if err := errors.Join(w.old.Delete(earlier.Sequence), w.recover(ctx, true), rcOnce(ctx, w, "first", "second")); err != nil {
+		if err := errors.Join(w.old.Delete(earlier.Sequence), w.recover(ctx, true), rcOnce(ctx, w, "first")); err != nil {
 			return err
 		}
-		again := w.eventCopies("second")[0].PublicationID
-		return s2Expect(held != "shared" && again == held, "the later message of one key is stored as %q and then as %q, want one source position", held, again)
+		n, err := w.deliveries(ctx, "second")
+		if err != nil {
+			return err
+		}
+		copies := w.eventCopies("second")
+		own := copies[len(copies)-1]
+		return errors.Join(
+			s2Expect(held.PublicationID != "shared" && own.PublicationID == held.PublicationID, "the later message of one key is stored as %q and then as %q, want one source position", held.PublicationID, own.PublicationID),
+			s2Expect(len(copies) == 2 && n == 1 && w.recordOfCopy(held) == nil && w.recordOfCopy(own) != nil,
+				"after the loss the mailbox holds %d copies of the later message and delivers %d, with the records %+v and %+v; want the import's own copy delivered and the old one passed over", len(copies), n, w.recordOfCopy(held), w.recordOfCopy(own)))
 	})
 }
 
@@ -1101,7 +1227,7 @@ func rcCrashEachWrite(impl rcImpl) error {
 				return err
 			}
 			action, err := w.recordAt("pub-open")
-			return errors.Join(err, rcCommitted(ctx, w, rcActivation(w.gen)), rcOnce(ctx, w, "a", "b"), s2Expect(action.Converted, "the open legacy action is left %s", action.State))
+			return errors.Join(err, rcCommitted(ctx, w, 1), rcOnce(ctx, w, "a", "b"), s2Expect(action.Converted, "the open legacy action is left %s", action.State))
 		}); err != nil {
 			return fmt.Errorf("a crash before step %d: %w", at, err)
 		}
@@ -1138,7 +1264,7 @@ func rcOverdue(impl rcImpl) error {
 			}
 			n, err := w.deliveries(ctx, "a")
 			notice, body, _ := w.noticeOf("key-a")
-			return errors.Join(err, rcCommitted(ctx, w, rcActivation(w.gen)),
+			return errors.Join(err, rcCommitted(ctx, w, 1),
 				s2Expect(n == 0 && len(w.eventCopies("a")) == 1, "the overdue original has %d copies and %d deliveries, want its record's copy and none", len(w.eventCopies("a")), n),
 				s2Expect(w.noticeCount("key-a") == 1 && s2Header(notice, s2ReasonHeader) == string(rolelease.NoticeExpired) && body["read_state"] == string(rolelease.ReadUnknown),
 					"the overdue original's sender got %d notices, the first %q with read_state %q", w.noticeCount("key-a"), s2Header(notice, s2ReasonHeader), body["read_state"]))
@@ -1258,7 +1384,7 @@ func rcLostBeforeMark(impl rcImpl) error {
 		recovered := w.recover(ctx, true)
 		return errors.Join(recovered,
 			s2Expect(errors.Is(late, rolelease.ErrConditionFailed), "the mark of a lease that was lost again answers %v after an old-path turn, want a failed condition", late),
-			rcCommitted(ctx, w, rcActivation(w.gen)), rcOnce(ctx, w, "a", "new"))
+			rcCommitted(ctx, w, 1), rcOnce(ctx, w, "a", "new"))
 	})
 }
 
@@ -1311,7 +1437,7 @@ func rcRepairsFirst(impl rcImpl) error {
 		if err := errors.Join(w.recover(ctx, true), w.finish(ctx)); err != nil {
 			return err
 		}
-		return errors.Join(rcCommitted(ctx, w, rcActivation(w.gen)), rcOnce(ctx, w, "a"),
+		return errors.Join(rcCommitted(ctx, w, 1), rcOnce(ctx, w, "a"),
 			s2Expect(w.noticeCount(m.pub) == 1 && w.noticeCount("key-a") == 0, "the expired send has %d notices and the imported one %d, want one and none", w.noticeCount(m.pub), w.noticeCount("key-a")))
 	})
 }
@@ -1331,6 +1457,7 @@ func rcOldPathRows() []recRow[rcImpl] {
 		{"restored-active-with-nothing-to-import", rcNothingToImport},
 		{"restored-active-with-a-pending-import", rcPriorImport},
 		{"restored-active-with-a-staged-loss", rcStagedLoss},
+		{"restored-active-that-an-earlier-recovery-completed", rcEarlierRecovery},
 		{"partial-lists", rcPartialLists},
 		{"original-with-a-canonical-target", rcJoins},
 		{"original-with-a-legacy-record-alone", rcLegacyRecordAlone},
@@ -1397,7 +1524,29 @@ func rcOldPathFaults() []recFault[rcImpl] {
 	always := func(string, rolelease.RecoveryInput) bool { return true }
 	noFence := func() rcImpl { return rcPretend(rolelease.RecoverFence, rolelease.TurnFence, always) }
 	noMark := func() rcImpl { return rcPretend(rolelease.RecoverMark, rolelease.TurnCommit, always) }
-	onePriorMark := rcPretend(rolelease.RecoverMark, rolelease.TurnCommit, func(activation string, in rolelease.RecoveryInput) bool { return activation != in.Activation })
+	onePriorMark := rcPretend(rolelease.RecoverMark, rolelease.TurnCommit, func(activation string, _ rolelease.RecoveryInput) bool { return activation == rcMover })
+	drawnGuard := rcInputWith(func(in *rolelease.RecoveryInput) {
+		rcChangeLease(in, func(l *rolelease.Lease) {
+			if l.Activating != nil {
+				l.Activating.ActivationID = rolelease.NewNonce()
+			}
+		})
+	})
+	besideStanding := rcReal().with(func(i *rcImpl) {
+		i.loss = func(in rolelease.StageLossInput) (*rolelease.Batch, error) {
+			in.Lanes = slices.DeleteFunc(slices.Clone(in.Lanes), func(c rolelease.ImportCandidate) bool {
+				return slices.ContainsFunc(c.Evidence.Occurrences, func(o rolelease.ImportedOccurrence) bool { return o.Left == "" })
+			})
+			return rolelease.DecideStageLoss(in)
+		}
+	})
+	movesAsOwn := rcInputWith(func(in *rolelease.RecoveryInput) {
+		rcChangeLease(in, func(l *rolelease.Lease) {
+			if l.Active != nil && l.Active.PendingImport != nil {
+				l.Active.PendingImport.Recovery = rcRef(*in)
+			}
+		})
+	})
 	apart := rcInputWith(func(in *rolelease.RecoveryInput) {
 		for n := range in.Lanes.Candidates {
 			c := &in.Lanes.Candidates[n]
@@ -1491,9 +1640,51 @@ func rcOldPathFaults() []recFault[rcImpl] {
 		}
 	})
 	return []recFault[rcImpl]{
+		{"take-its-own-import-for-a-moves", "copy-whose-original-is-gone", rcInputWith(func(in *rolelease.RecoveryInput) {
+			rcChangeLease(in, func(l *rolelease.Lease) {
+				if l.Active != nil && l.Active.PendingImport != nil {
+					l.Active.PendingImport.Recovery = nil
+				}
+			})
+		})},
+		{"take-a-moves-import-for-its-own", "restored-active-with-a-pending-import", movesAsOwn},
+		{"take-a-moves-import-for-its-own", "restored-active-with-a-staged-loss", movesAsOwn},
+		{"take-another-recoverys-completion-for-its-own", "restored-active-that-an-earlier-recovery-completed", rcInputWith(func(in *rolelease.RecoveryInput) {
+			rcChangeLease(in, func(l *rolelease.Lease) {
+				if l.Active != nil && l.Active.Recovered != nil {
+					l.Active.Recovered = rcRef(*in)
+				}
+			})
+		})},
+		{"compare-the-recovery-id-without-its-generation", "restored-active-that-an-earlier-recovery-completed", rcInputWith(func(in *rolelease.RecoveryInput) {
+			rcChangeLease(in, func(l *rolelease.Lease) {
+				if l.Active != nil && l.Active.Recovered != nil && l.Active.Recovered.RecoveryID == in.Basis.RecoveryID {
+					l.Active.Recovered = rcRef(*in)
+				}
+			})
+		})},
+		{"leave-out-a-guarded-roles-imported-copy", "copy-whose-original-is-gone", rcInputWith(func(in *rolelease.RecoveryInput) {
+			rcChangeLease(in, func(l *rolelease.Lease) {
+				if !in.Basis.Lossy && l.Active != nil {
+					l.Active.Recovered = nil
+				}
+			})
+		})},
+		{"take-a-stored-copy-only-where-a-record-names-it", "crash-before-each-step", rcInputWith(func(in *rolelease.RecoveryInput) {
+			in.Copies = slices.Clone(in.Copies)
+			for n, c := range in.Copies {
+				named := slices.ContainsFunc(in.Keys.Entries, func(e rolelease.Entry) bool {
+					record, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value)
+					return err == nil && record.Send != nil && record.Send.Copy != nil && record.Send.Copy.Sequence == c.Sequence
+				})
+				if digest, stored, ok := native.ParseRoleCopyMsgID(c.MsgID); ok && stored != "" && !named {
+					in.Copies[n].MsgID, _ = native.RoleCopyMsgID(digest, recOtherMove)
+				}
+			}
+		})},
 		{"take-only-data-as-proof-of-a-lease", "mark-with-no-data-copy", rcInputWith(func(in *rolelease.RecoveryInput) {
 			for n, m := range in.Fence.Messages {
-				if m.Kind == rolelease.TurnCommit && m.ActivationID != in.Activation {
+				if m.Kind == rolelease.TurnCommit && m.ActivationID == rcMover {
 					in.Fence.Messages[n].Kind = rolelease.TurnFence
 				}
 			}
@@ -1525,9 +1716,17 @@ func rcOldPathFaults() []recFault[rcImpl] {
 		{"decide-an-uncertain-stage-by-its-age-alone", "uncertain-stage-keeps-its-debt", rcInputWith(func(in *rolelease.RecoveryInput) {
 			in.Lanes.LostNothingSince = in.Now.Add(-1000 * time.Hour)
 		})},
+		{"keep-the-debt-without-its-attempts", "uncertain-stage-keeps-its-debt", rcWithoutOp(func(step rolelease.RecoveryStep, op rolelease.KeyOp) bool {
+			info, err := rolelease.ParseKey(op.Key)
+			return err == nil && step.Action == rolelease.RecoverStageDebt && info.Kind == rolelease.KindImportGroup
+		})},
+		{"one-end-is-enough", "uncertain-stage-keeps-its-debt", rcInputWith(rcOneAttempt)},
+		{"leave-out-the-groups-of-older-generations", "uncertain-stage-keeps-its-debt", rcInputWith(rcNoOlderGroups)},
+		{"tell-the-sender-while-the-original-stands", "uncertain-stage-keeps-its-debt", besideStanding},
+		{"tell-the-sender-while-the-original-stands", "commit-and-loss-have-one-winner", besideStanding},
 		{"tell-the-sender-over-the-old-paths-end-notice", "uncertain-stage-keeps-its-debt", rcReal().with(func(i *rcImpl) {
 			i.loss = func(in rolelease.StageLossInput) (*rolelease.Batch, error) {
-				in.Ended = nil
+				in.Ended, in.Lanes = nil, nil
 				return rolelease.DecideStageLoss(in)
 			}
 		})},
@@ -1589,7 +1788,8 @@ func rcOldPathFaults() []recFault[rcImpl] {
 			}
 		})},
 		{"join-an-original-to-its-legacy-record", "original-with-a-legacy-record-alone", dropCandidates(legacyRecord)},
-		{"draw-an-activation-on-every-decision", "crash-before-each-step", rcInputWith(func(in *rolelease.RecoveryInput) { in.Activation = rolelease.NewNonce() })},
+		{"draw-an-activation-on-every-decision", "crash-before-each-step", drawnGuard},
+		{"draw-an-activation-on-every-decision", "restored-active-takes-old-path-mail", rcInputWith(func(in *rolelease.RecoveryInput) { in.Activation = rolelease.NewNonce() })},
 		{"leave-out-an-original-that-no-import-names", "lease-lost-before-its-mark", dropCandidates(unnamed)},
 		{"leave-out-an-overdue-original", "overdue-original", dropCandidates(overdue)},
 		{"complete-an-overdue-import-as-mail", "overdue-original", rcInputWith(func(in *rolelease.RecoveryInput) { in.Now = in.Now.Add(-10 * time.Hour) })},

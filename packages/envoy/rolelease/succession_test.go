@@ -182,15 +182,19 @@ func (w *succWorld) expire(now time.Time) {
 	}
 }
 
-func (w *succWorld) mailOf(session string) ([]rolelease.MailboxCopy, error) {
+func (w *succWorld) mailOf(session string) (rolelease.SessionCopies, error) {
+	info, err := w.mailbox.Info(context.Background())
+	if err != nil {
+		return rolelease.SessionCopies{}, err
+	}
 	prefix := native.SessionMailboxPrefix + session + "."
-	var copies []rolelease.MailboxCopy
+	mail := rolelease.SessionCopies{Through: info.LastSequence, Tail: rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence}}
 	for _, c := range w.mailbox.Stored() {
 		if strings.HasPrefix(c.Subject, prefix) {
-			copies = append(copies, c)
+			mail.Copies = append(mail.Copies, c)
 		}
 	}
-	return copies, nil
+	return mail, nil
 }
 
 func (w *succWorld) checkpointEntry() (rolelease.Entry, bool, error) {
@@ -223,7 +227,7 @@ func (w *succWorld) read(impl succImpl, now time.Time) (rolelease.SuccessionRead
 	if err != nil {
 		return rolelease.SuccessionRead{}, err
 	}
-	return rolelease.SuccessionRead{Links: listing.Entries, Coverage: coverage, Principal: w.principalOf, Mail: w.mailOf, Now: now}, nil
+	return rolelease.SuccessionRead{Links: listing, Coverage: coverage, Principal: w.principalOf, Mail: w.mailOf, Now: now}, nil
 }
 
 func (w *succWorld) chain(impl succImpl, successor string, now time.Time) (rolelease.SuccessionChain, error) {
@@ -240,7 +244,7 @@ func (w *succWorld) evaluate(impl succImpl, now time.Time) (rolelease.Succession
 		return rolelease.SuccessionSweep{}, err
 	}
 	w.remembered = map[string]bool{}
-	for _, e := range read.Links {
+	for _, e := range read.Links.Entries {
 		w.remembered[e.Key] = !e.Deleted
 	}
 	sweep, err := impl.sweep(w, read)
@@ -479,6 +483,7 @@ func TestSuccessionReadsWholeSamePrincipalChain(t *testing.T) {
 			}
 			return w.wantMail(impl, chain, deepest)
 		}},
+		{"old-reads-decide-nothing", succOldReads},
 	}
 	faults := []recFault[succImpl]{
 		{"immediate-predecessor-only", "replaced-twice", succReal.with(func(i *succImpl) {
@@ -488,13 +493,88 @@ func TestSuccessionReadsWholeSamePrincipalChain(t *testing.T) {
 				return chain, err
 			}
 		})},
+		{"follow-the-links-of-an-old-listing", "old-reads-decide-nothing", succReal.withChain(func(_ *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			read.Links.Tail, read.Links.Filters = read.Links.LastSequence, nil
+			return read, nil
+		})},
+		{"end-a-link-on-an-old-mail-read", "old-reads-decide-nothing", succReal.withChain(func(_ *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			read.Mail = succMailAsWhole(read.Mail)
+			return read, nil
+		})},
+		{"deliver-an-old-mail-read", "old-reads-decide-nothing", succReal.with(func(i *succImpl) {
+			i.mail = func(delivery []rolelease.ChainDelivery, scope rolelease.ReadScope, mail rolelease.SessionMail) ([]rolelease.PredecessorMail, error) {
+				return rolelease.ReadSuccessionMail(delivery, scope, succMailAsWhole(mail))
+			}
+		})},
 	}
 	recRunRows(t, succReal, rows, faults)
 }
 
+func succMailAsWhole(mail rolelease.SessionMail) rolelease.SessionMail {
+	return func(session string) (rolelease.SessionCopies, error) {
+		read, err := mail(session)
+		read.Tail = rolelease.StreamPosition{StreamID: succStreamID, Sequence: read.Through}
+		return read, err
+	}
+}
+
+func succOldReads(impl succImpl) error {
+	w := newSuccWorld()
+	w.principal(succPrincipal, "ses_c", "ses_b", "ses_a")
+	if err := w.linked([2]string{"ses_b", "ses_a"}, [2]string{"ses_c", "ses_b"}); err != nil {
+		return err
+	}
+	if _, err := w.mail("ses_a", "ALPHA", w.t0); err != nil {
+		return err
+	}
+	if err := w.covered(impl, w.t0); err != nil {
+		return err
+	}
+	behind := func(mail rolelease.SessionMail) rolelease.SessionMail {
+		return func(session string) (rolelease.SessionCopies, error) {
+			read, err := mail(session)
+			read.Copies, read.Through = nil, read.Through-1
+			return read, err
+		}
+	}
+	var errs []error
+	for name, c := range map[string]struct {
+		change func(r *rolelease.SuccessionRead)
+		want   error
+	}{
+		"a listing from before the successor's link": {func(r *rolelease.SuccessionRead) {
+			r.Links.Entries = slices.DeleteFunc(r.Links.Entries, func(e rolelease.Entry) bool { return e.Key == rolelease.SuccessionLinkKey("ses_c", "ses_b") })
+			r.Links.LastSequence--
+		}, rolelease.ErrReadBehind},
+		"a listing of one session's links": {func(r *rolelease.SuccessionRead) {
+			r.Links.Entries = slices.DeleteFunc(r.Links.Entries, func(e rolelease.Entry) bool { return e.Key != rolelease.SuccessionLinkKey("ses_c", "ses_b") })
+			r.Links.Filters = []string{"link.ses_c.*"}
+		}, rolelease.ErrIncompleteEvidence},
+		"mail read up to before its stream's tail": {func(r *rolelease.SuccessionRead) { r.Mail = behind(r.Mail) }, rolelease.ErrReadBehind},
+	} {
+		read, err := w.read(impl, w.at(1))
+		if err != nil {
+			return err
+		}
+		c.change(&read)
+		chain, err := impl.chain(w, "ses_c", read)
+		errs = append(errs, s3Expect(errors.Is(err, c.want), "the chain of ses_c over %s holds %d links and answers %v, want %v", name, len(chain.Links), err, c.want))
+	}
+	chain, err := w.chain(impl, "ses_c", w.at(1))
+	if err != nil {
+		return err
+	}
+	delivery, err := impl.delivery(chain, func(string) (rolelease.HolderState, error) { return rolelease.HolderGone, nil })
+	if err != nil {
+		return err
+	}
+	mail, err := impl.mail(delivery, succScope("ALPHA"), behind(w.mailOf))
+	return errors.Join(append(errs, s3Expect(errors.Is(err, rolelease.ErrReadBehind), "a successor's read over an old read of its predecessors' mail delivers %d predecessors and answers %v", len(mail), err))...)
+}
+
 func succUnrolled(successor string, read rolelease.SuccessionRead, hops int) (rolelease.SuccessionRead, map[string]string, error) {
 	bySuccessor := map[string][]rolelease.SuccessionLink{}
-	for _, e := range read.Links {
+	for _, e := range read.Links.Entries {
 		if e.Deleted {
 			continue
 		}
@@ -525,9 +605,9 @@ func succUnrolled(successor string, read rolelease.SuccessionRead, hops int) (ro
 		frontier = next
 	}
 	unrolled := read
-	unrolled.Links = links
+	unrolled.Links = rolelease.Listing{Entries: links, LastSequence: uint64(len(links) + 1), Tail: uint64(len(links) + 1)}
 	unrolled.Principal = func(session string) (string, error) { return read.Principal(original[session]) }
-	unrolled.Mail = func(session string) ([]rolelease.MailboxCopy, error) { return read.Mail(original[session]) }
+	unrolled.Mail = func(session string) (rolelease.SessionCopies, error) { return read.Mail(original[session]) }
 	return unrolled, original, nil
 }
 
@@ -837,14 +917,14 @@ func succIDs2(ids ...string) []string {
 func succMarkersAsData(marker string) func(*succWorld, string, rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
 	return func(_ *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
 		mail := read.Mail
-		read.Mail = func(session string) ([]rolelease.MailboxCopy, error) {
-			copies, err := mail(session)
-			for n, c := range copies {
+		read.Mail = func(session string) (rolelease.SessionCopies, error) {
+			read, err := mail(session)
+			for n, c := range read.Copies {
 				if slices.Contains(c.Headers, native.HeaderField{Name: native.HeaderMarker, Value: marker}) {
-					copies[n].Headers = succOrigin("notifications.agent."+session, "")
+					read.Copies[n].Headers = succOrigin("notifications.agent."+session, "")
 				}
 			}
-			return copies, err
+			return read, err
 		}
 		return read, nil
 	}
@@ -939,17 +1019,17 @@ func TestSightingDoesNotExtendSuccession(t *testing.T) {
 		{"extend-from-registrations", "registration-marker", succReal.withChain(succMarkersAsData(native.MarkerRegistration))},
 		{"extend-from-sightings", "presence-sighting", succReal.withChain(func(w *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
 			mail := read.Mail
-			read.Mail = func(session string) ([]rolelease.MailboxCopy, error) {
-				copies, err := mail(session)
+			read.Mail = func(session string) (rolelease.SessionCopies, error) {
+				read, err := mail(session)
 				if at, ok := w.sightings[session]; ok {
-					copies = append(copies, rolelease.MailboxCopy{StreamID: succStreamID, Sequence: 1 << 40, StoredAt: at, Subject: succMailbox(session), Headers: succOrigin("notifications.agent."+session, "")})
+					read.Copies = append(read.Copies, rolelease.MailboxCopy{StreamID: succStreamID, Sequence: 1 << 40, StoredAt: at, Subject: succMailbox(session), Headers: succOrigin("notifications.agent."+session, "")})
 				}
-				return copies, err
+				return read, err
 			}
 			return read, nil
 		})},
 		{"extend-from-rewrites", "link-rewrite", succReal.withChain(func(w *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
-			links := slices.Clone(read.Links)
+			links := slices.Clone(read.Links.Entries)
 			for n, e := range links {
 				link, err := rolelease.DecodeSuccessionLink(e.Key, e.Value)
 				if err != nil {
@@ -962,7 +1042,7 @@ func TestSightingDoesNotExtendSuccession(t *testing.T) {
 					return read, err
 				}
 			}
-			read.Links = links
+			read.Links.Entries = links
 			return read, nil
 		})},
 		{"extend-from-dropped-copies", "project-cut-dropped-copy", succReal.withChain(succMarkersAsData(native.MarkerGap))},
@@ -1092,7 +1172,7 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			read.Links = slices.DeleteFunc(read.Links, func(e rolelease.Entry) bool { return e.Deleted })
+			read.Links.Entries = slices.DeleteFunc(read.Links.Entries, func(e rolelease.Entry) bool { return e.Deleted })
 			if chain, err = impl.chain(w, "ses_c", read); err != nil {
 				return err
 			}
@@ -1623,7 +1703,7 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 	}
 	faults := []recFault[succImpl]{
 		{"link-ttl-or-bucket-age", "outage-across-the-end", succReal.withChain(func(w *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
-			read.Links = slices.DeleteFunc(slices.Clone(read.Links), func(e rolelease.Entry) bool {
+			read.Links.Entries = slices.DeleteFunc(slices.Clone(read.Links.Entries), func(e rolelease.Entry) bool {
 				written, ok := w.written[e.Key]
 				return ok && !read.Now.Before(written.Add(rolelease.SessionCopyTTL))
 			})
@@ -1637,7 +1717,7 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			}
 		})},
 		{"revive-ended-link-with-late-mail", "two-histories-with-a-sweep-at-100", succReal.withChain(func(_ *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
-			links := slices.Clone(read.Links)
+			links := slices.Clone(read.Links.Entries)
 			for n, e := range links {
 				if e.Deleted {
 					continue
@@ -1646,11 +1726,11 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 				if err != nil {
 					return read, err
 				}
-				copies, err := read.Mail(link.Predecessor)
+				mail, err := read.Mail(link.Predecessor)
 				if err != nil {
 					return read, err
 				}
-				for _, c := range copies {
+				for _, c := range mail.Copies {
 					if end := c.StoredAt.Add(rolelease.SessionCopyTTL); end.After(link.End) {
 						link.End = end
 					}
@@ -1659,7 +1739,7 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 					return read, err
 				}
 			}
-			read.Links = links
+			read.Links.Entries = links
 			return read, nil
 		})},
 		{"wall-completion-as-coverage", "long-pass-65-70-66-137-142", succReal.with(func(i *succImpl) {
@@ -1684,23 +1764,23 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			}
 		})},
 		{"skip-concurrently-created-links", "links-created-during-a-pass", succReal.withChain(func(w *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
-			read.Links = slices.DeleteFunc(slices.Clone(read.Links), func(e rolelease.Entry) bool { return !w.remembered[e.Key] })
+			read.Links.Entries = slices.DeleteFunc(slices.Clone(read.Links.Entries), func(e rolelease.Entry) bool { return !w.remembered[e.Key] })
 			return read, nil
 		})},
 		{"last-sequence-time", "out-of-order-stored-times", succReal.withChain(func(_ *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
 			mail := read.Mail
-			read.Mail = func(session string) ([]rolelease.MailboxCopy, error) {
-				copies, err := mail(session)
-				if len(copies) == 0 {
-					return copies, err
+			read.Mail = func(session string) (rolelease.SessionCopies, error) {
+				read, err := mail(session)
+				if len(read.Copies) > 0 {
+					read.Copies = []rolelease.MailboxCopy{slices.MaxFunc(read.Copies, func(x, y rolelease.MailboxCopy) int { return cmp.Compare(x.Sequence, y.Sequence) })}
 				}
-				return []rolelease.MailboxCopy{slices.MaxFunc(copies, func(x, y rolelease.MailboxCopy) int { return cmp.Compare(x.Sequence, y.Sequence) })}, err
+				return read, err
 			}
 			return read, nil
 		})},
 		{"one-non-fixed-point-pass", "three-hop-fixed-point", succReal.withChain(func(_ *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
 			recorded := map[string]time.Time{}
-			for _, e := range read.Links {
+			for _, e := range read.Links.Entries {
 				link, err := rolelease.DecodeSuccessionLink(e.Key, e.Value)
 				if err != nil {
 					return read, err
@@ -1710,9 +1790,10 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 				}
 			}
 			mail := read.Mail
-			read.Mail = func(session string) ([]rolelease.MailboxCopy, error) {
-				copies, err := mail(session)
-				return slices.DeleteFunc(copies, func(c rolelease.MailboxCopy) bool { return !c.StoredAt.Before(recorded[session]) }), err
+			read.Mail = func(session string) (rolelease.SessionCopies, error) {
+				read, err := mail(session)
+				read.Copies = slices.DeleteFunc(read.Copies, func(c rolelease.MailboxCopy) bool { return !c.StoredAt.Before(recorded[session]) })
+				return read, err
 			}
 			return read, nil
 		})},
@@ -1726,7 +1807,7 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 				var kept []rolelease.LinkEnd
 				for _, l := range full.Links {
 					alone := read
-					alone.Links = slices.DeleteFunc(slices.Clone(read.Links), func(e rolelease.Entry) bool {
+					alone.Links.Entries = slices.DeleteFunc(slices.Clone(read.Links.Entries), func(e rolelease.Entry) bool {
 						return e.Key != rolelease.SuccessionLinkKey(l.Link.Successor, l.Link.Predecessor)
 					})
 					one, err := rolelease.ReadSuccessionChain(l.Link.Successor, alone)
@@ -1803,8 +1884,8 @@ func succConverging(impl succImpl, a string, cyclic bool) error {
 }
 
 func succFirstPath(_ *succWorld, successor string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
-	links := slices.SortedFunc(slices.Values(read.Links), func(x, y rolelease.Entry) int { return strings.Compare(x.Key, y.Key) })
-	read.Links = nil
+	links := slices.SortedFunc(slices.Values(read.Links.Entries), func(x, y rolelease.Entry) int { return strings.Compare(x.Key, y.Key) })
+	read.Links.Entries = nil
 	visited := map[string]bool{successor: true}
 	for queue := []string{successor}; len(queue) > 0; queue = queue[1:] {
 		for _, e := range links {
@@ -1814,7 +1895,7 @@ func succFirstPath(_ *succWorld, successor string, read rolelease.SuccessionRead
 			}
 			if info.Successor == queue[0] && !visited[info.Predecessor] {
 				visited[info.Predecessor] = true
-				read.Links = append(read.Links, e)
+				read.Links.Entries = append(read.Links.Entries, e)
 				queue = append(queue, info.Predecessor)
 			}
 		}

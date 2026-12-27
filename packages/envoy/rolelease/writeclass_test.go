@@ -200,7 +200,7 @@ func classSend(ctx context.Context, rec *classRecorder) error {
 	send.CreatedAt = time.Now().UTC()
 	key := s3Key(1)
 	w.byPub[send.PublicationID] = key
-	record, admit, err := rolelease.AdmitSend(send, s3NewAt(key, send), s3Selected())
+	record, admit, err := rolelease.AdmitSend(send, s3NewIn(w.leases, key, send), s3Selected())
 	if err != nil {
 		return err
 	}
@@ -288,7 +288,7 @@ func classSend(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	indexEntry, _ := w.leases.Peek(index.Ops[0].Key)
-	purge, err := rolelease.PurgeSendRecord(key, read, &indexEntry, w.read(), time.Now())
+	purge, err := rolelease.PurgeSendRecord(key, read, &indexEntry, nil, w.read(), time.Now())
 	if err != nil {
 		return err
 	}
@@ -449,11 +449,11 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	drained, err := rolelease.DecideDrain(s3Gen, recRole, recActivation, revision, ctlAnswer(listing), w.ended)
+	drained, err := ctlReset(rolelease.DecideDrain(s3Gen, recRole, recActivation, revision, ctlAnswer(listing), w.ended, rolelease.DrainState{}))
 	if err != nil {
 		return err
 	}
-	drain, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drained, ctlClaimReset)
+	drain, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drained)
 	if err != nil {
 		return err
 	}
@@ -513,7 +513,7 @@ func classActivation(ctx context.Context, rec *classRecorder) error {
 	if _, _, _, err := stageImportNoting(ctx, b, mailbox, lease, actID(2), candidate(), rec.batch); err != nil {
 		return err
 	}
-	if err := lifeCommit(ctx, b, actID(2), rolelease.MoverFirstUse, actHolder(), rec.batch, mailbox.Stored()...); err != nil {
+	if err := lifeCommit(ctx, b, actID(2), rolelease.MoverFirstUse, actClaimHolder(), rec.batch, mailbox.Stored()...); err != nil {
 		return err
 	}
 	for range 10 {
@@ -542,9 +542,24 @@ func classGuard(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
+	value, err := rolelease.EncodeStamp(rolelease.MovingStamp(s3Gen, "30", testStreams))
+	if err != nil {
+		return err
+	}
+	b.Put(rolelease.StampKey, value)
+	entry, _ := b.Peek(rolelease.StampKey)
+	basis := rolelease.RecoveryBasis{Generation: s3Gen, RecoveryID: rolelease.BootstrapRecoveryID, LeaseStreamID: leaseStream, StreamID: s3MailboxStream, Lossy: true, Start: storedNow()}
+	pin, err := rolelease.PinRecovery(basis, rolelease.KeyRead{Entry: entry, Found: true})
+	if err != nil {
+		return err
+	}
+	keys, err := b.List(ctx)
+	if err != nil {
+		return err
+	}
 	step, err := rolelease.DecideRecovery(rolelease.RecoveryInput{
-		Basis: rolelease.RecoveryBasis{Generation: s3Gen, StreamID: recOtherStream, Lossy: true, Start: storedNow()},
-		Role:  recRole, Lease: rolelease.LeaseRead{Key: key, Absent: true}, Read: true, Activation: actID(3), Now: storedNow(),
+		Basis: basis,
+		Role:  recRole, Pin: pin, Lease: rolelease.LeaseRead{Key: key, Absent: true}, Keys: keys, Mailbox: rolelease.StreamPosition{StreamID: s3MailboxStream}, Read: true, Activation: actID(3), Now: storedNow(),
 		Fence: rolelease.FenceLog{Read: true, Role: recRole, Subject: classFenceSubject, StreamID: recStream},
 	})
 	if err := classNeed("the guard of a role with no lease", step.Write, err); err != nil {
@@ -597,7 +612,7 @@ func classGeneration(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	completeValue, err := rolelease.EncodeComplete(rolelease.Complete{Generation: s3Gen, From: s3Gen - 1})
+	completeValue, err := rolelease.EncodeComplete(rolelease.Complete{Generation: s3Gen, From: s3Gen - 1, StreamID: leaseStream, MailboxStreamID: s3MailboxStream})
 	if err != nil {
 		return err
 	}
@@ -612,7 +627,7 @@ func classGeneration(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	put, err := rolelease.MoveStampPut(read, stamp)
+	put, err := rolelease.MoveStampPut(read, testStreams, stamp)
 	if err != nil {
 		return err
 	}
@@ -629,7 +644,7 @@ func classGeneration(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	entry, _ := b.Peek(rolelease.StampKey)
-	moving, err := rolelease.MoveStampMoving(copy, entry.Revision)
+	moving, err := rolelease.MoveStampMoving(copy, testStreams, put, rolelease.KeyRead{Entry: entry, Found: true})
 	if err != nil {
 		return err
 	}
@@ -649,15 +664,29 @@ func classGeneration(ctx context.Context, rec *classRecorder) error {
 			return err
 		}
 	}
-	complete, err := rolelease.MoveComplete(copy, rolelease.KeyRead{})
+	entry, _ = b.Peek(rolelease.StampKey)
+	pin, err := rolelease.PinRecovery(rolelease.RecoveryBasis{Generation: copy.Body.Generation, LeaseStreamID: leaseStream, StreamID: s3MailboxStream}, rolelease.KeyRead{Entry: entry, Found: true})
+	if err != nil {
+		return err
+	}
+	if listing, err = b.List(ctx, rolelease.MoveFilters(copy.Body.Generation)...); err != nil {
+		return err
+	}
+	complete, err := rolelease.MoveComplete(copy, pin, listing)
 	if err := classNeed("the move's complete", complete, err); err != nil {
 		return err
 	}
-	if err := lifeApply(ctx, b, rec.batch(complete)); err != nil {
+	applied, err := b.Apply(ctx, *rec.batch(complete))
+	if err != nil {
 		return err
 	}
-	entry, _ = b.Peek(rolelease.StampKey)
-	serving, stamp2, err := rolelease.MoveServingStamp(copy, entry.Revision, actID(40))
+	if pin, err = pin.Advance(*complete, applied); err != nil {
+		return err
+	}
+	if listing, err = b.List(ctx, rolelease.MoveFilters(copy.Body.Generation)...); err != nil {
+		return err
+	}
+	serving, stamp2, err := rolelease.MoveServingStamp(copy, pin, listing, actID(40))
 	if err != nil {
 		return err
 	}
@@ -679,13 +708,13 @@ func classStartWorld(bucketStamp *rolelease.Stamp) (*leasetest.Bucket, *leasetes
 		b.Put(rolelease.StampKey, value)
 	}
 	obj := leasetest.NewGenerationObject()
-	stamp, from := rolelease.ServingStamp(s3Gen, "40", leaseNonce).String(), uint64(s3Gen-1)
+	stamp, from := rolelease.ServingStamp(s3Gen, "40", leaseNonce, testStreams).String(), uint64(s3Gen-1)
 	_, err := obj.Create(rolelease.GenerationBody{Generation: s3Gen, RecoveryID: "lease-bucket:none:0", State: rolelease.GenerationServing, From: &from, Stamp: &stamp})
 	return b, obj, err
 }
 
 func classStart(ctx context.Context, rec *classRecorder) error {
-	b, obj, err := classStartWorld(&rolelease.Stamp{State: rolelease.GenerationServing, Generation: s3Gen - 1, Token: "33", Nonce: actID(4)})
+	b, obj, err := classStartWorld(&rolelease.Stamp{State: rolelease.GenerationServing, Generation: s3Gen - 1, Token: "33", Nonce: actID(4), Streams: testStreams})
 	if err != nil {
 		return err
 	}
@@ -895,7 +924,7 @@ func classRefusedMark(ctx context.Context) error {
 func classFull(b *leasetest.Bucket) { b.SetMaxBytes(b.StoredBytes() + 1) }
 
 func classRefusedStart(ctx context.Context) error {
-	b, obj, err := classStartWorld(&rolelease.Stamp{State: rolelease.GenerationServing, Generation: s3Gen - 1, Token: "33", Nonce: actID(4)})
+	b, obj, err := classStartWorld(&rolelease.Stamp{State: rolelease.GenerationServing, Generation: s3Gen - 1, Token: "33", Nonce: actID(4), Streams: testStreams})
 	if err != nil {
 		return err
 	}
@@ -955,7 +984,7 @@ func classRefusedMove(ctx context.Context) error {
 		return err
 	}
 	served, err := obj.Read(ctx)
-	if err != nil || served.Body.Stamp == nil || !strings.HasSuffix(*served.Body.Stamp, ":"+actID(42)) {
+	if err != nil || served.Body.Stamp == nil || !strings.Contains(*served.Body.Stamp, ":"+actID(42)+":") {
 		return fmt.Errorf("after a refused serving stamp the move's next attempt leaves the object %+v, %v; want it serving with that attempt's own nonce %s", served.Body, err, actID(42))
 	}
 	return nil

@@ -220,7 +220,7 @@ func (b *Bucket) List(ctx context.Context, filters ...string) (rolelease.Listing
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	keys, upTo := b.readState()
-	listing := rolelease.Listing{LastSequence: upTo}
+	listing := rolelease.Listing{Filters: slices.Clone(filters), LastSequence: upTo, Tail: b.lastSeq}
 	for key, v := range keys {
 		if len(filters) == 0 || slices.ContainsFunc(filters, func(f string) bool { return matchFilter(f, key) }) {
 			listing.Entries = append(listing.Entries, entryOf(key, v, upTo))

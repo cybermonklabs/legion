@@ -58,9 +58,10 @@ type CopyDelivery struct {
 // (CopyDecided), a copy whose record holds an owed decision, and every copy of the descriptor's
 // interval, a restored original and the predecessor anchor among them, are no data. Nor is an
 // imported copy whose import is not complete: its record is still staged or holds a stage's debt, or
-// it has none, and until then its original can be delivered on the old path. A data copy
-// whose Envoy-Role-Predecessor lies inside the project's descriptor comes after that descriptor's
-// gap, so the first live copy after compaction reports the retention gap before later mail.
+// it has none, and until then its original can be delivered on the old path; nor one whose record
+// names another copy of the message. A data copy whose Envoy-Role-Predecessor lies inside the
+// project's descriptor comes after that descriptor's gap, so the first live copy after compaction
+// reports the retention gap before later mail.
 func DeliverCopy(lease Lease, c MailboxCopy, record *SendRecord) (CopyDelivery, error) {
 	if lease.Active == nil {
 		return CopyDelivery{}, fmt.Errorf("%w: only an Active lease delivers role mail", ErrInvalidRequest)
@@ -82,7 +83,7 @@ func DeliverCopy(lease Lease, c MailboxCopy, record *SendRecord) (CopyDelivery, 
 
 func importIncomplete(c MailboxCopy, record *SendRecord) bool {
 	if record != nil {
-		return record.StagedBy != "" || record.StageDebt
+		return record.StagedBy != "" || record.StageDebt || record.Anchor != nil && !record.ownsCopy(c)
 	}
 	_, wrapper, err := DecodeStoredRoleCopy(c.Body)
 	return err == nil && wrapper.Anchor != nil

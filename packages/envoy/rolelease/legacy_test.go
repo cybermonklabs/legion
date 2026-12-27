@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 const s3OtherStamp = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
@@ -74,6 +75,12 @@ func s3OwnMove(record rolelease.SendRecord, ev rolelease.MoveSendEvidence) rolel
 
 func s3OwnAct(record rolelease.SendRecord, ev rolelease.ExecutionEvidence) rolelease.ExecutionEvidence {
 	ev.Binding, ev.Copies = s3OwnBinding(record, ev.Binding), s3OwnCopies(record, ev.Copies)
+	return ev
+}
+
+func s3PastTurn(ev rolelease.ExecutionEvidence) rolelease.ExecutionEvidence {
+	ev.Turn = rolelease.StreamPosition{StreamID: s3LaneStream, Sequence: 40}
+	ev.Read = ev.Turn
 	return ev
 }
 
@@ -215,6 +222,8 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 		{"stale-close", s3StaleClose},
 		{"stage-stands", s3StageStands},
 		{"stale-application", s3StaleApplication},
+		{"reused-id", s3ReusedID},
+		{"answer-names-the-leases-holder", s3AnswerNamesTheHolder},
 		{"control-never-executed", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 				if err := w.openControl(ctx, 1, false); err != nil {
@@ -443,7 +452,7 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: quiesced, ActivationID: recActivation, Mover: drain.Activating.Mover, At: time.Now(), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: drain.Activating.Quiesced.LegacyBase}, Stages: stages, Drain: drainRead(w.leases, s3Gen, recRole, recActivation, nil)})
+				committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: quiesced, ActivationID: recActivation, Mover: drain.Activating.Mover, At: time.Now(), ScanID: recWakeID, Scan: scanOver(*drain.Activating.Quiesced), Claim: rolelease.ClaimSnapshot{Base: drain.Activating.Quiesced.LegacyBase}, Stages: stages, Drain: drainRead(w.leases, s3Gen, recRole, recActivation, nil)})
 				if err != nil {
 					return fmt.Errorf("the commit with open actions: %w", err)
 				}
@@ -1200,10 +1209,10 @@ func TestCloseAndStartClaimHaveOneWinner(t *testing.T) {
 				if err := w.openControl(ctx, 1, false); err != nil {
 					return err
 				}
-				read := w.entry(ctlKey(1))
 				if err := w.moveControl(ctx, 1, s3MoveAt(time.Now())); err != nil {
 					return err
 				}
+				read := w.entry(ctlKey(1))
 				batch, err := w.stagedBatch(ctlKey(1), read, nil)
 				if err != nil {
 					return err
@@ -1261,6 +1270,7 @@ func TestCloseAndStartClaimHaveOneWinner(t *testing.T) {
 
 type s3Fence struct {
 	turn   func(rolelease.FenceRead, rolelease.LeaseRead, time.Time) rolelease.TurnDecision
+	first  func(rolelease.FenceRead, rolelease.Listing, time.Time) rolelease.TurnDecision
 	fence  func(rolelease.FenceRead, *rolelease.Lease, string, rolelease.FenceWriter) rolelease.TurnDecision
 	mark   func(rolelease.FenceLog, rolelease.RoleRecord, string) (rolelease.MarkDecision, error)
 	decode func([]byte) (rolelease.FenceBinding, error)
@@ -1273,13 +1283,13 @@ func (f s3Fence) with(change func(f *s3Fence)) s3Fence {
 }
 
 func TestRoleFenceTurnAndBinding(t *testing.T) {
-	real := s3Fence{turn: rolelease.DecideTurn, fence: rolelease.DecideFence, mark: rolelease.DecideCommitMark, decode: rolelease.DecodeFenceBinding, impl: realS3()}
+	real := s3Fence{turn: rolelease.DecideTurn, first: rolelease.DecideTurnBeforeStamp, fence: rolelease.DecideFence, mark: rolelease.DecideCommitMark, decode: rolelease.DecodeFenceBinding, impl: realS3()}
 	at := time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC)
 	turn := &rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-1", Duration: 2 * time.Second}
 	release := &rolelease.RoleTurn{Kind: rolelease.TurnRelease, Writer: "listener-1", Releases: 41}
 	marked := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 43, Message: &rolelease.RoleTurn{Kind: rolelease.TurnCommit, ActivationID: recActivation}, StoredAt: at}
 	activating := &rolelease.Lease{Generation: s3Gen, Role: recRole, Activating: new(s3ListenerFree(recActivation, 7))}
-	guarded := &rolelease.Lease{Generation: s3Gen, Role: recRole, Activating: &rolelease.Activating{ActivationID: recActivation, Phase: rolelease.PhaseGuard, GuardedAt: rolelease.RecordTime(at)}}
+	guarded := &rolelease.Lease{Generation: s3Gen, Role: recRole, Activating: &rolelease.Activating{ActivationID: recActivation, Phase: rolelease.PhaseGuard, GuardedAt: rolelease.RecordTime(at), Recovery: &rolelease.RecoveryRef{Generation: s3Gen, RecoveryID: "advance-3"}}}
 	leaseRead := func(l rolelease.Lease) rolelease.LeaseRead {
 		t.Helper()
 		key, err := l.Key()
@@ -1337,6 +1347,71 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 				errs = append(errs, s3Expect(!f.turn(empty, lease, at).Admit, "a turn over %s is admitted", name))
 			}
 			return s3Check(errs...)
+		}},
+		{"turn-before-the-stamp", func(f s3Fence) error {
+			ctx := context.Background()
+			filters := rolelease.BeforeStampFilters(recRole)
+			empty := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 40}
+			held := func(keys ...string) *leasetest.Bucket {
+				b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+				for _, key := range keys {
+					b.Put(key, []byte("{}"))
+				}
+				return b
+			}
+			dropped := func(key string) *leasetest.Bucket {
+				b := held(key)
+				if _, err := b.Apply(ctx, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteMoveAbort}, rolelease.DeleteOp(key, b.LastSequence()))); err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			elsewhere := []string{"lease.3.INFRA.tester", "ctl.3.INFRA.tester"}
+			var errs []error
+			for name, c := range map[string]struct {
+				b       *leasetest.Bucket
+				filters []string
+				change  func(l *rolelease.Listing)
+				admits  bool
+			}{
+				"a new bucket":                              {b: held(), filters: filters, admits: true},
+				"another role's keys":                       {b: held(elsewhere...), filters: filters, admits: true},
+				"a stamp":                                   {b: held(rolelease.StampKey), filters: filters},
+				"a deleted stamp":                           {b: dropped(rolelease.StampKey), filters: filters},
+				"the role's lease in generation 3":          {b: held("lease.3." + recRole), filters: filters},
+				"the role's lease in generation 900":        {b: held("lease.900." + recRole), filters: filters},
+				"the role's deleted lease":                  {b: dropped("lease.3." + recRole), filters: filters},
+				"a listing behind the tail":                 {b: held(elsewhere...), filters: filters, change: func(l *rolelease.Listing) { l.LastSequence-- }},
+				"a listing that was asked for no stamp":     {b: held(rolelease.StampKey), filters: filters[1:]},
+				"a listing that was asked for no lease":     {b: held("lease.3." + recRole), filters: filters[:1]},
+				"a listing of a new bucket with no filters": {b: held()},
+			} {
+				listing, err := c.b.List(ctx, c.filters...)
+				if err != nil {
+					return err
+				}
+				if c.change != nil {
+					c.change(&listing)
+				}
+				want := rolelease.TurnDecision{}
+				if c.admits {
+					want = rolelease.TurnDecision{Admit: true, ExpectLastSequence: 40}
+				}
+				got := f.first(empty, listing, at)
+				errs = append(errs, s3Expect(got == want, "over %s the turn is %+v, want %+v", name, got, want))
+			}
+			fresh, err := held().List(ctx, filters...)
+			if err != nil {
+				return err
+			}
+			taken := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 41, Message: turn, StoredAt: at}
+			outside := empty
+			outside.Subject = "notifications.envoy.kept.role." + recRole
+			return s3Check(append(errs,
+				s3Expect(!f.first(taken, fresh, at.Add(time.Second)).Admit, "a turn over a live turn is admitted before the stamp"),
+				s3Expect(f.first(taken, fresh, at.Add(2*time.Second)) == rolelease.TurnDecision{Admit: true, ExpectLastSequence: 41}, "a turn after the live turn's end is refused before the stamp"),
+				s3Expect(!f.first(marked, fresh, at.Add(time.Hour)).Admit, "a turn over a commit mark is admitted before the stamp"),
+				s3Expect(!f.first(outside, fresh, at).Admit, "a turn on a subject that is no fence is admitted before the stamp"))...)
 		}},
 		{"fence-admission", func(f s3Fence) error {
 			over := func(message *rolelease.RoleTurn) rolelease.FenceRead {
@@ -1418,6 +1493,7 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 			return s3Check(errs...)
 		}},
 		{"execution-evidence", func(f s3Fence) error { return s3ExecutionEvidence(f.impl) }},
+		{"act-needs-a-read-past-its-turn", func(f s3Fence) error { return s3ActNeedsItsRead(f.impl) }},
 	}
 	faults := []recFault[s3Fence]{
 		{"admit-over-activating", "turn-admission", real.with(func(f *s3Fence) {
@@ -1453,6 +1529,42 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 					r.Message = nil
 				}
 				return rolelease.DecideTurn(r, l, now)
+			}
+		})},
+		{"count-a-marker-as-no-generation", "turn-before-the-stamp", real.with(func(f *s3Fence) {
+			f.first = func(r rolelease.FenceRead, l rolelease.Listing, now time.Time) rolelease.TurnDecision {
+				l.Entries = slices.DeleteFunc(slices.Clone(l.Entries), func(e rolelease.Entry) bool { return e.Deleted })
+				return rolelease.DecideTurnBeforeStamp(r, l, now)
+			}
+		})},
+		{"admit-beside-a-stamp", "turn-before-the-stamp", real.with(func(f *s3Fence) {
+			f.first = func(r rolelease.FenceRead, l rolelease.Listing, now time.Time) rolelease.TurnDecision {
+				l.Entries = slices.DeleteFunc(slices.Clone(l.Entries), func(e rolelease.Entry) bool { return e.Key == rolelease.StampKey })
+				return rolelease.DecideTurnBeforeStamp(r, l, now)
+			}
+		})},
+		{"admit-beside-a-lease-with-no-stamp", "turn-before-the-stamp", real.with(func(f *s3Fence) {
+			f.first = func(r rolelease.FenceRead, l rolelease.Listing, now time.Time) rolelease.TurnDecision {
+				l.Entries = slices.DeleteFunc(slices.Clone(l.Entries), func(e rolelease.Entry) bool { return e.Key != rolelease.StampKey })
+				return rolelease.DecideTurnBeforeStamp(r, l, now)
+			}
+		})},
+		{"admit-on-an-old-listing", "turn-before-the-stamp", real.with(func(f *s3Fence) {
+			f.first = func(r rolelease.FenceRead, l rolelease.Listing, now time.Time) rolelease.TurnDecision {
+				l.LastSequence = l.Tail
+				return rolelease.DecideTurnBeforeStamp(r, l, now)
+			}
+		})},
+		{"admit-on-any-listing", "turn-before-the-stamp", real.with(func(f *s3Fence) {
+			f.first = func(r rolelease.FenceRead, l rolelease.Listing, now time.Time) rolelease.TurnDecision {
+				l.Filters = rolelease.BeforeStampFilters(recRole)
+				return rolelease.DecideTurnBeforeStamp(r, l, now)
+			}
+		})},
+		{"ignore-the-fence-before-the-stamp", "turn-before-the-stamp", real.with(func(f *s3Fence) {
+			f.first = func(r rolelease.FenceRead, l rolelease.Listing, now time.Time) rolelease.TurnDecision {
+				r.Message = nil
+				return rolelease.DecideTurnBeforeStamp(r, l, now)
 			}
 		})},
 		{"let-a-move-fence-over-a-mark", "fence-admission", real.with(func(f *s3Fence) {
@@ -1530,7 +1642,7 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 			f.impl = s3With(real.impl, func(i *s3Impl) {
 				i.decideAct = func(r rolelease.SendRecord, ev rolelease.ExecutionEvidence) (rolelease.ActDecision, error) {
 					if ev.Binding == nil {
-						if d, err := rolelease.DecideAct(r, rolelease.ExecutionEvidence{Holder: ev.Holder}); err == nil && d.Step == rolelease.ActBind {
+						if d, err := rolelease.DecideAct(r, rolelease.ExecutionEvidence{Holder: ev.Holder, Turn: ev.Turn, Read: ev.Read}); err == nil && d.Step == rolelease.ActBind {
 							return d, nil
 						}
 					}
@@ -1620,8 +1732,91 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 				}
 			})
 		})},
+		{"act-on-any-read", "act-needs-a-read-past-its-turn", real.with(func(f *s3Fence) {
+			f.impl = s3With(real.impl, func(i *s3Impl) {
+				i.decideAct = func(r rolelease.SendRecord, ev rolelease.ExecutionEvidence) (rolelease.ActDecision, error) {
+					return rolelease.DecideAct(r, s3PastTurn(ev))
+				}
+			})
+		})},
+		{"ask-a-found-copy-for-the-whole-read", "act-needs-a-read-past-its-turn", real.with(func(f *s3Fence) {
+			f.impl = s3With(real.impl, func(i *s3Impl) {
+				i.decideAct = func(r rolelease.SendRecord, ev rolelease.ExecutionEvidence) (rolelease.ActDecision, error) {
+					if ev.Read.StreamID != ev.Turn.StreamID || ev.Read.Sequence < ev.Turn.Sequence {
+						return rolelease.ActDecision{}, rolelease.ErrReadBehind
+					}
+					return rolelease.DecideAct(r, ev)
+				}
+			})
+		})},
 	}
 	recRunRows(t, real, rows, faults)
+}
+
+func s3ActNeedsItsRead(impl s3Impl) error {
+	return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		key := s3Key(1)
+		if err := w.openActionWithMode(ctx, key, "pub-1", rolelease.ActionForward, rolelease.CallerSession, rolelease.ModeConnectedOnly); err != nil {
+			return err
+		}
+		record, _, err := w.record(key)
+		if err != nil {
+			return err
+		}
+		type decided struct {
+			ev   rolelease.ExecutionEvidence
+			step rolelease.ActStep
+		}
+		live, other, unverified := s3Observed(rolelease.HolderLive), s3Evidence(12, s3OtherStamp), s3Evidence(13, s3OtherStamp)
+		unverified.DigestOK = false
+		nothing := map[string]decided{
+			"a publish":                     {rolelease.ExecutionEvidence{Holder: live}, rolelease.ActPublish},
+			"a refusal for the holder":      {rolelease.ExecutionEvidence{Holder: s3Observed(rolelease.HolderStopped)}, rolelease.ActBind},
+			"a refusal for the size":        {rolelease.ExecutionEvidence{Holder: live, TooLarge: true}, rolelease.ActBind},
+			"a refusal with no holder seen": {rolelease.ExecutionEvidence{}, rolelease.ActBind},
+		}
+		found := map[string]decided{
+			"the action's binding":  {rolelease.ExecutionEvidence{Binding: s3Bound(rolelease.BindingRepeat, 11)}, rolelease.ActSettle},
+			"the action's own copy": {rolelease.ExecutionEvidence{Copies: []rolelease.EvidenceCopy{s3Evidence(11, recDigest)}}, rolelease.ActOwnCopy},
+			"another writer's copy": {rolelease.ExecutionEvidence{Copies: []rolelease.EvidenceCopy{other}}, rolelease.ActBind},
+			"an unverified copy":    {rolelease.ExecutionEvidence{Copies: []rolelease.EvidenceCopy{unverified}}, rolelease.ActPreempt},
+		}
+		at := func(stream string, sequence uint64) rolelease.StreamPosition {
+			return rolelease.StreamPosition{StreamID: stream, Sequence: sequence}
+		}
+		var errs []error
+		for name, r := range map[string]struct {
+			turn, read rolelease.StreamPosition
+			past       bool
+		}{
+			"a read up to the turn":            {at(s3LaneStream, 40), at(s3LaneStream, 40), true},
+			"a read past the turn":             {at(s3LaneStream, 40), at(s3LaneStream, 41), true},
+			"a read that ends before the turn": {at(s3LaneStream, 40), at(s3LaneStream, 39), false},
+			"a read of another stream":         {at(s3LaneStream, 40), at(recStream, 90), false},
+			"no read":                          {at(s3LaneStream, 40), at("", 0), false},
+			"no acknowledged turn":             {at(s3LaneStream, 0), at(s3LaneStream, 90), false},
+			"no turn and no read":              {},
+		} {
+			decide := func(c decided) (rolelease.ActDecision, error) {
+				ev := s3OwnAct(record, c.ev)
+				ev.Turn, ev.Read = r.turn, r.read
+				return w.impl.decideAct(record, ev)
+			}
+			for what, c := range nothing {
+				d, err := decide(c)
+				if r.past {
+					errs = append(errs, s3Expect(err == nil && d.Step == c.step, "over %s, %s decides %q and answers %v", name, what, d.Step, err))
+				} else {
+					errs = append(errs, s3Expect(errors.Is(err, rolelease.ErrReadBehind) && d == rolelease.ActDecision{}, "over %s, %s decides %q and answers %v, want ErrReadBehind", name, what, d.Step, err))
+				}
+			}
+			for what, c := range found {
+				d, err := decide(c)
+				errs = append(errs, s3Expect(err == nil && d.Step == c.step, "over %s that found %s, the act decides %q and answers %v, want %s", name, what, d.Step, err, c.step))
+			}
+		}
+		return s3Check(errs...)
+	})
 }
 
 func s3ExecutionEvidence(impl s3Impl) error {
@@ -1679,7 +1874,7 @@ func s3ExecutionEvidence(impl s3Impl) error {
 			if !strings.HasPrefix(c.name, "vacant-") {
 				c.ev.Holder = notLive
 			}
-			d, err := w.impl.decideAct(record, s3OwnAct(record, c.ev))
+			d, err := w.impl.decideAct(record, s3OwnAct(record, s3PastTurn(c.ev)))
 			if err != nil {
 				return err
 			}

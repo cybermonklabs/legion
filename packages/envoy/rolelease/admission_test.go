@@ -262,6 +262,19 @@ func sendForms() []sendForm {
 	anchoredSettled, anchoredRefused, anchoredEnded, anchoredRetired := settled, refused, ended, retired
 	anchoredSettled.AnsweredAt, anchoredRefused.AnsweredAt = recAt(2*time.Hour), recAt(time.Hour)
 	anchoredEnded.AnsweredAt, anchoredRetired.AnsweredAt = recAt(73*time.Hour), recAt(time.Hour)
+	joined := canonicalSend()
+	joined.State, joined.Message, joined.StatedSender, joined.AnsweredAt = rolelease.SendBound, "", "", recAt(time.Hour)
+	joined.SenderKind, joined.Caller = rolelease.CallerDispatch, &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}
+	joined.Binding = &rolelease.SendBinding{
+		GroupID: rolelease.ImportGroupID(recRole, rolelease.KeepAgainSource, "dispatch-42", "42"), Owner: recIDHash,
+		Target: rolelease.StoredCopy{StreamID: recStream, Sequence: 88, StoredAt: recAt(time.Second)}, Deadline: recAt(22 * time.Hour),
+	}
+	joinedFinal, unowned := joined, *joined.Binding
+	unowned.Owner = ""
+	joinedFinal.Binding = &unowned
+	rebuilt := answered
+	rebuilt.Rebuilt = true
+	rebuilt.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 92, StoredAt: recAt(2 * time.Second)}
 	forms := []sendForm{
 		{"canonical-accepting", canonicalSend()},
 		{"canonical-direct", direct},
@@ -290,6 +303,9 @@ func sendForms() []sendForm {
 		{"refused-after-first-reply", anchoredRefused},
 		{"ended-after-first-reply", anchoredEnded},
 		{"retired-after-first-reply", anchoredRetired},
+		{"bound-to-an-owner", joined},
+		{"bound-to-a-final-group", joinedFinal},
+		{"rebuilt-by-a-recovery", rebuilt},
 	}
 	forms = append(forms, decidedSends()...)
 	originals := map[string]string{
@@ -697,6 +713,27 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("a-loss-of-an-unknown-origin", lossKey, string(recSet(t, loss, "send.decision.origin", "purge")))
 		admissions.malformed("an-old-record-loss-with-an-original", lossKey, string(recSet(t, loss, "send.decision.origin", "old_record")))
 		admissions.malformed("an-expiry-with-a-loss-origin", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.decision.origin", "recovery")))
+		joinedKey, joined := formKeys["bound-to-an-owner"], forms["bound-to-an-owner"]
+		coordinate := map[string]any{"stream_id": recStream, "sequence": 88, "stored_at": rolelease.FormatFixedTime(recAt(time.Second))}
+		admissions.malformed("a-bound-record-with-no-binding", joinedKey, string(recSet(t, joined, "send.binding", recDelete)))
+		admissions.malformed("a-bound-record-with-no-first-answer", joinedKey, string(recSet(t, joined, "send.answered_at", recDelete)))
+		admissions.malformed("a-bound-record-with-a-copy", joinedKey, string(recSet(t, joined, "send.copy", coordinate)))
+		admissions.malformed("a-bound-record-with-an-original", joinedKey, string(recSet(t, joined, "send.original", coordinate)))
+		admissions.malformed("a-bound-record-with-a-message", joinedKey, string(recSet(t, joined, "send.message", admissionEnvelope)))
+		admissions.malformed("a-bound-record-with-an-answer", joinedKey, string(recSet(t, joined, "send.answer", map[string]any{"outcome": "stored"})))
+		admissions.malformed("a-bound-record-with-a-read-state", joinedKey, string(recSet(t, joined, "send.read_state", "unknown")))
+		admissions.malformed("a-bound-record-with-a-wake", joinedKey, string(recSet(t, recSet(t, joined, "send.wake_pending", true), "send.wake_id", recWakeID)))
+		admissions.malformed("a-bound-record-with-a-decision", joinedKey, string(recSet(t, joined, "send.decision", map[string]any{"reason": "expired", "nonce": leaseNonce, "read_state": "unread", "owed": true})))
+		admissions.malformed("a-bound-record-with-a-notice-source", joinedKey, string(recSet(t, joined, "send.notice_source", map[string]any{"event_id": "e-1", "source": "dispatch", "naming": map[string]any{"form": "dispatch_event"}})))
+		admissions.malformed("a-bound-record-with-a-stage", joinedKey, string(recSet(t, joined, "send.staged_by", recActivation)))
+		admissions.malformed("a-bound-record-with-an-import-anchor", rolelease.AdmissionKey(3, rolelease.ImportedKeyHash("pub-bound-to-an-owner")), string(recSet(t, recSet(t, joined, "send.caller", recDelete), "send.import_anchor", coordinate)))
+		admissions.malformed("a-binding-with-no-group", joinedKey, string(recSet(t, joined, "send.binding.group_id", recDelete)))
+		admissions.malformed("a-binding-with-a-short-owner", joinedKey, string(recSet(t, joined, "send.binding.owner", "c0ffee00")))
+		admissions.malformed("a-binding-with-no-target", joinedKey, string(recSet(t, joined, "send.binding.target", recDelete)))
+		admissions.malformed("a-binding-with-no-deadline", joinedKey, string(recSet(t, joined, "send.binding.deadline", recDelete)))
+		admissions.malformed("a-binding-on-a-stored-record", storedKey, string(recSet(t, storedValue, "send.binding", map[string]any{"group_id": recIDHash, "target": coordinate, "deadline": rolelease.FormatFixedTime(recAt(22 * time.Hour))})))
+		admissions.malformed("a-rebuilt-record-with-a-first-answer", formKeys["rebuilt-by-a-recovery"], string(recSet(t, forms["rebuilt-by-a-recovery"], "send.answered_at", rolelease.FormatFixedTime(recAt(time.Hour)))))
+		admissions.malformed("a-rebuilt-record-that-is-accepting", formKeys["canonical-accepting"], string(recSet(t, forms["canonical-accepting"], "send.rebuilt", true)))
 		admissions.malformed("both-kinds", storedKey, strings.Replace(string(storedValue), `}}`, `},"control":`+strings.TrimSuffix(strings.TrimPrefix(string(controlValue), `{"control":`), `}`)+`}`, 1))
 		admissions.malformed("control-without-id", controlKey, string(recSet(t, controlValue, "control.id", recDelete)))
 		admissions.malformed("control-of-another-id", controlKey, string(recSet(t, controlValue, "control.id", "ctl-other")))
