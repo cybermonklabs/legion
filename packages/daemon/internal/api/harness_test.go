@@ -486,6 +486,15 @@ func (h *harness) stored(token claim.Token) supervise.Claim {
 func (h *harness) recordIssue(issue record.Issue) {
 	h.t.Helper()
 	recordtest.Seed(h.t, h.store.Pool(), issue, issue.Phase)
+	project := issue.Project
+	if project == "" {
+		project = claim.ProjectOfKey(issue.Key)
+	}
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: project, Eligible: record.Carry(true)})
+	}); err != nil {
+		h.t.Fatalf("give %s Dispatch's answer that it is eligible: %v", issue.Key, err)
+	}
 }
 
 func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder {
