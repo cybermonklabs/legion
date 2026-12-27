@@ -572,9 +572,11 @@ function binariesProvider(
           await restorePreviousPostgres(bin, data, previousArchive, signal);
           return startRestoredCluster(bin, data, stackDir, env, server, signal);
         }
-        template ??= makeTemplate(signal);
+        template ??= makeTemplate(signal).then((made) => {
+          console.error(`startup phase ${Date.now() / 1000} Postgres template ready`);
+          return made;
+        });
         const prepared = await template;
-        console.error(`startup phase ${Date.now() / 1000} Postgres template ready`);
         await execFileAsync("cp", ["-a", prepared, data]);
         const what = `stack ${index}'s Postgres`;
         await startCluster(bin, data, stackDir, what, env, server, signal);

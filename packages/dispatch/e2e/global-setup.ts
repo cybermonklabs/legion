@@ -203,6 +203,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
   buildChromiumNetlinkLibrary();
   console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);
   const stub = stubSelection({

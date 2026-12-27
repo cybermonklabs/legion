@@ -4,14 +4,18 @@ import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
 import { holdRequests } from "./held-press";
 import { modKey } from "./keyboard-palette";
+import { pauseClock } from "./page-clock";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const query = "quasar";
 const meaningGroup = [query, "octant"];
-const LETTER_MS = 25;
-const CLOCK_LEAD_MS = 60_000;
+// Under KEYSTROKE_DEBOUNCE_MS, so that no letter searches, and long enough that a query outlasts
+// MEANING_PAUSE_MS: a page that does not start its pause again at each letter then embeds too early.
+const LETTER_MS = 100;
+// Under LIVE_SOCKET_SILENT_MS, past which the page replaces its live socket.
+const CLOCK_LEAD_MS = 20_000;
 
 interface TiersFixture {
   readonly sightings: string;
@@ -49,7 +53,7 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
 }
 
 async function typeOnHeldClock(page: Page, box: Locator, words: string): Promise<void> {
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + CLOCK_LEAD_MS);
+  await pauseClock(page, CLOCK_LEAD_MS);
   for (const letter of words) {
     await box.pressSequentially(letter);
     await page.clock.runFor(LETTER_MS);
