@@ -343,6 +343,14 @@ P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IM
 }
 ```
 
+### A role entry that somebody changed by hand
+
+Each release that changes an entry's Deployment sets every field that it gives, the replica count included, whatever somebody set by hand before it.
+The component puts the annotation `pulumi.com/patchForce: "true"` on the Deployment of each entry of `roles` for that.
+Without it, a release that gives another count than the last `kubectl scale` stops with a field conflict, unless that scale was to 0.
+A release that changes nothing on the Deployment sends nothing, so a count set by hand stays until the next change.
+An entry with an `autoscaler` gives no count, so its releases leave the count to the autoscaler.
+
 ## The front door
 
 The front door is built only where the tailnet group is set: `tailnetDnsName`, `tags`,

@@ -188,8 +188,8 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // holder waits one VerifyInterval after release so another process can take the lease.
 //
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
-// and its check suites, and of its commit statuses where the token holds Commit statuses,
-// unconditionally (readWhole) -- writes what it read by the record's own rules (record), and then
+// and its check suites, and of its commit statuses where the token holds Commit statuses
+// (readWhole) -- writes what it read by the record's own rules (record), and then
 // writes V0 as the record's VerifiedRev (cistore.Writer.MarkVerified). V0 is read before the GitHub
 // read and is never read again after it, whatever the request's key holds by then, so an answer
 // reaches only requests written before the read began. A read that fails, a listing that does not
@@ -582,11 +582,6 @@ type requestedRead struct {
 	pull     pullHead
 }
 
-// readRequested reads the head a request names from GitHub whole (readWhole) and records what it
-// read (record); then, for a verify request, answered writes the answer, both behind the gate
-// Verify describes. before is the head's classification the caller read before the GitHub read,
-// nil where that read failed. created is when the request was stored, zero for a verify request,
-// which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
@@ -603,6 +598,10 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// The count is the caller's own: the pass's pace and its line are no part of it, and an
 	// unpaced count leaves no gap between requests (pace).
 	answer, err := r.readWhole(ctx, pull, c)
+	if err == nil {
+		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
+		err = r.readWorkflowRuns(ctx, pull, held, &answer, c)
+	}
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
 			return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
@@ -962,7 +961,7 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	}
 	path := githubapp.RepoPath(pull.owner, pull.repo) + "/pulls/" + pull.number
 	c.restRequests++
-	body, status, header, err := r.GitHub.Read(ctx, pull.token, path)
+	body, status, header, err := r.GitHub.Read(githubapp.Unconditional(ctx), pull.token, path)
 	evidence.readAt, evidence.status = r.clock(), status
 	if at := r.stopAt(err, pull.scope); at != nil {
 		return evidence, at, nil

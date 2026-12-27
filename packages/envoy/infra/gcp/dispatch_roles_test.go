@@ -536,6 +536,59 @@ func TestWithRolesAFailedMigrateJobRegistersNoDeployment(t *testing.T) {
 	require.Empty(t, registrationNames(registrationsOf(m, dispatchAutoscalerType)))
 }
 
+func TestOnlyAnEntryWithoutAnAutoscalerGivesACount(t *testing.T) {
+	t.Parallel()
+	m := renderDispatchRoles(t, rolloutArgs())
+	require.EqualValues(t, 2, deploymentSpec(t, m, roleDispatchWorker)["replicas"])
+	require.NotContains(t, deploymentSpec(t, m, roleDispatchName), "replicas")
+	for _, name := range []string{roleDispatchName, roleDispatchWorker} {
+		require.Empty(t, m.Named(t, deploymentType, name).RPC.GetIgnoreChanges(), name)
+	}
+	require.Contains(t, m.One(t, dispatchAutoscalerType).RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$"+deploymentType+"::"+roleDispatchName)
+}
+
+func TestOnlyARoleEntrysDeploymentForcesItsFields(t *testing.T) {
+	t.Parallel()
+	const force, skipAwait = "pulumi.com/patchForce", "pulumi.com/skipAwait"
+	render := func(entries []gcp.DispatchRoleArgs, held bool) map[string]map[string]any {
+		t.Helper()
+		args := rolloutArgs()
+		args.Roles, args.ReplaceUnderHold = entries, held
+		found := map[string]map[string]any{}
+		for _, deployment := range registrationsOf(renderDispatchRoles(t, args), deploymentType) {
+			annotations, _ := deployment.Inputs.Mappable()["metadata"].(map[string]any)["annotations"].(map[string]any)
+			found[deployment.Name] = annotations
+		}
+		return found
+	}
+	entries := rolloutArgs().Roles
+	rolled, held := render(entries, false), render(entries, true)
+	for _, name := range []string{roleDispatchName, roleDispatchWorker} {
+		require.Equal(t, map[string]any{force: "true"}, rolled[name], name)
+		require.Equal(t, map[string]any{force: "true", skipAwait: "true"}, held[name], name)
+		delete(rolled, name)
+		delete(held, name)
+	}
+	for _, others := range []map[string]map[string]any{rolled, held, render(nil, false), render(nil, true)} {
+		require.NotEmpty(t, others)
+		for name, annotations := range others {
+			require.NotContains(t, annotations, force, name)
+		}
+	}
+}
+
+func TestEveryKubernetesChildWaitsForTheNamespaceTheComponentCreates(t *testing.T) {
+	t.Parallel()
+	const namespaceType = "kubernetes:core/v1:Namespace"
+	m := renderDispatchRoles(t, rolloutArgs())
+	namespaceURN := "urn:pulumi:s::p::" + dispatchType + "$" + namespaceType + "::" + m.One(t, namespaceType).Name
+	for _, r := range m.Registrations() {
+		if strings.HasPrefix(r.Type, "kubernetes:") && r.Type != namespaceType {
+			assert.Contains(t, r.RPC.GetDependencies(), namespaceURN, "%s %s", r.Type, r.Name)
+		}
+	}
+}
+
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	t.Parallel()
 	mask := roles.Of(roles.Worker)
