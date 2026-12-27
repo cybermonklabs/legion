@@ -73,10 +73,14 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
-	return p.plannedAttestedInputs(task, position)
+	return p.stepAttestationInputs(task, position, true)
 }
 
 func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
+	return p.stepAttestationInputs(task, position, false)
+}
+
+func (p *StoredPlan) stepAttestationInputs(task string, position int, skipEndedUnmerged bool) []string {
 	place := TaskPlace{Kind: PlaceStep, Position: position}
 	step, ok := StepAt(p.Steps[task], place)
 	if !ok || !AttestingStep(step) || p.ReviewPreparesForLaterReview(task, place) {
@@ -88,7 +92,18 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 		}
 		return []string{task}
 	}
-	return p.ImplementationInputs(task)
+	inputs := p.ImplementationInputs(task)
+	if !skipEndedUnmerged {
+		return inputs
+	}
+	inputs = slices.DeleteFunc(inputs, func(id string) bool {
+		input, ok := p.TaskOf(id)
+		return ok && input.EndedUnmerged
+	})
+	if len(inputs) == 0 {
+		return nil
+	}
+	return inputs
 }
 
 func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
@@ -123,6 +138,9 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
+		if ok && need.CarriedUnmerged() {
+			continue
+		}
 		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
 			return nil, false
 		}
@@ -132,6 +150,10 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 		}
 	}
 	return inputs, true
+}
+
+func (t PlanTask) CarriedUnmerged() bool {
+	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
@@ -258,7 +280,7 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
-		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
+		if !ok || input.CarriedUnmerged() || !p.CurrentAttestationPass(a, input.PassedHead) {
 			continue
 		}
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead
