@@ -124,6 +124,18 @@ test("Conversation owns the route, lists one card per message newest first, and 
       "aria-selected",
       "true"
     );
+    await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveText([
+      "Dashboard",
+      "Spec",
+      "Verification",
+      "Plan",
+      "Conversation",
+      "Children",
+      "Artifacts 1",
+      "Activity",
+      "Decisions",
+      "Collaborators",
+    ]);
 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(

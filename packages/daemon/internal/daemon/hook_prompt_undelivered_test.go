@@ -13,8 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 var loopHook = record.HookPrompt{Hook: "review-loop", Role: claim.RoleImplementer,
@@ -308,40 +310,70 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	runner, _, pool, publisher, topic := unheldHookRunner(t)
-	recordedQueuedClaim(t, runner, claim.RoleImplementer)
+	runner, sup, pool, publisher, topic := unheldHookRunner(t)
+	clock := &heldClock{at: time.Now().UTC()}
+	sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Minute)
+	machine := recordedQueuedClaim(t, runner, claim.RoleImplementer)
+	queued := machine.Claim()
+	rt := sup.deps.Runtime.(*fake.Runtime)
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: queued.Token}); err != nil && !wait.OnlyRoutine(err) {
+		t.Fatalf("start the queued implementer: %v", err)
+	}
+	launch := machine.View()
+	if launch.State != supervise.StateLaunching || launch.Locator != nil ||
+		launch.WakeWaiting == nil || launch.WakeWaiting.Kind != supervise.WakeLaunch {
+		t.Fatalf("the implementer is %s recording %+v with wake %+v, want it launching with no process while pacing holds its start",
+			launch.State, launch.Locator, launch.WakeWaiting)
+	}
+	pacingAt := launch.WakeWaiting.At
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("the row's first attempt: %v", err)
 	}
-	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
-		t.Fatalf("the first attempt published %d times with %d delivered, want one refused publish", attempts, len(delivered))
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("the first attempt published %d times, want none while pacing holds the implementer's start", attempts)
 	}
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
-		t.Fatalf("hook-prompt rows left = %d after the first refusal, want the row still waiting", left)
+		t.Fatalf("after the first attempt: hook-prompt rows left = %d, want the row still waiting", left)
 	}
 	for step := 1; step <= 2; step++ {
-		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before a session holds the role")
-		if attempts, delivered := publisher.snapshot(); attempts != step+1 || len(delivered) != 0 {
-			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step+1)
+		if step == 1 {
+			clock.advance(pacingAt.Sub(clock.Now()))
+			if fired := clock.fireAt(pacingAt); fired != 1 {
+				t.Fatalf("timers fired at the implementer's pacing turn = %d, want one", fired)
+			}
+			if launch := machine.View(); launch.State != supervise.StateLaunching || launch.Locator == nil || launch.WakeWaiting != nil {
+				t.Fatalf("after its pacing turn the implementer is %s recording %+v with wake %+v, want it launching on its resumed process without a paced wake",
+					launch.State, launch.Locator, launch.WakeWaiting)
+			}
+		}
+		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the role has a holder")
+		if attempts, delivered := publisher.snapshot(); attempts != step || len(delivered) != 0 {
+			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step)
 		}
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
 			t.Fatalf("after retry %d: hook-prompt rows left = %d, want the row still waiting", step, left)
 		}
 	}
 	publisher.setAbsent()
-	drainAt(t, runner, 3*time.Minute, "the attempt after a session holds the role")
+	drainAt(t, runner, 3*time.Minute, "the attempt after the role has a holder")
 
 	attempts, delivered := publisher.snapshot()
-	if attempts != 4 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
-		t.Fatalf("%d publishes delivered %+v, want the prompt delivered once to %s on the fourth", attempts, delivered, topic)
+	if attempts != 3 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
+		t.Fatalf("%d publishes delivered %+v, want the prompt delivered once to %s on the third", attempts, delivered, topic)
 	}
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 		t.Fatalf("hook-prompt rows left = %d, want the row finished", left)
 	}
 	if posted := issueMessages(t, pool); len(posted) != 0 {
 		t.Fatalf("comments on the issue = %q, want none: the prompt was delivered", posted)
+	}
+	resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn")
+	if len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.Claim != queued.Token ||
+		resumes[0].Spec.ResumeSessionFile != queued.SessionFile || resumes[0].Spec.ResumeSessionID != queued.Session {
+		t.Fatalf("runtime calls include resumes %+v and spawns %+v, want only one resume of %s's session %q from %s",
+			resumes, spawns, queued.Token, queued.Session, queued.SessionFile)
 	}
 }
 

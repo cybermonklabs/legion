@@ -2,7 +2,6 @@
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, publishAgentStreamFrame } from "./api";
-import { classify } from "./doc-links-network";
 import { markdownBody } from "./heavy-bodies-page";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
@@ -27,11 +26,13 @@ function references(line: Locator, key: string): Locator {
 }
 
 function summaryReads(traffic: ApiRequests, key: string) {
+  const summary = `/api/v1/issues/${key}/summary`;
   return traffic.requests.flatMap(({ method, path }) => {
     if (method !== "GET") return [];
-    return classify(new URL(path, "http://reads.invalid"), "").reads.filter(
-      (read) => read.path === `/api/v1/issues/${key}/summary`
-    );
+    if (path === summary) return [path];
+    const sent = new URL(path, "http://subject-extent.test");
+    if (sent.pathname !== "/api/v1/reference-reads") return [];
+    return sent.searchParams.getAll("read").flatMap((read) => (read === summary ? [path] : []));
   });
 }
 

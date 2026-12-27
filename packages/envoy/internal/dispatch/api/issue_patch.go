@@ -428,6 +428,17 @@ func (s *server) prepareIssueWrite(
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}
+	if input.ExternalLinks != nil {
+		var lockKeys []string
+		for _, link := range *input.ExternalLinks {
+			if github, ok := githubLinkForms(link.URL); ok {
+				lockKeys = append(lockKeys, github.lockKey)
+			}
+		}
+		if err := lockGitHubIssueLinks(ctx, tx, lockKeys); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	var documentCtx context.Context
 	var ledger *docs.Ledger
 	if joined == nil {
@@ -818,7 +829,7 @@ func (s *server) prepareIssueWrite(
 		opened:   scopedAskIDs(restore.restored),
 	})
 	if input.ExternalLinks != nil {
-		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1374,41 +1385,115 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
-func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+// githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.
+var githubIssueLinkPattern = regexp.MustCompile(`^(?i:https?://github\.com/)((?:` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `))/(?i:issues|pull)/([1-9][0-9]*)(/?)$`)
+
+type githubExternalLink struct {
+	lockKey    string
+	comparison string
+	issuesURL  string
+	pullURL    string
+}
+
+// githubLinkForms identifies the GitHub number and both URL forms. The comparison retains the
+// scheme, trailing slash and exact suffix, and the stored link keeps its original spelling.
+func githubLinkForms(linkURL string) (githubExternalLink, bool) {
+	end := strings.IndexAny(linkURL, "?#")
+	if end < 0 {
+		end = len(linkURL)
+	}
+	address, suffix := linkURL[:end], linkURL[end:]
+	match := githubIssueLinkPattern.FindStringSubmatch(address)
+	if match == nil || match[2] == "." || match[2] == ".." {
+		return githubExternalLink{}, false
+	}
+	scheme, _, _ := strings.Cut(address, "://")
+	base, path := scheme+"://github.com/"+match[1]+"/", match[3]+match[4]
+	issuesURL := base + "issues/" + path
+	return githubExternalLink{
+		lockKey:    githubIssueLockKey(match[1], match[3]),
+		comparison: strings.ToLower(issuesURL) + suffix,
+		issuesURL:  issuesURL + suffix,
+		pullURL:    base + "pull/" + path + suffix,
+	}, true
+}
+
+// githubIssueLockKey names the reservation shared by imports and patches of one GitHub number.
+func githubIssueLockKey(repo, number string) string {
+	return strings.ToLower(repo) + "#" + number
+}
+
+// lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
+// Sorting gives patches that write several links the same lock order.
+func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseTakenExternalLinks checks committed owners in request order. The caller holds the GitHub
+// link reservations, and an issue may retain any exact spelling it already holds.
+func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
-	urls := make([]string, len(links))
-	for index, link := range links {
-		urls[index] = link.URL
+	var exactURLs, foldedURLs []string
+	for _, link := range links {
+		if github, ok := githubLinkForms(link.URL); ok {
+			foldedURLs = append(foldedURLs, github.issuesURL, github.pullURL)
+		} else {
+			exactURLs = append(exactURLs, link.URL)
+		}
 	}
 	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-		where l.url = any($1) and l.issue_key <> $2`, urls, key)
+		where (l.url = any($1) or lower(l.url) = any(array(select lower(url) from unnest($2::text[]) as input(url))))
+			and l.issue_key <> $3
+		order by l.issue_key`, exactURLs, foldedURLs, key)
 	if err != nil {
 		return err
 	}
 	viewer, held := viewerFrom(ctx)
 	hides := held && !viewerSeesEveryRow(viewer)
-	owners := make(map[string]string, len(links))
+	const hiddenOwner = "an issue of another project"
+	exactOwners := make(map[string]string, len(links))
+	foldedOwners := make(map[string]string, len(foldedURLs))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = "an issue of another project"
+			owner = hiddenOwner
 		}
-		owners[url] = owner
+		exactOwners[url] = owner
+		if github, ok := githubLinkForms(url); ok {
+			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
+				foldedOwners[github.comparison] = owner
+			}
+		}
 		return nil
 	}); err != nil {
 		return err
+	}
+	retained := make(map[string]bool, len(existing))
+	for _, link := range existing {
+		retained[link.URL] = true
 	}
 	for _, link := range links {
 		if err := validateExternalURL(link.URL); err != nil {
 			return err
 		}
-		if owner, taken := owners[link.URL]; taken {
+		owner := exactOwners[link.URL]
+		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+			if github, ok := githubLinkForms(link.URL); ok {
+				owner = cmp.Or(foldedOwners[github.comparison], owner)
+			}
+		}
+		if owner != "" {
 			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, owner)
 		}
-		owners[link.URL] = key
+		exactOwners[link.URL] = key
 	}
 	return nil
 }
