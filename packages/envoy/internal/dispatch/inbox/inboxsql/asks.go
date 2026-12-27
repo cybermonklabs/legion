@@ -20,13 +20,16 @@ const AskRowColumns = docs.AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
 	aa.project_key, aa.slug, aa.name, aa.is_primary,
 	pa.project_key, pa.slug, pa.name, pa.is_primary`
 
-// AskRowFrom is a var, not a const, because its anchor join is built from store.CastableUUID: a
-// stored anchor resolves to the document its artifact_id casts to, whatever the spelling, and one
-// whose artifact_id casts to no uuid resolves to no document instead of failing the read with
-// SQLSTATE 22P02.
+// AskAnchorArtifactID is the document id the stored anchor of the ask aliased a names, built from
+// store.CastableUUID: a stored anchor resolves to the document its artifact_id casts to, whatever
+// the spelling, and one whose artifact_id casts to no uuid resolves to no document instead of
+// failing the read with SQLSTATE 22P02.
+var AskAnchorArtifactID = store.CastableUUID(`a.anchor->>'artifact_id'`)
+
+// AskRowFrom is a var, not a const, because its anchor join is built from AskAnchorArtifactID.
 var AskRowFrom = `from asks a
 	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
+	left join artifacts aa on aa.id = ` + AskAnchorArtifactID + `
 	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
 
 // NewestReply selects the newest comment in the thread of the ask aliased a: the one that
@@ -144,9 +147,6 @@ func askedOfPersonLookup() string {
 		"(select p.default_assignee from projects p where p.key = "+askOwnerProjectByLookup+")")
 }
 
-// replacedOnce is text with its one old replaced by replacement. A fragment it is built from that no
-// longer holds old exactly once is a change this package must answer, so it panics as the package
-// loads, naming both, rather than build a read that names an alias nobody joined.
 func replacedOnce(text, old, replacement string) string {
 	if count := strings.Count(text, old); count != 1 {
 		panic(fmt.Sprintf("inboxsql: %q holds %q %d times, want once", text, old, count))

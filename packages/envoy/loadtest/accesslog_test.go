@@ -181,7 +181,7 @@ func TestTheAccessLogAndServerLatencyReadAbortedOneWay(t *testing.T) {
 		t.Run("aborted="+c.value, func(t *testing.T) {
 			line := accessText(at, route.method, route.route, 200, 3) + " aborted=" + c.value
 			lines, err := readAccessLog(strings.NewReader(line), time.Time{}, time.Time{})
-			latency, latencyErr := readLatencyLog(strings.NewReader(line), time.Time{}, time.Time{})
+			latency, latencyErr := readLatencyLog(strings.NewReader(line), time.Time{}, time.Time{}, nil)
 			if latencyErr != nil {
 				t.Fatal(latencyErr)
 			}

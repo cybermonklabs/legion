@@ -386,9 +386,10 @@ const (
 )
 
 type driveGitHub struct {
-	mu      sync.Mutex
-	pulls   func(repo, sha string) string
-	compare func(base, head string) string
+	mu                sync.Mutex
+	pulls             func(repo, sha string) string
+	compare           func(base, head string) string
+	installationReads map[string]bool
 }
 
 func (g *driveGitHub) answersPulls(body func(repo, sha string) string) {
@@ -410,10 +411,19 @@ func (g *driveGitHub) serve(t *testing.T) string {
 		installations: map[string]string{architectureRepo: "read"},
 		repos:         map[string]*fakeArchitectureRepo{architectureRepo: {commit: shaArch, files: archFiles()}},
 	}).handler(t)
-	installed := map[string]bool{"acme/widgets": true, architectureRepo: true}
+	installed := map[string]bool{architectureRepo: true}
+	for i := range v1SampleSize {
+		owner, repo := driveRepository(i)
+		installed[owner+"/"+repo] = true
+	}
 	repoOf := func(r *http.Request) string { return r.PathValue("owner") + "/" + r.PathValue("repo") }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		if g.installationReads != nil {
+			g.installationReads[repoOf(r)] = true
+		}
+		g.mu.Unlock()
 		if !installed[repoOf(r)] {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)

@@ -3,11 +3,11 @@ package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
-func readInboxAsks(query func(string, ...any)) {
+func inboxRowsQuery(query func(string, ...any)) {
 	query("select a.id from asks a" + inboxsql.AskedOfPersonJoins + " where " + inboxsql.AskedOfPersonExpression + " = $1")
 }
 
-func listOpenAsks(query func(string, ...any)) {
+func openAsksStatement(query func(string, ...any)) {
 	query("select a.id from asks a" + inboxsql.AskedOfPersonJoins + " where " + inboxsql.AskedOfPersonExpression + " is null")
 }
 

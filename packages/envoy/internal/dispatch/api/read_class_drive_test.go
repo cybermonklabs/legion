@@ -86,7 +86,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1":               {target: "/api/v1", fromMemory: "the route index is built in memory when the table is registered"},
 	"GET /api/v1/schema/blocks": {target: "/api/v1/schema/blocks", fromMemory: "the block schema is a constant of the document package"},
 	"GET /api/v1/limits":        {target: "/api/v1/limits", fromMemory: "the limits are constants"},
-	"GET /api/v1/deploys":       {target: "/api/v1/deploys?repo=acme/widgets", statement: statementOf(`\bfrom\s+deploys\b`)},
+	"GET /api/v1/deploys":       {target: "/api/v1/deploys?repo=$githubOwner/$githubRepo", statement: statementOf(`\bfrom\s+deploys\b`)},
 	"GET /api/v1/projects":      {target: "/api/v1/projects", statement: statementOf(`\bcoalesce\(open_asks\.total\b`)},
 	"GET /api/v2/legion/admission-blocks": {target: "/api/v2/legion/admission-blocks",
 		statement: statementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
@@ -110,10 +110,10 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
 	},
-	"GET /api/v1/github/app-installation/{owner}/{repo}": {target: "/api/v1/github/app-installation/acme/widgets",
+	"GET /api/v1/github/app-installation/{owner}/{repo}": {target: "/api/v1/github/app-installation/$githubOwner/$githubRepo",
 		statement: statementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
 	"GET /api/v1/repositories/{owner}/{repo}/snippet": {
-		target:      "/api/v1/repositories/" + driveRepo + "/snippet?blob=" + shaOne + "/" + driveSnippetPath + "&from=1&to=2",
+		target:      "/api/v1/repositories/$githubOwner/$githubRepo/snippet?blob=" + shaOne + "/" + driveSnippetPath + "&from=1&to=2",
 		statement:   statementOf(`\bfrom\s+projects\s+p\s+where\s+p\.key\s*=\s*any\(\$1::text\[\]\)\s+and\s+p\.default_repo\s*=\s*\$2::text\b`),
 		expiredLink: true,
 	},
@@ -143,7 +143,7 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
 	},
-	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/" + driveWindowRepo + "/tail",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
 		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
 		volatile:  []volatileMember{{"made_at", readTime}}},
 	"GET /api/v2/merge-bot/groups": {target: "/api/v2/merge-bot/groups?repo=" + driveWindowRepo + "&day=2026-12-07",
@@ -273,7 +273,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/agents/{session_id}/answers":  {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/messages": {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/stream/history": {
-		target:     "/api/v1/agents/" + plannerSessionID + "/stream/history?before=probe",
+		target:     "/api/v1/agents/$historySession/stream/history?before=probe",
 		fromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
 		status:     http.StatusServiceUnavailable, readOnlyRefused: true,
 	},
@@ -366,7 +366,7 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
 	"GET /api/v1/github/_test/authority": {
-		target:    "/api/v1/github/_test/authority?kind=generation&repository=acme/widgets",
+		target:    "/api/v1/github/_test/authority?kind=generation&repository=$githubOwner/$githubRepo",
 		statement: statementOf(`\bfrom\s+github_repository_generations\s+where\s+repository\b`),
 	},
 	"GET /api/v1/issues/_test/task-progress-worker": {target: "/api/v1/issues/_test/task-progress-worker",
@@ -468,6 +468,7 @@ func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) 
 type driveSend struct {
 	who      string
 	personal bool
+	readOnly bool
 	request  func(t *testing.T, target string) *http.Request
 }
 
@@ -490,10 +491,14 @@ func personalSend(who, token string) driveSend {
 }
 
 func (w *driveWorld) pairs() [][2]driveSend {
-	return [][2]driveSend{
+	pairs := [][2]driveSend{
 		{w.brokerSend("the machine login's narrowed token", w.readOnly), w.brokerSend("its writer", w.writer)},
 		{personalSend("P's personal token holding read and person", w.personalReadOnly), personalSend("P's personal token holding person", w.personalWriter)},
 	}
+	for i := range pairs {
+		pairs[i][0].readOnly = true
+	}
+	return pairs
 }
 
 type driveTally struct {
@@ -509,12 +514,6 @@ var (
 	refreshedPair = statementOf(`^\s*update\s+github_connections\s+set\s+access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=`)
 )
 
-// History refuses the read-only credential the general drive traces. Trace a person-scoped
-// request too, so the successful path that receives the host's page cannot write to Postgres.
-// The server's identity cache runs on a clock each version's request moves past the entry the
-// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
-// personal pairs do (startPersonalPair).
-// If this test fails because it is brittle, delete it.
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	t.Parallel()
 	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
@@ -830,13 +829,6 @@ func statementList(statements []drivenStatement) string {
 	return strings.Join(lines, "\n")
 }
 
-// TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
-// sent with a writing token, the golden machine-login answer with the project scope person and no
-// read, makes the write its WriteNote names: the going stream stores the end frame of a run past
-// its deadline in going_events. It runs on the drive rig (newDriveRig) with
-// only the state those writes read (driveWorld.seedWrites), not the whole seeded store. Each is
-// sent in a window as the reads are, which must hold that write, and the store must hold none of
-// the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesState)

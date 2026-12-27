@@ -242,7 +242,7 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	out := make([]storetest.SentStatement, 0, len(all)-mark)
 	for _, stmt := range all[mark:] {
 		sql := strings.TrimSpace(stmt.SQL)
-		if sql == storetest.PoolPing || stmt.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery {
+		if sql == storetest.PoolPing || stmt.ConnectHook() {
 			continue
 		}
 		out = append(out, stmt)
