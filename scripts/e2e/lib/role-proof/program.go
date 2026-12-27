@@ -32,6 +32,7 @@ type funcNode struct {
 	results []*node
 	tmpl    *template
 	takes   []*typedPkg
+	hidden  []*typedPkg
 }
 
 func (n *funcNode) holder() *ast.FuncDecl {
@@ -101,7 +102,7 @@ func syntheticName(fn *ssa.Function) string {
 		}
 	case nil:
 	default:
-		recv = types.TypeString(t, nil)
+		recv = typeText(t)
 	}
 	name := fn.Name()
 	if m, ok := fn.Object().(*types.Func); ok {
@@ -190,7 +191,7 @@ func (p *program) objectText(o *object) string {
 	case objConn:
 		return "a NATS connection"
 	case objType:
-		return "the dynamic type " + types.TypeString(o.typ, nil)
+		return "the dynamic type " + typeText(o.typ)
 	}
 	return o.why
 }
@@ -204,7 +205,7 @@ func (p *program) nodeText(n *node) string {
 	case n.elem:
 		return p.placeText(place{kind: placeElement, t: n.typ})
 	}
-	return "a location of " + types.TypeString(n.typ, nil)
+	return "a location of " + typeText(n.typ)
 }
 
 type objKey struct {

@@ -1029,7 +1029,7 @@ func (s *state) quietObject(o *object, q *quietEdge) {
 	case o.kind == objMade, o.kind == objType && !s.p.carries(o.typ):
 		return
 	case o.kind == objType:
-		why = fmt.Sprintf("%s, whose dynamic type %s can hold a function, a NATS value or a socket", q.text, types.TypeString(o.typ, nil))
+		why = fmt.Sprintf("%s, whose dynamic type %s can hold a function, a NATS value or a socket", q.text, typeText(o.typ))
 	case o.kind == objUnknown:
 		why = fmt.Sprintf("%s, which holds a value the walk cannot see", q.text)
 	default:

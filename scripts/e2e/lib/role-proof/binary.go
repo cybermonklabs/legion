@@ -24,6 +24,7 @@ type binary struct {
 	id        string
 	testIDs   []string
 	linked    map[*typedPkg]bool
+	paths     map[string]bool
 	pkgs      []*typedPkg
 	taken     addresses
 	sockets   []types.Type
@@ -96,12 +97,14 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 		id:      importPath + ".test",
 		testIDs: testVariants(importPath),
 		linked:  map[*typedPkg]bool{},
+		paths:   map[string]bool{},
 		taken:   addresses{vars: map[*types.Var]bool{}, elems: map[types.Type]bool{}},
 		holders: map[types.Type]bool{},
 	}
 	for _, id := range append(slices.Clone(b.testIDs), deps...) {
 		if t := p.l.typed[id]; t != nil && t.types != nil {
 			b.linked[t] = true
+			b.paths[t.types.Path()] = true
 		}
 	}
 	for t := range b.linked {
@@ -596,6 +599,11 @@ func (b *binary) unlinked(fn *funcNode) *typedPkg {
 		}
 		for _, t := range n.takes {
 			if !b.linked[t] {
+				return t
+			}
+		}
+		for _, t := range n.hidden {
+			if !b.paths[t.types.Path()] {
 				return t
 			}
 		}

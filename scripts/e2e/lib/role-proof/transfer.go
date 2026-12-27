@@ -415,14 +415,14 @@ func (g *generator) changed(v ssa.Value) []source {
 	case tf:
 		g.leaves(src, to)
 	case tt && !g.emptyByConstruction(x):
-		return g.unseen(pos, place{}, to, "a value of %s, a type the walk does not follow, converted to %s (SSA %s)", types.TypeString(from, nil), types.TypeString(to, nil), ssaShape(v))
+		return g.unseen(pos, place{}, to, "a value of %s, a type the walk does not follow, converted to %s (SSA %s)", typeText(from), typeText(to), ssaShape(v))
 	}
 	return nil
 }
 
 func (g *generator) quietValue(src []source, from, to types.Type, pos token.Pos, v ssa.Value) []source {
 	n := g.p.readNode(to)
-	g.t().quiets = append(g.t().quiets, quietEdge{from: src, to: n, pos: pos, text: fmt.Sprintf("a value of %s converted to %s (SSA %s)", types.TypeString(from, nil), types.TypeString(to, nil), ssaShape(v))})
+	g.t().quiets = append(g.t().quiets, quietEdge{from: src, to: n, pos: pos, text: fmt.Sprintf("a value of %s converted to %s (SSA %s)", typeText(from), typeText(to), ssaShape(v))})
 	return nodeSource(n)
 }
 

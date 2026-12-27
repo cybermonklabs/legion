@@ -284,7 +284,7 @@ func (p *program) instanceNode(fn *ssa.Function) *funcNode {
 	if origin := p.decls[obj]; origin != nil && len(fn.Blocks) > 0 {
 		n = p.newFunc(origin.pkg, nil)
 		n.fn, n.decl, n.sig = fn, origin.decl, fn.Signature
-		n.takes = p.typePkgs(fn.TypeArgs()...)
+		n.takes, n.hidden = p.typePkgs(fn.TypeArgs()...)
 		p.markFunc(origin.pkg, fn)
 		p.setResults(n)
 		p.indexAnon(origin.pkg, n, fn.AnonFuncs)
@@ -315,15 +315,21 @@ func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg) *funcNode {
 	}
 	n := p.newFunc(t, nil)
 	n.fn, n.sig = fn, fn.Signature
-	n.takes = slices.DeleteFunc(p.typePkgs(receiverOf(fn)), func(taken *typedPkg) bool { return taken == t })
+	n.takes, n.hidden = p.typePkgs(receiverOf(fn))
+	n.takes = slices.DeleteFunc(n.takes, func(taken *typedPkg) bool { return taken == t })
 	p.synth[key] = n
 	p.markFunc(t, fn)
 	p.setResults(n)
 	return n
 }
 
-func (p *program) typePkgs(ts ...types.Type) []*typedPkg {
-	seen := map[*typedPkg]bool{}
+func (p *program) typePkgs(ts ...types.Type) (named, hidden []*typedPkg) {
+	names, hides, walked := map[*typedPkg]bool{}, map[*typedPkg]bool{}, map[*types.Interface]bool{}
+	member := func(m types.Object) {
+		if tp := p.repo[m.Pkg()]; tp != nil && !m.Exported() {
+			hides[tp] = true
+		}
+	}
 	var walk func(t types.Type)
 	walkTuple := func(tuple *types.Tuple) {
 		for i := range tuple.Len() {
@@ -334,7 +340,7 @@ func (p *program) typePkgs(ts ...types.Type) []*typedPkg {
 		switch t := types.Unalias(t).(type) {
 		case *types.Named:
 			if tp := p.repo[t.Obj().Pkg()]; tp != nil {
-				seen[tp] = true
+				names[tp] = true
 			}
 			for i := range t.TypeArgs().Len() {
 				walk(t.TypeArgs().At(i))
@@ -355,10 +361,16 @@ func (p *program) typePkgs(ts ...types.Type) []*typedPkg {
 			walkTuple(t.Results())
 		case *types.Struct:
 			for i := range t.NumFields() {
+				member(t.Field(i))
 				walk(t.Field(i).Type())
 			}
 		case *types.Interface:
+			if walked[t] {
+				return
+			}
+			walked[t] = true
 			for i := range t.NumMethods() {
+				member(t.Method(i))
 				walk(t.Method(i).Type())
 			}
 		}
@@ -368,7 +380,8 @@ func (p *program) typePkgs(ts ...types.Type) []*typedPkg {
 			walk(t)
 		}
 	}
-	return slices.SortedFunc(maps.Keys(seen), func(x, y *typedPkg) int { return strings.Compare(x.id, y.id) })
+	byID := func(x, y *typedPkg) int { return strings.Compare(x.id, y.id) }
+	return slices.SortedFunc(maps.Keys(names), byID), slices.SortedFunc(maps.Keys(hides), byID)
 }
 
 func receiverOf(fn *ssa.Function) types.Type {
@@ -385,7 +398,7 @@ func receiverOf(fn *ssa.Function) types.Type {
 
 type methodKey struct {
 	t      types.Type
-	pkg    *types.Package
+	pkg    string
 	name   string
 	holder *typedPkg
 }
@@ -398,7 +411,7 @@ type methodTarget struct {
 func (p *program) keyOf(t types.Type, m *types.Func) methodKey {
 	key := methodKey{t: p.intern(t), name: m.Name()}
 	if !m.Exported() {
-		key.pkg = m.Pkg()
+		key.pkg = m.Pkg().Path()
 	}
 	return key
 }

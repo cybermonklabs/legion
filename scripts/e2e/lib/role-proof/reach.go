@@ -191,7 +191,7 @@ func recvTypeName(fn *types.Func) string {
 	if named, ok := types.Unalias(derefType(recv.Type())).(*types.Named); ok {
 		return named.Obj().Name()
 	}
-	return types.TypeString(recv.Type(), nil)
+	return typeText(recv.Type())
 }
 
 func (p *program) funcLabel(fn *types.Func) string {
