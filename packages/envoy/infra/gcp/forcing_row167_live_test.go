@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// row167Stop is rows-md 167's forcing: once A has the whole burst, both servers stand still for 10 s,
+// row167Stop is rows-md 167's forcing: once A has the whole burst, both servers stand still for 20 s,
 // as on a machine that does not run them, and then go on.
 func row167Stop(t *testing.T, servers ...*hubServer) {
 	t.Helper()
@@ -19,8 +19,8 @@ func row167Stop(t *testing.T, servers ...*hubServer) {
 			require.NoError(t, server.proc.Cmd.Process.Signal(signal))
 		}
 		if signal == syscall.SIGSTOP {
-			time.Sleep(10 * time.Second)
+			time.Sleep(20 * time.Second)
 		}
 	}
-	t.Log("ROW167 FORCING: both servers stood still for 10 s after the burst was queued")
+	t.Log("ROW167 FORCING: both servers stood still for 20 s after the burst was queued")
 }
