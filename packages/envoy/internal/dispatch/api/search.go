@@ -978,21 +978,22 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
      and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
+		"window_id", "e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask})
 }
 
-func searchMeaningCandidates(name, selection, distance, depth string) string {
+func searchMeaningCandidates(name, selection, key, distance, depth string) string {
 	walk, full := name+"_walk", name+"_walk_full"
 	return walk + ` as materialized (` + selection + `
    order by ` + distance + `
    limit ` + depth + `
 ),
 ` + full + ` as materialized (
-  select case when n = ` + depth + ` then true else n = (
-    select count(*) from (` + selection + `
+  select case when n = ` + depth + ` then true else (
+    select count(*) = 0 from (` + selection + `
+       and nullif(e.id not in (select walked_row.` + key + ` from ` + walk + ` walked_row), false) is not null
      limit walked.n + 1
-    ) exact_scope
+    ) outside
   ) end as complete
     from (select count(*) as n from ` + walk + `) walked
 ),
@@ -1227,7 +1228,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
      and `+searchLabelReadable("e.project_key", false)+`
      and `+refs.VisibleKind("issue", "e.id", searchParam(seen))+`
-     and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
+     and (select `+unfiltered+` from q)`, "issue_key", "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue_unlabelled as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
@@ -1258,7 +1259,7 @@ meaning_issue_nearest as (
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+`
-     and (select not (`+unfiltered+`) from q)`, "e.embedding <=> $9::vector", "$7") +
+     and (select not (`+unfiltered+`) from q)`, "issue_key", "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue as (
   select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -1296,7 +1297,7 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window),
-		"e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
+		"issue_key", "e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
 }
 
 func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int) string {
