@@ -890,7 +890,7 @@ begin stop-hook-reminds-the-open-phase
 
 
 
-until_true 300 "the implementer's start turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's start turn to end" issue_worker_at_rest "$issue" implementer
 stall_offset=$(stat -c %s "$transcript")
 send_agent "$issue" implementer "Claude backend proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, and call no other tool either. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool and no other tool."
 timeout_hook=report_stall_entries

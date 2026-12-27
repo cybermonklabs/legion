@@ -135,7 +135,7 @@ Either way the driver holds it to the digest the release published, `ddaa889a342
 As an alternative, `--history-repo DIR` reads the same pins from an already provisioned Git repository with full history.
 Neither transport fetches Git history inside the capture job.
 
-The hosted route reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
+`scripts/e2e/composed-workflows-obsolete-holds.sh` reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
 Supply exactly `predecessor` and `migration`: the full lowercase commit hash of the predecessor and the 14-digit integer version of the obsolete-holds migration.
 The candidate must contain the predecessor, and the predecessor must not carry that migration.
 A run is provisional while its continuation with real agents does not run: it writes `"provisional": true` in `obsolete-holds-complete.json`, prints `PROVISIONAL`, and is not the recorded `v-in-flight` result.
@@ -149,12 +149,11 @@ This checks that the candidate descends from the predecessor; it does not make t
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases obsolete-holds \
   --holds-pins "$PINS" --evidence-dir "$OUT/obsolete-holds"
-gh workflow run e2e.yaml --repo cybermonklabs/legion \
-  --ref <candidate branch> -f script=composed-workflows-obsolete-holds
+bash scripts/e2e/composed-workflows-obsolete-holds.sh --evidence-dir "$OUT/obsolete-holds"
 ```
 
-The hosted and explicit candidate routes run `TestComposedWorkflowsLive/obsolete-holds` and require `obsolete-holds-complete.json` for both cohorts.
-The writer stops before the candidate migrates the same isolated PostgreSQL databases; the hosted route transfers them in place and uploads no database dumps.
+Both commands run `TestComposedWorkflowsLive/obsolete-holds` and require `obsolete-holds-complete.json` for both cohorts.
+The writer stops before the candidate migrates the same isolated PostgreSQL databases.
 Before the candidate starts, each entered hold requires an ordinary open obligation for the exact saved claim, session, generation, task, place and entry.
 When the saved prompt can be sent without rejudging a review, the migration also queues one ordinary start.
 An unentered terminal place gets no wait on the children:

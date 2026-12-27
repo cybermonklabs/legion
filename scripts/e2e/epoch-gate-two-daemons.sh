@@ -84,7 +84,7 @@ command -v tmux >/dev/null || fail 'tmux is required'
 command -v psql >/dev/null || fail 'psql is required'
 
 [ -n "${LEGION_E2E_PG_DSN:-}" ] ||
-  fail "LEGION_E2E_PG_DSN is unset, so there is no PostgreSQL to run this proof against: set it to a loopback server whose role can create and drop a database, or run the hosted route, gh workflow run e2e.yaml -f script=epoch-gate-two-daemons, which sets it"
+  fail "LEGION_E2E_PG_DSN is unset, so there is no PostgreSQL to run this proof against: set it to a loopback server whose role can create and drop a database, or run bazel test //scripts:epoch_gate_two_daemons_test, which starts one"
 export LEGION_E2E_PG_DSN
 require_loopback_env db_host LEGION_E2E_PG_DSN 'this proof creates a database' || fail "$db_host"
 database="epoch_${$}_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
