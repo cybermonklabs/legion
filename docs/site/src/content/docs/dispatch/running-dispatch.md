@@ -1559,21 +1559,31 @@ of 128 versions), so a server that takes over after another dies starts from wha
 - The task run starts fill stores, for each stored document version that has text and no value,
   where each plan task's run began (`artifact_version_forms.task_run_starts`); neither `migrate`
   nor `/readyz` waits for it. It first searches every version for plan documents, then walks every
-  version, each in batches of at most 128 versions that commit their values with the position in
-  `task_run_starts_fill`, so a server killed in a batch loses that batch alone and the next attempt
-  goes on from the position without reading an earlier version. A batch reads 16 versions at a
-  time and commits what it read once less than 5 seconds of its 30 are left. A version whose text
-  or tasks cannot be read is logged once (`dispatch: defer task run starts for an unreadable
-  version`), recorded in `task_run_starts_fill_unreadable`, and passed over. Once the walk has
-  passed the last version, and at every later start, the repair reads whether any version is still
-  owed, one with text, a text that reads and no stored value (an empty value is stored), with
-  `store.TaskRunStartsOwed`; it fills each document that holds such a version, such as one an
-  earlier build wrote during a roll or after a rollback, from the version before it on, and logs
-  `dispatch: no stored document version owes its task run starts` once none is owed. That read is
-  the fill's end: run as SQL, `select not exists (select 1 from artifact_versions v left join
-  artifact_version_forms f on f.version_id = v.id where f.task_run_starts is null and
-  coalesce(octet_length(v.markdown), f.text_length, 0) > 0 and not exists (select from
-  task_run_starts_fill_unreadable u where u.version_id = v.id))` is true once the fill has ended.
+  version, each in batches of at most 128 versions. A batch reads all its versions first, then
+  stores their values, its records and its position in `task_run_starts_fill` in one transaction,
+  so it holds no stored version's row while it reads, a server killed in a batch loses that batch
+  alone, and the next attempt goes on from the position without reading an earlier version. A
+  batch reads `read_size` versions at a time (16 at first) and stops once the time left in its
+  30-second attempt is less than 5 seconds and its longest read; a read that the attempt's end cuts
+  halves `read_size`, down to one version, for every later attempt. Every version whose text or
+  tasks cannot be read is recorded in `task_run_starts_fill_unreadable`, with the class of its
+  error rather than its text, and passed over; the log names the first such version of each
+  document an attempt meets (`dispatch: defer task run starts for an unreadable version`). Once the
+  walk has passed the last version, and at every later start, the repair reads
+  `store.TaskRunStartsOwed`, whether any version is still owed: one with text, a text that reads
+  and no stored value (an empty value is stored). That read is the fill's end. While it is true,
+  the repair fills each document that holds such a version, such as one an earlier build wrote
+  during a roll or after a rollback, as the walk would: it first finds whether the document holds
+  a plan task where the search did not record it, and starts at the latest recorded unreadable
+  version below the first owed one, or else two versions before it, keeping its position in that
+  document between attempts. A recorded version can so be read again as the start of a refilled
+  stretch, and is not logged again. It logs
+  `dispatch: no stored document version owes its task run starts` once none is owed.
+  Once an unreadable version's text reads, from a corrected text or delta or from a build that
+  reads it, an operator repairs it by deleting its row in `task_run_starts_fill_unreadable` and
+  setting `task_run_starts` back to null for the later versions of that document, in one
+  transaction; `fill-task-run-starts` then fills them. Deleting the row of a version that still
+  cannot be read gets it recorded and logged again.
 - The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.

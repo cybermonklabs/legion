@@ -12,13 +12,14 @@
 -- the last one. artifact_id and number are the last version the fill's walk over every version
 -- has covered, null before its first batch, and recalculated_starts the run starts it carries past
 -- an unreadable version of that document (versions.TaskRunStartsCursor). swept says the walk has
--- passed the last version. None of them says the fill has ended: store.TaskRunStartsOwed does,
--- reading whether any version is owed.
+-- passed the last version; from then on the same three columns hold the position of the refill of
+-- the one document in progress, or null. read_size is how many versions one read takes, halved
+-- when a read cannot finish within a pass. None of them says the fill has ended:
+-- store.TaskRunStartsOwed does, reading whether any version is owed.
 --
--- task_run_starts_fill_plans holds each document the search found to hold a plan task.
+-- task_run_starts_fill_plans holds each document the fill found to hold a plan task.
 -- task_run_starts_fill_unreadable holds each version whose text or tasks the fill could not read,
--- with the error, so that the fill reports it once, never reads it again, and does not count it as
--- owed.
+-- with the class of the error, so that the fill does not count it as owed and logs it once.
 --
 -- The migration creates three tables of its own and reads, locks and alters no existing table; no
 -- foreign key reaches artifact_versions, since one would take SHARE ROW EXCLUSIVE on it. A build
@@ -34,7 +35,9 @@ create table task_run_starts_fill (
     -- squawk-ignore prefer-bigint-over-int
     number integer,
     recalculated_starts jsonb,
-    swept boolean not null default false
+    swept boolean not null default false,
+    -- squawk-ignore prefer-bigint-over-int
+    read_size integer not null default 16 check (read_size between 1 and 128)
 );
 insert into task_run_starts_fill default values;
 

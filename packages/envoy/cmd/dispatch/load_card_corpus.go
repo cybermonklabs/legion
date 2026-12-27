@@ -175,7 +175,7 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 }
 
 func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, first int) error {
-	plans, err := dispatchversions.FindTaskRunPlanHistories(ctx, tx, artifactID, true)
+	plans, err := dispatchversions.FindTaskRunPlanHistories(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}

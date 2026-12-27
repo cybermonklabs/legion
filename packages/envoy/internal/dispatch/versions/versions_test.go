@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -621,13 +622,38 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
 			}
 		}
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts, err := versions.TaskRunStartsForWrite(ctx, tx, earlier, 6, task, nil)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("a plan write after a corrupt older version, with no version holding its value: %v", err)
+		}
+		if want := map[string]int{"review": 5}; !maps.Equal(starts, want) {
+			t.Errorf("a plan write after the corrupt version 4 computed %v, want %v: the run restarts after the version that cannot be read", starts, want)
+		}
+		stmt, args, err := versions.Insert(versions.InsertParams{
+			Columns: "artifact_id, number, authors", Values: "$1::uuid, $2, '[]'", Args: []any{earlier, 6},
+			Markdown: task, SchemaVersion: 1, TaskRunStarts: starts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, stmt, args...); err != nil {
+			t.Fatalf("write version 6 in the transaction that read past the corrupt version: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
 		if written, err := fillTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
 			t.Fatalf("the fill wrote %d versions and returned %v, want five readable versions", written, err)
 		}
 		for _, document := range []struct {
 			id, want string
 		}{
-			{earlier, `[{"review": 1}, null, {"review": 3}, null, {"review": 5}]`},
+			{earlier, `[{"review": 1}, null, {"review": 3}, null, {"review": 5}, {"review": 5}]`},
 			{later, `[{"review": 1}, {"review": 1}]`},
 		} {
 			var got string
