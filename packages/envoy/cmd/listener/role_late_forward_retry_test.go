@@ -220,6 +220,44 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	}
 }
 
+func TestAKeyConflictAfterAForwardThatMayBeStoredSaysMaybeStored(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, c, role, other = "ses_lateretry_maybe_a", "ses_lateretry_maybe_b", "ses_lateretry_maybe_c", "lateretry-maybe", "lateretry-maybe-other"
+	const message = "a key a sender reused for a role that moves"
+	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	comeBack(t, rig, a, role, message, withdrawn.seq, false)
+	rig.relayed(c, answerDone)
+	rig.claim(rig.mux, c, other)
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["topic"] = contracts.RoleTopicPrefix + other
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lost atomic.Bool
+	rig.afterStoreOf(func(_ contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if !lost.CompareAndSwap(false, true) {
+			return ack, nil
+		}
+		if _, _, err := rig.harness.registry.SetRole(a, lateForwardMachine, other, false); err != nil {
+			t.Errorf("give role %s to %s: %v", other, a, err)
+		}
+		return bus.StoredAck{}, fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged)
+	})
+	answer := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || answer.Code != http.StatusServiceUnavailable || refusal.Code != listenerwire.CodeMaybeStored {
+		t.Fatalf("the send answered %d %s, want 503 %s: its forward to %s is stored", answer.Code, answer.Body, listenerwire.CodeMaybeStored, c)
+	}
+	if answer := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body)); answer.Code != http.StatusConflict {
+		t.Fatalf("control: the same send to %s with no earlier forward answered %d %s, want 409: its key is another role's", a, answer.Code, answer.Body)
+	}
+}
+
 func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)

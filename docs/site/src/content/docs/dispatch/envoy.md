@@ -559,10 +559,12 @@ holder's session every message on its subject, at least once under one event id,
 No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a sender
 tells the two apart, and
 a daemon's dead letter and receipt each carry the key the daemon gave the message in
-`source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish whose forward
-the stream may hold is never answered `504`: it is answered `200`, or `503` with code
-`maybe_stored`. A publish that repeats a dedupe key while its first copy is still kept stores
-nothing new, and is answered with that first copy.
+`source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish that sent a
+forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx`
+refusal or a `504`, which say that nothing was stored. It is answered `200`, `202` when the listener
+keeps the message for the role's next holder, or `503` with code `maybe_stored`: send it again under
+the same key. A publish that repeats a dedupe key while its first copy is still kept stores nothing
+new, and is answered with that first copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
@@ -583,17 +585,18 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
-The one failed keep that is not a `404` is a
-keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
-as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the
-listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
+A failed keep is not a `404` in two cases. A keep that may have stored the copy, because its publish
+was not acknowledged or an earlier attempt of it is still in process, is the `503` with code
+`maybe_stored`: send it again under the same key. The other is a keep while
+the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`, as during a
+hub move's quiesce. When a read of its subjects made for the request confirms that, the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
 sent and may be sent again later. When no such read confirms it, because the subjects the listener
 holds still capture the lane or the read cannot be made, and the listener is connected to NATS
 within the two seconds a keep may take, the keep goes through JetStream, where no stream answers
 it, and the listener answers the `503` with `Retry-After: 1` that says the message bus did not
 answer.
-Neither costs the sender anything or raises an exception, unless an earlier forward of the same
-send failed without a refusal: that forward may have stored the message, so the send costs one. The
+Neither of these two answers costs the sender anything or raises an exception, unless an earlier
+forward of the same send failed without a refusal: that forward may have stored the message, so the send costs one. The
 listener asks before it raises the role's wake report,
 so a refusal it finds then raises none. A send that Dispatch marks with a role, which the listener
 would keep, is answered the same way. The same message sent again is kept once the stream captures
@@ -654,7 +657,8 @@ hears nothing. A repeat of the send's key while its
 message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
 keeps the message for one hour on the role's default lane.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the
-publish, it is refused `409`, with nothing handed off and nothing kept.
+publish, it is refused `409`, with nothing handed off and nothing kept. When an earlier forward of
+the same request may have reached a session, the answer is `503` with code `maybe_stored` instead.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
 instead. Where the Legion agent registry names the target session (for a role, the role's newest
 session) and the answering record of its project last said it answers, the listener hands the

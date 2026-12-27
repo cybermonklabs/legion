@@ -14,16 +14,20 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestAPublishWhoseKeepFailedIsAnsweredAsAtMain(t *testing.T) {
+func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		err  error
+		name   string
+		err    error
+		status int
+		code   string
 	}{
-		{"control: the keep's publish went out and was never acknowledged: 404, as at main",
-			fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed"))},
-		{"control: a keep that stored nothing: 404, as at main",
-			errors.New("nats: no responders available for request")},
+		{"the keep's publish went out and was never acknowledged: 503 maybe_stored",
+			fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed")), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
+		{"an earlier attempt of the keep is still in process: 503 maybe_stored",
+			fmt.Errorf("keep the message: %w", errEarlierAttemptInProcess), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
+		{"control: a keep that stored nothing: 404",
+			errors.New("nats: no responders available for request"), http.StatusNotFound, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
@@ -42,8 +46,8 @@ func TestAPublishWhoseKeepFailedIsAnsweredAsAtMain(t *testing.T) {
 			}
 			var body listenerwire.APIError
 			_ = json.Unmarshal(recorder.Body.Bytes(), &body)
-			if recorder.Code != http.StatusNotFound || body.Code != "" {
-				t.Fatalf("answered %d with code %q (%s); want 404 with no code, as at main", recorder.Code, body.Code, recorder.Body.String())
+			if recorder.Code != row.status || body.Code != row.code {
+				t.Fatalf("answered %d with code %q (%s); want %d with code %q", recorder.Code, body.Code, recorder.Body.String(), row.status, row.code)
 			}
 		})
 	}

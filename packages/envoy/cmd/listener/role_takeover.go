@@ -755,10 +755,18 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		}
 		withdrawn := !ack.Duplicate
 		if ack.Duplicate {
-			mark, err := keptMarkAt(publishCtx, cfg, role, ack.Sequence)
-			withdrawn = err != nil || mark
+			if faults.lateMarkRead != nil {
+				err = faults.lateMarkRead(role, ack.Sequence)
+			}
+			if err == nil {
+				withdrawn, err = keptMarkAt(publishCtx, cfg, role, ack.Sequence)
+			}
 		}
 		cancel()
+		if err != nil {
+			failed = err
+			continue
+		}
 		cfg.logger.Info("listener role send's forward was stored past its fence",
 			slog.String("role", role),
 			slog.String("event_id", forwarded.EventID),

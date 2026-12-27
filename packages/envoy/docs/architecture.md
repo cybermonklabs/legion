@@ -499,11 +499,12 @@ past the server's max payload comes before the role-holder resolution, the sende
 publish, as the send route's does. Its role 404s
 (`unclaimed`, `holder_lapsed`) keep their bodies, and a role send gives one only when the listener
 kept nothing: the request sent `keep: false`; the role's token is one `roles.Valid` refuses, which
-no claim can ever name; or the keep itself failed, also a keep whose publish went out and was
-never acknowledged, which may have stored the copy. A keep the bus refuses for its size is no such
-404 but the table's `413`. A role send whose message the
-listener kept answers `202` instead, both for a role nobody claims and for a claim whose holder
-is not live. Two failed keeps are no such 404. A keep the bus refuses before it sends anything,
+no claim can ever name; or the keep itself failed and stored nothing. A keep the bus refuses for
+its size is no such 404 but the table's `413`. A keep that may have stored the copy, since its
+publish went out and was never acknowledged or an earlier attempt of it is still in process, is the
+table's `503` with `code: "maybe_stored"`, as on the send route (`roleSend.keepFailed`). A role send
+whose message the listener kept answers `202` instead, both for a role nobody claims and for a claim whose holder
+is not live. Two keeps that stored nothing are no such 404 either. A keep the bus refuses before it sends anything,
 because the deployed stream does not capture the role's kept lane
 `notifications.envoy.kept.role.<role>` (`bus.ErrSubjectNotDeployed`), as during a hub move's
 quiesce, as a read of its subjects made for the request confirms, is the send route's not-sent
@@ -517,7 +518,7 @@ whose error begins `envoy: the message bus did not answer`, recorded `bus_unavai
 publish reaches JetStream when the listener holds its NATS connection, or gets it back within the
 keep's 2 s, and the subjects the listener holds still capture the lane or the read cannot be made.
 Neither keeps anything or raises a refusal exception, and neither costs the sender anything, a
-wake reported before the keep included (`roleSend.keepNotSent`, `senderCharge.keepFailed`),
+wake reported before the keep included (`roleSend.keepFailed`, `senderCharge.keepFailed`),
 unless an earlier forward of the same send failed with no refusal, which may have stored the
 message, so the send costs one (`sendToRole`). A keep made while the listener has no NATS
 connection for the whole of the keep's 2 s is neither: its publish waits for a reconnect and sends
@@ -1509,7 +1510,8 @@ no copy of the frame can store, and the send is answered `504 delivery_failed` w
 wraps `roles.ErrForwardStoredTooLate`; the sender's retry resolves the holder again and is the
 message's delivery. When a copy landed first, the mark comes back a duplicate, the copy is
 already on the kept lane, and the send is answered `200`. When the forward cannot be read back,
-the claim cannot be read, or no mark can be published at all, the send is answered `503` with
+the claim cannot be read, no mark can be published at all, or a mark that comes back a duplicate
+cannot be read, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy
 under a new event id if a later pass copies the forward and the sender retries: that duplicate is
 accepted in place of a loss nothing reports.
@@ -1703,9 +1705,13 @@ its own, and answers that forward (`answeredLateForward`, `pastWithdrawn`), so t
 the role's holder; a shared relay of the former holder sends the withdrawn frame nothing, and an
 edge relay may send it to the former holder too (above). A send whose window
 ends after a forward went out and was not acknowledged answers 503 with code `maybe_stored`
-(`roleSend.unacknowledged`, `forwardMayHaveStored`); 504 `delivery_failed` is left for a send no
-forward of which could have stored the message: each refused by the stream, answered no-responders,
-or ended before its publish.
+(`roleSend.unacknowledged`, `forwardMayHaveStored`), and so does one that a later pass of the same
+request would refuse (`answeredMaybeStored`): because the role lost its holder, its next holder does
+not take the delivery mode, or a later forward was refused. A refusal says that nothing was stored,
+and a sender may send a refused message again under another key, which the stream stores beside the
+first copy. A send that a later pass keeps for the next holder or hands to the role's daemon answers
+that. 504 `delivery_failed` is left for a send no forward of which could have stored the message:
+each refused by the stream, answered no-responders, or ended before its publish.
 
 On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
 the existing HTTP shutdown budget before draining the role lane or the main client. A wait whose
@@ -1871,7 +1877,8 @@ under that frame's key; that host can already write any message to any session.
 
 A role publish may also set `connected_only: true`, as a send may: when no live session takes it,
 it is refused `409` in the send route's body shape, naming the role as one with no live holder
-(`roleSend.noHolder`), with nothing handed off, nothing kept and no wake raised, and on a topic
+(`roleSend.noHolder`), with nothing handed off, nothing kept and no wake raised, or answered `503`
+with code `maybe_stored` when an earlier forward of the same request may be stored, and on a topic
 that is not a role's it is refused `400` naming the field.
 
 A released Legion role gets the copies kept for it when it comes back. The release ends the

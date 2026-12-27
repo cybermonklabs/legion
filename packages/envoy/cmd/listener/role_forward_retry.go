@@ -75,6 +75,9 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
 	if errors.Is(err, errLateFrameKeyConflict) {
+		if s.answeredMaybeStored() {
+			return held, stored, false, true
+		}
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
 		s.settle(sendDeliveryFailed)
