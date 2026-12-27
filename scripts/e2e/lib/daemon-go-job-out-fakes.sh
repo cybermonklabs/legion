@@ -68,7 +68,8 @@ BASH
 # in its Bazel query, with its work directory in running and its output until then in
 # $scratch/NAME.log. finish lets that Bazel fail, so a client that still runs refuses and exits, and
 # returns when no process of the client is left. ended waits for the client and sets held_status, its
-# exit status. hold and finish fail the test where they would wait longer than 30 seconds.
+# exit status. hold fails the test where its client prints no line for 30 seconds before its Bazel
+# query, and finish where a process of the client still runs 30 seconds after the release.
 hold() {
   local name=$1 before line=''
   shift
