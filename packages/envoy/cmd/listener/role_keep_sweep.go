@@ -230,14 +230,20 @@ type keptSweepHold struct {
 	start      keptLaneStart
 }
 
-type keptLaneStart struct{ judged, first uint64 }
+type keptLaneStart struct {
+	judged uint64
+	past   []walkedKeptCopy
+}
 
 type keptLaneStartsKey struct{}
 
 func nextKeptRead(ctx context.Context, lane keptLane, kept uint64) uint64 {
 	starts, _ := ctx.Value(keptLaneStartsKey{}).(map[keptLane]keptLaneStart)
 	if start := starts[lane]; kept >= start.judged {
-		return max(kept+1, start.first)
+		next, _ := slices.BinarySearchFunc(start.past, kept+1, func(c walkedKeptCopy, seq uint64) int { return cmp.Compare(c.seq, seq) })
+		if next < len(start.past) {
+			return start.past[next].seq
+		}
 	}
 	return kept + 1
 }
@@ -293,7 +299,7 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	hold.start = keptLaneStart{}
 	if first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return c.seq > head.cursor.Kept }); first >= 0 {
 		hold.at(lane.role, keptSweepHoldLeft, walked[first:])
-		hold.start = keptLaneStart{judged: head.cursor.Kept, first: walked[first].seq}
+		hold.start = keptLaneStart{judged: head.cursor.Kept, past: walked[first:]}
 	}
 	if !head.left {
 		return false

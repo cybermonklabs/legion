@@ -1834,8 +1834,8 @@ under the role's guard, each past its own cursor under its own claims, in turns
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
-after the cursor. A sweep's handover starts at the first copy that the pass's walk read past the
-cursor, while the cursor is still the one the pass judged or past it (`nextKeptRead`): between a
+after the cursor. A sweep's handover starts each read at the next copy that the pass's walk read
+past the cursor, while the cursor is still the one the pass judged or past it (`nextKeptRead`): between a
 lane's last ended copy and its next one, nats-server loads every block for an exact subject too. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream

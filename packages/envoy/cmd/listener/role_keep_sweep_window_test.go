@@ -178,6 +178,10 @@ func TestASweptHandoverReadsItsLaneFromTheFirstCopyTheWalkFoundPastItsCursor(t *
 		keepEnded(t, rig.client(), "sweep-start-between-"+strconv.Itoa(i), 0)
 	}
 	waiting := rig.keep(role, listenerCopy(role, sender, "a copy that waits behind an ended one"))
+	for i := range 5 {
+		keepEnded(t, rig.client(), "sweep-start-after-"+strconv.Itoa(i), 0)
+	}
+	last := rig.keep(role, listenerCopy(role, sender, "the lane's next copy, behind other lanes' copies"))
 	wire := watchTakeoverWire(t, rig.uri)
 	sweep := newKeptRoleSweep()
 	lane := bus.KeptRoleSubject(role)
@@ -194,13 +198,17 @@ func TestASweptHandoverReadsItsLaneFromTheFirstCopyTheWalkFoundPastItsCursor(t *
 			if read.seq < waiting.sequence && (read.filter == lane || pass > 1) {
 				t.Errorf("pass %d read %s from %d, want no read before the waiting copy at %d: the server loads every block from a read's start to its match with the stream locked, though the subject is exact", pass, read.filter, read.seq, waiting.sequence)
 			}
+			if read.filter == lane && read.seq > waiting.sequence && read.seq < last.sequence {
+				t.Errorf("pass %d read %s from %d, want its read past the copy at %d to start at the lane's next copy at %d", pass, read.filter, read.seq, waiting.sequence, last.sequence)
+			}
 		}
 		if drained == 0 {
 			t.Fatalf("pass %d sent no read of %s, so no handover walked it", pass, lane)
 		}
 	}
 	rig.waitDeadLetter(waiting)
-	rig.waitPassed(role, waiting.sequence)
+	rig.waitDeadLetter(last)
+	rig.waitPassed(role, last.sequence)
 }
 
 func TestASweepWhoseWalkStopsPartWayHandsOverEachCopyItDidNotRead(t *testing.T) {
@@ -266,8 +274,8 @@ func TestASweptHandoverWhoseCursorWentBackReadsFromThatCursor(t *testing.T) {
 	ctx := testwait.Context(t)
 	var hold keptSweepHold
 	left := laneHasCopiesLeft(ctx, cfg, lane, []walkedKeptCopy{{seq: first.sequence}, {seq: second.sequence}}, &hold)
-	if want := (keptLaneStart{judged: first.sequence, first: second.sequence}); !left || hold.start != want {
-		t.Fatalf("the sweep judged the lane left %t with start %+v, want copies left and start %+v", left, hold.start, want)
+	if !left || hold.start.judged != first.sequence || len(hold.start.past) != 1 || hold.start.past[0].seq != second.sequence {
+		t.Fatalf("the sweep judged the lane left %t with start %+v, want copies left, the cursor judged at %d and the one copy past it at %d", left, hold.start, first.sequence, second.sequence)
 	}
 	writeCursor(t, rig.client(), role, bus.KeptRoleCursor{}, judged)
 	rig.moveClock(roleKeepWindow + time.Minute)
