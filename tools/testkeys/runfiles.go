@@ -152,7 +152,7 @@ var hides = map[string][]string{
 	"go_binary": nil, "go_library": nil, "go_test_binary": nil, "go_srcs": nil, "go_module_command": nil,
 	"go_sdk_tool": nil, "go_sdk_command": nil, "go_coverage_test_binary": nil,
 	"go_module_proxy": {"bazel/tools/go-module-pinned.sh"},
-	"itest_service":   nil, "itest_service_group": nil,
+	"itest_service":   nil, "itest_service_group": nil, "_clickhouse_state": nil, "_extract_go_module_proxy": nil,
 }
 
 // account gives every file of the list one of three places. It is in the key by something finer: the test's
