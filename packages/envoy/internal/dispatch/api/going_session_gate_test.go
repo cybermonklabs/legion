@@ -233,6 +233,8 @@ func requireGoingGateEffects(t *testing.T, database *store.Store, run, issue str
 	}
 }
 
+// holdGoingCanonical replaces the handler that an approved row's write goes to. Call it before
+// w.propose: that starts the agent listener, whose goroutines read the handler.
 func holdGoingCanonical(t *testing.T, served *server) (<-chan struct{}, func(), *atomic.Int32) {
 	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -262,12 +264,12 @@ func TestGoingSessionGateExcludesWholeCanonicalOperation(t *testing.T) {
 	otherTrace := newGoingGateTrace()
 	other := newHeaderCommandWitnessWithOptions(t, testServerOptions{store: reopenGoingGateStore(t, w.db, otherTrace)})
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	entered, resume, entries := holdGoingCanonical(t, w.server)
 	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
 	plan := w.readPlan(t, path)
 	requireCommandStatus(t, "approve the held row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := claimCommandRows(t, client, plan.Run, []int{0})
 	request := goingGateRequest(run, step)
-	entered, resume, entries := holdGoingCanonical(t, w.server)
 	ctx := testwait.Context(t)
 	first := startGoingGateCall(ctx, client, request)
 	testwait.Receive(t, "the approved row to reach its canonical handler", entered)
@@ -342,13 +344,13 @@ func TestGoingSessionGateLossLeavesNoEffectOrLanding(t *testing.T) {
 					issue = createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
 					change = e4Rename(t, issue, "Published chart")
 				}
+				entered, resume, _ := holdGoingCanonical(t, w.server)
 				path, client := w.propose(t, "Apply the reviewed change", change)
 				plan := w.readPlan(t, path)
 				requireCommandStatus(t, "approve the session-loss row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 				run, step := claimCommandRows(t, client, plan.Run, []int{0})
 				request := goingGateRequest(run, step)
 				before := w.issues(t)
-				entered, resume, _ := holdGoingCanonical(t, w.server)
 				ctx := testwait.Context(t)
 				done := startGoingGateCall(ctx, client, request)
 				testwait.Receive(t, "the session-loss row to reach its canonical handler", entered)
@@ -443,13 +445,13 @@ func TestGoingSessionGateSurvivesCanonicalAttemptRetry(t *testing.T) {
 	trace := newGoingGateTrace()
 	w := newHeaderCommandWitnessWithOptions(t, testServerOptions{store: reopenGoingGateStore(t, storetest.Open(t), trace), testHooks: true})
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	entered, resume, _ := holdGoingCanonical(t, w.server)
 	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
 	plan := w.readPlan(t, path)
 	requireCommandStatus(t, "approve the retried row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := claimCommandRows(t, client, plan.Run, []int{0})
 	canonicalPath := "/api/v2/issues/" + issue
 	fault := armTestConflict(t, w.alice, http.MethodPatch, canonicalPath, "40001", 1, store.BeforeFirstWrite, 1, "")
-	entered, resume, _ := holdGoingCanonical(t, w.server)
 	ctx := testwait.Context(t)
 	request := goingGateRequest(run, step)
 	baseline := len(trace.statements())
@@ -697,11 +699,11 @@ func TestGoingSessionGateExcludesReversalUntilApplyRechecksItsLease(t *testing.T
 	otherTrace := newGoingGateTrace()
 	other := newHeaderCommandWitnessWithOptions(t, testServerOptions{store: reopenGoingGateStore(t, w.db, otherTrace)})
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	entered, resume, _ := holdGoingCanonical(t, w.server)
 	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
 	plan := w.readPlan(t, path)
 	requireCommandStatus(t, "approve the held apply", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := claimCommandRows(t, client, plan.Run, []int{0})
-	entered, resume, _ := holdGoingCanonical(t, w.server)
 	ctx := testwait.Context(t)
 	apply := startGoingGateCall(ctx, client, goingGateRequest(run, step))
 	testwait.Receive(t, "the apply to hold its gate before the canonical write", entered)
