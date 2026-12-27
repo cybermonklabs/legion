@@ -189,6 +189,7 @@ _TEST_MEMBERSHIP = {
         "pg_stat",
         "reads_rest_on",
         "references_access",
+        "references_access_hidden_nodes",
         "references_access_reserved",
         "snapshot_grants",
         "source_guards",
@@ -234,6 +235,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_stream"] +
             _TEST_MEMBERSHIP["reads_rest_on"] +
             _TEST_MEMBERSHIP["references_access"] +
+            _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
             _TEST_MEMBERSHIP["references_access_reserved"],
         ),
     ],  # keep
@@ -576,6 +578,7 @@ go_test_part(
     for group in [
         "reads_rest_on",
         "references_access",
+        "references_access_hidden_nodes",
         "references_access_reserved",
     ]
 ]
