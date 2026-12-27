@@ -174,6 +174,7 @@ func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
 				}
 				return record.PlanRole{Issue: issue, Role: "critic", Type: typ.Load().(stepplan.Type), Prompt: "# critic"}, true, nil
 			}
+			rig.podAwaited = true
 			if tc.launched != "" {
 				rig.sweepsSettled(2)
 				rig.wantNoRound("sweeps while the plan gives the critic the type " + string(tc.launched))
