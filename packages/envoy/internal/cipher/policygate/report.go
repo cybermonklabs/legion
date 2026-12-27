@@ -21,6 +21,7 @@ type Inputs struct {
 	cedarconvert.Inputs
 	Revision          int64
 	Served            func(credential string) bool
+	OtherSources      map[string]string // The type of each listed secret that is no GitHub App.
 	NotCompared       map[string]string
 	Persons           []string
 	PersonGroup       string // Bare address, if the persons source is a group.
@@ -284,7 +285,7 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	nameUnconvertedProfiles(in, change.Put, &report)
 	in.Persons = append(slices.Clone(in.Persons), readGroups(ctx, in, snapshot.Groups(), &report)...)
 	principals := gatePrincipals(ctx, in, change.Put, &report)
-	for _, gate := range []comparison{compareCredentialRows, compareRequests, compareAppOperations, compareDecisions} {
+	for _, gate := range []comparison{compareCredentialRows, compareFloors, compareRequests, compareAppOperations, compareDecisions} {
 		if err := gate(ctx, in, snapshot, principals, &report); err != nil {
 			return report, err
 		}
@@ -444,7 +445,7 @@ func (r *Report) checkCounts() {
 // since no comparison reaches one. A profile of an App today's broker does not serve, or of a
 // secret that is no App, is out of this conversion for that reason, and is listed. A profile of a
 // served App must have a row, so one without is a difference. Any other names a source the secret
-// listing does not hold as an App: what became of it is unknown, and the run cannot pass.
+// listing does not hold: what became of it is unknown, and the run cannot pass.
 func nameUnconvertedProfiles(in Inputs, rows policyrev.Rows, report *Report) {
 	converted := make(map[string]bool, len(rows.Profiles))
 	for _, row := range rows.Profiles {
@@ -457,16 +458,16 @@ func nameUnconvertedProfiles(in Inputs, rows policyrev.Rows, report *Report) {
 		}
 		_, app := in.Sources[entry.Source]
 		reason, unserved := in.Unserved[entry.Source]
-		served := in.Set.Secrets[name]
+		kind, other := in.OtherSources[entry.Source]
 		switch {
 		case unserved:
 		case app:
 			addDecisionDifference(report, Case{Credential: entry.Source, Profile: name, Variant: "profile row"}, "a profile of a served App", "no converted row")
 			continue
-		case served.Profile != nil && !policy.ActsAsGitHubApp(served.Type()):
-			reason = "made from a " + served.Type() + " secret"
+		case other:
+			reason = "its source is a secret of type " + kind + ", not a GitHub App"
 		default:
-			report.missingPopulation("GitHub profile " + name + ": its source " + entry.Source + " is no App of the secret listing")
+			report.missingPopulation("GitHub profile " + name + ": its source " + entry.Source + " is not in the secret listing")
 			continue
 		}
 		report.NotConverted = append(report.NotConverted, UnconvertedProfile{Profile: name, Source: entry.Source, Reason: reason})

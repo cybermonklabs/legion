@@ -31,11 +31,14 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	delete(without.Tags, policy.TagOwner)
 	maps.Copy(without.Tags, map[string]string{
 		policy.TagAdmin: policy.AdminTrue, policy.TagProject: "WIDGETS", policy.TagProjectChannels: policy.ProjectChannelsSlack,
-		policy.TagProxy: "github", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue,
+		policy.TagProxy: "github", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue, policy.TagJudge: "600",
+		policy.TagSupersededBy: "WIDGETS_APP", policy.TagGuidance: "read only", policy.TagDefaultGrant: policy.DefaultGrantSession,
 	})
+	empty := app("EMPTY_APP", "", policy.TypeGitHubAppKMS)
+	empty.Tags[policy.TagJudge] = "soon"
 	store := memory.New(
 		without,
-		app("EMPTY_APP", "", policy.TypeGitHubAppKMS),
+		empty,
 		app("SHARED_APP", "shared", policy.TypeGitHubApp),
 		app("SERVICE_APP", "legion-daemon", policy.TypeGitHubApp),
 		app("UNREGISTERED_APP", "unregistered", policy.TypeGitHubApp),
@@ -66,8 +69,15 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	if sources["SHARED_APP"].Owner != "shared" || sources["MISSING_APP"].Type() != policy.TypeGitHubApp {
 		t.Fatalf("conversion lost the legacy tags: %v", sources)
 	}
-	if got := sources["MISSING_APP"]; !got.Admin || got.Project != "WIDGETS" || got.ProjectChannels != policy.ProjectChannelsSlack || got.Proxy != "github" || !got.ProxyNarrowed || got.GitHubOwners != policytest.FixtureGitHubOwners {
+	if got := sources["MISSING_APP"]; !got.Admin || got.Judge != 600 || got.Project != "WIDGETS" || got.ProjectChannels != policy.ProjectChannelsSlack || got.Proxy != "github" || !got.ProxyNarrowed || got.GitHubOwners != policytest.FixtureGitHubOwners ||
+		got.SupersededBy != "WIDGETS_APP" || got.Guidance != "read only" || !got.SessionDefault {
 		t.Fatalf("a refused App lost its limits: %+v", got)
+	}
+	if sources["EMPTY_APP"].Judge != 0 {
+		t.Fatalf("a judge tag that does not parse gave the judge a refused App: %+v", sources["EMPTY_APP"])
+	}
+	if got := set.OtherSecretTypes(policytest.Prefix); !maps.Equal(got, map[string]string{"INSTALLATION_TOKENS": policy.TypeGitHubInstallations}) {
+		t.Fatalf("other secrets = %v; want the one that is no App, though no profile serves it", got)
 	}
 	delete(sources, "SHARED_APP")
 	delete(unserved, "MISSING_APP")

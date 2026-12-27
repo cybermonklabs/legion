@@ -224,6 +224,43 @@ func TestOwnerTableDiagnosticsTreatUnknownKeysAsData(t *testing.T) {
 	}
 }
 
+// TestARefusedAppsFloorFollowsItsTags: nothing is served from an App today's broker refuses, so its
+// floor is for the profile somebody adds once the App is mended. A tier it does not know is a
+// person's.
+func TestARefusedAppsFloorFollowsItsTags(t *testing.T) {
+	const person, judged = `unless { context.decision == "person" };`, `unless { context.decision == "judge" || context.decision == "person" };`
+	for _, tc := range []struct {
+		name, tier string
+		judge      uint32
+		admin      bool
+		want       string // the end of its floor, "" for none
+	}{
+		{"agent", policy.TierAgent, 0, false, ""},
+		{"human", policy.TierHuman, 0, false, person},
+		{"human with a judge", policy.TierHuman, 600, false, judged},
+		{"admin with a judge", policy.TierHuman, 600, true, person},
+		{"a tier that is none", "robot", 0, false, person},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := operationsFixture("321")
+			in.Unserved, in.Set = map[string]string{testApp: "legacy refusal"}, policy.NewSet(nil)
+			delete(in.AppIDs, testApp)
+			source := in.Sources[testApp]
+			source.Tier, source.Judge, source.Admin = tc.tier, tc.judge, tc.admin
+			in.Sources[testApp] = source
+			var floor string
+			for _, p := range converted(t, in).Policies {
+				if p.ID == "converted/EXAMPLE_APP/floor" {
+					floor = p.Text
+				}
+			}
+			if (floor == "") != (tc.want == "") || !strings.HasSuffix(floor, tc.want) {
+				t.Fatalf("floor of a refused App = %q; want it to end in %q", floor, tc.want)
+			}
+		})
+	}
+}
+
 func TestLegacyUnservedAppGetsCredentialAndAdministrationOnly(t *testing.T) {
 	in := operationsFixture("321")
 	in.Profiles = policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile(testApp)))

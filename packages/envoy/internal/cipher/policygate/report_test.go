@@ -152,19 +152,19 @@ func TestGateAccountsForEveryProfileItLeavesOut(t *testing.T) {
 		github("ABSENT_READ", "ABSENT_APP"), github("PENDING_READ", "PENDING_APP"), github("TOKENS_READ", "TOKENS")))
 	in.Sources["PENDING_APP"] = policy.Secret{Name: "PENDING_APP", Source: policy.TypeSource(policy.TypeGitHubApp, "PENDING_APP"), Tier: policy.TierAgent}
 	in.Owners["PENDING_APP"], in.Unserved = decisionOwner, map[string]string{"PENDING_APP": policy.ReasonPendingValue}
-	in.Set.Secrets["TOKENS_READ"] = policy.Secret{Name: "TOKENS_READ", Source: policy.TypeSource(policy.TypeGitHubInstallations, "TOKENS"), Profile: in.Profiles.Lookup("TOKENS_READ")}
+	in.OtherSources = map[string]string{"TOKENS": policy.TypeGitHubInstallations} // refused, pending or served alike
 	rows := decisionRows(t, in)
 	report := Report{AllowUnknown: true}
 	nameUnconvertedProfiles(in, rows, &report)
 	want := []UnconvertedProfile{
 		{Profile: "PENDING_READ", Source: "PENDING_APP", Reason: policy.ReasonPendingValue},
-		{Profile: "TOKENS_READ", Source: "TOKENS", Reason: "made from a " + policy.TypeGitHubInstallations + " secret"},
+		{Profile: "TOKENS_READ", Source: "TOKENS", Reason: "its source is a secret of type " + policy.TypeGitHubInstallations + ", not a GitHub App"},
 	}
 	if !slices.Equal(report.NotConverted, want) || len(report.Differences) != 0 {
 		t.Fatalf("explained omissions %+v, differences %+v; want %+v and none", report.NotConverted, report.Differences, want)
 	}
 	if len(report.Unknown) != 1 || !strings.Contains(report.Unknown[0], "ABSENT_READ") || !strings.Contains(report.Unknown[0], "ABSENT_APP") || report.ExitCode() != 3 {
-		t.Fatalf("exit %d, unknown %q; want 3 for the one profile whose source is no listed App", report.ExitCode(), report.Unknown)
+		t.Fatalf("exit %d, unknown %q; want 3 for the one profile whose source is not listed", report.ExitCode(), report.Unknown)
 	}
 	rows.Profiles = slices.DeleteFunc(rows.Profiles, func(p policyrev.ProfileRow) bool { return p.Name == decisionRead })
 	report = Report{}

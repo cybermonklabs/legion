@@ -177,12 +177,17 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 			continue
 		}
 		p := in.Profiles.Lookup(name)
-		if _, moved := c.servedCredentials[p.Source]; !moved {
+		row, moved := c.servedCredentials[p.Source]
+		if !moved {
 			continue
 		}
-		if err := c.addProfile(p, policy.ProfileKind(p, in.Sources[p.Source].Proxy), in.Profiles); err != nil {
+		source := in.Sources[p.Source]
+		if err := c.addProfile(p, policy.ProfileKind(p, source.Proxy), in.Profiles); err != nil {
 			return policyrev.PolicyChange{}, err
 		}
+		mended := source
+		mended.Tier = cmp.Or(p.Tier, source.Tier)
+		c.addProfileFloor(row, source, mended, name)
 	}
 	for _, row := range c.rows.Credentials {
 		source := in.Sources[row.Name]

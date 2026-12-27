@@ -130,14 +130,22 @@ func useCondition(d decisionCondition, s policy.Secret, row policyrev.Credential
 	return strings.Join(terms, " && "), annotations
 }
 
+// addProfileFloor writes a floor for the profile of name where s, the secret it is served as or
+// would be once its refused entry is mended, is held to more than its App.
+func (c *conversion) addProfileFloor(row policyrev.CredentialRow, source, s policy.Secret, name string) {
+	floor := floorLimit(s)
+	if floor == "" || floor == floorLimit(source) || isService(s.Owner) {
+		return
+	}
+	c.addPolicy("converted/"+row.Name+"/floor/"+name, "forbid", row.Name,
+		statement("forbid", "principal", "use", "resource == "+entity("Profile", name), "", "", floor))
+}
+
 func (c *conversion) addUse(row policyrev.CredentialRow, source, s policy.Secret) {
 	profile := s.Profile
 	prefix := "converted/" + row.Name
 	form := "resource == " + entity("Profile", profile.Name)
-	floor := floorLimit(s)
-	if floor != "" && floor != floorLimit(source) && !isService(s.Owner) {
-		c.addPolicy(prefix+"/floor/"+profile.Name, "forbid", row.Name, statement("forbid", "principal", "use", form, "", "", floor))
-	}
+	c.addProfileFloor(row, source, s, profile.Name)
 	// A person or a group approves for others, so the rule of an App one owns is everybody's. A
 	// service approves for nobody, so its rule is its own: the scope says so, apart from the
 	// condition's list of who may ask, and a denial can name the one or the other.

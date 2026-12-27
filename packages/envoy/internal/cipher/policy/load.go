@@ -447,17 +447,20 @@ func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[strin
 			continue
 		}
 		// The row of an App the load refused outlives the refusal, so it holds each tag that limits a
-		// profile added to it later, as written where it does not parse. An accounts list that does
-		// not parse is empty, which admits no account. The requesters, max-grant and judge tags are
-		// left out: they limit a permit, and this App gets none.
+		// profile added to it later, as written where it does not parse. An accounts list or a judge
+		// tag that does not parse is empty, which admits no account and no judge. The requesters and
+		// max-grant tags are left out: they limit a permit, and this App gets none.
 		_, admin := observed.Tags[TagAdmin]
 		_, narrowed := observed.Tags[TagProxyNarrowed]
 		accounts, _ := ParseGitHubOwners(observed.Tags[TagGitHubOwners])
+		judge, _ := ParseJudge(observed.Tags[TagJudge])
 		sources[name] = Secret{
 			Name: name, Source: TypeSource(kind, observed.Source),
-			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier], Admin: admin, GitHubOwners: accounts,
+			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier], Admin: admin, Judge: judge, GitHubOwners: accounts,
 			Project: observed.Tags[TagProject], ProjectChannels: observed.Tags[TagProjectChannels],
 			Proxy: observed.Tags[TagProxy], ProxyNarrowed: narrowed,
+			SupersededBy: observed.Tags[TagSupersededBy], Guidance: observed.Tags[TagGuidance],
+			SessionDefault: observed.Tags[TagDefaultGrant] == DefaultGrantSession,
 		}
 		if _, pending := s.Pending[id]; pending {
 			unserved[name] = ReasonPendingValue
@@ -466,6 +469,23 @@ func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[strin
 		}
 	}
 	return sources, unserved
+}
+
+// OtherSecretTypes is the type of each secret under prefix that is no GitHub App, by name, whether
+// the policy serves it, refuses it or waits for its value. It must be called on the raw set.
+func (s *Set) OtherSecretTypes(prefix string) map[string]string {
+	types := make(map[string]string)
+	for id, observed := range s.observed {
+		slug, withinPrefix := strings.CutPrefix(id, prefix)
+		kind := TypeFromTags(observed.Tags)
+		if !withinPrefix || ActsAsGitHubApp(kind) {
+			continue
+		}
+		if name, ok := NameOfSlug(slug); ok {
+			types[name] = cmp.Or(kind, "none")
+		}
+	}
+	return types
 }
 
 // Loader reads the policy from the secret store: every secret whose name starts with the

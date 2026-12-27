@@ -19,6 +19,7 @@ func compareCredentialRows(_ context.Context, in Inputs, snapshot *cedarpolicy.S
 	for _, row := range snapshot.Rows().Credentials {
 		source, known := in.Sources[row.Name]
 		if !known {
+			addDecisionDifference(report, Case{Credential: row.Name, Variant: "credential row"}, "no such App", "a converted row")
 			continue
 		}
 		secretType, storeID, _, err := policy.ParseTypeSource(source.Source)

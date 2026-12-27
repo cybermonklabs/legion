@@ -236,11 +236,12 @@ func TestGateReadsADeclaredKindFromTheFile(t *testing.T) {
 }
 
 // TestGateReadsTheOrderAndTheBodyOfAllowRows: no request case sends a body, so only the comparison
-// of the rows themselves sees a change in what they ask of one.
+// of the rows themselves sees a change in what they ask of one. The two rows have different path
+// prefixes, by which a kind's scope is sorted, and both match a commit status.
 func TestGateReadsTheOrderAndTheBodyOfAllowRows(t *testing.T) {
-	const statuses = `{"method":"POST","pathPrefix":"` + proxyrules.LegionFullSuiteStatusPrefix + `","operation":"`
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(`{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",`+scopedGitHub+
-		`,"proxy":{"hosts":["api.github.com"],"headers":["Authorization"],"allow":[`+statuses+proxyrules.OperationQuery+`"},`+statuses+proxyrules.OperationLegionFullSuiteStatus+`"}]}}`))
+		`,"proxy":{"hosts":["api.github.com"],"headers":["Authorization"],"allow":[{"method":"POST","pathPrefix":"/repos/","operation":"`+proxyrules.OperationQuery+
+		`"},{"method":"POST","pathPrefix":"`+proxyrules.LegionFullSuiteStatusPrefix+`","operation":"`+proxyrules.OperationLegionFullSuiteStatus+`"}]}}`))
 	for _, tc := range []struct {
 		name   string
 		change func(*proxyrules.Kind)
@@ -280,10 +281,16 @@ func TestGateComparesTheRowOfARefusedEntry(t *testing.T) {
 		{"its tier is lost", func(row *policyrev.ProfileRow) { row.Tier = "" }, []string{"tier"}},
 		{"its scope is lost", func(row *policyrev.ProfileRow) { row.GitHub = json.RawMessage("null") }, []string{"github scope"}},
 		{"its own allow is another", func(row *policyrev.ProfileRow) { row.Allow = json.RawMessage("[]") }, []string{"proxy allow"}},
+		{"its App is another", func(row *policyrev.ProfileRow) { row.Credential = "OTHER_APP" }, []string{"credential"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := decisionRows(t, in)
+			other := rows.Credentials[0]
+			other.Name = "OTHER_APP"
+			rows.Credentials = append(rows.Credentials, other)
 			changeProfile(t, &rows, "EXAMPLE_REFUSED", tc.change)
+			in := in
+			in.Served = func(string) bool { return true }
 			var report Report
 			if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), owner, &report); err != nil {
 				t.Fatal(err)

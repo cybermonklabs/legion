@@ -423,6 +423,7 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 	served := apps.served
 	in := policygate.Inputs{
 		Inputs:             conversion,
+		OtherSources:       raw.OtherSecretTypes(cfg.Configuration.Prefix),
 		JudgeEnabled:       cfg.JudgeEnabled,
 		RequestHost:        githubHost,
 		RegisteredServices: cfg.Configuration.RegisteredServices,
