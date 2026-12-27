@@ -142,7 +142,7 @@ keep_port keep_b port_b
 pass
 
 start_server() {
-  local name=$1 build=$2 keeper=$3 port=$4 web=${5:-$2} pid_var
+  local name=$1 build=$2 keeper=$3 port=$4 web=${5:-$2}
   start_kept "server_$name" "$keeper" DISPATCH_LISTEN_FD \
     --setting PATH="$PATH" --setting TMPDIR="$work" --setting HOME=/nonexistent \
     --setting XDG_CACHE_HOME=/nonexistent --setting XDG_CONFIG_HOME=/nonexistent --setting XDG_DATA_HOME=/nonexistent \
@@ -157,8 +157,7 @@ start_server() {
     --setting ENVOY_URL="http://127.0.0.1:$envoy_port" --setting NATS_URLS="$nats_url" \
     --setting ENVOY_MACHINE_ID=dispatch-local \
     -- "$build/envoy-dispatch"
-  pid_var=server_${name}_pid
-  dispatch_pids[$name]=${!pid_var}
+  dispatch_pids[$name]=$!
   await_start "server_$name" "${dispatch_pids[$name]}" 180 "$name ($(cat "$build/COMMIT")) to answer /healthz" \
     curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz"
   note "$name serves $(cat "$build/COMMIT") on 127.0.0.1:$port"
