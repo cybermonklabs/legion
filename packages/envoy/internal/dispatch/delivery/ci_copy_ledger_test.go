@@ -1,0 +1,271 @@
+package delivery
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// startFast runs the copy, receipt and repair lanes as StartDedicatedCIIntake does, on the rig's
+// tuning, whose short waits let a copy come round five times in well under a second.
+func (c *copyRepairRig) startFast() func() {
+	c.t.Helper()
+	ctx, cancel := context.WithCancel(c.t.Context())
+	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{c.url}, bus.WithName(name)) }
+	stop, err := startDedicatedCIIntake(ctx, connect, c.pool, storetest.RawLeases(c.t, c.pool), nil, CIWindow{},
+		func() *ciIntakeTuning { return c.tuning })
+	if err != nil {
+		cancel()
+		c.t.Fatal(err)
+	}
+	shutdown := func() { cancel(); stop() }
+	c.t.Cleanup(shutdown)
+	return shutdown
+}
+
+// failCommitOf makes the commit of every transaction that claims delivery's apply fail, as a
+// serialization failure at commit does: the apply itself succeeds, so the intake parks nothing,
+// not even when the copy comes alone after its fifth delivery, and hands the copy back each time.
+func (c *copyRepairRig) failCommitOf(delivery string) {
+	c.t.Helper()
+	for _, statement := range []string{
+		`create or replace function ledger_test_refuse_commit() returns trigger language plpgsql as $$
+		begin raise exception 'the commit of % is refused', new.delivery_id using errcode = '40001'; end $$`,
+		fmt.Sprintf(`create constraint trigger ledger_test_refuse_commit after insert on applied_deliveries
+			deferrable initially deferred for each row when (new.delivery_id = '%s')
+			execute function ledger_test_refuse_commit()`, delivery),
+	} {
+		if _, err := c.pool.Exec(c.t.Context(), statement); err != nil {
+			c.t.Fatalf("make the commit of %s fail: %v", delivery, err)
+		}
+	}
+}
+
+func (c *copyRepairRig) awaitApplied(delivery string) {
+	c.t.Helper()
+	testwait.Until(c.t, fmt.Sprintf("the apply of %s to commit", delivery), func() (string, bool) {
+		var applied bool
+		err := c.pool.QueryRow(c.t.Context(), `select exists (select 1 from applied_deliveries where delivery_id = $1)`,
+			delivery).Scan(&applied)
+		return fmt.Sprintf("applied %t (%v)", applied, err), err == nil && applied
+	})
+}
+
+func (c *copyRepairRig) copyConsumer() *natsgo.ConsumerInfo {
+	c.t.Helper()
+	info, err := c.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return info
+}
+
+// awaitRedelivered waits until the copy durable has delivered seq again at least times times.
+func (c *copyRepairRig) awaitRedelivered(seq uint64, times int) {
+	c.t.Helper()
+	testwait.Until(c.t, fmt.Sprintf("copy %d to come round %d times", seq, times), func() (string, bool) {
+		info := c.copyConsumer()
+		return fmt.Sprintf("ack floor %d, %d redelivered", info.AckFloor.Stream, info.NumRedelivered),
+			info.AckFloor.Stream < seq && info.NumRedelivered > 0 && c.failedCommits() >= times
+	})
+}
+
+func (c *copyRepairRig) failedCommits() int {
+	return strings.Count(c.logs.String(), "the commit of")
+}
+
+func (c *copyRepairRig) setCopyMaxAge(age time.Duration) {
+	c.t.Helper()
+	info, err := c.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	config := info.Config
+	config.MaxAge, config.Duplicates = age, min(age, time.Minute)
+	if _, err := c.js.UpdateStream(&config); err != nil {
+		c.t.Fatalf("set the copy stream's age limit to %s: %v", age, err)
+	}
+}
+
+func (c *copyRepairRig) setCopyMaxDeliver(limit int) {
+	c.t.Helper()
+	config := c.copyConsumer().Config
+	config.MaxDeliver = limit
+	if _, err := c.js.UpdateConsumer(cievidence.CopiesStream, &config); err != nil {
+		c.t.Fatalf("set the copy durable's delivery limit to %d: %v", limit, err)
+	}
+}
+
+// lostLogged reports whether the intake logged the lost-messages alert line for exactly first..last.
+func (c *copyRepairRig) lostLogged(first, last uint64) bool {
+	scanner := bufio.NewScanner(strings.NewReader(c.logs.String()))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		var line struct {
+			Msg   string `json:"msg"`
+			First uint64 `json:"first_seq"`
+			Last  uint64 `json:"last_seq"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &line) == nil && line.Msg == ciGapsLost && line.First == first && line.Last == last {
+			return true
+		}
+	}
+	return false
+}
+
+// repairReadWait bounds requireOneReadOf's wait for the repair's first read. A run that reads
+// nothing then fails with its loss ranges, inside delivery_test's 60 s Bazel timeout, of which
+// the TestMain's template can take 25 s; a run that reads does so within 2 s.
+const repairReadWait = 15 * time.Second
+
+// requireOneReadOf runs the repair until it reads, then runs it three times more, and requires one
+// read in all, of object's check run, and the head whole again once the answer is applied.
+func (c *copyRepairRig) requireOneReadOf(object int64, lost uint64) {
+	c.t.Helper()
+	if !testwait.Holds(repairReadWait, testwait.Poll, func() bool {
+		c.clock.set(time.Now().UTC())
+		c.step.Run(c.t.Context(), time.Now().Add(5*time.Second))
+		return len(c.paths()) > 0
+	}) {
+		c.t.Fatalf("the repair read nothing for copy %d, fetched and never applied: loss ranges %s\n%s\n%s",
+			lost, c.lossRanges(), c.logs.String(), c.stepLogs.String())
+	}
+	for range 3 {
+		c.clock.set(time.Now().UTC())
+		c.step.Run(c.t.Context(), time.Now().Add(5*time.Second))
+	}
+	if got := c.paths(); !slices.Equal(got, []string{runRead(object)}) {
+		c.t.Fatalf("the repair read %v, want one %s", got, runRead(object))
+	}
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return !hasReceiptGap(c.head(c.sha), "") }) {
+		c.t.Fatalf("after the repair's answer the head still reads %+v", c.head(c.sha))
+	}
+	if want := fmt.Sprintf("%d..%d proved=true", lost, lost); !strings.Contains(c.lossRanges(), want) {
+		c.t.Fatalf("loss ranges %s, want %s", c.lossRanges(), want)
+	}
+	if !c.lostLogged(lost, lost) {
+		c.t.Fatalf("no %q line names copy %d\n%s", ciGapsLost, lost, c.logs.String())
+	}
+}
+
+// TestTheRepairReadsAnOlderCopyLeftUnappliedAfterANewerCopyOfItsObjectCommitted pins INFRA-3663's
+// red-team case (a): two copies of one check run, the older one's commit failing every time. Once
+// both have come round five times each comes alone; the newer one commits, so the position's
+// greatest applied sequence passes the older one, which still waits in the durable. Then the older
+// copy leaves the stream, as its age limit removes it, and the durable passes it: its deliveries
+// show no jump, and no copy after it is lost. The lane proves it lost from its fetch record, which
+// the newer copy's commit did not clear, and the repair reads the check run once. Until the older
+// copy leaves, no loss is recorded. Mutants: no fetch record (the repair reads nothing; fails); a
+// record judged lost while the durable still holds its copy (a loss range before the copy leaves;
+// fails).
+func TestTheRepairReadsAnOlderCopyLeftUnappliedAfterANewerCopyOfItsObjectCommitted(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 125)
+	const object = 75001
+	c.failCommitOf("the-older-copy")
+	olderReceipt, older := c.copy("the-older-copy", object)
+	newerReceipt, newer := c.copy("the-newer-copy", object)
+	c.publishReceipt(olderReceipt)
+	receiptSeq := c.publishReceipt(newerReceipt)
+	c.set(runRead(object), http.StatusOK, c.seed(object).json())
+	stop := c.startFast()
+	defer stop()
+	c.awaitApplied("the-newer-copy")
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	c.awaitRedelivered(older, 7)
+	if ranges := c.lossRanges(); ranges != "[]" {
+		t.Fatalf("loss ranges %s while the durable still holds copy %d, want none", ranges, older)
+	}
+	c.remove(older)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, newer)
+	c.requireOneReadOf(object, older)
+}
+
+// TestTheRepairReadsACopyADeliveryLimitPassedWhileTheStreamStillHoldsIt pins #13897's reviewer
+// finding U2, case (b): a copy whose commit keeps failing waits in the durable while a later copy
+// commits. A delivery limit is set on the durable and removed again: the copy exhausts it, so the
+// durable drops it from its pending set, and after the limit is gone the durable is the same
+// consumer, never to deliver the copy again, though the stream still holds it. The durable reports
+// its acknowledgement floor past the dropped copy only at its next acknowledgement (nats-server
+// moves the stored floor only on an acknowledgement), so a third copy follows; its consumer
+// sequence follows the dropped copy's last delivery, so the durable's deliveries show no jump. The
+// lane proves the copy lost from its fetch record, and the repair reads its check run once.
+// Mutant: no fetch record (the repair reads nothing; fails).
+func TestTheRepairReadsACopyADeliveryLimitPassedWhileTheStreamStillHoldsIt(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 126)
+	const object, later, last = 76001, 76002, 76003
+	c.failCommitOf("the-copy-past-the-limit")
+	receipt, held := c.copy("the-copy-past-the-limit", object)
+	c.copy("the-later-copy", later)
+	receiptSeq := c.publishReceipt(receipt)
+	c.set(runRead(object), http.StatusOK, c.seed(object).json())
+	stop := c.startFast()
+	defer stop()
+	c.awaitApplied("the-later-copy")
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	c.awaitRedelivered(held, 7)
+	c.setCopyMaxDeliver(2)
+	testwait.Until(t, fmt.Sprintf("the copy durable to drop copy %d at its delivery limit", held), func() (string, bool) {
+		info := c.copyConsumer()
+		return fmt.Sprintf("%d awaiting acknowledgement, ack floor %d", info.NumAckPending, info.AckFloor.Stream),
+			info.NumAckPending == 0
+	})
+	c.setCopyMaxDeliver(-1)
+	_, after := c.copy("the-copy-after-the-limit", last)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, after)
+	if _, err := c.js.GetMsg(cievidence.CopiesStream, held); err != nil {
+		t.Fatalf("the copy stream no longer holds copy %d: %v", held, err)
+	}
+	if info := c.copyConsumer(); info.Config.MaxDeliver != -1 {
+		t.Fatalf("the copy durable keeps a delivery limit of %d, want none", info.Config.MaxDeliver)
+	}
+	c.requireOneReadOf(object, held)
+}
+
+// TestTheRepairReadsACopyFetchedAndNeverAppliedThatExpires pins the plain case: the lane fetches a
+// copy whose commit fails each time, and the copy reaches the stream's age limit before any apply
+// of it commits. No copy follows it, so the durable's acknowledgement floor stops at the lost copy
+// itself. The lane proves it lost from its fetch record, and the repair reads its check run once.
+// Mutants: no fetch record (the repair reads nothing; fails); the floor read as passing only the
+// sequences below it (the copy at the floor is never judged, and the repair reads nothing; fails).
+func TestTheRepairReadsACopyFetchedAndNeverAppliedThatExpires(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 127)
+	const object = 77001
+	c.failCommitOf("the-copy-that-expires")
+	receipt, lost := c.copy("the-copy-that-expires", object)
+	receiptSeq := c.publishReceipt(receipt)
+	c.set(runRead(object), http.StatusOK, c.seed(object).json())
+	stop := c.startFast()
+	defer stop()
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	c.awaitRedelivered(lost, 3)
+	c.setCopyMaxAge(time.Second)
+	testwait.Until(t, fmt.Sprintf("copy %d to leave the stream", lost), func() (string, bool) {
+		info, err := c.js.StreamInfo(cievidence.CopiesStream)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("first %d, last %d", info.State.FirstSeq, info.State.LastSeq), info.State.FirstSeq > lost
+	})
+	c.setCopyMaxAge(0)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, lost)
+	if info, err := c.js.StreamInfo(cievidence.CopiesStream); err != nil || info.State.LastSeq != lost {
+		t.Fatalf("the copy stream's last sequence is %d (%v), want the lost copy %d", info.State.LastSeq, err, lost)
+	}
+	c.requireOneReadOf(object, lost)
+}
