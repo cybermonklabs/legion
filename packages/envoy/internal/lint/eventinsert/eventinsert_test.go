@@ -17,3 +17,5 @@ func TestAnInsertOutsideTheBrokerIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest",
 		"github.com/sjawhar/envoy/internal/dispatch/model")
 }
+
+// Attempt 1 of one measurement.

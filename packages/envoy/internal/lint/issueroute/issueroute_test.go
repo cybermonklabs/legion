@@ -15,3 +15,5 @@ func TestAWriteOfTheRouteOutsideThePatchIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/api",
 		"github.com/sjawhar/envoy/internal/dispatch/docs")
 }
+
+// Attempt 1 of one measurement.

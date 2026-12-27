@@ -264,3 +264,5 @@ func TestCountedWorkOfOneJudgment(t *testing.T) {
 	}
 	fmt.Println(countedMark + countedLine(name, n, judging, answer))
 }
+
+// Attempt 1 of one measurement.

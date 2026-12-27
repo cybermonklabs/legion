@@ -16,3 +16,5 @@ func TestAReadNeitherCensusHoldsIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.RunTestPass(t, analysistest.TestData(), storereads.Analyzer, refsPackage)
 }
+
+// Attempt 1 of one measurement.

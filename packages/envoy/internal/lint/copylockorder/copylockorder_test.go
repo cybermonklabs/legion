@@ -20,3 +20,5 @@ func TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent(t *testing.T) 
 		"internal/tested [internal/tested.test]: internal/helper/helper.go:10: copylockorder: helper.Settle calls docs.TakeCopyLock, which takes the copy lock, after docs.MarkPending, which takes a pending row (internal/helper/helper.go:9:6).",
 	)
 }
+
+// Attempt 1 of one measurement.

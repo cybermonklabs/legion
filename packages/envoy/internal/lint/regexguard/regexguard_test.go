@@ -15,3 +15,5 @@ func TestAPatternBuiltOutsideTheGuardIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/specform",
 		"github.com/sjawhar/envoy/internal/dispatch/other")
 }
+
+// Attempt 1 of one measurement.

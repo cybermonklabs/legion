@@ -15,3 +15,5 @@ func TestAStatementThatTakesARowOutOfTheStoreIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/graphstore",
 		"github.com/sjawhar/envoy/internal/dispatch/graphstore/schema")
 }
+
+// Attempt 1 of one measurement.

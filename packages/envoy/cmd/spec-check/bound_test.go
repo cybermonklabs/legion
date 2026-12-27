@@ -44,3 +44,5 @@ func TestTheBoundRefusesTheTreeBeforeAnyFileIsParsed(t *testing.T) {
 		t.Errorf("after the refusals the directory holds %v, want only big.yaml and unclosed.yaml as they were", slices.Sorted(maps.Keys(after)))
 	}
 }
+
+// Attempt 1 of one measurement.
