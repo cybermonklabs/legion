@@ -347,8 +347,26 @@ func (r *roundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (r *roundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// TraceBatchStart names a request's lone statement by its own text: the pool sends it in one round trip with the
+// statement that gives the connection the request's role and viewer.
 func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	r.record(ctx, "batch of "+strconv.Itoa(data.Batch.Len())+" statements")
+	queued, viewed := store.CallersStatements(data.Batch)
+	switch {
+	case viewed && len(queued) == 0:
+		r.record(ctx, data.Batch.QueuedQueries[0].SQL)
+		return ctx
+	case viewed && len(queued) == 1:
+		r.record(ctx, queued[0].SQL)
+		return ctx
+	}
+	r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
+	if ctx.Value(countedRead{}) != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, statement := range queued {
+			r.batched = append(r.batched, statement.SQL)
+		}
+	}
 	return ctx
 }
 
@@ -358,7 +376,6 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.batched = append(r.batched, data.SQL)
 	switch {
 	case data.Err != nil:
 	case data.SQL == localSettingSQL:

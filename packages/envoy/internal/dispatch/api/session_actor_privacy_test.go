@@ -516,8 +516,8 @@ type limitedMarkPageKey struct{}
 
 func (pages *limitedMarkPages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	reader, held := model.SocketReader(ctx)
-	if !held || reader.ID != accessRestricted || !strings.HasPrefix(data.SQL, eventSelect) ||
-		!strings.Contains(data.SQL, "where e.id = any($1::bigint[])") || len(data.Args) != 1 {
+	if !held || reader.ID != accessRestricted || !strings.Contains(data.SQL, eventSelect) ||
+		!strings.Contains(data.SQL, "where e.id = any($1::bigint[])") {
 		return ctx
 	}
 	ids, ok := data.Args[0].([]int64)

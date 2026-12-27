@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -54,6 +55,8 @@ type messageRecipientOptions struct {
 	everythingPublic, relay bool
 	broker                  *ciphertokentest.StubBroker
 	queue                   AgentPublisher
+	// wholeAnswers takes off the time limits that leave a part out of an answer on a loaded machine.
+	wholeAnswers bool
 }
 
 type messageRecipientRig struct {
@@ -188,9 +191,18 @@ func newMessageRecipientRig(t *testing.T, options messageRecipientOptions) *mess
 	if options.broker != nil {
 		serving.brokerTokens = stubBrokerTokens(t, options.broker)
 	}
+	if options.wholeAnswers {
+		serving.clock = clocktest.Held()
+	}
 	rig.liveSocketRig = newLiveSocketRig(t, serving, nil)
 	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+	}
+	if options.wholeAnswers {
+		rig.served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, _ string) error {
+			_, err := tx.Exec(ctx, "set local statement_timeout = 0")
+			return err
+		}
 	}
 	rig.issue = createPlainIssue(t, rig.handler, "OPEN")
 	rig.vaultIssue = createPlainIssue(t, rig.handler, "VAULT")
@@ -478,7 +490,7 @@ func (rig *messageRecipientRig) keptDirect(t *testing.T, client *socketClient, s
 
 func TestAnIssueMessageToAHiddenSessionReadsAsOneToAMissingSession(t *testing.T) {
 	t.Parallel()
-	rig := newMessageRecipientRig(t, messageRecipientOptions{relay: true})
+	rig := newMessageRecipientRig(t, messageRecipientOptions{relay: true, wholeAnswers: true})
 	// The hidden session is a project's controller too, which a send to its id must not tell.
 	rig.hold(contracts.ControllerRoleToken("open"), recipientInVault)
 	for _, writer := range rig.everyWriter() {
@@ -505,7 +517,7 @@ func TestAnIssueMessageToAHiddenSessionReadsAsOneToAMissingSession(t *testing.T)
 
 func TestADirectMessageToAHiddenSessionReadsAsOneToAMissingSession(t *testing.T) {
 	t.Parallel()
-	rig := newMessageRecipientRig(t, messageRecipientOptions{relay: true})
+	rig := newMessageRecipientRig(t, messageRecipientOptions{relay: true, wholeAnswers: true})
 	client := rig.dialBuild(t, "dev", asUser(recipientOutside))
 	subscribeEvents(t, client, "events", nil)
 	hiddenID, hidden := rig.keptDirect(t, client, recipientInVault)

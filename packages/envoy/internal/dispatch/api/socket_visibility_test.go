@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -106,6 +108,54 @@ func TestAFrameDroppedAtAnAccessChangeIsReadAgainUnderTheRole(t *testing.T) {
 		if event.ID == sentinel {
 			break
 		}
+	}
+}
+
+func TestAReplayReadBeforeARevokeIsReadAgainUnderTheRole(t *testing.T) {
+	t.Parallel()
+	const reader = "bob@example.com"
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", reader)
+	gate := storetest.NewStatementGate()
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: tracePublicSocketStore(t, database, gate), liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	public := createPlainIssue(t, rig.handler, "OPEN")
+	revoked := createPlainIssue(t, rig.handler, "VAULT")
+	hideSocketProject(t, rig)
+	seedExec(t, database, "a private project that the reader never sees", `
+		insert into projects (key, name, default_assignee, owner, visibility) values ('CELLAR', 'Cellar', 'alice', 'alice', 'private')
+	`)
+	seedMember(t, database, rig.served.deps, reader, "full", "VAULT")
+	client := rig.dialBuild(t, "dev", asUser(reader))
+	since := eventHead(t, database)
+	revokedID := seedEvents(t, database, revoked, 1, 0)
+	publicID := seedEvents(t, database, public, 1, 0)
+	read, resume := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "(select count(*) from (select 1 from events where id > $3 and id <= $1 order by id limit $4) as b) = $5")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		signalOnce(read)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	})
+	sendEventsSubscribe(t, client, "events", &since)
+	testwait.Receive(t, "the replay to have read its events", read)
+	accessWrite(t, database, "take the reader off VAULT", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.served.deps.Events, "VAULT", access.PrincipalPerson, reader, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	rig.served.socketAccess.Invalidate()
+	release()
+	if start := eventsStart(t, client, "events"); !start.ReplayComplete {
+		t.Fatalf("the replay across the revoke left out events: %+v", start)
+	}
+	if got := nextEventID(t, client, "events"); got != publicID {
+		t.Fatalf("the first event after the revoke = %d, want %d of OPEN; %d is of VAULT", got, publicID, revokedID)
 	}
 }
 

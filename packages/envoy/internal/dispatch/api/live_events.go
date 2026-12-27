@@ -101,7 +101,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		return
 	}
 	delivery := socketEventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.ended}
-	if !delivery.sendPage(ctx, replay.start, replay.events) {
+	if !delivery.sendPage(ctx, replay.start, replay.events, replay.scoped) {
 		return
 	}
 
@@ -136,7 +136,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if len(page) == 0 {
 					continue
 				}
-				if !delivery.sendPage(ctx, after, page) {
+				if !delivery.sendPage(ctx, after, page, false) {
 					return
 				}
 				after = page[len(page)-1].Event.ID
@@ -160,7 +160,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 		subscription.cancel()
 		subscription = next
-		if !delivery.sendPage(ctx, after, caughtUp.events) {
+		if !delivery.sendPage(ctx, after, caughtUp.events, caughtUp.scoped) {
 			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 			return
 		}
@@ -179,17 +179,22 @@ type socketEventDelivery struct {
 	ended  <-chan struct{}
 }
 
-func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []relayedEvent) bool {
+// scoped says that the caller read events for this reader under d.epoch, so they need no second read while it lasts.
+func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []relayedEvent, scoped bool) bool {
+	readIn := d.epoch
 	for len(events) > 0 {
 		if !d.refresh(ctx) {
 			return false
 		}
 		epoch := d.epoch
 		page := events[:min(len(events), maxEventPage)]
-		visible, err := d.visiblePage(page)
-		if err != nil {
-			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read events under the receiving viewer", err: err})
-			return false
+		visible := page
+		if !scoped || epoch != readIn {
+			var err error
+			if visible, err = d.visiblePage(page); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read events under the receiving viewer", err: err})
+				return false
+			}
 		}
 		if epochEnded(epoch) {
 			continue
@@ -404,6 +409,7 @@ var errSocketEventLogChanged = errors.New("the event log changed while recoverin
 
 type eventReplay struct {
 	events   []relayedEvent
+	scoped   bool
 	complete bool
 	start    int64
 	after    int64
@@ -585,7 +591,7 @@ func (s *server) scopedReplayThrough(ctx context.Context, from, published int64,
 		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded, Restricted: true})
 	}
 	lag.bytes = lagExactly(size)
-	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil
+	return eventReplay{events: replayed, scoped: true, complete: complete, start: from, after: published, lag: lag}, nil
 }
 
 func (s *server) resumeEvents(ctx context.Context, previous <-chan struct{}, after int64) (relaySubscription, eventReplay, eventsEnd) {
