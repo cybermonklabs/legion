@@ -83,7 +83,7 @@ const CHECK_CI_CASE_WORDS: Readonly<
   read_failed: "a read of CI did not answer",
   not_started: "the read of CI had not started",
   ambiguous:
-    "the CI runs of its name are of two or more workflow files, or stand in one suite where no recorded attempt tells them apart",
+    "the CI runs of its name ended and give no one outcome: runs of two or more workflow files, runs one suite's recorded attempts cannot tell apart, or two suites of one workflow file that give two outcomes",
 };
 
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
@@ -340,10 +340,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       ];
     case "subscription.removed":
       return ["Unsubscribed ", { sessionId: event.payload.session_id, storedTitle: undefined }];
-    case "subscription.remove_legacy_done":
-      return `Envoy listener's follow removed for the unsubscribe requested in event ${event.payload.request_event_id}`;
-    case "subscription.remove_refused":
-      return `Unsubscribe requested in event ${event.payload.request_event_id} refused: ${event.payload.code}`;
     case "ask.follower_added":
       return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
     case "ask.follower_removed":
@@ -385,6 +381,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         ? `${kept} for an hour and no session took it`
         : `${kept} and Envoy no longer held it to keep again`;
     }
+    case "workflow.report.accepted":
+      return "Run report accepted";
     case "step.recorded":
     case "plan.recorded":
       return `Event recorded: ${event.type}`;

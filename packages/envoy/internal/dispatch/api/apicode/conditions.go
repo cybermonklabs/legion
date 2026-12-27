@@ -31,6 +31,10 @@ var (
 	CommentMissing           = Condition{"comment missing"}
 	MessageMissing           = Condition{"message missing"}
 	HandoffMissing           = Condition{"handoff missing"}
+	RunReportInputInvalid    = Condition{"run report input invalid"}
+	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
+	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
@@ -215,18 +219,6 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
-	// RemovalSessionOutOfBounds is an unsubscription whose session id fails
-	// listenerwire.ValidCatchupDispatchSessionID while the native removal step is on.
-	RemovalSessionOutOfBounds = Condition{"unsubscription session id outside catch-up's bounds while the native removal step is on"}
-	// RemovalByUnprovenSession is the unsubscription of a session, where the native removal step
-	// is on, from a credential that proves no session and does not hold the person scope.
-	RemovalByUnprovenSession = Condition{"unsubscription by a credential that proves no session while the native removal step is on"}
-	// RemovalPending is an unsubscription recorded where the native removal step is on that
-	// catch-up has not yet confirmed: it stays pending, and the maintenance sweep finishes it.
-	RemovalPending = Condition{"unsubscription pending until catch-up confirms it"}
-	// RemovalRefusedByCatchUp is an unsubscription that catch-up refused for good where the native
-	// removal step is on: subscription.remove_refused ends its record.
-	RemovalRefusedByCatchUp = Condition{"unsubscription refused by catch-up"}
 	// RequestKeyNotReceiving is the caller's key under which this process reads no body
 	// (receivingBodies).
 	RequestKeyNotReceiving = Condition{"request key receiving no body"}
@@ -614,7 +606,7 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
-	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}

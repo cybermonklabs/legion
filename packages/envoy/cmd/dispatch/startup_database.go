@@ -13,8 +13,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -72,6 +70,10 @@ func (startup *startupState) openDatabase() {
 		case <-ctx.Done():
 			startup.exitBoot()
 		}
+		if _, err := database.DecideSearchRanking(ctx); err != nil {
+			slog.Error("dispatch: decide how keyword search ranks", "error", err)
+			startup.exitBoot()
+		}
 	} else {
 		database, err = openServerStore(ctx, boot)
 		if err != nil {
@@ -83,19 +85,14 @@ func (startup *startupState) openDatabase() {
 			os.Exit(1)
 		}
 	}
+	if err := settleSearchRanking(ctx, database); err != nil {
+		slog.Error("dispatch: settle how keyword search ranks", "error", err)
+		startup.exitBoot()
+	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		fmt.Fprintln(os.Stderr, err)
 		startup.exitBoot()
-	}
-	latch := api.NewLatch(database.Pool, boot.NativeRemovalStep, false, buildCommit, clock.Real(), startup.servedReader)
-	if recorded, err := latch.Start(ctx); err != nil {
-		slog.Warn("dispatch: read the native removal step's turn-on record at start", "error", err)
-	} else if err := turnOnRecordRefusal(boot, recorded); err != nil {
-		slog.Error("dispatch: refuse to start", "error", err)
-		startup.exitBoot()
-	} else if record, on := recorded.Record(); on && !boot.NativeRemovalStep {
-		slog.Warn(recordedStepLine, "turned_on_at", record.TurnedOnAt.UTC().Format(time.RFC3339Nano), "commit", record.Commit)
 	}
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: record the display tree build", "error", err)
@@ -183,7 +180,6 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}
 	startup.database = database
-	startup.latch = latch
 	startup.mergeWindow = mergeWindow
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
@@ -195,15 +191,6 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
-}
-
-const recordedStepLine = "dispatch: the native removal step's turn-on record exists, so the step is on although DISPATCH_NATIVE_REMOVAL_STEP is off"
-
-func turnOnRecordRefusal(boot bootConfig, recorded api.TurnOnState) error {
-	if recorded.On() && boot.NATSDisabled {
-		return errors.New("DISPATCH_NATS_DISABLED=1, but the native removal step's turn-on record exists: the step is on, so every follow removal asks catch-up over NATS; unset DISPATCH_NATS_DISABLED")
-	}
-	return nil
 }
 
 const textTreePartitionBootWindow = time.Minute
@@ -270,20 +257,11 @@ func explainMigrateError(err error) error {
 		return nil
 	}
 	s := store.ReadSQLState(err)
-	switch {
-	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
+	if s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`) {
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
-			err,
-		)
-	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
-		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
-		return fmt.Errorf(
-			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
-				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
-				"cloudsql.enable_pg_textsearch to on - not something retrying the migration fixes)",
 			err,
 		)
 	}

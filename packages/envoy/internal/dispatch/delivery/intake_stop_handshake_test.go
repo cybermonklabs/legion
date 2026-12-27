@@ -572,9 +572,9 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		})
 		row.hold.HoldWriteLock(t, row.conn)
 		letReconnectGoOn()
-		testwait.Until(t, "the reconnect callback to wait for nats.go's lock in socket admission before reporting the reconnect (bus.severableDialer.admit, nats.Conn.ConnectedServerId, control)", func() (string, bool) {
+		testwait.Until(t, "the reconnect callback to wait for nats.go's lock in the bus's handler at the connection's payload limit, which it reads before it reports the reconnect (bus.Client.noteConnection, nats.Conn.MaxPayload, control)", func() (string, bool) {
 			trace := goroutineTrace(callback)
-			return trace, parkedOnALock(trace) && strings.Contains(trace, ".(*Conn).ConnectedServerId(") && strings.Contains(trace, "envoy/internal/bus.(*severableDialer).admit(")
+			return trace, parkedOnALock(trace) && strings.Contains(trace, ".(*Conn).MaxPayload(") && strings.Contains(trace, "envoy/internal/bus.(*Client).noteConnection(")
 		})
 		testwait.Returns(t, "the client's Connection to answer while its reconnect callback waits for nats.go's lock (bus.Client.Connection): a callback that waits for nats.go's lock with the client's lock held keeps every call that takes the client's lock waiting until the write is let go", func() {
 			row.client.Connection()

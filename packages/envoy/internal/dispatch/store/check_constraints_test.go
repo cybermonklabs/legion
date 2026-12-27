@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -421,6 +422,7 @@ var checkKinds = map[string]checkClass{
 	"request_keys.request_keys_check1":                                                rowInvariant,
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
+	"search_builtin_ranking.search_builtin_ranking_singleton_check":                   singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
 	"search_items_bm25_terms.search_items_bm25_terms_elements":                        rowInvariant,
 	"search_items_bm25_terms_fill.search_items_bm25_terms_fill_singleton_check":       singleton,
@@ -453,6 +455,14 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_verdict":                                           rowInvariant,
 	"word_questions.word_questions_verdict_check":                                     onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
 	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
+	"workflow_run_launches.workflow_run_launches_launch_check":                        numericInvariant,
+	"workflow_run_launches.workflow_run_launches_place_check":                         numericInvariant,
+	"workflow_run_launches.workflow_run_launches_session_check":                       canonicalText,
+	"workflow_run_launches.workflow_run_launches_start_no_check":                      numericInvariant,
+	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                numericInvariant,
+	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
+	"workflow_run_reports.workflow_run_reports_rating_pair":                           rowInvariant,
+	"workflow_run_reports.workflow_run_reports_state_check":                           words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,
@@ -461,16 +471,6 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
-
-	"envoy_transfers_sighting.envoy_transfers_sighting_id_check":               singleton,
-	"native_removal_latch.native_removal_latch_id_check":                       singleton,
-	"native_removal_latch.native_removal_latch_setting_seen_check":             onlySQL("the turn-on record's write names the setting on, a literal of its statement; no Go set governs the stored value"),
-	"native_removal_turn_off.native_removal_turn_off_id_check":                 singleton,
-	"native_removal_turn_offs.native_removal_turn_offs_approval_check":         testedIn("api.TurnOffNativeRemoval refuses an approval whose link is blank (strings.TrimSpace)", "api.TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord"),
-	"native_removal_turn_offs.native_removal_turn_offs_approved_by_check":      testedIn("api.TurnOffNativeRemoval refuses an approval whose giver is blank (strings.TrimSpace)", "api.TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord"),
-	"server_processes.server_processes_native_removal_setting_check":           onlySQL("processes.nativeRemovalSetting writes on or off from the process's bool; no Go set lists the words"),
-	"unproven_session_removals.unproven_session_removals_kind_check":           onlySQL("api.server.unprovenRemovalKind writes one of its three kind constants; no Go set lists them"),
-	"unproven_session_removals_since.unproven_session_removals_since_id_check": singleton,
 }
 
 var (

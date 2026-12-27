@@ -32,13 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func init() {
-	runTests = func(m *testing.M) int {
-		const processes = 2
-		return storetest.RunProcesses(processes, processes, func(int) int {
-			return cmdtest.Main(m)
-		}, false)
-	}
+func TestMain(m *testing.M) {
+	const processes = 2
+	os.Exit(storetest.RunProcesses(processes, processes, func(int) int {
+		return cmdtest.Main(m)
+	}, false))
 }
 
 const (

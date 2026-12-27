@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,10 +18,10 @@ import (
 // HubGate is whether a service on the hub serves, by the build of the server its connection is on
 // (natsversion.HubRefusal): nil while the hub's rule does not check the service, which reads
 // nothing, and otherwise nil only while the rule passes that server's build; an error wraps
-// natsversion.ErrHubNotFixed or natsversion.ErrHubUnread. It checks once per admitted socket, at
-// the first Serving and after a reconnect or replacement, including one to the same server. It
-// reads no other server, so during a hub rollout a service can serve while a server that is not
-// fixed leads the streams it uses.
+// natsversion.ErrHubNotFixed or natsversion.ErrHubUnread. It checks once per server the connection
+// is on: at the first Serving, and again once a reconnect, or a client's replacement connection,
+// puts it on another server. It reads no other server, so during a hub rollout a service can serve
+// while a server that is not fixed leads the streams it uses.
 //
 // It reads the build from the INFO the server sent first when the bus dialled it, which the bus's
 // dialer keeps for each socket it hands nats.go (severableConn), since nats.go keeps no git_commit
@@ -31,48 +32,47 @@ import (
 type HubGate struct {
 	refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error
 
-	turn  chan struct{}
+	mu    sync.Mutex
 	links []*gateLink
 }
 
+// gateLink is one connection a gate checks. checked and server are the connection and the server
+// its last check read, and err that check's answer; server is "" when the check read no server,
+// and then the next Serving checks it again.
 type gateLink struct {
 	connection func() *nats.Conn
 	checked    *nats.Conn
-	socket     *hubSocket
+	server     string
 	err        error
-	read       natsversion.HubBuild
-	readErr    error
 }
 
 // errNoConnection is what a gate made with no connection answers, since it has no server to pass.
 var errNoConnection = fmt.Errorf("%w: the gate has no connection to the hub to check", natsversion.ErrHubUnread)
 
-var errHubSocketChanged = fmt.Errorf("%w: a connection left the socket its check passed", natsversion.ErrHubUnread)
-
-// NewHubGate is the gate of service over clients, its connections to the hub: each check reads the
-// connection a client holds then (Client.Connection), so a gate follows the replacement a client
-// dials after a close. A service with more than one connection to the hub passes each one, and
-// serves only while the server every one of them is on passes.
-func NewHubGate(service natsversion.Service, clients ...*Client) *HubGate {
+// NewHubGate is the gate of service, whose connections to the hub connections answer, each a
+// Client's Connection, which the client replaces after a close, or a connection Dial returned. A
+// service with more than one connection to the hub passes each one, and serves only while the
+// server every one of them is on passes.
+func NewHubGate(service natsversion.Service, connections ...func() *nats.Conn) *HubGate {
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return natsversion.HubRefusal(ctx, service, read)
-	}, clients)
+	}, connections)
 }
 
 // NewHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
 // until a release hold or the first fixed build, for a test of a service on the hub. t keeps it
 // out of a service's own code.
-func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, clients ...*Client) *HubGate {
+func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, connections ...func() *nats.Conn) *HubGate {
 	t.Helper()
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return rule.Refusal(ctx, service, read)
-	}, clients)
+	}, connections)
 }
 
-func newHubGate(refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error, clients []*Client) *HubGate {
-	g := &HubGate{refusal: refusal, turn: make(chan struct{}, 1)}
-	for _, client := range clients {
-		g.links = append(g.links, &gateLink{connection: client.Connection})
+func newHubGate(refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error, connections []func() *nats.Conn) *HubGate {
+	g := &HubGate{refusal: refusal}
+	for _, connection := range connections {
+		g.links = append(g.links, &gateLink{connection: connection})
 	}
 	return g
 }
@@ -82,160 +82,67 @@ func newHubGate(refusal func(context.Context, func(context.Context) (natsversion
 // again whenever it would serve after a connection event. A check waits out a reconnect, up to
 // natsversion.VersionWait or the end of ctx, and then answers natsversion.ErrNotConnected, wrapped.
 func (g *HubGate) Serving(ctx context.Context) error {
-	return g.serving(ctx, nil)
-}
-
-// ServingWithBuilds runs Serving and reports each connection's build by its zero-based position.
-// A judged connection reports the socket that supplied its verdict, even if it has since closed.
-// A connection the rule did not read is observed without waiting.
-// observed runs under the gate's turn and must not call the gate.
-func (g *HubGate) ServingWithBuilds(ctx context.Context, observed func(int, natsversion.HubBuild, error)) error {
-	return g.serving(ctx, observed)
-}
-
-func (g *HubGate) serving(ctx context.Context, observed func(int, natsversion.HubBuild, error)) error {
-	select {
-	case g.turn <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	defer func() { <-g.turn }()
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if len(g.links) == 0 {
 		return errNoConnection
 	}
-	var verdict error
-	judged := 0
 	for _, link := range g.links {
-		verdict = g.check(ctx, link)
-		judged++
-		if verdict != nil {
-			break
+		if err := g.check(ctx, link); err != nil {
+			return err
 		}
 	}
-	if observed != nil {
-		for i, link := range g.links {
-			if i < judged && (link.socket != nil || link.readErr != nil) {
-				observed(i, link.read, link.readErr)
-				continue
-			}
-			build, err := currentHubBuild(link.connection())
-			observed(i, build, err)
-		}
-	}
-	if verdict == nil {
-		for _, link := range g.links {
-			if link.socket != nil && !link.stands() {
-				verdict = errHubSocketChanged
-				break
-			}
-		}
-	}
-	return verdict
+	return nil
 }
 
-func (link *gateLink) stands() bool {
-	conn := link.connection()
-	if conn != link.checked {
-		return false
-	}
-	socket, _ := currentHubSocket(conn)
-	return socket == link.socket
-}
-
+// check is link's answer: its last one while the connection is still on the server that check
+// read, and otherwise a new check of the server it is on.
 func (g *HubGate) check(ctx context.Context, link *gateLink) error {
 	conn := link.connection()
-	if socket, err := currentHubSocket(conn); err == nil && conn == link.checked && socket == link.socket {
+	server := conn.ConnectedServerId()
+	if server != "" && conn == link.checked && server == link.server {
 		return link.err
 	}
-	var socket *hubSocket
-	var read natsversion.HubBuild
-	var readErr error
-	err := g.refusal(ctx, func(ctx context.Context) (natsversion.HubBuild, error) {
-		socket, readErr = connectedHubSocket(ctx, conn)
-		if readErr != nil {
-			return natsversion.HubBuild{}, readErr
-		}
-		read, readErr = socketHubBuild(socket)
-		return read, readErr
+	server = ""
+	link.err = g.refusal(ctx, func(ctx context.Context) (natsversion.HubBuild, error) {
+		build, id, err := connectedHubBuild(ctx, conn)
+		server = id
+		return build, err
 	})
-	if ctx.Err() == nil {
-		link.checked, link.socket, link.err, link.read, link.readErr = conn, socket, err, read, readErr
-	}
-	return err
+	link.checked, link.server = conn, server
+	return link.err
 }
 
-func currentHubSocket(conn *nats.Conn) (*hubSocket, error) {
-	if conn == nil {
-		return nil, errNoConnection
-	}
-	dialer, ok := conn.Opts.CustomDialer.(*severableDialer)
-	if !ok {
-		return nil, errors.New("the connection was not dialled by the bus, so no INFO of its server was kept")
-	}
-	socket := dialer.current()
-	if socket == nil {
-		return nil, fmt.Errorf("%w: it reported no server", natsversion.ErrNotConnected)
-	}
-	return socket, nil
-}
-
-func currentHubBuild(conn *nats.Conn) (natsversion.HubBuild, error) {
-	socket, err := currentHubSocket(conn)
-	if err != nil {
-		return natsversion.HubBuild{}, err
-	}
-	return socketHubBuild(socket)
-}
-
+// hubBuildPoll is how often connectedHubBuild looks again at a connection that is not connected.
 const hubBuildPoll = 20 * time.Millisecond
 
-func connectedHubSocket(ctx context.Context, conn *nats.Conn) (*hubSocket, error) {
-	if conn == nil {
-		return nil, errNoConnection
-	}
+// connectedHubBuild is the build the INFO of the server conn is connected to named, and that
+// server's id, from the latest socket the bus dialled to that server (severableDialer.serverINFO),
+// found by the server id conn reports, so after a reconnect to another server it reads that one.
+func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBuild, string, error) {
 	dialer, ok := conn.Opts.CustomDialer.(*severableDialer)
 	if !ok {
-		return nil, errors.New("the connection was not dialled by the bus, so no INFO of its server was kept")
+		return natsversion.HubBuild{}, "", errors.New("the connection was not dialled by the bus, so no INFO of its server was kept")
 	}
 	ctx, cancel := context.WithTimeout(ctx, natsversion.VersionWait)
 	defer cancel()
 	for {
-		if socket := dialer.current(); socket != nil {
-			return socket, nil
+		if id := conn.ConnectedServerId(); id != "" {
+			info := dialer.serverINFO(id)
+			if info == nil {
+				return natsversion.HubBuild{}, id, fmt.Errorf("the server %s sent no INFO the bus could read before TLS when it was dialled", id)
+			}
+			return natsversion.HubBuild{Version: info.Version, GitCommit: info.GitCommit}, id, nil
 		}
-		if dialer.ended.Load() {
-			return nil, errors.New("the NATS connection is closed and not connected")
+		if conn.IsClosed() {
+			return natsversion.HubBuild{}, "", errors.New("the NATS connection is closed and not connected")
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("%w: it reported no server within the wait (%w)", natsversion.ErrNotConnected, ctx.Err())
+			return natsversion.HubBuild{}, "", fmt.Errorf("%w: it reported no server within the wait (%w)", natsversion.ErrNotConnected, ctx.Err())
 		case <-time.After(hubBuildPoll):
 		}
 	}
-}
-
-func socketHubBuild(socket *hubSocket) (natsversion.HubBuild, error) {
-	info := socket.info.Load()
-	if info == nil {
-		return natsversion.HubBuild{}, errors.New("the server sent no INFO the bus could read before TLS when it was dialled")
-	}
-	if info.unread {
-		return natsversion.HubBuild{}, fmt.Errorf("the server %s sent an INFO whose version or git_commit the bus cannot read", info.ID)
-	}
-	return natsversion.HubBuild{Version: info.Version, GitCommit: info.GitCommit}, nil
-}
-
-func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBuild, string, error) {
-	socket, err := connectedHubSocket(ctx, conn)
-	if err != nil {
-		return natsversion.HubBuild{}, "", err
-	}
-	build, err := socketHubBuild(socket)
-	id := ""
-	if info := socket.info.Load(); info != nil {
-		id = info.ID
-	}
-	return build, id, err
 }
 
 // serverINFO is what a HubGate reads of the INFO a server sends first: its id, which
@@ -244,7 +151,21 @@ type serverINFO struct {
 	ID        string `json:"server_id"`
 	Version   string `json:"version"`
 	GitCommit string `json:"git_commit"`
-	unread    bool
+}
+
+// serverINFO is the INFO of the server whose id is id from the latest socket the dialer holds of
+// that server, or nil for none.
+func (d *severableDialer) serverINFO(id string) *serverINFO {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := len(d.open) - 1; i >= 0; i-- {
+		if conn := d.open[i].Value(); conn != nil {
+			if info := conn.info.Load(); info != nil && info.ID == id {
+				return info
+			}
+		}
+	}
+	return nil
 }
 
 // infoLineMax bounds the first line a socket keeps: far past a hub's INFO, whose longest part is
@@ -284,14 +205,9 @@ func (f *firstLine) add(read []byte) *serverINFO {
 		return nil
 	}
 	var info serverINFO
-	if err := json.Unmarshal(line[len(infoPrefix):], &info); err != nil {
-		var server struct {
-			ID string `json:"server_id"`
-		}
-		if json.Unmarshal(line[len(infoPrefix):], &server) != nil || server.ID == "" {
-			return nil
-		}
-		return &serverINFO{ID: server.ID, unread: true}
+	err := json.Unmarshal(line[len(infoPrefix):], &info)
+	if err != nil {
+		return nil
 	}
 	return &info
 }

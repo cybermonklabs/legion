@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 func natsSeeds(t *testing.T) (user, account, curve string, seeds []string) {
@@ -258,7 +257,7 @@ func TestNATSCalloutSettings(t *testing.T) {
 		"an account that is a prefixed nkey seed":      "acct_" + seed,
 		"an account that is an nkey seed split by '-'": seed[:29] + "-" + seed[29:],
 		"an account that is a URL":                     (&url.URL{Scheme: "nats", User: url.UserPassword("svc", password), Host: "hub-b:4222"}).String(),
-		"the account JetStream sits in":                natslayout.JetStreamAccount,
+		"the account JetStream sits in":                JetStreamNATSAccount,
 	}
 	for name, raw := range accountRefusals {
 		t.Run(name, func(t *testing.T) {
@@ -268,7 +267,7 @@ func TestNATSCalloutSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), NATSAccountVariable) {
 				t.Fatalf("want a refusal naming %s, got %v", NATSAccountVariable, err)
 			}
-			if raw != natslayout.JetStreamAccount && strings.Contains(err.Error(), raw) {
+			if raw != JetStreamNATSAccount && strings.Contains(err.Error(), raw) {
 				t.Fatalf("the refusal prints the value it refused: %v", err)
 			}
 		})

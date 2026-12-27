@@ -7,11 +7,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "topology",
     srcs = [
-        "catchup_names.go",
-        "context_source.go",
-        "control_names.go",
-        "fanout_names.go",
-        "fixed_infra-8632.go",
         "fixed_infra-9512.go",
         "intake.go",
         "stored_record_bytes.go",
@@ -31,7 +26,6 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
-        "fixed_infra-8632_test.go",
         "fixed_infra-9512_live_test.go",
         "fixed_infra-9512_test.go",
         "topology_test.go",
@@ -41,12 +35,9 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/topology",
-        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 

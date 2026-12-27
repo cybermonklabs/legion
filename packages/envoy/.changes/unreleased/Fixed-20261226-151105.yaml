@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Catch-up's refund and full-store live checks inspect completed failure outcomes
-  instead of waiting for an expected log line or retry that a faulty build omits.
-  Live expiry checks isolate server enforcement on the witnessed sending socket
-  and match late content to both server ingress and the receiving session.
-time: 2026-12-26T15:11:05Z

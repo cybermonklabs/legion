@@ -217,7 +217,6 @@ Do not copy a PostgreSQL 16 data directory or stale seed/replay metadata into th
 | `LOADTEST_ROOT` | `${TMPDIR:-/tmp}/dispatch-loadtest` | The directory that holds all the stack's state, binaries and step output. On a Legion pod, `$TMPDIR` is `/legion/scratch/tmp`, the issue's volume. |
 | `LOADTEST_SRC` | The checkout that holds the script | The checkout that `stack.sh setup` builds `envoy-listener` and `loadgen` from, and `envoy-dispatch` unless `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT` names another. |
 | `LOADTEST_DISPATCH_SRC` | `LOADTEST_SRC` | The checkout that `stack.sh setup` builds `envoy-dispatch` from. It need not hold this package (Before and after across commits, below). `build-info`, `meta.json` and `seed.meta.json` record its commit. |
-| `LOADTEST_BINARIES` | unset | A directory that holds `envoy-dispatch`, `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets`, `loadgen` and `nats-server`, each an executable file built from `LOADTEST_DISPATCH_SRC`'s checkout (`nats-server` at the release `packages/envoy/go.mod` pins), which `stack.sh setup` copies into `$LOADTEST_ROOT/bin` in place of building them; it still writes `bin/envoy-dispatch.json` from that checkout. A directory short of one, a `nats-server` of another release, or `LOADTEST_DISPATCH_COMMIT` beside it is refused. `//packages/envoy/cmd/dispatch/stepsetting:stepsetting_loadtest_test` starts the stack this way. |
 | `LOADTEST_PG_BINDIR` | `stack.json`'s `pg_bindir`, else `/usr/lib/postgresql/18/bin` | A native PostgreSQL 18 bin directory with the server, clients and required extensions. `setup` records its physical path as `pg_bindir` and its server version as `postgres_version`. Later setup/start/reset/replay and shared SQL calls reuse it with the override unset. A conflicting override is refused. No wheel or system-client fallback is used. |
 | `LOADTEST_PG_PORT` | `B + 10k` | The Postgres port. |
 | `LOADTEST_PROXY_PORT` | `B + 1 + 10k` | The latency proxy port. |
@@ -967,7 +966,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`, or with `LOADTEST_BINARIES` copies them and `nats-server` from that directory (Environment, above). Writes `bin/envoy-dispatch.json`, including whether the built tree supports `migrate` (`migrate_step`). Without `LOADTEST_BINARIES`, builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` pins for it. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, including whether the built tree supports `migrate` (`migrate_step`). Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` pins for it. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -2871,7 +2870,7 @@ Dispatch binary (`$LOADTEST_ROOT/bin/envoy-dispatch` until the next `stack.sh se
 | `edits` | Edit requests by derivation: `diff`, `substitute`. |
 | `inflight_at_end`, `timeouts` | Actions in flight at the window end; actions that hit the 60 s deadline. |
 | `saturated`, `saturated_reasons` | Saturated when Dispatch's 5 s cores reach 0.9 × `saturation_cores` in at least 10% of the window's samples (`dispatch_cpu`), an action timed out (`timeouts`), or more than 20 actions were in flight at the end (`inflight_at_end`). |
-| `saturation_cores`, `saturation_cores_from` | The cores the CPU criterion was measured against: the least of Dispatch's `GOMAXPROCS`, the box's nproc and the cgroup's CPU quota in cores, and which of the three set it (`gomaxprocs`, `nproc`, `cgroup_cpu_max` on a cgroup v2 box or `cgroup_cpu_quota` on a cgroup v1 one). `--gomaxprocs 3` on a 2-core pod is measured against 2 cores, not 3. |
+| `saturation_cores`, `saturation_cores_from` | The cores the CPU criterion was measured against: the least of Dispatch's `GOMAXPROCS`, the number of CPUs Dispatch's process may run on (its affinity mask: `LOADTEST_SERVER_CPUS` when that is set, whatever list the generator has, else the box's nproc) and the cgroup's CPU quota in cores, and which of the three set it (`gomaxprocs`, `nproc`, `cgroup_cpu_max` on a cgroup v2 box or `cgroup_cpu_quota` on a cgroup v1 one). `--gomaxprocs 3` on a 2-core pod is measured against 2 cores, not 3. |
 | `roster` | Sessions registered. |
 | `roster_skipped` | Bundle roster ids the listener refuses as a session key, replaced by synthetic ids. |
 | `doc_order_waits` | Writes that found the previous write on their document still running and waited for it (Sending, above). |
@@ -4103,18 +4102,19 @@ copy holds the harness's synthetic seed and, for the replay, INFRA-639's seed of
 on the copy, below). It takes no production credential: every token and password is random and
 made for the run.
 
-Every pod of the copy (each Deployment's and StatefulSet's pod template, and the bare runner pod)
-also carries the label `theorem.dev/omp-session=<session>`, the session that ran `up`, so the
-compute spend accounting (`agent_spend`) charges the copy's cost to that session. The session is
-the first of `OMP_SESSION_ID`, `DISPATCH_SESSION_ID` and `PI_SESSION_ID` that is set and not
-empty, the order this repository's builds Jobs take for theirs. `up` records it in `state.json`
-(`session`), and every render of a manifest takes it from there, so the pods a later command of
-the run makes (`db-size`'s Postgres, `redeploy`'s Dispatch) carry the session that ran `up`,
-whoever runs them. `up` refuses, before it creates anything, a value that is not a Kubernetes
-label value (at most 63 characters: letters, digits, `-`, `_` and `.`, beginning and ending with
-a letter or digit), naming the variable. With none of the three set (a person running
-`cluster.sh` by hand), `up` says so in one note, `state.json` records `session` null, and no pod
-carries the label.
+Set `LOADTEST_BILLING_LABEL_KEY` in the deployment that starts `cluster.sh up` or `cluster.sh all` to label the copy's pods for spend attribution.
+When your installation provides a load-test launcher, invoke `up`, `all` and later commands through it to use that installation's billing settings.
+For example, `LOADTEST_BILLING_LABEL_KEY=accounting.example/session` uses that key on each Deployment, StatefulSet and Job pod template and the bare runner pod.
+The drive Job also carries the label on the Job itself.
+The first nonempty value among `OMP_SESSION_ID`, `DISPATCH_SESSION_ID` and `PI_SESSION_ID` supplies the label value.
+The key must be a Kubernetes label key outside the copy's own `dispatch-loadtest/` and `app.kubernetes.io/` prefixes and `helm.sh/chart`.
+The session must be a Kubernetes label value of at most 63 characters, beginning and ending with a letter or digit.
+`up` refuses an invalid key or session and refuses a configured key without a session before it creates anything.
+The run records `billing_label_key` and `session` in `state.json`, so `db-size`, `redeploy` and the open-documents drive reuse the starting command's label.
+An unset or empty key leaves the copy unlabeled for billing.
+Pass `--attribute-spend` to `up` or `all` when the deployment requires attribution and should refuse to start without a key.
+If an existing run's `state.json` has a session and lacks the billing key field, supply the deployment's existing key in `LOADTEST_BILLING_LABEL_KEY` to each command that renders a manifest for that run.
+This includes `db-size`, `redeploy`, `open-docs`, and `step` or `replay` with `--open-docs`.
 
 #2402's server change serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service
 `dispatch-metrics`). The copy passes that address as `-metrics` to its `loadgen` commands. On a
@@ -4899,8 +4899,8 @@ its cores and working set from `cgroup.json`. It also holds:
 If that production tag is missing, it tries `envoy:test-<full sha>`.
 If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
 
-To publish images for a test, run `gh workflow run release.yaml --ref <branch-or-tag>` on the non-main ref with the loadtest code you want to run.
-Wait for the `Publish test images · <full sha>` run and use its `ghcr.io/cybermonklabs/legion/loadtest@sha256:…` digest for `cluster.sh run-job --image` on a ref that provides that command.
+To publish images for a test, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` with the commit that contains the loadtest code.
+Wait for the `Publish test images · build <run-id>` run for the build. On a ref that provides `cluster.sh run-job`, pass its `ghcr.io/cybermonklabs/legion/loadtest@sha256:…` digest to `--image`.
 
 ### Clean up after a killed run
 

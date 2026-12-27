@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 const NATSServicesVariable = "BROKER_NATS_SERVICES"
@@ -22,26 +21,24 @@ const NATSServicesVariable = "BROKER_NATS_SERVICES"
 type NATSServiceKind string
 
 const (
-	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
-	NATSListener          NATSServiceKind = natsgrant.KindListener
-	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
-	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
-	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
-	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
-	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
-	NATSProofFrontier     NATSServiceKind = natsgrant.KindProofFrontier
-	NATSStepDown          NATSServiceKind = natsgrant.KindStepDown
-	NATSOSSVFind          NATSServiceKind = natsgrant.KindOSSVFind
-	NATSOSSVFindConsumers NATSServiceKind = natsgrant.KindOSSVFindConsumers
-	NATSOperator          NATSServiceKind = natsgrant.KindOperator
-	NATSProbe             NATSServiceKind = natsgrant.KindProbe
-	NATSEdgeListener      NATSServiceKind = natsgrant.KindEdgeListener
-	NATSTopology          NATSServiceKind = natsgrant.KindTopology
-	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
-	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
-	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
-	NATSCatchupStore      NATSServiceKind = natsgrant.KindCatchupStore
-	NATSCatchupAnswer     NATSServiceKind = natsgrant.KindCatchupAnswer
+	NATSDispatch          NATSServiceKind = "dispatch"
+	NATSListener          NATSServiceKind = "listener"
+	NATSWebhookListener   NATSServiceKind = "webhook-listener"
+	NATSIntakeReceiver    NATSServiceKind = "intake-receiver"
+	NATSDaemon            NATSServiceKind = "daemon"
+	NATSMeasure           NATSServiceKind = "measure"
+	NATSJSRead            NATSServiceKind = "jsread"
+	NATSProofFrontier     NATSServiceKind = "proof-frontier"
+	NATSStepDown          NATSServiceKind = "stepdown"
+	NATSOSSVFind          NATSServiceKind = "ossv-find"
+	NATSOSSVFindConsumers NATSServiceKind = "ossv-find-consumers"
+	NATSOperator          NATSServiceKind = "operator"
+	NATSProbe             NATSServiceKind = "probe"
+	NATSEdgeListener      NATSServiceKind = "edge-listener"
+	NATSTopology          NATSServiceKind = "topology"
+	NATSConsumerAge       NATSServiceKind = "consumer-age"
+	NATSConsumerDrill     NATSServiceKind = "consumer-drill"
+	NATSCaptureRead       NATSServiceKind = "capture-read"
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -49,7 +46,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
-	NATSConsumerDrill: false, NATSCaptureRead: false, NATSCatchupStore: false, NATSCatchupAnswer: true,
+	NATSConsumerDrill: false, NATSCaptureRead: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
@@ -85,27 +82,9 @@ func (s NATSService) User() string {
 		return natscred.StepDownUser
 	case NATSCaptureRead:
 		return string(NATSCaptureRead)
-	case NATSCatchupStore:
-		return natscred.CatchupStoreUser
-	case NATSCatchupAnswer:
-		return natscred.CatchupAnswerUser
 	default:
 		return natscred.ServiceUser
 	}
-}
-
-func (s NATSService) Users() []string {
-	if s.Kind == NATSOperator {
-		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
-	}
-	return []string{s.User()}
-}
-
-func (s NATSService) HasUser(user string) bool {
-	if s.Kind == NATSOperator {
-		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
-	}
-	return user == s.User()
 }
 
 const (
@@ -124,18 +103,14 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		if err != nil {
 			return nil, err
 		}
-		users := entry.Users()
-		for _, user := range users {
-			if other, twice := seen[asked{user, entry.Account.Address}]; twice {
-				return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, user)
-			}
+		key := asked{entry.User(), entry.Account.Address}
+		if other, twice := seen[key]; twice {
+			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, entry.User())
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
-		for _, user := range users {
-			seen[asked{user, entry.Account.Address}] = text
-		}
+		seen[key] = text
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}
@@ -144,7 +119,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the machine id of a catchup-answer entry the catch-up identity its grant names, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, catchup-store, catchup-answer, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -168,11 +143,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		if !natsgrant.ServiceMachineID(machineID) {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that is empty or holds a wildcard, a space or a control character", NATSServicesVariable, text)
 		}
-		if entry.Kind == NATSCatchupAnswer {
-			if _, err := natsgrant.CatchupAnswer(machineID); err != nil {
-				return NATSService{}, fmt.Errorf("%s entry %q names a catch-up identity that is not one NATS subject token, which the catchup-answer grant's reply prefix takes: %w", NATSServicesVariable, text, err)
-			}
-		} else if err := bus.CheckListenerMachineID(machineID); err != nil {
+		if err := bus.CheckListenerMachineID(machineID); err != nil {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID

@@ -13,12 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
 	envoyAccount     = "ENVOY"
-	jetStreamAccount = natslayout.JetStreamAccount
+	jetStreamAccount = config.JetStreamNATSAccount
 )
 
 func connectWithServiceToken(t *testing.T, url, raw string) (*nats.Conn, error) {

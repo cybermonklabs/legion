@@ -1,10 +1,6 @@
 package natsgrant
 
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/bus"
-)
+import "strings"
 
 func Grants(sessionID string, machineIDs, projects []string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
@@ -31,17 +27,6 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CaptureRead()":       CaptureRead(),
 		"HoldProbe()":         HoldProbe(),
-		"HoldCensus()":        HoldCensus(),
-		"HeldDaemon()":        HeldDaemon(),
-		"HeldSession()":       HeldSession(),
-		"HeldAPI(Measure())":  HeldAPI(Measure()),
-		"HeldAPI(JSRead())":   HeldAPI(JSRead()),
-		"HeldAPI(StepDown())": HeldAPI(StepDown()),
-		"CatchupStore()":      CatchupStore(),
-
-		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
-		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
-		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["ProofFrontier("+list+")"] = frontier
@@ -60,9 +45,6 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		grants["Dispatch("+id+")"] = Dispatch(id)
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
-		if answer, err := CatchupAnswer(id); err == nil {
-			grants["CatchupAnswer("+id+")"] = answer
-		}
 	}
 	return grants, nil
 }

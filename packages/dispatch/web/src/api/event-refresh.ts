@@ -851,6 +851,7 @@ function issueWriteTargets(
         when: (data) => {
           if (!Array.isArray(data)) return true;
           if (data.length < 2 || names?.length === 0) return false;
+          // A status or rank change matters only when two options tie in the picker.
           return data.some((label: unknown, index) => {
             if (typeof label !== "string" || names?.includes(label) === false) return false;
             const spelling = label.trim();
@@ -1005,8 +1006,6 @@ export const QUESTION_MAP_RULES: Record<
   "settings.repo_project.updated": "none",
   "settings.spec_source.updated": "none",
   "step.recorded": "none",
-  "subscription.remove_legacy_done": "none",
-  "subscription.remove_refused": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1016,6 +1015,7 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "workflow.report.accepted": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1317,11 +1317,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ) {
     return [];
   }
-  if (
-    event.type === "subscription.remove_requested" ||
-    event.type === "subscription.remove_legacy_done" ||
-    event.type === "subscription.remove_refused"
-  ) {
+  if (event.type === "subscription.remove_requested") {
     return [];
   }
   if (
@@ -1585,7 +1581,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status") {
+  if (event.type === "child.status" || event.type === "workflow.report.accepted") {
     return targets;
   }
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);

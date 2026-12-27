@@ -29,7 +29,6 @@ const imageStartTries = 5
 
 func startImage(t testing.TB, image, config string, serverArgs []string) string {
 	t.Helper()
-	image = declaredImage(t, image)
 	local, err := localDaemon(context.Background())
 	if err != nil {
 		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)

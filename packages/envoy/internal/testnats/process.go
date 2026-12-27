@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,13 +115,6 @@ func StartProcess(t testing.TB, binary, helper string, env ...string) (*Process,
 	return startProcess(t, helper, binary, []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v", helperTimeoutArg(t)}, env)
 }
 
-func withoutShard(environ []string) []string {
-	return slices.DeleteFunc(environ, func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		return key == "TEST_TOTAL_SHARDS" || key == "TEST_SHARD_INDEX" || key == "TEST_SHARD_STATUS_FILE"
-	})
-}
-
 func startProcess(t testing.TB, name, binary string, args, env []string) (*Process, string) {
 	t.Helper()
 	program := binary
@@ -142,7 +134,7 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 	}
 
 	cmd := exec.Command(program, args...)
-	cmd.Env = append(withoutShard(os.Environ()), env...)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdin = inR
 	cmd.Stdout = outW
 	cmd.Stderr = outW

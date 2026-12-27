@@ -116,11 +116,9 @@ func startStagedHub(t *testing.T, prepare func() *stagedHub) *stagedHub {
 		h = prepare()
 		started := make([]*cmdtest.Process, 0, len(h.servers))
 		for _, s := range h.servers {
-			h.launch(t, s)
+			err := h.tryStart(t, s)
 			started = append(started, s.proc)
-		}
-		for _, s := range h.servers {
-			if err := h.awaitStarted(t, s); err != nil {
+			if err != nil {
 				return started, err
 			}
 		}
@@ -164,21 +162,23 @@ func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	writeRouteServerConf(t, h.renders[stage], s.dir, "127.0.0.1", s.route, local)
 }
 
-func (h *stagedHub) launch(t *testing.T, s *stagedServer) {
+func (h *stagedHub) start(t *testing.T, s *stagedServer) {
+	t.Helper()
+	require.NoError(t, h.tryStart(t, s))
+}
+
+func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
 	cmd.Env = append(withoutRouteVars(os.Environ()), append(s.vars, "TZ=UTC")...)
 	s.startedAt = time.Now().UTC().Truncate(time.Second)
-	s.proc = startLogged(t, s.name, cmd)
-	s.stamps = stampOutput(s.proc)
-}
-
-func (h *stagedHub) awaitStarted(t *testing.T, s *stagedServer) error {
-	t.Helper()
-	if err := awaitReady(t, s.name, s.proc, listeningForRoutes(s.route)); err != nil {
-		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, s.proc.Output.String())
+	p := startLogged(t, s.name, cmd)
+	s.proc = p
+	s.stamps = stampOutput(p)
+	if err := awaitReady(t, s.name, p, listeningForRoutes(s.route)); err != nil {
+		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, p.Output.String())
 	}
-	out := s.proc.Output.String()
+	out := p.Output.String()
 	s.client = natsListenPort(t, out, "Listening for client connections on "+s.host+":")
 	s.monitor = natsListenPort(t, out, "Starting http monitor on "+s.host+":")
 	return nil
@@ -245,8 +245,7 @@ func (h *stagedHub) restart(t *testing.T, s *stagedServer) {
 	s.proc.WaitExit(t, "SIGKILL")
 	s.restarts++
 	time.Sleep(time.Second)
-	h.launch(t, s)
-	require.NoError(t, h.awaitStarted(t, s))
+	h.start(t, s)
 	h.awaitMesh(t)
 }
 

@@ -299,10 +299,6 @@ function describe(
         { sessionId: event.payload.session_id, storedTitle: undefined },
         " from notifications",
       ];
-    case "subscription.remove_legacy_done":
-      return `removed the Envoy listener's follow for the unsubscribe requested in event ${event.payload.request_event_id}`;
-    case "subscription.remove_refused":
-      return `could not unsubscribe: the request in event ${event.payload.request_event_id} was refused with ${event.payload.code}`;
     case "ask.follower_added":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed an ask"
@@ -361,6 +357,8 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    case "workflow.report.accepted":
+      return "submitted a run report";
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;

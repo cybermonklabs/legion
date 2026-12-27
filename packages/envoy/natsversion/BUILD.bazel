@@ -38,6 +38,5 @@ go_test(
 go_tagged_test(
     name = "natsversion_hubruletest_test",
     of = "natsversion_test",
-    deadline = 60,
     tag = "hubruletest",
 )

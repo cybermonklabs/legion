@@ -93,6 +93,37 @@ def check(args):
     check_checkout(args.tested_checkout, args.output, request_at(args.output))
 
 
+def cache(args):
+    sha = request_at(args.output)["tested_sha"]
+    repository = os.environ["GITHUB_REPOSITORY"]
+
+    def ask(path):
+        return json.loads(subprocess.check_output(["gh", "api", f"repos/{repository}/{path}"], text=True))
+
+    def heads_at_the_commit(branch):
+        return (
+            isinstance(branch, dict) and isinstance(branch.get("name"), str) and branch["name"] != ""
+            and isinstance(branch.get("commit"), dict) and branch["commit"].get("sha") == sha
+        )
+
+    branches = ask(f"commits/{sha}/branches-where-head")
+    if not isinstance(branches, list) or not all(map(heads_at_the_commit, branches)):
+        raise ValueError(f"GitHub answered with no list of branches whose head is {sha}")
+    use = bool(branches)
+    if not use:
+        comparison = ask(f"compare/main...{sha}?per_page=1")
+        standing = comparison.get("status") if isinstance(comparison, dict) else None
+        if standing not in ("ahead", "behind", "diverged", "identical"):
+            raise ValueError(f"GitHub did not say where {sha} stands against main")
+        use = standing in ("behind", "identical")
+    write_json(args.output / "cache.json", {"tested_sha": sha, "shared_cache": use})
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"use={str(use).lower()}\n")
+    print(f"shared build cache for {sha}: " + (
+        "used" if use else f"not used, since the commit is neither the head of a branch of {repository} nor on main"
+    ))
+
+
 def run(args):
     request = request_at(args.output)
     check_checkout(args.tested_checkout, args.output, request)
@@ -148,13 +179,13 @@ def run(args):
     )
     (args.output / "testlogs-path").write_text(logs.strip() + "\n")
     command = [
-        "bazel", "test", "--config=ci",
+        "bazel", "test", "--config=ci", "--nocache_test_results",
         f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
         f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
         "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
         f"--build_event_json_file={args.output / 'bep.json'}",
         "--build_event_json_file_path_conversion=false",
-        "--remote_download_outputs=all",
+        "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml)$", "--jobs=64",
         *request["labels"],
     ]
     write_json(args.output / "command.json", command)
@@ -284,8 +315,6 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
         or identity not in completed[(label, configuration)]
     ):
         raise ValueError("missing configured/completed Go result binding")
-    if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
-        raise ValueError("Go result was reused, not executed")
     root = report_root(destination / "test.xml")
     if generated_wrapper(root):
         raise ValueError("Bazel-generated wrapper is not native Go case evidence")
@@ -487,7 +516,7 @@ def read_bep_event(line):
     if "code" in finished.get("exitCode", {}):
         bep_integer(finished["exitCode"]["code"], "exitCode code", INT32_MIN, INT32_MAX)
     summary = event.get("testSummary", {})
-    for name in ("totalRunCount", "runCount", "shardCount"):
+    for name in ("totalRunCount", "runCount", "shardCount", "totalNumCached"):
         if name in summary:
             bep_integer(summary[name], f"testSummary {name}", 0, INT32_MAX)
     result = event.get("testResult", {})
@@ -653,6 +682,8 @@ def collect(args):
             errors.append(f"{label}: missing or non-passing test summary")
         if not attempts or summary.get("totalRunCount") != len(attempts):
             errors.append(f"{label}: missing test attempts")
+        if summary.get("totalNumCached", 0) > 0:
+            errors.append(f"{label}: summary counts a result that was reused, not executed")
         package, target = label[2:].split(":")
         seen = set()
         for identity, result in attempts:
@@ -667,6 +698,8 @@ def collect(args):
                 errors.append(f"{label}: attempt status is {result.get('status', 'missing')}")
             if result.get("executionInfo", {}).get("strategy") == "remote":
                 errors.append(f"{label}: test executed remotely")
+            if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
+                errors.append(f"{label}: test result was reused, not executed")
             run_number, shard, attempt = numbers
             destination = args.output / "test-reports" / package / target / f"run-{run_number}-shard-{shard}-attempt-{attempt}"
             outputs = {}
@@ -773,11 +806,12 @@ def main():
     for name in ("check", "run", "collect"):
         command = commands.add_parser(name)
         command.add_argument("--tested-checkout", type=Path, required=True)
-    for command in (prepare_parser, *[commands.choices[name] for name in ("check", "run", "collect")]):
+    commands.add_parser("cache")
+    for command in commands.choices.values():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     try:
-        {"prepare": prepare, "check": check, "run": run, "collect": collect}[args.command](args)
+        {"prepare": prepare, "check": check, "cache": cache, "run": run, "collect": collect}[args.command](args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"test-target: {error}", file=sys.stderr)
         return 1

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
@@ -794,8 +793,8 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 		return true, nil
 	}
 	var rawKey []byte
-	_ = githubevent.EachTopLevelField(frame.data, func(key, value []byte) {
-		if githubevent.KeyNames(key, "dedupe_key") {
+	_ = eachTopLevelField(frame.data, func(key, value []byte) {
+		if keyNames(key, "dedupe_key") {
 			rawKey = value
 		}
 	})

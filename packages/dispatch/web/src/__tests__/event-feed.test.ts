@@ -2181,6 +2181,12 @@ test("a controller feed copy refreshes no reads and requests no reload", () => {
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
 
+test("a live accepted run report refreshes its issue without a reload", () => {
+  const incoming = eventsByType["workflow.report.accepted"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
   "a %s refreshes nothing and requests no reload",
   (type) => {
@@ -2435,13 +2441,6 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { id: "run-1", issue: "CORE-1", changed: ["started_at"] },
     { issue_key: null, notify: false, project: "", seq: 0 }
   ),
-  "subscription.remove_legacy_done": event("subscription.remove_legacy_done", {
-    request_event_id: 11,
-  }),
-  "subscription.remove_refused": event("subscription.remove_refused", {
-    code: "OAUTH_SCOPE_REQUIRED",
-    request_event_id: 11,
-  }),
   "subscription.remove_requested": event("subscription.remove_requested", { session_id: "s1" }),
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),
@@ -2465,26 +2464,19 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.report.accepted": event("workflow.report.accepted", {
+    run: "run-1",
+    receipt: "receipt-1",
+  }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
-const REMOVAL_RECORDS: readonly EventType[] = [
-  "subscription.remove_requested",
-  "subscription.remove_legacy_done",
-  "subscription.remove_refused",
-];
-
-test.each([...REMOVAL_RECORDS])("a %s refreshes none of this page's reads", (type) => {
-  expect(refreshedReads(eventsByType[type])).toEqual([]);
-});
-
 test.each(
   Object.entries(eventsByType).filter(
-    ([type, incoming]) =>
-      incoming.issue_key !== null && !REMOVAL_RECORDS.includes(type as EventType)
+    ([type, incoming]) => incoming.issue_key !== null && type !== "subscription.remove_requested"
   )
 )(
   "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",

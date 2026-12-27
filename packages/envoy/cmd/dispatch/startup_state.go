@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -66,7 +67,6 @@ type startupState struct {
 	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
-	servedReader   api.ServedReader
 
 	database                  *store.Store
 	mergeWindow               []string
@@ -78,7 +78,6 @@ type startupState struct {
 	dashboardEntry            string
 	releaseEnv                releasePassEnv
 	fileStore                 files.Store
-	latch                     *api.Latch
 	searchIndexesInBackground bool
 
 	signIn                 *oidc.CodeFlow
@@ -99,6 +98,8 @@ type startupState struct {
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
 	shares                 *accesslog.Shares
+
+	gitHubConditional *githubapp.ConditionalReads
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases

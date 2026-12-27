@@ -72,7 +72,7 @@ stop_stack() {
   stack_dir=''
 }
 
-admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
+admin_sql() { psql_env database_url -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
 cleanup() {
   local rc=$1
@@ -288,7 +288,6 @@ start_stack() {
     DISPATCH_IDENTITY=cookie
     DISPATCH_INSECURE_COOKIE=1
     DISPATCH_LISTEN_HOST=127.0.0.1
-    DISPATCH_NATIVE_REMOVAL_STEP=off
     DISPATCH_PORT="$dispatch_port"
     DISPATCH_SERVER_URL="$dispatch_url"
     DISPATCH_TEST_HOOKS=1

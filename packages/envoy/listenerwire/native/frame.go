@@ -576,7 +576,6 @@ type ServiceFrame struct {
 	LastSequence     uint64
 	RetentionGap     bool
 	Withheld         bool
-	RetentionGapItem bool
 	Holder           string
 	HolderGeneration uint64
 	HolderEpoch      uint64
@@ -596,8 +595,8 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 		}
 		lastSequence, request = in.LastSequence, in.RequestID
 	case FrameKindRole:
-		if in.RequestID != "" || in.LastSequence != 0 || in.RetentionGap || in.Withheld || in.RetentionGapItem {
-			return nil, errors.New("native: a role frame's last sequence is its copy's stored predecessor, and it names no catch-up request, retention gap, withheld copy or retention gap item")
+		if in.RequestID != "" || in.LastSequence != 0 || in.RetentionGap || in.Withheld {
+			return nil, errors.New("native: a role frame's last sequence is its copy's stored predecessor, and it names no catch-up request, retention gap or withheld copy")
 		}
 		if lastSequence, err = stored.requiredSequence(HeaderRolePredecessor); err != nil {
 			return nil, err
@@ -622,7 +621,7 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 		HeaderField{HeaderFrame, in.Kind},
 		HeaderField{HeaderFrameRequest, request},
 	)
-	if in.Withheld || in.RetentionGapItem {
+	if in.Withheld {
 		if mailboxKindOf(in.Stored.Subject) != MailboxKindSession {
 			return nil, refusal(RefusalInvalidHeader, HeaderNatsSubject)
 		}
@@ -635,9 +634,6 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 				headers = append(headers, HeaderField{name, value})
 			}
 		}
-	}
-	if in.RetentionGapItem {
-		headers = append(headers, HeaderField{HeaderMarker, MarkerGap}, HeaderField{HeaderGapKind, GapKindRetention})
 	}
 	if in.RetentionGap {
 		headers = append(headers, HeaderField{HeaderGapKind, GapKindRetention}, HeaderField{HeaderGapFirstSeq, sequence})
@@ -661,7 +657,7 @@ type CatchupGap struct {
 }
 
 func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
-	if err := CheckJSONText(raw); err != nil {
+	if err := checkJSONText(raw); err != nil {
 		return nil, fmt.Errorf("native: a catch-up gap: %w", err)
 	}
 	var fields map[string]json.RawMessage
@@ -675,26 +671,11 @@ func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
 	if json.Unmarshal(fields["kind"], &kind) != nil || !slices.Contains(catchupGapKinds, kind) {
 		return nil, fmt.Errorf("native: a catch-up gap's kind %s is none of %v", fields["kind"], catchupGapKinds)
 	}
-	firstSeq, ok := WholeNumber(fields["first_seq"], JSONSequenceMax)
+	firstSeq, ok := wholeNumber(fields["first_seq"], JSONSequenceMax)
 	if !ok || firstSeq < 1 {
 		return nil, fmt.Errorf("native: a catch-up gap's first_seq %s is no sequence from 1", fields["first_seq"])
 	}
 	return &CatchupGap{Kind: kind, FirstSeq: firstSeq}, nil
-}
-
-func AppendCatchupGap(dst []byte, gap *CatchupGap) ([]byte, error) {
-	if gap == nil {
-		return append(dst, "null"...), nil
-	}
-	if !slices.Contains(catchupGapKinds, gap.Kind) {
-		return nil, fmt.Errorf("native: %q is no catch-up gap kind", gap.Kind)
-	}
-	dst = append(AppendJSONString(append(dst, `{"kind":`...), gap.Kind), `,"first_seq":`...)
-	dst, err := appendJSONSequence(dst, gap.FirstSeq)
-	if err != nil {
-		return nil, err
-	}
-	return append(dst, '}'), nil
 }
 
 func DecodeRestoredThrough(mailboxStreamID string, tail uint64, raw json.RawMessage) (*uint64, error) {
@@ -704,10 +685,10 @@ func DecodeRestoredThrough(mailboxStreamID string, tail uint64, raw json.RawMess
 	if raw == nil {
 		return nil, nil
 	}
-	if err := CheckJSONText(raw); err != nil {
+	if err := checkJSONText(raw); err != nil {
 		return nil, fmt.Errorf("native: restored_through: %w", err)
 	}
-	restoredThrough, ok := WholeNumber(raw, JSONSequenceMax)
+	restoredThrough, ok := wholeNumber(raw, JSONSequenceMax)
 	if !ok {
 		return nil, fmt.Errorf("native: restored_through %s is no whole number from 0 to %d", raw, uint64(JSONSequenceMax))
 	}

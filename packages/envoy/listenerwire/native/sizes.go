@@ -7,7 +7,7 @@ import (
 
 const PresenceMaxBytes = 22200
 
-const PositionMaxBytes = 2576
+const PositionMaxBytes = 2559
 
 const TransferMaxBytes = TransferActivatedMaxBytes
 

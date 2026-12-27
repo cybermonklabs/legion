@@ -33,7 +33,6 @@ type bootConfig struct {
 	AccessAccounts                []api.ServiceSubject
 	PrivacyStores                 api.PrivacyStores
 	ParentStatusRuleProjects      []string
-	NativeRemovalStep             bool
 	NewIssueLabel                 string
 	NewIssueSession               string
 	SpecRoots                     string

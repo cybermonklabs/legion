@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -167,7 +168,11 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
 			run := decodeBody[askedRun](t, asked)
-			goingRoutesRig{server: rig.server}.awaitTerminal(t, run.ID)
+			goingRig := goingRoutesRig{handler: rig.handler, server: rig.server}
+			if frames := goingRig.awaitTerminal(t, run.ID); len(frames) != 1 ||
+				frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
+				t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)
+			}
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/stream", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}

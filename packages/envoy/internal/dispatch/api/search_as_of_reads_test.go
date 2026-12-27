@@ -468,14 +468,14 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties, true)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties, indexed bool) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t, indexed %t (buildCutReadsCorpus)", counts, ties, indexed),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, ties)
+			buildCutReadsCorpus(t, database, counts, ties, indexed)
 			return nil
 		},
 	}
@@ -484,7 +484,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
 	t.Helper()
 	database := storetest.Open(t)
-	buildCutReadsCorpus(t, database, counts, false)
+	buildCutReadsCorpus(t, database, counts, false, true)
 	return readCutReadsCorpus(t, database)
 }
 
@@ -501,12 +501,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
-	t.Helper()
-	finishCutReadsCorpus(t, database, prepareCutReadsCorpus(t, database, counts, ties))
-}
-
-func prepareCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) asof.Cut {
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties, indexed bool) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -534,6 +529,19 @@ func prepareCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynth
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	// Nothing serves the template while it fills, so the production rest would protect no readers.
+	fillOfflineTextVersionsPast(t, database, cut)
+	if indexed {
+		asOfSyntheticFinish(t, database, "128MB", 0)
+	}
+	var retiredGraphPresent bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
+		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
+		t.Fatalf("read whether the retired embeddings_cosine index exists: %v", err)
+	}
+	if retiredGraphPresent {
+		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
+	}
 	recordEmbeddingProjectKeyFill(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
@@ -548,22 +556,11 @@ func prepareCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynth
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	return cut
-}
-
-func finishCutReadsCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
-	t.Helper()
-	asOfSyntheticFinish(t, database, "128MB", 0)
-	var retiredGraphPresent bool
-	if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_index
-		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
-		t.Fatalf("read whether the retired embeddings_cosine index exists: %v", err)
+	maintenance := "vacuum analyze"
+	if !indexed {
+		maintenance += " public.embeddings, public.search_text_versions"
 	}
-	if retiredGraphPresent {
-		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
-	}
-	fillOfflineTextVersionsPast(t, database, cut)
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }

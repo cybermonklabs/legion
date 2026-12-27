@@ -315,8 +315,11 @@ out-of-order migration only through the max. The first deploy under a new tag
 records the set.
 
 The deployer's database clients (`pg_dump` for the backup, `psql` for the schema
-version) run in the `pg_dump` image under `docker run --init`, so the bound
-`timeout` puts on the schema read also ends a hung connection. Each gets
+version) run in the `PG_DUMP_IMAGE` image, `postgres:18.7-alpine` unless it is
+set, under `docker run --init`, so the bound `timeout` puts on the schema read
+also ends a hung connection. `pg_dump` reads a server of its own major or an older
+one and refuses a newer one, so only a server newer than PostgreSQL 18 needs
+`PG_DUMP_IMAGE` set. Each gets
 `DATABASE_URL` with its password removed as its argument, and the password as
 `PGPASSWORD`; docker reads both from the deployer's environment by name. So no
 process's arguments carry the password, the containers' included, which are host
@@ -716,7 +719,6 @@ This table lists what this Compose deployment requires or sets.
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
 | `DISPATCH_AGENT_TOKEN` | Compose requires a value. |
-| `DISPATCH_NATIVE_REMOVAL_STEP` | Compose defaults to `off`, since Dispatch refuses to start without it. |
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |
 | `DISPATCH_PORT` | Compose defaults to `8766` and uses the set port for the health check. |
 | `DISPATCH_IDENTITY` | Compose defaults to `cookie`. |

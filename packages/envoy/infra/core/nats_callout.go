@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 type AuthCallout struct {
@@ -21,26 +20,8 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 	"ping_interval: \"20s\"\n" +
 	"ping_max: 2\n"
 
-const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
-
-// privateProjectsTagComment is privateProjectsTagLines' comment line, which a private hub's step
-// render writes before its one server_tags line too (stepTagLines).
-const privateProjectsTagComment = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n"
-
-// stepTagLines are the lines a layout step's render ends with in place of privateProjectsTagLines:
-// the step's tag (natslayout.StepTag), which Cipher's placement reads from each authorization
-// request, in one server_tags line beside the private-projects tag when the hub has one, since
-// nats-server's parser keeps only the last of two server_tags keys (conf/parse.go at v2.15.4).
-// They are part of CalloutLines, so a change of step rolls the clustered hub's pods.
-func stepTagLines(step natslayout.Step, private bool) string {
-	comment := "# this hub renders the account layout step " + string(step) + ": nats-server names its tag in each authorization request it sends the auth service\n"
-	tags := []string{natslayout.StepTag(step)}
-	if private {
-		comment = privateProjectsTagComment + comment
-		tags = []string{natsgrant.PrivateProjectsServerTag, natslayout.StepTag(step)}
-	}
-	return comment + "server_tags: " + PyJSON(tags, PyJSONOptions{EnsureASCII: true}) + "\n"
-}
+const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
+	"server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
 const (
 	calloutRequestSubject = "$SYS.REQ.USER.AUTH"
@@ -136,18 +117,13 @@ func (a Authorization) calloutParts() (block, tail string) {
 		return "", ""
 	}
 	tail = calloutPingLines
-	account := ""
-	switch {
-	case a.Layout != natslayout.StepNone:
-		account = natslayout.ClientsAccount
-		tail += stepTagLines(a.Layout, a.PrivateProjects)
-	case a.PrivateProjects:
+	if a.PrivateProjects {
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users, account), tail
+	return a.Callout.block(a.Users), tail
 }
 
-func (c AuthCallout) block(users []User, account string) string {
+func (c AuthCallout) block(users []User) string {
 	keys := []string{}
 	for _, u := range users {
 		if u.NKey != "" {
@@ -155,12 +131,8 @@ func (c AuthCallout) block(users []User, account string) string {
 		}
 	}
 	ascii := PyJSONOptions{EnsureASCII: true}
-	text := "  auth_callout {\n" +
-		"    issuer: " + PyJSON(c.Issuer, ascii) + "\n"
-	if account != "" {
-		text += "    account: " + PyJSON(account, ascii) + "\n"
-	}
-	return text +
+	return "  auth_callout {\n" +
+		"    issuer: " + PyJSON(c.Issuer, ascii) + "\n" +
 		"    auth_users: " + PyJSON(keys, ascii) + "\n" +
 		"    xkey: " + PyJSON(c.XKey, ascii) + "\n" +
 		"  }\n"

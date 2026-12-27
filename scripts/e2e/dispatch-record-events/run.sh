@@ -142,7 +142,7 @@ keep_port keep_b port_b
 pass
 
 start_server() {
-  local name=$1 build=$2 keeper=$3 port=$4 web=${5:-$2} pid_var
+  local name=$1 build=$2 keeper=$3 port=$4 web=${5:-$2}
   start_kept "server_$name" "$keeper" DISPATCH_LISTEN_FD \
     --setting PATH="$PATH" --setting TMPDIR="$work" --setting HOME=/nonexistent \
     --setting XDG_CACHE_HOME=/nonexistent --setting XDG_CONFIG_HOME=/nonexistent --setting XDG_DATA_HOME=/nonexistent \
@@ -150,15 +150,13 @@ start_server() {
     --setting DISPATCH_APP_CLIENT_ID=Iv1.e2efake --setting DISPATCH_APP_PEM_B64="$app_pem" \
     --setting DISPATCH_DEV_SIGNIN=1 --setting DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$github_port" \
     --setting DISPATCH_IDENTITY=cookie --setting DISPATCH_INSECURE_COOKIE=1 \
-    --setting DISPATCH_NATIVE_REMOVAL_STEP=off \
     --setting DISPATCH_SERVER_URL="http://127.0.0.1:$port" --setting DISPATCH_TEST_HOOKS=1 \
     --setting DISPATCH_DEV_SIGNIN_SHARED_KEY="$signing_key" \
     --setting DISPATCH_WEB_DIST="$web/web" \
     --setting ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     --setting ENVOY_URL="http://127.0.0.1:$envoy_port" --setting NATS_URLS="$nats_url" \
     -- "$build/envoy-dispatch"
-  pid_var=server_${name}_pid
-  dispatch_pids[$name]=${!pid_var}
+  dispatch_pids[$name]=$!
   await_start "server_$name" "${dispatch_pids[$name]}" 180 "$name ($(cat "$build/COMMIT")) to answer /healthz" \
     curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz"
   note "$name serves $(cat "$build/COMMIT") on 127.0.0.1:$port"

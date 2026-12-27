@@ -660,9 +660,6 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // RequestOnConnectionWithoutWait makes one watched request without waiting for admission.
 // A caller holding a lock sends nothing when the connection is down. A slow read keeps
 // waiting within ctx while the connection's status record still reports it up.
-// On a client made with WithoutReconnect, a connection down when the send is due answers
-// ErrConnectionEnded and sends nothing, and a request the drop cuts off is waited for until its own
-// answer, which keeps an ErrUnacknowledged it carries and is ErrConnectionEnded otherwise.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
@@ -678,9 +675,6 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	}
 	if client.beforeRequestSend != nil {
 		client.beforeRequestSend()
-	}
-	if err := client.connectionReady(ctx, watch.conn); err != nil {
-		return zero, err
 	}
 	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
@@ -708,12 +702,6 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		if sentNothingWhileDown(ctx, got.err) {
 			return got.value, got.err
 		}
-		// A request that answers it may have stored something keeps that answer: on a client made
-		// with WithoutReconnect the loss would read as ErrConnectionEnded, which says it changed
-		// nothing.
-		if client.withoutReconnect && errors.Is(got.err, ErrUnacknowledged) {
-			return got.value, got.err
-		}
 		named, ok := watch.lossOf(ctx, requestCtx, got.err)
 		if !ok {
 			return got.value, got.err
@@ -735,17 +723,6 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, err
-	}
-	if client.withoutReconnect {
-		// Without reconnect the drop closes the connection, and nats.go's close answers every
-		// request in flight, so the request's own answer comes and says whether it was a write
-		// that may have stored its message.
-		select {
-		case got := <-answers:
-			return answered(got)
-		case <-ctx.Done():
-			return zero, ctx.Err()
-		}
 	}
 	return zero, jetStreamCallLost(client, nil)
 }
@@ -1334,11 +1311,11 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 
 func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 	if cluster == nil || cluster.Leader == "" {
-		return notLeaderError("the copy that answered names no leader of the stream")
+		return errors.New("the copy that answered names no leader of the stream")
 	}
 	for _, peer := range cluster.Replicas {
 		if peer != nil && peer.Name == cluster.Leader {
-			return notLeaderError("the copy that answered names " + peer.Name + ", another peer, the stream's leader")
+			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
 		}
 	}
 	return nil

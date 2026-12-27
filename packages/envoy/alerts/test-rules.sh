@@ -4,7 +4,7 @@ set -euo pipefail
 PROMTOOL_VERSION=3.16.0
 PROMTOOL_SHA256=68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
 
-CHECKS='^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow|TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList|TestEveryCatchupSelectorUsesExactStackMatchersAndAbsenceUsesItsDeployment|TestEveryIncreaseACatchupRuleReadsIsServedAtZeroFromTheStart|TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod|TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField|TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField|TestTheOneProgramCheckUsesTheOwnerField|TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources|TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars|TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment|TestTheStartCheckNamesAnIncreaseWithNoMatchingStartSample|TestEveryCatchupRuleHasARunbookHeading|TestTheScriptRunsEveryTestOfThisModule)$'
+CHECKS='^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow)$'
 
 die() {
   echo "test-rules.sh: $*" >&2
@@ -65,15 +65,15 @@ first=${answered%%$'\n'*}
 echo "test-rules.sh: running $promtool, which answers version $PROMTOOL_VERSION"
 
 if [ "${1:-}" = --bazel ]; then
-  echo "test-rules.sh: the check module's tests"
+  echo "test-rules.sh: the check module's four tests"
   (cd -- "$alerts/check" && "$check" -test.v -test.run "$CHECKS")
 else
-  echo "test-rules.sh: the committed renders are fresh renders"
+  echo "test-rules.sh: the committed render is a fresh render"
   go -C "$(dirname -- "$alerts")" test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/
 
-  echo "test-rules.sh: the check module's tests"
+  echo "test-rules.sh: the check module's four tests"
   GOWORK=off go -C "$alerts/check" test -count=1 -run "$CHECKS" .
 fi
 
 echo "test-rules.sh: promtool check rules and promtool test rules"
-(cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml delivery.rules.test-stack.yaml && "$promtool" test rules delivery.rules.test.yaml)
+(cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml && "$promtool" test rules delivery.rules.test.yaml)
