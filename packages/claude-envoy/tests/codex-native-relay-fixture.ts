@@ -32,7 +32,7 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
-import { settled, until } from "@legion/test-fixtures/wait"
+import { settled, span, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod"
@@ -325,6 +325,8 @@ async function checkManagedLifecycle(
   const home = join(root, "home")
   const workspace = join(root, "checkout")
   const state = join(root, "state")
+  const proof = join(root, "host-records-proof")
+  await mkdir(proof, { mode: 0o700 })
   await Promise.all([home, workspace, state].map((dir) => mkdir(dir, { mode: 0o700 })))
   await mkdir(join(home, ".legion-phase-news"), { mode: 0o700 })
   const brokerToken = fixtureSecret("envoy")
@@ -750,6 +752,7 @@ async function checkManagedLifecycle(
       HOME: home,
       CODEX_HOME: home,
       PLUGIN_DATA: state,
+      LEGION_HOST_RECORDS_PROOF_DIR: proof,
       XDG_RUNTIME_DIR: root,
       LEGION_BOOT_TOKEN_FILE: bootFile,
       LEGION_CODEX_THREAD_FILE: marker,
@@ -861,7 +864,7 @@ async function checkManagedLifecycle(
     }
   }
 
-  async function startEnvoy(preload?: string) {
+  async function startEnvoy(preload?: string, starting?: () => Promise<void>) {
     const since = registrations
     const priorConnects = hub.connects.length
     const parent = Bun.spawn(
@@ -915,6 +918,7 @@ async function checkManagedLifecycle(
       transcript_path: transcript,
       source: "startup",
     })
+    await starting?.()
     await until("the real Envoy process to subscribe and register the pinned thread", () => {
       if (parent.exitCode !== null) throw new Error(stderr.text())
       return registrations > since && hub.openSubscribers(deliverSubject(threadId)).length === 1
@@ -1957,6 +1961,20 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       )
       return path
     }
+    /** Holds the new server's records, without which it could not tell whose words Codex shows. */
+    const recordsOpenLate = async () => {
+      const events = join(proof, "events.jsonl")
+      const seen = (await readFile(events, "utf8")).length
+      const control = join(proof, "control.json")
+      await writeFile(control, JSON.stringify({ operation: "read", action: "hold" }))
+      const submitted = await readFile(adds, "utf8")
+      await until("the new server to ask for its records", async () =>
+        (await readFile(events, "utf8")).slice(seen).includes('"operation":"read"'),
+      )
+      await span(1_000, "a submission that must not come leaves no later fact to wait for")
+      expect(await readFile(adds, "utf8")).toBe(submitted)
+      await unlink(control)
+    }
     const initialProbe = lostReply
       ? await queueProbe("reply")
       : refused
@@ -2365,18 +2383,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         expect(await readPreparedCodexHandoffs(source(), inbox)).toEqual([])
       }
       envoy = await startEnvoy(await queueProbe())
-      if (lostReply) {
-        sendOrdinary()
-        await until("the persisted Dispatch attempt to replay as a card", () =>
-          envoy.stderr().includes(`Dispatch message ${fixtureMessage} arrives as a card (handled)`),
-        )
-        expect(accepted).toHaveLength(1)
-        expect(
-          hub.published.some(
-            ({ subject, payload }) => subject === "_INBOX.managed-ordinary" && payload === "done",
-          ),
-        ).toBe(false)
-      }
+      if (lostReply) sendOrdinary()
     }
     if (failedAdd) {
       if (entry === undefined || retainedClientId === undefined)
@@ -2482,7 +2489,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         releaseCapacityTurn.resolve()
         await completed(capacityTurn)
       }
-      envoy = await startEnvoy(await queueProbe())
+      envoy = await startEnvoy(await queueProbe(), capacity ? recordsOpenLate : undefined)
       sendOrdinary()
     }
     const consumed = await until(
@@ -2547,13 +2554,13 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       return
     }
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
-      if (lostReply || failedAdd || acceptCrash) {
-        await until("the replayed managed relay to settle after exact consumption", () =>
-          hub.published.some(
-            ({ subject, payload }) => subject === "_INBOX.managed-ordinary" && payload === "done",
-          ),
-        )
-      }
+      // The stream brings back a frame that its server never answered.
+      if (beforeAdd) sendOrdinary()
+      await until("the replayed managed relay to settle after exact consumption", () =>
+        answers("_INBOX.managed-ordinary").includes("done"),
+      )
+      expect(cards()).toEqual([])
+      expect(accepted).toHaveLength(1)
       if (capacity) {
         sendOrdinary(2, "_INBOX.managed-duplicate")
         await until("the duplicate relay to acknowledge the original consumption", () =>

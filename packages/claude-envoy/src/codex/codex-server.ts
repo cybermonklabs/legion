@@ -1470,6 +1470,8 @@ function startCodexThreadRuntime(
       bound.transcript_path !== null ||
       (await findTranscript(bound.codex_home, bound.session_id)) !== null
     const stores = new Map<string, CodexHostRecords>()
+    const recordsOpen = Promise.withResolvers<void>()
+    if (!recording) recordsOpen.resolve()
     let recordRuntime: ClaudeRecordRuntime | undefined
     const openRecords: OpenHostRecords = async ({ binding, listenerTopics }) => {
       const named = (): CodexSessionRecord | undefined =>
@@ -1498,6 +1500,7 @@ function startCodexThreadRuntime(
       const history = await store.listLegacyRows()
       if (history.kind === "unavailable") return history
       stores.set(binding.sessionId, store)
+      if (binding.sessionId === bound.session_id) recordsOpen.resolve()
       return { kind: "found", value: { records: store, view: opened.value } }
     }
     const takes = codexTakes(
@@ -1734,6 +1737,8 @@ function startCodexThreadRuntime(
         phaseRole === undefined
           ? undefined
           : async (directory) => {
+              // Without its records the queue could not say later whose words the conversation shows.
+              if (recording && !stores.has(bound.session_id)) return []
               const recovered: { name: string; item: CodexInboxItem }[] = []
               for (const handoff of await readPreparedCodexHandoffs(await phaseRole(), directory)) {
                 const lane = await hookTakeState(directory, handoff.entry)
@@ -2042,7 +2047,8 @@ function startCodexThreadRuntime(
     if (phaseRole !== undefined && !recordEnded) {
       void follower
         ?.read(AbortSignal.any([stopping.signal, AbortSignal.timeout(TRANSCRIPT_CATCH_UP_MS)]))
-        .then(() => codexDelivery.sessionResumed())
+        .then(() => recordsOpen.promise)
+        .then(() => (recordEnded ? undefined : codexDelivery.sessionResumed()))
         .catch((error: unknown) => warn(messageFor(error)))
     }
     await stopped.promise
