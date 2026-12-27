@@ -831,6 +831,16 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing
 }
 
 func (r *personHandoverRig) pendingEnded(run basisRun, ask, actor string, standing phase.Phase) {
+	r.t.Helper()
+	r.pendingEndedStanding(run, ask, actor, func(state api.State) {
+		if issue := state.Issues[run.root.Key]; issue.Phase != standing || issue.Slot == nil {
+			r.t.Fatalf("%s stands at %s with slot %+v after its wait ended, want it at %s in its slot", run.root.Key, issue.Phase, issue.Slot, standing)
+		}
+		r.basisEndedTold(run, ask, actor)
+	})
+}
+
+func (r *personHandoverRig) pendingEndedStanding(run basisRun, ask, actor string, stands func(api.State)) {
 	t := r.t
 	t.Helper()
 	state, body := settled(t, r.d, "end the wait of "+run.root.Key+" on "+ask, func(s api.State) bool {
@@ -844,13 +854,10 @@ func (r *personHandoverRig) pendingEnded(run basisRun, ask, actor string, standi
 	if gate := r.gates(run.root.Key)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) || gate.ArtifactID != run.root.PrimaryArtifactID {
 		t.Fatalf("the spec row of %s = %+v, want it closed on its own document with no basis", run.root.Key, gate)
 	}
-	if issue := state.Issues[run.root.Key]; issue.Phase != standing || issue.Slot == nil {
-		t.Fatalf("%s stands at %s with slot %+v after its wait ended, want it at %s in its slot", run.root.Key, issue.Phase, issue.Slot, standing)
-	}
+	stands(state)
 	if opened := writtenNotices(t, r.pool, run.root.Key, "design-approved"); len(opened) != 0 {
 		t.Fatalf("%s was written design-approved notices %+v, want none: nothing opened its step", run.root.Key, opened)
 	}
-	r.basisEndedTold(run, ask, actor)
 	if caught := r.catchUpNow(run.root.Key); caught.Pending || caught.Open || caught.Basis != nil || caught.Artifact != run.root.PrimaryArtifactID {
 		t.Fatalf("the catch-up of %s's architect states its spec step %+v (basis %+v), want it closed on its own document with no basis", run.root.Key, caught, caught.Basis)
 	}
@@ -1030,7 +1037,24 @@ func testPendingBasisWaitEndings(t *testing.T, requestActions bool) {
 		r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 		r.dispatchRowsDone(run.root.Key)
 		tc.act(run)
-		r.pendingEnded(run.basisRun, run.ask, tc.actor, phase.Admitted)
+		if tc.name == "P losing the legion label" {
+			r.pendingEndedStanding(run.basisRun, run.ask, tc.actor, func(api.State) {
+				stoppedBy := ""
+				if recorded := readIssue(t, r.pool, run.root.Key); recorded != nil {
+					stoppedBy = recorded.StoppedBy
+				}
+				if stoppedBy != run.parent.Key {
+					t.Fatalf("%s is stopped by %q after %s lost its legion label, want %s: R36's removal of legion stops local work in an issue and its open descendants at every depth",
+						run.root.Key, stoppedBy, run.parent.Key, run.parent.Key)
+				}
+				settled(t, r.d, "free "+run.root.Key+"'s slot under the stop of "+run.parent.Key, func(s api.State) bool { return s.Issues[run.root.Key].Slot == nil })
+				if told := writtenNotices(t, r.pool, run.root.Key, "basis-ended"); len(told) != 0 {
+					t.Fatalf("the basis-ended notices of %s = %+v, want none: a root out of the workflow is told nothing of its ended wait", run.root.Key, told)
+				}
+			})
+		} else {
+			r.pendingEnded(run.basisRun, run.ask, tc.actor, phase.Admitted)
+		}
 		if tc.name == "the person's changes request on R's own document" {
 			if changes := r.notices(run.root.Key, "design-changes-requested"); len(changes) != 1 || changes[0].Reason != "Name the fallback." {
 				t.Fatalf("the design-changes-requested notices of %s = %+v, want the person's request beside basis-ended", run.root.Key, changes)
