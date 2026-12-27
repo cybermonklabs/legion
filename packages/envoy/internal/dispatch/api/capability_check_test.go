@@ -30,9 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var writeStatement = regexp.MustCompile(
@@ -1027,6 +1029,48 @@ func TestABlankUploadPastTheRenderingBoundIsDenied(t *testing.T) {
 				t.Errorf("%s answered %+v, want denied REQUEST_TOO_LARGE", row.name, answer)
 			}
 			requirePairedWithCall(t, row.name, step, call)
+		})
+	}
+}
+
+func TestAResolveOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	rig.call = rig.check
+	writer, browser := rig.class(t, "person-broker"), rig.class(t, "browser")
+	rows := []struct {
+		block         string
+		bytes, status int
+		ask           string
+	}{
+		{block: "in-a-full-document", bytes: pmdoc.MaxDocumentBytes - len(` state=""`) + 1, status: http.StatusRequestEntityTooLarge},
+		{block: "in-a-short-document", bytes: 1000, status: http.StatusOK},
+	}
+	for index, row := range rows {
+		block := "\n\n:::ask{#" + row.block + " urgency=\"med\" multiple=\"false\"}\nWhich block has room for its state?\n:::\n"
+		prose := row.bytes - len(block)
+		words := (prose - 1) / len("word ")
+		created := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/projects/"+brokerTestProject+"/artifacts", map[string]any{
+			"name": row.block + ".md", "content": strings.Repeat("word ", words) + strings.Repeat("w", prose-words*len("word ")) + block,
+		}))
+		requireTaken(t, "upload the document of the ask "+row.block, created, http.StatusCreated)
+		rows[index].ask = testwait.Until(t, "the settlement to index the ask "+row.block, func() (string, bool) {
+			var id string
+			err := rig.check.database.Pool.QueryRow(t.Context(), `select id::text from asks where block_id = $1`, row.block).Scan(&id)
+			return id, err == nil
+		})
+	}
+	registerTwoBuilds(t, rig.check.database)
+	for _, row := range rows {
+		t.Run(row.block, func(t *testing.T) {
+			targets, policy := map[string]string{"ask": row.ask}, map[string]any{"kind": "resolved", "reason": "Settled."}
+			want := wantRuleAtCall("REQUEST_TOO_LARGE")
+			want.status = row.status
+			step := oneStep(t, row.block, rig.ask(t, writer, "dispatch_resolve_ask", targets, policy).answer)
+			if step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code {
+				t.Errorf("the resolve of the ask %s is judged %+v, want %s", row.block, step, want)
+			}
+			requireStepAsCall(t, row.block, step, rig.makeCall(t, writer, "dispatch_resolve_ask", callArguments(targets, policy), nil), want)
 		})
 	}
 }

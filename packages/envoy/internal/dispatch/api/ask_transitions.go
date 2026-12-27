@@ -403,14 +403,14 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	person, pod := s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)
+	pod := personPodRequest(r)
 	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if err := approvalCloseRefusal(ask, actor, person, pod); err != nil {
+			if err := approvalCloseRefusal(ask, actor, pod); err != nil {
 				return model.Ask{}, err
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
@@ -444,16 +444,16 @@ func resolutionInputRefusal(kind, reason string) error {
 	return nil
 }
 
-func approvalCloseRefusal(ask model.Ask, actor model.Actor, _ bool, pod bool) error {
-	if ask.Kind == "approval" && pod && !ask.Author.SameAs(actor) {
+func approvalCloseRefusal(ask model.Ask, actor model.Actor, pod bool) error {
+	if ask.Kind != "approval" || actor.Kind != "session" || ask.Author.SameAs(actor) {
+		return nil
+	}
+	if pod {
 		return errorf(apicode.PersonPodToken,
 			"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
 	}
-	if ask.Kind == "approval" && actor.Kind == "session" && !ask.Author.SameAs(actor) {
-		return errorf(apicode.NotAuthor,
-			"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
-	}
-	return nil
+	return errorf(apicode.NotAuthor,
+		"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
 }
 
 func (s *server) writeClosedBlockState(ctx context.Context, ask model.Ask, actor model.Actor) error {
@@ -552,7 +552,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	ask, events, err := s.closeAskTx(documentCtx, tx, ledger, id, actor, transition)
 	if err != nil {
 		return model.Ask{}, err
@@ -697,7 +697,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	b := &pgx.Batch{}
 	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name, `+refs.AskBlockHeldSQL("a")+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		ask, err = scanAskRow(row, append(append(block.targets(), approval.targets()...), &scope, &now, &blockIssue, &blockProject, &blockName, &blockHeld)...)
+		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName, &blockHeld)...)
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)

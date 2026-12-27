@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -364,12 +365,13 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
-		synced, ended := s.importArchitectureSource(r.Context(), key, source.Repo)
-		if err := sourceHeldRefusal(key, source.Repo, ended != importNoSource); err != nil {
-			s.writeHandlerError(w, r, err)
+		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
+		switch {
+		case errors.Is(err, architecture.ErrNoSource):
+			writeSourceNotFound(w, r, key, source.Repo)
 			return
-		}
-		if s.writeUnrecordedImport(w, r, ended) {
+		case err != nil && synced.Project == "":
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		sources = append(sources, synced)
@@ -384,13 +386,6 @@ func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
 	}
 	if !held {
 		return errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
-	}
-	return nil
-}
-
-func sourceHeldRefusal(key, repo string, held bool) error {
-	if !held {
-		return sourceNotFoundError(key, repo)
 	}
 	return nil
 }
@@ -411,8 +406,8 @@ func namedArchitectureSources(ctx context.Context, q queryer, key string, repos 
 		return nil, err
 	}
 	for _, repo := range named {
-		if err := sourceHeldRefusal(key, repo, slices.ContainsFunc(held, func(source model.ArchitectureSource) bool { return source.Repo == repo })); err != nil {
-			return nil, err
+		if !slices.ContainsFunc(held, func(source model.ArchitectureSource) bool { return source.Repo == repo }) {
+			return nil, sourceNotFoundError(key, repo)
 		}
 	}
 	return held, nil
@@ -596,6 +591,7 @@ func (s *server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
 	s.createPriorityFrom(w, r, v2Body[createPriorityInput](r))
 }
 
+// refused with the same code by the store itself (refusePriorityWrite).
 func (s *server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {

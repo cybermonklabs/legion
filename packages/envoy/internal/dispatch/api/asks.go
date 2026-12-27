@@ -265,7 +265,7 @@ func (s *server) openAsk(
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -525,6 +525,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
+
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -532,7 +533,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -612,6 +613,7 @@ func rewordRefusal(ask model.Ask, actor model.Actor, holdsPerson bool, asThePers
 	return actor, nil
 }
 
+// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
 func actsAsPerson(holdsPerson, pod bool) bool {
 	return holdsPerson && !pod
 }
@@ -689,6 +691,11 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
+	// The ask's own references are read from the text its refs rows hold, before the edit and
+	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
+	// nothing for one a block holds, whose text this edit wrote into the document itself
+	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
+	// read from the document's block index (refs.AskBlockHeld).
 	held, err := refs.AskBlockHeld(ctx, tx, ask)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
@@ -703,6 +710,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
+	// An edit of an ask's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var askNode graphstore.Uncaused
 	if askWordsChanged(previous, ask) {
 		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
@@ -877,6 +885,9 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
+			-- The issues of the scope's asks that are open as the listing below tests it, by their
+			-- row and their node (askOpenOf), which the priority walk climbs from once for the
+			-- whole answer.
 			select distinct a.issue_key as key from mine a
 			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
 		), `+refs.IssuePriorityTerms+`, active as (
@@ -891,6 +902,9 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				i.priority,
 				`+refs.IssuePriorityResolved+` as resolved_priority,
 				`+refs.IssuePrioritySource+` as priority_from,
+				-- The issue's assignee is not necessarily the person the question reaches.
+				-- An unassigned issue carries null here; waiting_on_person resolves the explicit
+				-- recipient or project default. Inbox rows carry the pair the same way.
 				case
 					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
 					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
@@ -957,6 +971,7 @@ type issueAskRow struct {
 	Thread    *askThread          `json:"thread,omitempty"`
 }
 
+// no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
@@ -1034,18 +1049,16 @@ func (s *server) queryDocumentIssueAsks(ctx context.Context, who model.Actor, ke
 	for _, copy := range copies {
 		sources = append(sources, copy.Ask)
 	}
-	return queryAskReads(ctx, q, who, documentIssueAsksQuery, key, document, sources, state, withOpen)
-}
-
-var documentIssueAsksQuery = `
-		select ` + inboxsql.AskReadColumns + `, ` + refs.ScopeColumn("ask", "a.id", "$6") + ` ` + inboxsql.AskReadFrom + `
+	return queryAskReads(ctx, q, who, `
+		select `+inboxsql.AskReadColumns+`, `+askReaderScopeColumn(6)+` `+inboxsql.AskReadFrom+`
 		where a.issue_key = $1
 		  and exists (select 1 from artifacts doc where doc.id = $2::uuid and doc.issue_key = $1 and doc.kind = 'doc')
 		  and (coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = $2::uuid
-		       or a.id = any($3::uuid[]) or ($5::boolean and ` + asks.NodeStateOf("a") + ` = 'open'))
-		  and ($4::text = 'all' or ` + asks.NodeStateOf("a") + ` = $4)
+		       or a.id = any($3::uuid[]) or ($5::boolean and `+asks.NodeStateOf("a")+` = 'open'))
+		  and ($4::text = 'all' or `+asks.NodeStateOf("a")+` = $4)
 		order by a.created_at, a.id
-	`
+	`, key, document, sources, state, withOpen)
+}
 
 func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
 	askIDs := make([]string, len(rows))
@@ -1120,10 +1133,9 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !anchorAtTheCut(r.Context(), ask.Anchor, "/ask", undatedBlocks[ask.ID]) {
-		var ended bool
-		ask.AnchorPosition, ended = s.anchorBlock(r.Context(), ask.Anchor)
-		if ended {
-			s.writeHandlerError(w, r, r.Context().Err())
+		ask.AnchorPosition, err = s.anchorBlock(r.Context(), ask.Anchor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -1305,7 +1317,7 @@ var (
 )
 
 func ownerAsksStatement(where string) string {
-	return `select ` + inboxsql.AskReadColumns + `, ` + refs.ScopeColumn("ask", "a.id", "$2") + ` ` + inboxsql.AskReadFrom + `
+	return `select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(2) + ` ` + inboxsql.AskReadFrom + `
 		where ` + where + ` order by a.created_at, a.id`
 }
 
@@ -1393,7 +1405,7 @@ func (s *server) readAskForTransition(ctx context.Context, q queryer, id string)
 	var block, approval askDocument
 	var scope *string
 	ask, err := scanAskRow(q.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
-		append(append(block.targets(), approval.targets()...), &scope)...)
+		append(askDocumentTargets(&block, &approval), &scope)...)
 	if err != nil {
 		return model.Ask{}, nil, "", err
 	}
@@ -1416,6 +1428,10 @@ var (
 		where a.id = $1
 	`
 )
+
+func askDocumentTargets(block, approval *askDocument) []any {
+	return append(block.targets(), approval.targets()...)
+}
 
 func documentOfAsk(ask model.Ask, block, approval *askDocument) *askDocument {
 	switch {

@@ -71,9 +71,7 @@ func typedNesting(parent ast.Node) int {
 
 const maxInlineNesting = 100
 
-func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (nestingError, bool) {
-	var refusal nestingError
-	found := false
+func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (refusal nestingError, found bool) {
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering || node.Type() != ast.TypeInline {
 			return ast.WalkContinue, nil

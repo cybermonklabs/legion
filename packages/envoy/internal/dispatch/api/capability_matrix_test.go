@@ -251,14 +251,6 @@ func (want matrixWant) String() string {
 	return verdict
 }
 
-type capabilityMatrixStates map[string]capabilityMatrixState
-
-type capabilityMatrixState struct {
-	cases     []string
-	noFixture string
-	noInput   string
-}
-
 func runCapabilityMatrix(t *testing.T, family string) {
 	matrix := registeredCapabilityMatrixFamily(t, family)
 	for _, tool := range matrix.apart {

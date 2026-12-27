@@ -105,7 +105,7 @@ var gateWrite = func(markdown string) (*Node, error) { return ParseForWrite(mark
 
 func TestTheGateAnswersAPanicInItsReParse(t *testing.T) {
 	previous := gateWrite
-	gateWrite = func(string) (*Node, error) { panic("planted: a write that panics outside the entry points' recover") }
+	gateWrite = func(string) (*Node, error) { panic("planted: a write that panics outside recoverPanic") }
 	defer func() { gateWrite = previous }()
 	refuses, panicked := refusesItsRendering("- a\n")
 	if refuses {

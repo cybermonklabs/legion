@@ -1,3 +1,4 @@
+// (refuseLimitedToken). The walks send the read-only walks' probes (readOnlyWalkToken.probe) with
 package api
 
 import (
@@ -40,6 +41,7 @@ type limitedAnswer struct {
 	code   string
 }
 
+// token (apiRoute.ResultsScope, a route file's routeDecl.ResultsScope), which refuseLimitedToken
 type limitedToken struct {
 	kind        string
 	answer      func(jkt string) ciphertoken.Introspection
@@ -57,6 +59,7 @@ func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token strin
 	return request
 }
 
+// (withinProjectScope) finds the project the token names. The results write answers the mounted
 func resultsLimitedToken() limitedToken {
 	return limitedToken{
 		kind:    "a results token",
@@ -200,6 +203,7 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, liveSocketPattern, token.kind)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, resultsLimitedToken())

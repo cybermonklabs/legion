@@ -94,13 +94,10 @@ func planBoardMove(ctx context.Context, q queryer, call issueWriteCall) (boardra
 		return boardrank.Plan{}, nil
 	}
 	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.key, move.After, move.Before)
-	if err != nil {
-		return plan, refuseBoardRank(err)
+	if err == nil && plan.Equal {
+		err = boardrank.ProbeOlderRelease(ctx, q)
 	}
-	if plan.Equal {
-		return plan, refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
-	}
-	return plan, nil
+	return plan, refuseBoardRank(err)
 }
 
 func (s *server) appendRankRunEvents(

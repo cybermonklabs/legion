@@ -336,9 +336,9 @@ func askV2Pointers(rows []askV2) []*model.Ask {
 
 func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	for index := range rows {
-		position, ended := s.anchorBlock(ctx, rows[index].Anchor)
-		if ended {
-			return ctx.Err()
+		position, err := s.anchorBlock(ctx, rows[index].Anchor)
+		if err != nil {
+			return err
 		}
 		rows[index].AnchorPosition = position
 	}
@@ -881,12 +881,11 @@ func (s *server) changeAskFollowerV2(
 			return false
 		}
 	}
-	if readBack == nil {
-		return s.writeAskFollower(w, r, actor, askID, sessionID, follow, nil)
+	var back func(ctx context.Context, q queryer) error
+	if readBack != nil {
+		back = func(ctx context.Context, q queryer) error { return readBack(ctx, q, askID, sessionID) }
 	}
-	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, func(ctx context.Context, q queryer) error {
-		return readBack(ctx, q, askID, sessionID)
-	})
+	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, back)
 }
 
 func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {

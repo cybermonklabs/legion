@@ -75,6 +75,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	if err != nil {
 		return askRewriteStart{}, "", false, err
 	}
+	// is read. The record's document check is shared with Define (refuseDeletedAskDocument).
 	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx), refusesDeleted); err != nil {
 		return askRewriteStart{}, project, true, err
 	}
@@ -590,7 +591,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	unlocked, err := s.loadAsk(ctx, tx, run.askID)
 	if err != nil {
 		return askRewriteWrite{}, "", err

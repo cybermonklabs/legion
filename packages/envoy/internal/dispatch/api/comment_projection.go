@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func (s *server) commentProjectionKind(ctx context.Context, comment model.Comment) (kind string, found bool, err error) {
+func (s *server) commentProjectionKind(ctx context.Context, comment model.Comment) (string, error) {
 	if comment.Suggestion == nil || comment.Anchor == nil {
-		return "", false, nil
+		return "", nil
 	}
 	return s.deps.Docs.SuggestionKind(ctx, comment.Anchor.ArtifactID, comment.Anchor.MarkID)
 }
@@ -37,22 +37,23 @@ func (s *server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		}
 		marked = root
 	} else {
-		registerCommentAnchor(ledger, comment)
+		s.registerCommentAnchor(ledger, comment, actor, true)
 	}
 	replies, err := s.loadReplyChain(ctx, tx, everyReader, "reply_to", marked.ID)
 	if err != nil {
 		return err
 	}
 	replies = withWrittenReply(replies, comment)
-	projectionKind, _, err := s.commentProjectionKind(ctx, marked)
-	if err != nil {
-		return err
+	projectionKind := ""
+	kind, kindErr := s.commentProjectionKind(ctx, marked)
+	if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
+		return kindErr
 	}
-	if err := s.deps.Docs.ProjectMark(ctx, marked.Anchor.ArtifactID, marked.Anchor.MarkID,
-		commentMarkRecord(marked, replies, projectionKind), actor); err != nil {
-		return err
+	if kindErr == nil {
+		projectionKind = kind
 	}
-	return s.giveCommentAnchorRefreshes(ctx, tx, ledger, comment, actor, true)
+	return s.deps.Docs.ProjectMark(ctx, marked.Anchor.ArtifactID, marked.Anchor.MarkID,
+		commentMarkRecord(marked, replies, projectionKind), actor)
 }
 
 func withWrittenReply(replies []model.Comment, written model.Comment) []model.Comment {
@@ -146,23 +147,15 @@ func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *mo
 	return payload, nil
 }
 
-func commentAnchorArtifact(comment model.Comment) (string, bool) {
-	if comment.Anchor == nil {
-		return "", false
-	}
-	return comment.Anchor.ArtifactID, true
-}
-
 func commentAnchorDocument(ctx context.Context, q queryer, comment model.Comment) (string, string, string, error) {
-	artifactID, anchored := commentAnchorArtifact(comment)
-	if !anchored {
+	if comment.Anchor == nil {
 		return "", "", "", nil
 	}
 	var name, project, slug string
 	err := q.QueryRow(ctx, `
 		select name, coalesce(project_key, ''), slug
 		from artifacts where id = $1
-	`, artifactID).Scan(&name, &project, &slug)
+	`, comment.Anchor.ArtifactID).Scan(&name, &project, &slug)
 	return name, project, slug, err
 }
 
@@ -214,7 +207,7 @@ func (s *server) commentArtifactName(ctx context.Context, tx pgx.Tx, comment mod
 	return name, err
 }
 
-func registerCommentAnchor(ledger *docs.Ledger, comment model.Comment) {
+func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor, stored bool) {
 	if comment.Anchor == nil {
 		return
 	}
@@ -222,26 +215,13 @@ func registerCommentAnchor(ledger *docs.Ledger, comment model.Comment) {
 	if comment.Suggestion != nil {
 		kind = docs.MarkSuggestion
 	}
-	ledger.RegisterPendingAnchor(docs.PendingAnchor{ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved, OwnEvent: true})
-}
-
-func (s *server) giveCommentAnchorRefreshes(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, actor model.Actor, stored bool) error {
-	refreshes := ledger.AnchorRefreshes(comment.ID)
-	if len(refreshes) == 0 {
-		return nil
-	}
-	build, err := s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
-	if err != nil {
-		return fmt.Errorf("refresh transactional document anchors: %w", err)
-	}
-	for _, refresh := range refreshes {
-		event, err := build(refresh.Anchor)
-		if err != nil {
-			return err
+	row := docs.PendingAnchor{ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved}
+	if row.Open {
+		row.Event = func(ctx context.Context, tx pgx.Tx) (func(model.Anchor) (model.Event, error), error) {
+			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
 		}
-		refresh.Give(event)
 	}
-	return nil
+	ledger.RegisterPendingAnchor(row)
 }
 
 func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor, stored bool) (func(model.Anchor) (model.Event, error), error) {
@@ -255,11 +235,13 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 		row = hydrated[0]
 	}
 	anchor := *comment.Anchor
-	name, project, slug, err := commentAnchorDocument(ctx, tx, comment)
-	if err != nil {
+	var payload model.CommentEventPayload
+	if err := tx.QueryRow(ctx, `
+		select name, coalesce(project_key, ''), slug
+		from artifacts where id = $1
+	`, anchor.ArtifactID).Scan(&payload.ArtifactName, &payload.ProjectKey, &payload.ArtifactSlug); err != nil {
 		return nil, fmt.Errorf("load refreshed comment %q artifact: %w", comment.ID, err)
 	}
-	payload := model.CommentEventPayload{ArtifactName: name, ProjectKey: project, ArtifactSlug: slug}
 	return func(refreshed model.Anchor) (model.Event, error) {
 		moved := anchor
 		moved.Quote, moved.Orphaned = refreshed.Quote, refreshed.Orphaned

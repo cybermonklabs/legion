@@ -77,6 +77,7 @@ func (s *server) documentOwnerOf(ctx context.Context, q queryer, id string, vers
 	return artifact, documentOwner(artifact.ID), nil
 }
 
+// refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
 func refuseNoProjectDocument(version apiVersion, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
 		return errorf(
@@ -149,30 +150,17 @@ func ownerInvalid() error {
 	return errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 }
 
-type ownerRead func(ctx context.Context, owner store.Owner, statement ownerStatement, args []any, dest ...any) error
-
-type ownerStatement int
-
-const (
-	issueStatusStatement ownerStatement = iota
-	unlinkedArtifactStatement
-)
+type ownerRead func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error
 
 func lockedOwnerRead(tx pgx.Tx) ownerRead {
-	return func(ctx context.Context, owner store.Owner, statement ownerStatement, args []any, dest ...any) error {
-		if statement == issueStatusStatement {
-			return store.LockOwnerAndRead(ctx, tx, owner, issueStatusRead, args, dest...)
-		}
-		return store.LockOwnerAndRead(ctx, tx, owner, unlinkedArtifactRead, args, dest...)
+	return func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error {
+		return store.LockOwnerAndRead(ctx, tx, owner, sql, args, dest...)
 	}
 }
 
 func pooledOwnerRead(q queryer) ownerRead {
-	return func(ctx context.Context, _ store.Owner, statement ownerStatement, args []any, dest ...any) error {
-		if statement == issueStatusStatement {
-			return q.QueryRow(ctx, issueStatusRead, args...).Scan(dest...)
-		}
-		return q.QueryRow(ctx, unlinkedArtifactRead, args...).Scan(dest...)
+	return func(ctx context.Context, _ store.Owner, sql string, args []any, dest ...any) error {
+		return q.QueryRow(ctx, sql, args...).Scan(dest...)
 	}
 }
 
@@ -190,7 +178,7 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 	var slug, name string
 	var deletedAt *time.Time
 	var deletedBy []byte
-	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactStatement,
+	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactRead,
 		[]any{*owner.ArtifactID}, &slug, &name, &deletedAt, &deletedBy)); err != nil {
 		return nil, false, err
 	}
@@ -209,6 +197,7 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 const unlinkedArtifactRead = `select a.slug, a.name, d.deleted_at, d.deleted_by
 	from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1 and a.issue_key is null`
 
+// refuseMissingArtifact is the refusal of unlinkedArtifactRead's answer err: a document that does
 func refuseMissingArtifact(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errorf(apicode.ArtifactNotFound, "artifact not found")
@@ -216,6 +205,8 @@ func refuseMissingArtifact(err error) error {
 	return err
 }
 
+// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
+// is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
 func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, write closedWrite) error {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return errorf(apicode.DatabaseUnavailable, "database unavailable")

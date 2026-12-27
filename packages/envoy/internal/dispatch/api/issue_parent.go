@@ -33,10 +33,12 @@ func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err e
 	})
 }
 
+// would put an issue deeper is refused (refuseParentTooDeep), so it bounds every recursive issue
 const parentDepthCap = refs.IssueDepthCap
 
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
 
+// that refuseParentTooDeep would have refused.
 var legionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
 
 var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
@@ -214,7 +216,7 @@ func parentNotFound(parent string) error {
 
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
 	var parent *string
-	err := store.LockOwnersAndRead(ctx, tx, issueOwners(key, others), parentKeyRead, []any{key}, &parent)
+	err := lockIssueOwnersAndRead(ctx, tx, key, others, parentKeyRead, &parent)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -223,13 +225,13 @@ func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...strin
 
 const parentKeyRead = `select parent_key from issues where key = $1`
 
-func issueOwners(key string, others []string) []store.Owner {
+func lockIssueOwnersAndRead(ctx context.Context, tx pgx.Tx, key string, others []string, read string, dest ...any) error {
 	owners := make([]store.Owner, 0, len(others)+1)
 	owners = append(owners, store.IssueOwner(key))
 	for _, other := range others {
 		owners = append(owners, store.IssueOwner(other))
 	}
-	return owners
+	return store.LockOwnersAndRead(ctx, tx, owners, read, []any{key}, dest...)
 }
 
 const parentLockAttempts = 2
@@ -274,7 +276,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			return nil, err
 		}
 		if checkChain {
-			err = store.LockOwnersAndRead(ctx, attempt, issueOwners(key, rows), read, []any{key}, &lockedParent, &lockedClosed, &lockedChain)
+			err = lockIssueOwnersAndRead(ctx, attempt, key, rows, read, &lockedParent, &lockedClosed, &lockedChain)
 		} else {
 			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
 		}
@@ -317,14 +319,6 @@ func sameProjectAncestorsTerm(parent, project string) string {
 		select coalesce(array_agg(key order by depth), '{}') from chain)`
 }
 
-func sameProjectAncestors(ctx context.Context, q queryer, parent, project string) ([]string, error) {
-	var ancestors []string
-	if err := q.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), parent, project).Scan(&ancestors); err != nil {
-		return nil, err
-	}
-	return ancestors, nil
-}
-
 func validateIssueParent(ctx context.Context, q queryer, key, caller, parent string) error {
 	if parent == key {
 		return errorf(apicode.ParentInput, "an issue cannot be its own parent")
@@ -350,6 +344,7 @@ func validateIssueParent(ctx context.Context, q queryer, key, caller, parent str
 	return refuseParentTooDeep(ctx, q, key, parent)
 }
 
+// refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 func refuseParentTooDeep(ctx context.Context, q queryer, child, parent string) error {
 	var above, below int
 	if err := q.QueryRow(ctx, `
@@ -392,12 +387,14 @@ type foreignChildOpen struct {
 	private bool
 }
 
+// /api/v2/issues/{key} answer an acceptance write that refuseOpenForeignChildren refuses, naming
 type foreignChildOpenError struct {
 	Code   string             `json:"code"`
 	Error  string             `json:"error"`
 	Issues []foreignChildOpen `json:"issues"`
 }
 
+// openForeignChildrenError is refuseOpenForeignChildren's refusal, which the route answers with
 type openForeignChildrenError struct {
 	issue    string
 	children []foreignChildOpen
@@ -420,6 +417,7 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 	return foreignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
 }
 
+// refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
 func refuseOpenForeignChildren(ctx context.Context, q queryer, key, project, caller string) error {
 	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
@@ -446,10 +444,9 @@ func refuseOpenForeignChildren(ctx context.Context, q queryer, key, project, cal
 }
 
 func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller string) []foreignChildOpen {
-	return seenByViewer(ctx, seenBy(ctx, caller, children, foreignChildProject), foreignChildProject)
+	projectOf := func(child foreignChildOpen) (string, bool) { return child.Project, child.private }
+	return seenByViewer(ctx, seenBy(ctx, caller, children, projectOf), projectOf)
 }
-
-func foreignChildProject(child foreignChildOpen) (string, bool) { return child.Project, child.private }
 
 type waitNode struct {
 	key  string
@@ -489,6 +486,7 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	return err
 }
 
+// refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
 func refuseBlockedByTargets(ctx context.Context, q queryer, issue, project, caller string, waits issueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
@@ -545,6 +543,7 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 	return change, nil
 }
 
+// the keys adds names alone (refuseBlockedByTargets), not the links the issue already holds: such
 func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds []string, change issueNeedsChange) error {
 	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, needsAddWaits(adds)); err != nil {
 		return err

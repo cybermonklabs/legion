@@ -1,5 +1,10 @@
 package api
 
+// Each check runs in one place — withinProjectScope and withinSessionScope, which register
+//     but a caller-introspection route, every other write among them (refuseLimitedToken,
+// check gives every other caller (withinSeenDocument); and so do an ask and an issue the
+// hidden-target layer outside marked (withinSeenTarget), which answer as an id no ask has and a
+
 import (
 	"context"
 	"errors"
@@ -49,35 +54,24 @@ type projectResolver func(ctx context.Context, q queryer, path pathValues) (proj
 
 func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	switch of {
-	case projectPathIssue, projectPathProject, projectPathArtifact, projectPathAsk, projectPathComment, projectPathMessage,
-		projectPathResult, projectPathMarkedDocument:
-		return func(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
-			return s.projectOf(ctx, q, of, path)
-		}, true
+	case projectPathIssue:
+		return s.projectOfIssue, true
+	case projectPathProject:
+		return s.projectOfProject, true
+	case projectPathArtifact:
+		return s.projectOfArtifact, true
+	case projectPathAsk:
+		return s.projectOfAsk, true
+	case projectPathComment:
+		return s.projectOfComment, true
+	case projectPathMessage:
+		return s.projectOfMessage, true
+	case projectPathResult:
+		return s.projectOfCheckResult, true
+	case projectPathMarkedDocument:
+		return s.projectOfMarkedDocument, true
 	}
 	return nil, false
-}
-
-func (s *server) projectOf(ctx context.Context, q queryer, of projectPath, path pathValues) (string, bool, error) {
-	switch of {
-	case projectPathIssue:
-		return s.projectOfIssue(ctx, q, path)
-	case projectPathProject:
-		return s.projectOfProject(ctx, q, path)
-	case projectPathArtifact:
-		return s.projectOfArtifact(ctx, q, path)
-	case projectPathAsk:
-		return s.projectOfAsk(ctx, q, path)
-	case projectPathComment:
-		return s.projectOfComment(ctx, q, path)
-	case projectPathMessage:
-		return s.projectOfMessage(ctx, q, path)
-	case projectPathResult:
-		return s.projectOfCheckResult(ctx, q, path)
-	case projectPathMarkedDocument:
-		return s.projectOfMarkedDocument(ctx, q, path)
-	}
-	return "", false, nil
 }
 
 func projectPathOf(pattern string) projectPath {
@@ -128,9 +122,7 @@ func pathObjectOf(collection, wildcard string) projectPath {
 
 func (s *server) secondProjectResolverFor(route apiRoute) projectResolver {
 	if route.ProjectOf == projectPathResult {
-		return func(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
-			return projectOfRetractedCheck(ctx, q, path)
-		}
+		return projectOfRetractedCheck
 	}
 	return nil
 }
@@ -281,9 +273,8 @@ func checkIssueProject(ctx context.Context, q queryer, caller, checkIssue string
 	return project, private, nil
 }
 
-func projectVisibility(ctx context.Context, q queryer, key string) (bool, bool, error) {
-	var private bool
-	err := q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
+func projectVisibility(ctx context.Context, q queryer, key string) (private, found bool, err error) {
+	err = q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -293,6 +284,7 @@ func projectVisibility(ctx context.Context, q queryer, key string) (bool, bool, 
 	return private, true, nil
 }
 
+// parameter). Those are the ids a handler answers 404 or 400 for, and withinProjectScope refuses
 func scanProjectKey(row pgx.Row) (string, bool, error) {
 	var project string
 	var private bool
@@ -309,6 +301,8 @@ func unaddressed(err error) bool {
 	return errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).Is(pgerrcode.InvalidTextRepresentation)
 }
 
+// withinProjectScope runs the project check in front of one mutating route's handler. The row's
+// class is decided once here, at mount, as withinSessionScope decides its own: a class this
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.Scope != scopeProject && route.Scope != scopeDeployment {
 		return handler
@@ -368,6 +362,7 @@ func (s *server) projectScopeRefusal(
 	if err != nil {
 		return err
 	}
+	// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
 	if belongsTo == "" || hidesPathTarget(ctx, path) || !access.CredentialCovers(credential, belongsTo, private) {
 		return outsideScopeRefusal(callerProject, delegatedWrite)
 	}
@@ -403,11 +398,15 @@ func (s *server) projectScopeRefusal(
 
 func missingRowV1(string) error { return pgx.ErrNoRows }
 
+// name and an invented one would say something about what exists. withinProjectScope answers it
+// (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
+// whose project turned private after withinProjectScope, so each answers as for a target that does
 func outsideProjectScopeError(covers string) *apiError {
 	return errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)
 }
 
+// withinSessionScope runs the session check in front of one mutating route's handler. A row
 func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if !addressesOneSession(route) {
 		return handler
@@ -443,6 +442,7 @@ func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }
 
+// check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
 func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	deploysScope, introspection := route.DeploysScope, route.CallerIntrospection
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -480,6 +480,7 @@ func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)
 }
 
+// withinSessionScope and the handlers behind it, and scopeNoWrite by writing nothing at all.
 func (s *server) undecidableWrites(routes []apiRoute) []string {
 	var undecidable []string
 	for _, route := range routes {

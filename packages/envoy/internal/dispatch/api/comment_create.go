@@ -216,13 +216,6 @@ func commentTurnRefusal(input commentInput, askThread bool) error {
 	return nil
 }
 
-func suggestionMarkRefusal(comment model.Comment, found bool) error {
-	if comment.Suggestion != nil && comment.Anchor != nil && !found {
-		return docs.ErrAnchorMissing
-	}
-	return nil
-}
-
 type commentThreadTarget struct {
 	ReplyTo          *string
 	Answers          *string
@@ -552,6 +545,7 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 	return commentWrite{tx: tx, status: status, commentResolution: resolved}, nil
 }
 
+// on a closed issue, which is what write says (refuseClosed).
 func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (*string, error) {
 	status, err := s.lockOwnerForWrite(ctx, tx, owner, write)
 	if err != nil {
@@ -650,7 +644,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	mentions := append([]model.Mention{}, resolvedMentions...)
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
@@ -710,10 +704,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if input.Suggestion != nil {
 		projection.Suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
 	}
-	projectionKind, found, err := s.commentProjectionKind(documentCtx, projection)
-	if err == nil {
-		err = suggestionMarkRefusal(projection, found)
-	}
+	projectionKind, err := s.commentProjectionKind(documentCtx, projection)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -753,7 +744,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	waitingOn := threadTarget.waitingOnAfter(turn)
 	if comment.Anchor != nil {
-		registerCommentAnchor(ledger, comment)
+		s.registerCommentAnchor(ledger, comment, actor, false)
 		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, nil, projectionKind), actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -788,7 +779,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			root.ResolvedBy = nil
 			root.ResolvedAt = nil
 			reopenedRoot = &root
-			registerCommentAnchor(ledger, root)
+			s.registerCommentAnchor(ledger, root, actor, true)
 			reopenedArtifactName, err = s.commentArtifactName(r.Context(), tx, root)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -802,25 +793,19 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 				return
 			}
 			replies = withReply(replies, comment)
-			rootProjectionKind, _, err := s.commentProjectionKind(documentCtx, root)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
+			rootProjectionKind := ""
+			kind, kindErr := s.commentProjectionKind(documentCtx, root)
+			if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
+				s.writeHandlerError(w, r, kindErr)
 				return
+			}
+			if kindErr == nil {
+				rootProjectionKind = kind
 			}
 			if err := s.deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, commentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-		}
-	}
-	if err := s.giveCommentAnchorRefreshes(documentCtx, tx, ledger, comment, actor, false); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if reopenedRoot != nil {
-		if err := s.giveCommentAnchorRefreshes(documentCtx, tx, ledger, *reopenedRoot, actor, true); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
 		}
 	}
 	attempts := make([]model.CommentDelivery, len(resolvedMentions))
@@ -906,7 +891,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			mutation.answerBody = goingValue(struct {
 				ID string `json:"id"`
 			}{comment.ID})
-			return mutation.keepEffect(ctx, tx, &goingplan.Effect{
+			return mutation.keep(ctx, tx, &goingplan.Effect{
 				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
 				Comment: comment.ID, Fields: []string{"suggestion"},
 			}, http.StatusCreated)

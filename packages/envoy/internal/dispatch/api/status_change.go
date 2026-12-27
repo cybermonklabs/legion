@@ -59,6 +59,7 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
+// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type statusChangeRefusal struct {
 	Code    string              `json:"code"`
 	Error   string              `json:"error"`
@@ -144,7 +145,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		adviceRoute: routeName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
-	if err == nil {
+	if err == nil && change.status == "done" {
 		err = run.readClosingChecks(ctx, plan.steps)
 	}
 	if err == nil && plan.conflict != nil {
@@ -316,6 +317,7 @@ func (s *server) planStatusChangeUnderLocks(
 func (s *server) planStatusChangeOn(
 	ctx context.Context, q queryer, key string, change statusChange, writer issueWriter, held []string, resumed *statusChangeRecovery, readViewer *model.Viewer,
 ) (statusChangePlan, *statusChangeRead, error) {
+	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
 	callerProject := writer.callerProject
 	var credential access.Credential
 	if callerProject != "" {
@@ -614,7 +616,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return tx.Commit(ctx)
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	if err := lockPatchOwners(ctx, tx, run.key); err != nil {
 		return err
 	}

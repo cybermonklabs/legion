@@ -237,11 +237,7 @@ type splicedRendering struct {
 }
 
 func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = panicked(&spliced, "splicing a document's blocks", recovered)
-		}
-	}()
+	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return nil, nil
 	}

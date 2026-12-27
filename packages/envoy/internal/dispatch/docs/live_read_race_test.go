@@ -74,8 +74,8 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return err
 		}},
 		{"suggestion kind", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, _, err := service.SuggestionKind(ctx, artifactID, "absent")
-			return err
+			_, err := service.SuggestionKind(ctx, artifactID, "absent")
+			return allowing(err, ErrAnchorMissing)
 		}},
 		{"browser mark", func(ctx context.Context, service *Service, artifactID, _ string) error {
 			_, err := service.VerifyMark(ctx, artifactID, MarkComment, "absent")

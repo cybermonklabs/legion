@@ -133,7 +133,9 @@ var Allowed = []Exception{
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
 // create whose body, as the latest migration to define it leaves it, writes a row: a write
 // statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does. The list is sorted.
+// as an insert does. The list is sorted, and api's
+// TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
+// (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
 	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
@@ -423,7 +425,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 			}
 			what := statement.Receiver + "." + statement.Method
 			switch statement.Method {
-			case "Begin", "BeginCurrent", "BeginTx", "BeginFunc":
+			case "Begin", "BeginTx", "BeginFunc":
 				if statement.Receiver != SharedPool && !statement.ReadOnly {
 					refuse(fn, statement.At, "a transaction on %s, which the commit step never joins", statement.Receiver)
 				}

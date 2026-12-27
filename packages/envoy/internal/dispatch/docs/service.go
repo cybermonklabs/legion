@@ -657,7 +657,7 @@ func New(deps Deps) *Service {
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}
-	note := func(room string, head int64) { service.noteStoredUpdates(room, head) }
+	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)

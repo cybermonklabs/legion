@@ -82,7 +82,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 }
 
 func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (window, settler *cistore.ClientReader) {
-	return cistore.NewWindowAndSettlerReaders(client, settlerOpts...)
+	return cistore.NewClientReader(client), cistore.NewClientReader(client, append([]cistore.ReaderOption{cistore.WithSettlerLookup()}, settlerOpts...)...)
 }
 
 func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.RecordRevisions {

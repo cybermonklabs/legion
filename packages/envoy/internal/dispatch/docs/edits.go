@@ -2644,13 +2644,11 @@ func findKeepingRange(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, qu
 	if err != nil {
 		return NamedFind{}, pmdoc.Span{}, pmdoc.CrossesNoSpan, pmdoc.Written{}
 	}
-	var index, matches int
-	var found bool
+	occurrenceOf := finder.OccurrenceOf
 	if byMarker {
-		index, matches, found = finder.ListItemOccurrenceOf(quote, r)
-	} else {
-		index, matches, found = finder.OccurrenceOf(quote, r)
+		occurrenceOf = finder.ListItemOccurrenceOf
 	}
+	index, matches, found := occurrenceOf(quote, r)
 	if !found {
 		return NamedFind{}, pmdoc.Span{}, pmdoc.CrossesNoSpan, pmdoc.Written{}
 	}

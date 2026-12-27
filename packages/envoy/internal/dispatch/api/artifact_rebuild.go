@@ -49,7 +49,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, documentPrecondition(nil, input.DeleteCount))
 	if errors.Is(err, docs.ErrDocumentLive) {
 		writeError(w, r, apicode.DocumentLive, err.Error())

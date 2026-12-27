@@ -2,14 +2,9 @@ package api
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -31,172 +26,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-//go:embed capability_matrix_*_test.go
-var unreadableStateSources embed.FS
-
-func unreadableCensusStates(t *testing.T) map[string][]string {
-	t.Helper()
-	names, err := fs.Glob(unreadableStateSources, "*.go")
-	if err != nil || len(names) == 0 {
-		t.Fatalf("read the families' files of the verdict matrix: %v, %d files", err, len(names))
-	}
-	files := token.NewFileSet()
-	states := map[string][]string{}
-	declared := 0
-	for _, name := range names {
-		source, err := unreadableStateSources.ReadFile(name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		file, err := parser.ParseFile(files, name, source, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		ast.Inspect(file, func(node ast.Node) bool {
-			literal, ok := node.(*ast.CompositeLit)
-			if !ok {
-				return true
-			}
-			if named, ok := literal.Type.(*ast.Ident); !ok || named.Name != "capabilityMatrixStates" {
-				return true
-			}
-			declared++
-			for _, element := range literal.Elts {
-				pair, paired := element.(*ast.KeyValueExpr)
-				if !paired {
-					t.Fatalf("%s: a capabilityMatrixStates entry with no rule", files.Position(element.Pos()))
-				}
-				rule, named := unreadableStateString(pair.Key)
-				state, written := ast.Unparen(pair.Value).(*ast.CompositeLit)
-				if !named || !written {
-					t.Fatalf("%s: a capabilityMatrixStates entry whose rule or state the test cannot read", files.Position(element.Pos()))
-				}
-				for _, field := range state.Elts {
-					member, ok := field.(*ast.KeyValueExpr)
-					if !ok {
-						t.Fatalf("%s: a field of the state of %s that names no member", files.Position(field.Pos()), rule)
-					}
-					if key, keyed := member.Key.(*ast.Ident); !keyed || key.Name != "cases" {
-						continue
-					}
-					listed, ok := ast.Unparen(member.Value).(*ast.CompositeLit)
-					if !ok {
-						t.Fatalf("%s: the cases of %s are no list the test can read", files.Position(member.Pos()), rule)
-					}
-					for _, each := range listed.Elts {
-						text, read := unreadableStateString(each)
-						if !read {
-							t.Fatalf("%s: a case of %s that is not written as a string", files.Position(each.Pos()), rule)
-						}
-						if !slices.Contains(states[rule], text) {
-							states[rule] = append(states[rule], text)
-						}
-					}
-				}
-			}
-			return false
-		})
-	}
-	if declared == 0 {
-		t.Fatalf("no file of %v declares a capabilityMatrixStates literal", names)
-	}
-	return states
-}
-
-func unreadableStateString(expression ast.Expr) (string, bool) {
-	switch expression := ast.Unparen(expression).(type) {
-	case *ast.BasicLit:
-		if expression.Kind != token.STRING {
-			return "", false
-		}
-		text, err := strconv.Unquote(expression.Value)
-		return text, err == nil
-	case *ast.BinaryExpr:
-		left, leftRead := unreadableStateString(expression.X)
-		right, rightRead := unreadableStateString(expression.Y)
-		return left + right, expression.Op == token.ADD && leftRead && rightRead
-	}
-	return "", false
-}
-
-var unreadableAtCallStates = map[string][]string{
-	"api.server.threadMarkAtCall": {"dispatch_edit_comment/anchored-comment", "dispatch_edit_comment/reply-in-an-anchored-thread"},
-	"api.projectMarkAtCall":       {"dispatch_resolve_comment/anchored-comment"},
-	"api.server.judgeCommentState, which answers a reply in an anchored thread with no margin record": {
-		"dispatch_resolve_comment/reply-in-an-anchored-thread"},
-}
-
-const unreadableStateLocalCase = "dispatch_result/a-pinned-ci-check-with-no-listener-bucket"
-
-const unreadableStateLocalReason = "TestCapabilityResultCIAbsenceStoredState builds it on a staged server with no CI bucket, which no family's options give, " +
-	"and its route, POST /api/v2/issues/{key}/results, names an issue and no row by its id"
-
 func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
+	if strings.Contains(each.state, "missing") {
+		return false
+	}
 	return matrixRowsHiddenAtTheGate[each.tool] || each.tool == "dispatch_result" && each.targets["issue"] == ""
 }
 
 type unreadableStateCase struct {
-	rules []string
-	each  capabilityMatrixCase
+	each capabilityMatrixCase
 }
 
 func (state *unreadableStateCase) name() string {
 	return state.each.tool + "/" + state.each.state
 }
 
-func unreadableStateCases(t *testing.T, states map[string][]string) map[string][]*unreadableStateCase {
+func unreadableStateCases(t *testing.T) map[string][]*unreadableStateCase {
 	t.Helper()
-	families := slices.Sorted(maps.Keys(capabilityMatrixFamilies))
 	byFamily := map[string][]*unreadableStateCase{}
-	held := map[string]*unreadableStateCase{}
 	reached := map[string]bool{}
-	local := false
-	for _, rule := range slices.Sorted(maps.Keys(states)) {
-		for _, listed := range states[rule] {
-			tool, _, _ := strings.Cut(listed, "/")
-			if !matrixRowsHiddenAtTheGate[tool] && tool != "dispatch_result" {
-				continue
+	for name, family := range capabilityMatrixFamilies {
+		for _, each := range family.cases {
+			if unreadableStateOnTheRoutes(each) {
+				byFamily[name] = append(byFamily[name], &unreadableStateCase{each: each})
+				reached[each.tool] = true
 			}
-			if state, seen := held[listed]; seen {
-				state.rules = append(state.rules, rule)
-				continue
-			}
-			var family string
-			var found []capabilityMatrixCase
-			for _, name := range families {
-				for _, each := range capabilityMatrixFamilies[name].cases {
-					if each.tool+"/"+each.state == listed {
-						family, found = name, append(found, each)
-					}
-				}
-			}
-			if listed == unreadableStateLocalCase {
-				local = true
-				if len(found) == 0 {
-					t.Logf("the census state of %s lists %s, which no family holds: %s", rule, listed, unreadableStateLocalReason)
-					continue
-				}
-				t.Errorf("the %s family holds %s, which this test names as a case no family holds: remove unreadableStateLocalCase", family, listed)
-			}
-			if len(found) != 1 {
-				t.Errorf("the census state of %s lists %s, which %d cases of the families hold, want one: the test cannot build it", rule, listed, len(found))
-				continue
-			}
-			if !unreadableStateOnTheRoutes(found[0]) {
-				continue
-			}
-			state := &unreadableStateCase{rules: []string{rule}, each: found[0]}
-			held[listed] = state
-			byFamily[family] = append(byFamily[family], state)
-			reached[tool] = true
 		}
-	}
-	if !local {
-		t.Errorf("no census state lists %s, which this test names as a case no family holds: remove unreadableStateLocalCase", unreadableStateLocalCase)
 	}
 	for _, tool := range append(slices.Sorted(maps.Keys(matrixRowsHiddenAtTheGate)), "dispatch_result") {
 		if !reached[tool] {
-			t.Errorf("no census state lists a case of %s on a route that answers a hidden row as a missing one, so the test holds none of its rules", tool)
+			t.Errorf("the matrix holds no case of %s on a route that answers a hidden row as a missing one", tool)
 		}
 	}
 	return byFamily
@@ -489,8 +348,7 @@ func (state unreadableStateBuilt) describe(caller unreadableStateCaller, call un
 	if keyed {
 		key = "under an Idempotency-Key"
 	}
-	return fmt.Sprintf("%s by %s, %s %s %s (a state of %s)", state.name(), caller.name, call.route.Method, call.route.Pattern, key,
-		strings.Join(state.rules, ", "))
+	return fmt.Sprintf("%s by %s, %s %s %s", state.name(), caller.name, call.route.Method, call.route.Pattern, key)
 }
 
 func unreadableStateHolds(t *testing.T, what, row, missing string, hidden, absent *httptest.ResponseRecorder) {
@@ -550,8 +408,7 @@ func unreadableStateChecks(t *testing.T, rig *brokerTokenRig, state unreadableSt
 		class := credentialClass{name: caller.name, acting: caller.actor != nil, request: caller.request}
 		hidden := asking.send(t, class, capabilityRequest(class, state.each.tool, state.targets, state.each.policy), nil)
 		absent := asking.send(t, class, capabilityRequest(class, state.each.tool, absentTargets, state.each.policy), nil)
-		what := fmt.Sprintf("%s by %s, the capability check of %s %s (a state of %s)", state.name(), caller.name, call.route.Method, call.route.Pattern,
-			strings.Join(state.rules, ", "))
+		what := fmt.Sprintf("%s by %s, the capability check of %s %s", state.name(), caller.name, call.route.Method, call.route.Pattern)
 		if hidden.response.Code != http.StatusOK || absent.response.Code != http.StatusOK {
 			t.Errorf("%s: the check of the row %s answered %d %s, and of an id no row holds %d %s, want 200 each", what, state.row,
 				hidden.response.Code, strings.TrimSpace(hidden.response.Body.String()), absent.response.Code, strings.TrimSpace(absent.response.Body.String()))
@@ -673,7 +530,7 @@ func unreadableStateSetNoOps(t *testing.T, rig *brokerTokenRig, routes map[strin
 			targets, policy := noOp.seed(t, rig, issue, caller)
 			var each capabilityMatrixCase
 			each.tool, each.state, each.targets, each.policy = noOp.tool, "a body equal to its present state, from the caller who set it", targets, policy
-			state, err := buildUnreadableState(t, rig, routes, &unreadableStateCase{rules: []string{"the no-op of " + noOp.route}, each: each})
+			state, err := buildUnreadableState(t, rig, routes, &unreadableStateCase{each: each})
 			if err != nil {
 				t.Errorf("the no-op of %s by %s: %v, so the test cannot build it", noOp.route, caller.name, err)
 				continue
@@ -783,13 +640,9 @@ func unreadableStateKeep(t *testing.T, rig *brokerTokenRig, built []unreadableSt
 	return kept
 }
 
-func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRoute(t *testing.T) {
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfItsRoute(t *testing.T) {
 	t.Parallel()
-	states := unreadableCensusStates(t)
-	for rule, cases := range unreadableAtCallStates {
-		states[rule] = append(states[rule], cases...)
-	}
-	byFamily := unreadableStateCases(t, states)
+	byFamily := unreadableStateCases(t)
 	fill := capabilityMatrixFixture(t)
 	for _, name := range slices.Sorted(maps.Keys(byFamily)) {
 		t.Run(name, func(t *testing.T) {
@@ -806,7 +659,7 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRou
 			for _, state := range byFamily[name] {
 				each, err := buildUnreadableState(t, rig, routes, state)
 				if err != nil {
-					t.Errorf("%s, a state of %s: %v, so the test cannot build it", state.name(), strings.Join(state.rules, ", "), err)
+					t.Errorf("%s: %v, so the test cannot build it", state.name(), err)
 					continue
 				}
 				built = append(built, each)

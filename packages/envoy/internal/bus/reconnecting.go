@@ -253,9 +253,7 @@ func (j namedRequests) StreamNameBySubject(subject string, opts ...nats.JSOpt) (
 }
 
 func (j namedRequests) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
-	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
-		return j.JetStreamContext.AccountInfo(opts...)
-	})
+	return namedRead(j, opts, j.JetStreamContext.AccountInfo)
 }
 
 func (j namedRequests) PurgeStream(stream string, opts ...nats.JSOpt) error {

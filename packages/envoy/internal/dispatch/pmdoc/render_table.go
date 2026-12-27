@@ -141,11 +141,7 @@ func codeSpanText(nodes []*Node, opens int, marks []Mark) string {
 }
 
 func TableCodePipes(block *Node) (cells []TableCodePipe, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = panicked(&cells, "finding code a table cell cannot write", recovered)
-		}
-	}()
+	defer recoverPanic(&cells, &err, "finding code a table cell cannot write")
 	Walk(block, func(node *Node) bool {
 		if node.Type != "table" {
 			return true

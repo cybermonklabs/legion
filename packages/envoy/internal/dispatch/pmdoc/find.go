@@ -189,7 +189,7 @@ func (f *QuoteFinder) FindWritten(quote string, occurrence *int) (Range, error) 
 	if err := f.prepare(); err != nil {
 		return Range{}, err
 	}
-	matches := f.cascade(writtenCascadeSteps, quote)
+	matches := f.cascade(writtenCascade, quote)
 	match, err := f.choose(quote, matches, occurrence, nil)
 	if err != nil {
 		return Range{}, err
@@ -291,13 +291,13 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
 		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
 	}
-	return f.cascade(quoteCascadeSteps, quote), nil
+	return f.cascade(quoteCascade[:], quote), nil
 }
 
-func (f *QuoteFinder) cascade(steps int, quote string) []quoteMatch {
+func (f *QuoteFinder) cascade(matchers []func(flattenedText, string) []quoteMatch, quote string) []quoteMatch {
 	var spans []quoteMatch
-	for step := range steps {
-		matches := quoteCascade(step, f.text, quote)
+	for _, matcher := range matchers {
+		matches := matcher(f.text, quote)
 		if len(matches) == 0 {
 			continue
 		}
@@ -403,9 +403,9 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []q
 	if len(starts) == 0 {
 		return nil
 	}
-	for step := range quoteCascadeSteps {
+	for _, matcher := range quoteCascade {
 		var matches []quoteMatch
-		for _, match := range quoteCascade(step, text, item.Text) {
+		for _, match := range matcher(text, item.Text) {
 			for _, s := range starts {
 				if match.From == s.from && match.To <= s.end {
 					matches = append(matches, match)
@@ -608,8 +608,8 @@ func (t flattenedText) throughEndSpace(matches []quoteMatch) []quoteMatch {
 	return matches
 }
 
-func flattenedTextSize(doc *Node) (int, int) {
-	units, bytes, texts := 0, 0, 0
+func flattenedTextSize(doc *Node) (units, bytes int) {
+	texts := 0
 	Walk(doc, func(node *Node) bool {
 		if node.Type != "text" {
 			return true
@@ -761,19 +761,9 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 	return written && !bare, own
 }
 
-func quoteCascade(step int, text flattenedText, quote string) []quoteMatch {
-	switch step {
-	case 0:
-		return exactQuoteMatches(text, quote)
-	case 1:
-		return normalizedQuoteMatches(text, quote)
-	}
-	return markdownQuoteMatches(text, quote)
-}
-
-const (
-	quoteCascadeSteps   = 3
-	writtenCascadeSteps = 2
+var (
+	quoteCascade   = [...]func(flattenedText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
+	writtenCascade = quoteCascade[:2]
 )
 
 func exactQuoteMatches(flat flattenedText, quote string) []quoteMatch {
@@ -976,8 +966,8 @@ func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMat
 		}
 		return matches
 	}
-	for step := range quoteCascadeSteps {
-		if matches := wholeHeadings(quoteCascade(step, text, title)); len(matches) > 0 {
+	for _, step := range quoteCascade {
+		if matches := wholeHeadings(step(text, title)); len(matches) > 0 {
 			return matches
 		}
 	}

@@ -38,6 +38,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+//     for every other (refuseStatusChangeKey).
+
 const (
 	keyedAnswerKept   = 1 << 20
 	keyedBodyInMemory = 1 << 20
@@ -63,9 +65,11 @@ type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
 	// as every route does (refuseKeyed).
-	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread                 keyedReread
-	readsRow               func(w http.ResponseWriter, r *http.Request) bool
+	refuse   func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread   keyedReread
+	readsRow func(w http.ResponseWriter, r *http.Request) bool
+	// authorizeStoredSuccess may refuse release of a kept 2xx before any replay
+	// headers are sent. It checks the saved body without running the write.
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 }
 
@@ -98,6 +102,17 @@ func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyed
 }
 
 type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
+
+var keyedRereads = map[string]keyedReread{
+	http.MethodPatch + " /api/v1/comments/{id}":        (*server).rereadComment,
+	http.MethodPost + " /api/v1/comments/{id}/resolve": (*server).rereadComment,
+	http.MethodPost + " /api/v1/comments/{id}/reopen":  (*server).rereadComment,
+	http.MethodPost + " /api/v1/comments/{id}/accept":  (*server).rereadComment,
+	http.MethodPost + " /api/v1/comments/{id}/reject":  (*server).rereadComment,
+	http.MethodPost + " /api/v1/comments/{id}/reply":   (*server).rereadCommentReply,
+	http.MethodPatch + " /api/v1/messages/{id}":        (*server).rereadMessage,
+	http.MethodPost + " /api/v1/messages/{id}/reply":   (*server).rereadMessageReply,
+}
 
 func keyedAnswerPost(stored []byte) string {
 	var post struct {
@@ -601,7 +616,7 @@ func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush f
 	if mediaType, parameters, err := mime.ParseMediaType(contentType); err == nil &&
 		strings.HasPrefix(mediaType, "multipart/") && parameters["boundary"] != "" {
 		mask := &boundaryMask{w: digest, boundary: []byte(parameters["boundary"])}
-		return mask, func() { mask.flush() }
+		return mask, mask.flush
 	}
 	return digest, func() {}
 }

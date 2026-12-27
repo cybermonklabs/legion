@@ -199,16 +199,18 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	}
 }
 
+func wallMarkTimer(d time.Duration) (<-chan time.Time, func() bool) {
+	timer := time.NewTimer(d)
+	return timer.C, timer.Stop
+}
+
 func markTimerOn(c clock.Clock) func(time.Duration) (<-chan time.Time, func() bool) {
 	if c == nil {
-		return func(d time.Duration) (<-chan time.Time, func() bool) {
-			timer := time.NewTimer(d)
-			return timer.C, timer.Stop
-		}
+		return wallMarkTimer
 	}
 	return func(d time.Duration) (<-chan time.Time, func() bool) {
 		timer := c.NewTimer(d)
-		return timer.C(), func() bool { return timer.Stop() }
+		return timer.C(), timer.Stop
 	}
 }
 
@@ -231,20 +233,16 @@ func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (
 	return pmdoc.BlockIDForRange(tree, r)
 }
 
-func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (kind string, found bool, err error) {
+func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (string, error) {
 	tree, err := s.docTree(commentMarkOperation(ctx), artifactID)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	attrs, found := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 	if !found {
-		return "", false, nil
+		return "", ErrAnchorMissing
 	}
-	kind, err = suggestionKind(attrs, id)
-	if err != nil {
-		return "", false, err
-	}
-	return kind, true, nil
+	return suggestionKind(attrs, id)
 }
 
 // AcceptSuggestion applies the replacement for a suggestion mark. The replacement is the

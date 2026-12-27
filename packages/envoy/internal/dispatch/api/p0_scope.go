@@ -306,6 +306,8 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 	return decision, nil
 }
 
+// recheckPatchP0 waits for any concurrent publication or clear. READ COMMITTED rechecks the
+// session after the wait, and a match holds the binding until the patch commits.
 func recheckPatchP0(ctx context.Context, q queryer, matches func(context.Context, queryer, string, string) (bool, error), decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
 	if decision == patchP0NoController {
 		return "", nil

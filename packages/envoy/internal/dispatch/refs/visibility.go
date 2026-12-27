@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -257,7 +256,7 @@ func storedKindSQL(kindExpr string) string {
 	if registrySQL.storedRewrites == "" {
 		return kindExpr
 	}
-	return fmt.Sprintf(`(case %s%s else %s end)`, kindExpr, registrySQL.storedRewrites, kindExpr)
+	return `(case ` + kindExpr + registrySQL.storedRewrites + ` else ` + kindExpr + ` end)`
 }
 
 // artifactStoreAddress is the ref_key of the artifact whose uuid expr names: the one rewrite of
@@ -516,7 +515,7 @@ func VisibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string, gated bool) string {
 	address := idExpr
 	if !byRefKey {
-		address = fmt.Sprintf(`case %s when 'artifact' then %s else %s end`, kindExpr, artifactStoreAddress(idExpr), idExpr)
+		address = `case ` + kindExpr + ` when 'artifact' then ` + artifactStoreAddress(idExpr) + ` else ` + idExpr + ` end`
 	}
 	stale := ""
 	if kinds.mayBeStanding() {
@@ -693,8 +692,8 @@ func authorIsOfRow(alias, param string) string {
 	if len(credentialComparedKinds) == 0 {
 		return proved
 	}
-	return fmt.Sprintf(`(case when %s in (%s) then %s else %s end)`,
-		graphstore.AddressKindSQL(alias+`.kind`, alias+`.id`), registrySQL.credentialCompared, comparesCredential.authorIs(alias, param), proved)
+	return `(case when ` + graphstore.AddressKindSQL(alias+`.kind`, alias+`.id`) + ` in (` + registrySQL.credentialCompared + `) then ` +
+		comparesCredential.authorIs(alias, param) + ` else ` + proved + ` end)`
 }
 
 // storeAdmitsAuthor is the kinds the store takes a node reserved for its author of

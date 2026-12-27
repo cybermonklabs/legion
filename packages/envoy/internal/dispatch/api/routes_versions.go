@@ -160,6 +160,7 @@ type authorityRule struct {
 	Alternative scopeRule
 }
 
+// resolver the project check calls (withinProjectScope, projectResolver): the project of the
 type projectPath int
 
 const (
@@ -218,19 +219,22 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
-	SessionPath             string
-	IDs                     *idRoute
-	HidesRow                func(id string) error
-	Read                    readEntry
-	CallerIntrospection     bool
-	DelegationRead          bool
-	DeploysScope            bool
+	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
+	SessionPath string
+	IDs         *idRoute
+	HidesRow    func(id string) error
+	Read        readEntry
+	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
+	CallerIntrospection bool
+	DelegationRead      bool
+	DeploysScope        bool
 
 	CLI        []cliBinding
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit              routeBodyLimit
+	BodyLimit routeBodyLimit
+	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
 	NoSession              bool
@@ -259,10 +263,13 @@ func (row routeRow) bodyLimit() routeBodyLimit {
 
 type apiRoute struct {
 	routeRow
-	Version             apiVersion
-	Successor           successor
-	ResultsScope        bool
-	ApproveOnly         bool
+	Version   apiVersion
+	Successor successor
+	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
+	ResultsScope bool
+	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
+	ApproveOnly bool
+	// past refuseLimitedToken on such a route and is held to these states once the decoder has
 	ApproveStates       []string
 	ApproveApprovalAsks bool
 	Delegation          delegationWrite
@@ -312,7 +319,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row.RefusesClosedOwner = name == issueUploadRoute
 	keyed := replays[name]
 	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
-	row.Reread = declaration.Reread
+	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	if declaration.ResolvesQueryIDPrefix {

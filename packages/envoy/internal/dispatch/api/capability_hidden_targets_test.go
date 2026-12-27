@@ -129,10 +129,12 @@ type pairAdviceAnswer struct {
 	gap  bool
 }
 
+var pairsWhoseCallsDiffer = map[string]string{}
+
 func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 	t.Parallel()
 	fixture := capabilityMatrixFixture(t)
-	callers := []string{"browser-outsider", "person-broker", "project-scoped"}
+	callers := []string{"browser-outsider", "person-broker", "writing-personal", "shared-agent", "project-scoped"}
 	for _, className := range callers {
 		t.Run(className, func(t *testing.T) {
 			t.Parallel()
@@ -810,17 +812,18 @@ func checkHiddenMissingPathPair(
 ) {
 	t.Helper()
 	t.Run("path/"+variant, func(t *testing.T) {
+		name := class.name + ": " + route.Method + " " + route.Pattern + " path/" + variant
 		if directSession {
 			if class.session == "" {
 				checkSessionlessHTTPAdvicePair(t, rig, class, tool, route, args)
 			}
-			hiddenStep := planPairStep(t, rig.check.served, tool, route, args, pair.hidden)
-			missingStep := planPairStep(t, rig.check.served, tool, route, args, pair.missing)
+			hiddenStep := planPairStep(t, rig.check.served, class, tool, route, args, pair.hidden)
+			missingStep := planPairStep(t, rig.check.served, class, tool, route, args, pair.missing)
 			hiddenAdvice := directStepAdvice(t, rig.check, class, hiddenStep)
 			missingAdvice := directStepAdvice(t, rig.check, class, missingStep)
 			hiddenCall := serveRawPairCall(t, rig.call, class, hiddenStep)
 			missingCall := serveRawPairCall(t, rig.call, class, missingStep)
-			assertHiddenMissingPair(t, variant, class.name, pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
+			assertHiddenMissingPair(t, name, pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
 			return
 		}
 		hiddenArgs := mergeMap(args, map[string]any{pathArg: pair.hidden})
@@ -829,15 +832,15 @@ func checkHiddenMissingPathPair(
 		if callSession == "" && usesCallerSession(goingRoute) {
 			callSession = capabilityActingSession
 		}
-		hiddenStep := planPairStep(t, rig.check.served, tool, route, hiddenArgs, callSession)
-		missingStep := planPairStep(t, rig.check.served, tool, route, missingArgs, callSession)
+		hiddenStep := planPairStep(t, rig.check.served, class, tool, route, hiddenArgs, callSession)
+		missingStep := planPairStep(t, rig.check.served, class, tool, route, missingArgs, callSession)
 		hiddenTargets, hiddenPolicy := splitPairInputs(goingRoute, hiddenArgs)
 		missingTargets, missingPolicy := splitPairInputs(goingRoute, missingArgs)
 		hiddenAdvice := httpPairAdvice(t, rig, class, tool, route, hiddenTargets, hiddenPolicy, class.session == "" && usesCallerSession(goingRoute))
 		missingAdvice := httpPairAdvice(t, rig, class, tool, route, missingTargets, missingPolicy, class.session == "" && usesCallerSession(goingRoute))
 		hiddenCall := serveRawPairCall(t, rig.call, class, hiddenStep)
 		missingCall := serveRawPairCall(t, rig.call, class, missingStep)
-		assertHiddenMissingPair(t, variant, class.name, pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
+		assertHiddenMissingPair(t, name, pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
 	})
 }
 
@@ -853,16 +856,17 @@ func checkHiddenMissingBodyPair(
 ) {
 	t.Helper()
 	t.Run(variant, func(t *testing.T) {
+		name := class.name + ": " + route.Method + " " + route.Pattern + " body/" + target.name + "/" + variant
 		hiddenArgs := mergeMap(args, map[string]any{target.argument: target.valueOf(target.pair.hidden)})
 		missingArgs := mergeMap(args, map[string]any{target.argument: target.valueOf(target.pair.missing)})
 		if target.direct {
-			hiddenStep := directBodyStep(t, route, target.directKey, hiddenArgs)
-			missingStep := directBodyStep(t, route, target.directKey, missingArgs)
+			hiddenStep := directBodyStep(t, class, route, target.directKey, hiddenArgs)
+			missingStep := directBodyStep(t, class, route, target.directKey, missingArgs)
 			hiddenAdvice := directStepAdvice(t, rig.check, class, hiddenStep)
 			missingAdvice := directStepAdvice(t, rig.check, class, missingStep)
 			hiddenCall := serveRawPairCall(t, rig.call, class, hiddenStep)
 			missingCall := serveRawPairCall(t, rig.call, class, missingStep)
-			assertHiddenMissingPair(t, variant, class.name, target.pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
+			assertHiddenMissingPair(t, name, target.pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
 			return
 		}
 		_, goingRoute := goingPathArgument(t, rig.check.served.goingV2, tool, route)
@@ -870,15 +874,15 @@ func checkHiddenMissingBodyPair(
 		if callSession == "" && usesCallerSession(goingRoute) {
 			callSession = capabilityActingSession
 		}
-		hiddenStep := planPairStep(t, rig.check.served, tool, route, hiddenArgs, callSession)
-		missingStep := planPairStep(t, rig.check.served, tool, route, missingArgs, callSession)
+		hiddenStep := planPairStep(t, rig.check.served, class, tool, route, hiddenArgs, callSession)
+		missingStep := planPairStep(t, rig.check.served, class, tool, route, missingArgs, callSession)
 		hiddenTargets, hiddenPolicy := splitPairInputs(goingRoute, hiddenArgs)
 		missingTargets, missingPolicy := splitPairInputs(goingRoute, missingArgs)
 		hiddenAdvice := httpPairAdvice(t, rig, class, tool, route, hiddenTargets, hiddenPolicy, false)
 		missingAdvice := httpPairAdvice(t, rig, class, tool, route, missingTargets, missingPolicy, false)
 		hiddenCall := serveRawPairCall(t, rig.call, class, hiddenStep)
 		missingCall := serveRawPairCall(t, rig.call, class, missingStep)
-		assertHiddenMissingPair(t, variant, class.name, target.pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
+		assertHiddenMissingPair(t, name, target.pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
 	})
 }
 
@@ -929,15 +933,18 @@ func splitPairInputs(route GoingRoute, args map[string]any) (map[string]string, 
 	return targets, policy
 }
 
-func planPairStep(t *testing.T, served *server, tool string, route *apiRoute, args map[string]any, session string) plannedStep {
+func planPairStep(t *testing.T, served *server, class credentialClass, tool string, route *apiRoute, args map[string]any, session string) plannedStep {
 	t.Helper()
 	entry, held := served.goingV2.Lookup(tool)
 	if !held {
 		t.Fatalf("going catalogue holds no action %q", tool)
 	}
 	cleaned := maps.Clone(args)
-	actor, hasActor := cleaned["actor"]
+	actor, named := cleaned["actor"]
 	delete(cleaned, "actor")
+	if !named {
+		actor = class.actor()
+	}
 	steps, gaps, err := goingSteps(served.capabilityRoutes, entry, cleaned, session)
 	if err != nil {
 		t.Fatalf("plan %s for %s %s: %v", tool, route.Method, route.Pattern, err)
@@ -951,28 +958,34 @@ func planPairStep(t *testing.T, served *server, tool string, route *apiRoute, ar
 		t.Fatalf("plan %s targeted %s %s, want %s %s",
 			tool, step.route.Method, step.route.Pattern, route.Method, route.Pattern)
 	}
-	if hasActor {
-		body, err := withStepActor(step, actor)
-		if err != nil {
-			t.Fatalf("attach actor to %s %s: %v", route.Method, route.Pattern, err)
-		}
-		step.body = body
+	return withPairActor(t, step, actor)
+}
+
+func withPairActor(t *testing.T, step plannedStep, actor any) plannedStep {
+	t.Helper()
+	if actor == nil {
+		return step
 	}
+	body, err := withStepActor(step, actor)
+	if err != nil {
+		t.Fatalf("attach actor to %s %s: %v", step.route.Method, step.route.Pattern, err)
+	}
+	step.body = body
 	return step
 }
 
-func directBodyStep(t *testing.T, route *apiRoute, key string, bodyMap map[string]any) plannedStep {
+func directBodyStep(t *testing.T, class credentialClass, route *apiRoute, key string, bodyMap map[string]any) plannedStep {
 	t.Helper()
 	encoded, err := json.Marshal(bodyMap)
 	if err != nil {
 		t.Fatalf("encode direct body for %s %s: %v", route.Method, route.Pattern, err)
 	}
-	return plannedStep{
+	return withPairActor(t, plannedStep{
 		route:  route,
 		path:   strings.ReplaceAll(route.Pattern, "{key}", key),
 		values: stepPath{"key": key},
 		body:   encoded,
-	}
+	}, class.actor())
 }
 
 func httpPairAdvice(
@@ -1050,31 +1063,39 @@ func serveRawPairCall(t *testing.T, rig *brokerTokenRig, class credentialClass, 
 
 func assertHiddenMissingPair(
 	t *testing.T,
-	variant, className string,
+	name string,
 	pair hiddenTargetPair,
 	hiddenAdvice, missingAdvice pairAdviceAnswer,
 	hiddenCall, missingCall pairCallAnswer,
 ) {
 	t.Helper()
 	if hiddenCall.status >= http.StatusInternalServerError {
-		t.Errorf("%s as %s: hidden call answered %d %s", variant, className, hiddenCall.status, hiddenCall.body)
+		t.Errorf("%s: hidden call answered %d %s", name, hiddenCall.status, hiddenCall.body)
 	}
 	if missingCall.status >= http.StatusInternalServerError {
-		t.Errorf("%s as %s: missing call answered %d %s", variant, className, missingCall.status, missingCall.body)
+		t.Errorf("%s: missing call answered %d %s", name, missingCall.status, missingCall.body)
 	}
-	requireAdviceMatchesCall(t, variant+" hidden as "+className, hiddenAdvice, hiddenCall)
-	requireAdviceMatchesCall(t, variant+" missing as "+className, missingAdvice, missingCall)
+	requireAdviceMatchesCall(t, name+", hidden", hiddenAdvice, hiddenCall)
+	requireAdviceMatchesCall(t, name+", missing", missingAdvice, missingCall)
 
 	hiddenCallMessage := normalizePairIdentifier(hiddenCall.message, pair.hidden, pair.hiddenRow)
 	missingCallMessage := normalizePairIdentifier(missingCall.message, pair.missing, pair.missingRow)
+	reason, recorded := pairsWhoseCallsDiffer[name]
 	if hiddenCall.status != missingCall.status || hiddenCall.code != missingCall.code || hiddenCallMessage != missingCallMessage {
+		if reason == "" {
+			t.Errorf("%s: the real calls differ, and pairsWhoseCallsDiffer gives no reason:\n  hidden:  %d %s\n  missing: %d %s",
+				name, hiddenCall.status, hiddenCall.body, missingCall.status, missingCall.body)
+		}
 		return
+	}
+	if recorded {
+		t.Errorf("%s: pairsWhoseCallsDiffer names this pair, and its real calls answered alike: %d %s %q", name, hiddenCall.status, hiddenCall.code, hiddenCallMessage)
 	}
 	hiddenAdviceNorm := normalizePairIdentifier(hiddenAdvice.raw, pair.hidden, pair.hiddenRow)
 	missingAdviceNorm := normalizePairIdentifier(missingAdvice.raw, pair.missing, pair.missingRow)
 	if hiddenAdviceNorm != missingAdviceNorm {
-		t.Errorf("%s as %s: real calls answered alike (%d %s %q), but advice differed:\n  hidden:  %s\n  missing: %s",
-			variant, className, hiddenCall.status, hiddenCall.code, hiddenCallMessage, hiddenAdvice.raw, missingAdvice.raw)
+		t.Errorf("%s: real calls answered alike (%d %s %q), but advice differed:\n  hidden:  %s\n  missing: %s",
+			name, hiddenCall.status, hiddenCall.code, hiddenCallMessage, hiddenAdvice.raw, missingAdvice.raw)
 	}
 }
 

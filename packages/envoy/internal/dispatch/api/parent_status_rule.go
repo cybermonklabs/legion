@@ -160,7 +160,7 @@ func (step issueWriteStep) issueWrite() issueWriteStep { return step }
 func issueWriteLocks[Step plannedWrite](steps []Step) []string {
 	var keys []string
 	for _, planned := range steps {
-		step := plannedWrite(planned).issueWrite()
+		step := planned.issueWrite()
 		keys = append(keys, step.key)
 		if step.parentBefore != nil {
 			keys = append(keys, *step.parentBefore)
@@ -419,19 +419,8 @@ func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan,
 }
 
 func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
-	return seenByViewer(ctx, seenBy(ctx, caller, issues, conflictIssueProject), conflictIssueProject)
-}
-
-func conflictIssueProject(issue parentStatusConflictIssue) (string, bool) {
-	return issue.project, issue.private
-}
-
-func seesAnswerProject(ctx context.Context, caller, project string, private bool) bool {
-	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
-		return false
-	}
-	viewer, held := viewerFrom(ctx)
-	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
+	projectOf := func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private }
+	return seenByViewer(ctx, seenBy(ctx, caller, issues, projectOf), projectOf)
 }
 
 func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
@@ -443,6 +432,14 @@ func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (stri
 		project, _ := projectOf(item)
 		return !slices.Contains(viewer.Sees, project)
 	})
+}
+
+func seesAnswerProject(ctx context.Context, caller, project string, private bool) bool {
+	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
+		return false
+	}
+	viewer, held := viewerFrom(ctx)
+	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
 func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {
@@ -549,9 +546,9 @@ type reopenedIssue struct {
 type reopenedIssues []reopenedIssue
 
 func (moved reopenedIssues) appendEntries(ctx context.Context, entries []statusChangeEntry, caller string, seqOf func(string) int) []statusChangeEntry {
-	for _, move := range seenBy(ctx, caller, moved, func(move reopenedIssue) (string, bool) { return move.issue.Project, move.private }) {
+	for _, move := range moved {
 		issue := move.issue
-		if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, issue.Project) {
+		if !seesAnswerProject(ctx, caller, issue.Project, move.private) {
 			continue
 		}
 		if seqOf != nil {
@@ -577,15 +574,14 @@ func previewReopenAbove(ctx context.Context, q queryer, writer issueWriter, rule
 	if err != nil {
 		return nil, err
 	}
-	reopened := slices.Collect(rule.ancestorsToReopen(above, rows))
 	var entries []statusChangeEntry
-	for _, row := range seenByViewer(ctx, seenBy(ctx, writer.callerProject, reopened, writeRowProject), writeRowProject) {
-		entries = append(entries, statusChangeEntry{Key: row.key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
+	for row := range rule.ancestorsToReopen(above, rows) {
+		if seesAnswerProject(ctx, writer.callerProject, row.project, row.private) {
+			entries = append(entries, statusChangeEntry{Key: row.key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
+		}
 	}
 	return entries, nil
 }
-
-func writeRowProject(row issueWriteRow) (string, bool) { return row.project, row.private }
 
 func (s *server) planReopenAbove(
 	documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, rule ParentStatusRule, cause string, chain []string,

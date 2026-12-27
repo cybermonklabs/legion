@@ -85,9 +85,3 @@ var capabilityMatrixIssueCreatesCases = []capabilityMatrixCase{
 		want:       matrixIssuesWant(wantAllowed(), nil),
 		restricted: matrixRestrictedCreate},
 }
-
-var _ = capabilityMatrixStates{
-	"api.foreignDependencyTargets": {cases: []string{"dispatch_issue/scoped-parent-in-a-private-project", "dispatch_issue/scoped-blocker-in-a-private-project"}},
-	"the function literal #1 in api.foreignDependencyTargets": {cases: []string{"dispatch_issue/scoped-parent-in-a-private-project",
-		"dispatch_issue/scoped-blocker-in-a-private-project"}},
-}

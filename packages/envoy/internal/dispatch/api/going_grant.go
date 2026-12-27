@@ -202,12 +202,13 @@ func refreshGoingMembership(membership *identity.Membership, ctx context.Context
 }
 
 func currentGoingMembership(membership *identity.Membership, ctx context.Context, q queryer, login string) error {
+	read := membership.People.Membership
 	if postgres, ok := membership.People.(*peoplestore.PgPeopleStore); ok && q != nil {
-		return membership.ConfirmCurrent(ctx, login, func(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
+		read = func(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
 			return postgres.MembershipOn(ctx, q, login)
-		})
+		}
 	}
-	return membership.ConfirmCurrent(ctx, login, membership.People.Membership)
+	return membership.ConfirmCurrent(ctx, login, read)
 }
 func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
 	if grant.token == nil {

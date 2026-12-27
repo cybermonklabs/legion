@@ -160,16 +160,15 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 		if !definition.InMarkdown() {
 			continue
 		}
-		var value any
-		var err error
+		read := parseStoredTypedAttributeValue
 		switch {
 		case !directive.written || definition.Kind != BlockAttributeMinutes:
-			value, err = parseStoredTypedAttributeValue(directive.Name, name, definition, raw)
 		case bridgesMinutes(Element{Kind: AttributeElement, Block: directive.Name, Name: name}):
-			value, err = parseUncreatedMinutesAttribute(directive.Name, name, definition, raw)
+			read = parseUncreatedMinutesAttribute
 		default:
-			value, err = parseTypedAttributeValue(directive.Name, name, definition, raw)
+			read = parseTypedAttributeValue
 		}
+		value, err := read(directive.Name, name, definition, raw)
 		if err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, directive.Name, name, err)
 		}

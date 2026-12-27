@@ -62,6 +62,7 @@ func madeUpRow() routeRow {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	t.Parallel()
 	mounts := func(row routeRow) []string {

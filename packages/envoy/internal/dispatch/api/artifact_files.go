@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// made first, from the pool and locking nothing (refuseUploadBeforeItsObject, and refuseFileBase
+// closed or missing is refused before the body is spooled or parsed, refuseUploadToAClosedIssue):
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true
@@ -39,6 +41,8 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	return true
 }
 
+// refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
+// new one, for the check of the token the upload names (refuseFileBase).
 func (s *server) refuseUploadBeforeItsObject(ctx context.Context, q queryer, target artifactTarget, input artifactUploadInput, kind string) error {
 	name := input.name
 	if target.IssueKey == nil && target.Session == "" {

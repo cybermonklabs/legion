@@ -138,6 +138,7 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	err = s.uploadRefusal(err)
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
+	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := refusalPair(r, apicode.SpecForm)
@@ -174,12 +175,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, issueClaimedError{Claim: &claimed.claim, Code: code, Error: claimed.Error()})
 		return
 	}
-	var duplicate *possibleDuplicateError
-	if errors.As(err, &duplicate) {
-		code, status := refusalPair(r, apicode.PossibleDuplicate)
-		WriteJSON(w, status, duplicate.body(code))
-		return
-	}
 	var fileBase *fileBaseMismatch
 	if errors.As(err, &fileBase) {
 		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
@@ -193,6 +188,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, deleted.body(code))
 		return
 	}
+	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
@@ -447,17 +443,17 @@ func init() {
 	}
 }
 
-func handlerSite(writers ...string) string {
+func handlerSite() string {
 	var callers [32]uintptr
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
 	writing := false
 	for {
 		frame, more := frames.Next()
-		function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
 		switch {
-		case handlerErrorWriters[frame.Function], slices.Contains(writers, function):
+		case handlerErrorWriters[frame.Function]:
 			writing = true
 		case writing:
+			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
 			return function + ":" + strconv.Itoa(frame.Line)
 		}
 		if !more {

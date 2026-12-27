@@ -35,13 +35,6 @@ func goingMutation(ctx context.Context) *goingRouteMutation {
 	return m
 }
 
-func (m *goingRouteMutation) keepEffect(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
-	if m == nil {
-		return nil
-	}
-	return m.keep(ctx, tx, effect, status)
-}
-
 func (m *goingRouteMutation) prepareIssueWrite(ctx context.Context, tx pgx.Tx) error {
 	if m == nil || m.beforeIssue == nil {
 		return nil
@@ -72,15 +65,18 @@ func (m *goingRouteMutation) guardDocument(ctx context.Context, artifact model.A
 	return docs.WithReviewedDocument(ctx, m.document.Token), nil
 }
 
-func (s *server) goingIssueCommit(ctx context.Context, tx pgx.Tx, m *goingRouteMutation, kind string, before model.Issue, key string, status int) error {
+func (s *server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
+	m := goingMutation(ctx)
 	if m == nil {
 		return nil
 	}
-	after, err := s.loadIssue(ctx, tx, key)
-	if err != nil {
-		return err
+	return func(ctx context.Context, tx pgx.Tx) error {
+		after, err := s.loadIssue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		return m.keepIssue(ctx, tx, kind, before, after, status)
 	}
-	return m.keepIssue(ctx, tx, kind, before, after, status)
 }
 
 func (m *goingRouteMutation) keepIssue(ctx context.Context, tx pgx.Tx, kind string, before, after model.Issue, status int) error {

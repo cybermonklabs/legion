@@ -50,7 +50,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int
+	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
 	approvedDocumentVersion int
 }
 
@@ -304,36 +304,18 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 }
 
 func (s *server) resolveResultRequestCommit(ctx context.Context, request *resultRequest, resolution checkResolution) (checkResolution, error) {
+	if request.input.CarriedFrom != nil {
+		return resolution, nil
+	}
 	check := request.check
 	check.checkResolution = resolution
-	return s.readFreshResultRequest(ctx, s.deps.Store.Pool, request.callerProject, check, request.repo, request.input)
-}
-
-func (s *server) readFreshResultRequest(ctx context.Context, q queryer, callerProject string, check resolvedCheck, checkRepo *string, input resultWrite) (checkResolution, error) {
-	if input.CarriedFrom != nil {
-		return check.checkResolution, nil
-	}
-	resolved, err := s.resolveResultCommit(ctx, check, checkRepo, input.Commit)
+	resolved, err := s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
 	if err != nil {
-		if accessErr := refuseHiddenResultCheck(ctx, q, callerProject, check.IssueKey, input.Check); accessErr != nil {
+		if accessErr := refuseHiddenResultCheck(ctx, s.deps.Store.Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
 			return checkResolution{}, accessErr
 		}
 	}
 	return resolved, err
-}
-
-func prepareFreshResult(ctx context.Context, q queryer, check resolvedCheck, input resultWrite) error {
-	if input.CarriedFrom != nil {
-		return nil
-	}
-	return refuseCheckProvedByCI(ctx, q, check, input.Commit)
-}
-
-func (s *server) prepareCarryResult(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite, commitRepo *string) (*string, error) {
-	if input.CarriedFrom == nil {
-		return commitRepo, nil
-	}
-	return s.prepareResultCarry(ctx, q, check, input)
 }
 
 func (s *server) resultCheckRepository(ctx context.Context, q queryer, checkIssue string) *string {
@@ -343,6 +325,7 @@ func (s *server) resultCheckRepository(ctx context.Context, q queryer, checkIssu
 	return checkIssueRepository(ctx, q, checkIssue).repo
 }
 
+// refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
 func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, check string) error {
 	if caller == "" {
 		return nil
@@ -545,10 +528,11 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, errStaleResolution
 	}
 	current := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
-	if err := prepareFreshResult(ctx, tx, current, input); err != nil {
-		return recordedCheckResult{}, err
+	if input.CarriedFrom != nil {
+		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, current, &input)
+	} else {
+		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}
-	resolved.commitRepo, err = s.prepareCarryResult(ctx, tx, current, &input, resolved.commitRepo)
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -1008,6 +992,8 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
+		// This immutable version already supplied the block's words. If its
+		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).
@@ -1272,6 +1258,7 @@ func nonNilStrings(values []string) []string {
 	return values
 }
 
+// refuseResultScreenshots holds a result's screenshots to image documents of the recording
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	for _, screenshot := range screenshots {
 		ref, ok := text.ParseRef(screenshot, text.Origins{})
@@ -1295,6 +1282,7 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 	return nil
 }
 
+// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return

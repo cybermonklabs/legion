@@ -285,20 +285,14 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 				}
 			}
 		}
-		repo := rule == ""
-		if repo {
-			rule = ciRepoRule(check)
+		repair := deleteJudgedCICheck
+		if rule == "" {
+			rule, repair = ciRepoRule(check), deleteJudgedCIRepo
 		}
 		if rule == "" {
 			continue
 		}
-		var repaired bool
-		if repo {
-			repaired = r.repair(node, block.BlockID, deleteJudgedCIRepo(check))
-		} else {
-			repaired = r.repair(node, block.BlockID, deleteJudgedCICheck(check))
-		}
-		if repaired {
+		if r.repair(node, block.BlockID, repair(check)) {
 			r.events = append(r.events, documentAskEvent(owner, artifactID, "block.invalid", actor, model.BlockInvalidEventPayload{
 				BlockID:     block.BlockID,
 				Reason:      rule,

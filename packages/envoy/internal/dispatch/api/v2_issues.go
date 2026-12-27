@@ -102,6 +102,7 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
+// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
@@ -505,7 +506,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var refKeys []string
 	if query.Ref != nil {
-		named, err := issueRefKeys(r.Context(), s.deps.Store.Pool, *query.Ref)
+		named, err := s.issueRefKeys(r.Context(), *query.Ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

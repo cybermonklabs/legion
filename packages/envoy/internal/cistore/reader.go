@@ -75,12 +75,6 @@ func NewClientReader(client *bus.Client, opts ...ReaderOption) *ClientReader {
 	return &ClientReader{client: client, opts: opts}
 }
 
-// NewWindowAndSettlerReaders keeps the merge window's exact-key lookup separate from settlement's
-// case-insensitive lookup.
-func NewWindowAndSettlerReaders(client *bus.Client, settlerOpts ...ReaderOption) (window, settler *ClientReader) {
-	return NewClientReader(client), NewClientReader(client, append([]ReaderOption{WithSettlerLookup()}, settlerOpts...)...)
-}
-
 func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	reader, err := r.bind()
 	if err != nil {
@@ -90,17 +84,15 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 }
 
 func (r *ClientReader) BoundedHeadReads() boundedHeadRead {
-	return boundedHeadRead{read: r.Head}
+	return r.Head
 }
 
-type boundedHeadRead struct {
-	read func(context.Context, string, string, string, string) (State, bool, error)
-}
+type boundedHeadRead func(context.Context, string, string, string, string) (State, bool, error)
 
 func (read boundedHeadRead) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	state, present, err := read.read(ctx, owner, repo, number, sha)
+	state, present, err := read(ctx, owner, repo, number, sha)
 	if errors.Is(err, nats.ErrTimeout) {
 		err = headReadTimeout{err}
 	}

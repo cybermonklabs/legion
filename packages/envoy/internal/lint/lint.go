@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
-	"github.com/sjawhar/envoy/internal/lint/capabilitycensus"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
@@ -73,7 +72,6 @@ func Analyzers() []*analysis.Analyzer {
 		approvalreaders.Analyzer,
 		askedofexpr.Analyzer,
 		boardreadpath.Analyzer,
-		capabilitycensus.Analyzer,
 		changekindarms.Analyzer,
 		changekinds.Analyzer,
 		changelocktakers.Analyzer,

@@ -130,26 +130,26 @@ func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner,
 	return artifact, nil
 }
 
-func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (position model.AnchorPosition, ended bool) {
+func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) {
 	if anchor == nil || anchor.BlockID == nil || *anchor.BlockID == "" {
-		return model.AnchorPosition{}, false
+		return model.AnchorPosition{}, nil
 	}
 	path, err := s.deps.Docs.BlockPath(docs.WithoutRecoveryWait(ctx), anchor.ArtifactID, *anchor.BlockID)
 	if err == nil {
-		return model.AnchorPosition{AnchorBlock: &path}, false
+		return model.AnchorPosition{AnchorBlock: &path}, nil
 	}
 	code, documentError := documentErrorCode(err)
 	switch {
 	case ctx.Err() != nil:
-		return model.AnchorPosition{}, true
+		return model.AnchorPosition{}, ctx.Err()
 	case documentError && code == apicode.DocServiceUnavailable:
 	case errors.Is(err, pmdoc.ErrTargetNotFound):
-		return model.AnchorPosition{}, false
+		return model.AnchorPosition{}, nil
 	case documentError:
 	default:
 		code = apicode.InternalError
 	}
 	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
 		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", docs.LoggedError(err))
-	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, false
+	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil
 }

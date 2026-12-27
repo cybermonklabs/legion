@@ -169,9 +169,3 @@ go_tagged_test(
         "jq",
     ],
 )
-
-# keep
-exports_files(
-    ["aurora.go"],
-    visibility = ["//packages/envoy/internal/lint/capabilitycensus:__pkg__"],
-)

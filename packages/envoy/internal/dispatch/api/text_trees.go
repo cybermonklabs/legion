@@ -176,14 +176,8 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *rea
 }
 
 func (r *displayTreeReader) resolve() {
-	if missing := r.fill(); len(missing) > 0 {
-		r.storeOf(missing)
-	}
-}
-
-func (r *displayTreeReader) fill() []int {
 	if r == nil || len(r.texts) == 0 {
-		return nil
+		return
 	}
 	var ask []texttrees.Key
 	for index := range r.texts {
@@ -248,7 +242,7 @@ func (r *displayTreeReader) fill() []int {
 			*exact = &slot.verdict
 		}
 	}
-	return missing
+	r.storeOf(missing)
 }
 
 func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]json.RawMessage {

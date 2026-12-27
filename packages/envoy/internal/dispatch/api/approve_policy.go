@@ -156,6 +156,7 @@ func approveOnlyStateRefusal(credential *model.Credential, route *apiRoute, deco
 	}
 	return nil
 }
+
 func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.CreatesCredentialStates) == 0 {
 		return next
@@ -185,6 +186,7 @@ func credentialCreationStateRefusal(credential *model.Credential, route *apiRout
 	}
 	return nil
 }
+
 func (d *v2Request) stateOutside(allowed []string) (string, bool) {
 	found := false
 	for name, raw := range d.members {

@@ -62,11 +62,11 @@ func (s *server) openRestoredRequests(requests []string) {
 
 func (s *server) getArtifactSpecForm() error { return s.specFormOf() }
 
-func (s *server) refuseSpecForm() error { return s.specFormUnder() }
+func (s *server) refuseSpecForm() error { return s.specFormOf() }
 
-func (s *server) lockedRefuseSpecForm() error { return s.specFormUnder() }
+func (s *server) lockedRefuseSpecForm() error { return s.lockedSpecFormOf() }
 
-func (s *server) specFormUnder() error { return nil }
+func (s *server) lockedSpecFormOf() error { return nil }
 
 func (s *server) specFormOf() error { return nil }
 

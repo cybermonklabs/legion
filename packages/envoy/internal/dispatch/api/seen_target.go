@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// withinSeenTarget holds a request for the ask, or for a comment's create the issue, that its path
+// names to what its caller sees, the rule withinSeenDocument holds a document to: one its caller
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	target, hidden := s.seenTargetOf(route, handler)
 	if target == seenNothing {
@@ -112,6 +114,7 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
+// withinSeenTarget holds it to, and what the route answers a request for one its caller does not
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenTarget, http.HandlerFunc) {
 	switch target := seenTargetRule(route); target {
 	case seenNothing:
@@ -119,7 +122,7 @@ func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenTar
 	case seenTargetIssue:
 		return target, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
 	default:
-		return target, markedByID(handler, func(w http.ResponseWriter, r *http.Request) { missingAskAnswer(w, r, &route) })
+		return target, markedByID(handler, missingAskAnswer(route))
 	}
 }
 
@@ -155,10 +158,13 @@ func seenStepTarget(ctx context.Context, q queryer, route *apiRoute, path pathVa
 	return withHidden(ctx, hidden.ids, hidden.issues), nil
 }
 
+// heldByTheHiddenTargetCheck reports whether withinSeenTarget holds route (seenTargetOf), the one
 func (s *server) heldByTheHiddenTargetCheck(route apiRoute) bool {
 	return seenTargetRule(route) != seenNothing
 }
 
+// for a route whose handler reads that object by its id: the hidden answer of withinSeenTarget and
+// withinSeenDocument. A path {id} the mark cannot read as a uuid, which no resolver finds an object
 func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if marked, ok := markPathIDHidden(r); ok {
@@ -169,20 +175,23 @@ func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func missingAskAnswer(w http.ResponseWriter, r *http.Request, route *apiRoute) {
-	code := apicode.AskNotFound
+func missingAskAnswer(route apiRoute) http.HandlerFunc {
 	switch {
 	case route.IDs != nil && route.IDs.NoNotFound, holdsSegments(route.Pattern, "/me/threads/{id}"):
-		w.WriteHeader(http.StatusNoContent)
-		return
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		if r.PathValue("kind") == "thread" {
-			code = apicode.ThreadNotFound
+		return func(w http.ResponseWriter, r *http.Request) {
+			code := apicode.AskNotFound
+			if r.PathValue("kind") == "thread" {
+				code = apicode.ThreadNotFound
+			}
+			writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
 		}
-	default:
-		code = route.IDs.NotFound
 	}
-	writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
+	code := route.IDs.NotFound
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
+	}
 }
 
 type hiddenKey struct{}
@@ -270,6 +279,7 @@ func hidesIssue(ctx context.Context, key string) bool {
 	return slices.Contains(held.issues, key)
 }
 
+// (withinSeenTarget).
 func hidesPathTarget(ctx context.Context, path pathValues) bool {
 	return hidesID(ctx, path.PathValue("id")) || hidesIssue(ctx, path.PathValue("key"))
 }

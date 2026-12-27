@@ -189,7 +189,10 @@ type AppContextOptions struct {
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
-	GitHubFacts                  githubapi.Facts
+	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
+	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
+	// answer.
+	GitHubFacts githubapi.Facts
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.

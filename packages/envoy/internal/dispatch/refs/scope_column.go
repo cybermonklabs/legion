@@ -1,7 +1,6 @@
 package refs
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,7 +54,7 @@ func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 
 func commentScopeWalk(start string, visible scopeVisibility) string {
 	ownVisible, specVisible, commentVisible := commentStepTests(visible)
-	step := fmt.Sprintf(`%s, %s, c.reply_to, cs.id, case when c.reply_to is null and own.id is null then %s end`, commentOwnScope, ownVisible, specVisible)
+	step := commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, case when c.reply_to is null and own.id is null then ` + specVisible + ` end`
 	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
 			select 1, c.id, ` + step + `, array[c.id]
 			from comments c ` + commentStepJoins + `
@@ -151,8 +150,7 @@ func sourceScope(kind string, visible scopeVisibility) string {
 // the column its inner select reads (a message's is s.id, so `id`), and a read that orders by a
 // column of its own named id would find two.
 func ScopeColumn(kind, id, param string) string {
-	visible := func(kind, address string) string { return VisibleKind(kind, address, param) }
-	return `(select ` + sourceScope(kind, visible) + ` as text_scope from (select ` + id + ` as id) scope_source)`
+	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` as text_scope from (select ` + id + ` as id) scope_source)`
 }
 
 // ScopeColumnByKind is ScopeColumn for a read whose rows are sources of more than one kind: kind

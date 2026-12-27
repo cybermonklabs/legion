@@ -47,15 +47,13 @@ func hangGuard(ctx context.Context, guard time.Duration) (context.Context, conte
 
 type waitClockKey struct{}
 
-type waitClock struct{ clock clock.Clock }
-
 func withWaitClock(ctx context.Context, c clock.Clock) context.Context {
-	return context.WithValue(ctx, waitClockKey{}, waitClock{clock: c})
+	return context.WithValue(ctx, waitClockKey{}, c)
 }
 
 func waitClockOf(ctx context.Context) clock.Clock {
-	if held, ok := ctx.Value(waitClockKey{}).(waitClock); ok && held.clock != nil {
-		return held.clock
+	if c, ok := ctx.Value(waitClockKey{}).(clock.Clock); ok {
+		return c
 	}
 	return clock.Real()
 }

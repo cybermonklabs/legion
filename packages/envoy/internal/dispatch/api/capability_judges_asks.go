@@ -255,7 +255,7 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	if err := approvalCloseRefusal(locked, writer.actor, caller.credential.Holds(model.ScopePerson), caller.personPod()); err != nil {
+	if err := approvalCloseRefusal(locked, writer.actor, caller.personPod()); err != nil {
 		return nil, err
 	}
 	return blockStateAtCall(locked), nil

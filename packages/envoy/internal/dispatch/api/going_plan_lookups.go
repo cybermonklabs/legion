@@ -467,7 +467,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if named, ok := text.ParseRef(ref, b.server.deps.Origins); ok && named.Kind == "issue" {
 		ref = named.IssueKey
 	}
-	keys, err := issueRefKeys(ctx, b.q, ref)
+	keys, err := issueRefKeysOn(ctx, b.q, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}

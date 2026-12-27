@@ -61,7 +61,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	created, stored, err := s.queueIssueComment(ctx, tx, ledger, left.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
 		return false, err

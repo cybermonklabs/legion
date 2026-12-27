@@ -77,9 +77,8 @@ func (call issueWriteCall) acceptancePreviousStatus(before, after model.Issue, c
 	return ""
 }
 
-func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue, chain []string) (bool, bool, error) {
-	var undo, kept bool
-	err := q.QueryRow(ctx, `
+func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue, chain []string) (undo, kept bool, err error) {
+	err = q.QueryRow(ctx, `
 		with child_close as (
 			select id, payload->>'acceptance_previous_status' = $2 and actor->>'id' = $3
 				and (payload->>'closed_at')::timestamptz = $4 as matches

@@ -29,6 +29,7 @@ func holdsSegments(pattern, part string) bool {
 	return strings.Contains(pattern+"/", part+"/")
 }
 
+// withinSeenDocument holds a route the sight gate admits every full member to while no statement
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
 	if route.Sight != sightUntilPrivate || of == projectPathNone {
@@ -43,18 +44,21 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 	}
 }
 
+// hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
+	missing := s.missingDocumentAnswer(route)
 	if !readsDocumentByID(route, of) {
-		return func(w http.ResponseWriter, r *http.Request) { s.missingDocumentAnswer(w, r, &route) }
+		return missing
 	}
-	return markedByID(handler, func(w http.ResponseWriter, r *http.Request) { s.missingDocumentAnswer(w, r, &route) })
+	return markedByID(handler, missing)
 }
 
 func readsDocumentByID(route apiRoute, of projectPath) bool {
 	return of == projectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
-func (s *server) missingDocumentAnswer(w http.ResponseWriter, r *http.Request, route *apiRoute) {
+// or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that
+func (s *server) missingDocumentAnswer(route apiRoute) http.HandlerFunc {
 	code, message := apicode.ArtifactNotFound, "artifact not found"
 	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
 		code = route.IDs.NotFound
@@ -62,7 +66,9 @@ func (s *server) missingDocumentAnswer(w http.ResponseWriter, r *http.Request, r
 	if route.IDs != nil && route.IDs.NotFoundMessage != "" {
 		message = route.IDs.NotFoundMessage
 	}
-	s.writeHandlerError(w, r, errorf(code, "%s", message))
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.writeHandlerError(w, r, errorf(code, "%s", message))
+	}
 }
 
 type documentSocket interface {
@@ -198,15 +204,11 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 }
 
 func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
-	return documentsHidden(ctx, s.deps.Store.Pool, statement, keys, s.requestViewer)
-}
-
-func documentsHidden(ctx context.Context, q queryer, statement string, keys []string, reads func(context.Context) (model.Viewer, error)) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	ctx = asof.WithoutCut(ctx)
-	rows, err := q.Query(ctx, statement, keys)
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects of the objects a request names: %w", err)
 	}
@@ -214,13 +216,13 @@ func documentsHidden(ctx context.Context, q queryer, statement string, keys []st
 	if err != nil || len(projects) == 0 {
 		return nil, err
 	}
-	viewer, err := reads(ctx)
+	reads, err := s.requestViewer(ctx)
 	if err != nil {
 		return nil, err
 	}
 	hidden := map[string]bool{}
 	for _, object := range projects {
-		if !viewerReads(viewer, object.Project) {
+		if !viewerReads(reads, object.Project) {
 			hidden[object.Key] = true
 		}
 	}

@@ -39,6 +39,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
+// (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
 	var page *threadPage
 	if owner.IssueKey != nil {
@@ -409,10 +410,9 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 		}
 	}
 	if !anchorAtTheCut(ctx, comment.Anchor, "/comment", undatedBlocks[comment.ID]) {
-		var ended bool
-		comment.AnchorPosition, ended = s.anchorBlock(ctx, comment.Anchor)
-		if ended {
-			return commentRead{}, ctx.Err()
+		comment.AnchorPosition, err = s.anchorBlock(ctx, comment.Anchor)
+		if err != nil {
+			return commentRead{}, err
 		}
 	}
 	reader := s.readDisplayTrees(ctx, trees)

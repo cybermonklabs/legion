@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -152,7 +151,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at, visibility
 	`, input.Key, input.Name, projectDefault).Scan(
 		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
-		if state := store.ReadSQLState(err); state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == projectsKeyIndex {
+		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, projectKeyHeldText)
 			return createdProject{}, false
 		}
@@ -160,7 +159,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	if _, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key) values ($1)`, created.Key); err != nil {
-		if state := store.ReadSQLState(err); state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == projectRankOrdersKeyIndex {
+		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
 			return createdProject{}, false
 		}
@@ -223,11 +222,6 @@ func projectDefaultAssigneeRefusal(err error) error {
 	}
 	return err
 }
-
-const (
-	projectsKeyIndex          = "projects_pkey"
-	projectRankOrdersKeyIndex = "project_rank_orders_pkey"
-)
 
 func heldProjectKeyRefusal(ctx context.Context, q queryer, key string) error {
 	var project, setting bool

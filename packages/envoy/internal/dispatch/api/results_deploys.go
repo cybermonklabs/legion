@@ -238,19 +238,15 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if repeated {
 		return stored, false, nil
 	}
-	return s.recordNewDeploy(ctx, record)
-}
-
-func (s *server) recordNewDeploy(ctx context.Context, record displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
-	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, record.Repo, record.Commit)
+	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
 	}
 	// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
 	if readErr != nil {
-		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", record.Repo, "commit", record.Commit, "error", readErr)
+		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, s.deps.Events, record)
+	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}

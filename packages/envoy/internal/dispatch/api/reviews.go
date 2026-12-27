@@ -241,14 +241,12 @@ func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
 		return scanLatestReviews(rows, facts.reviews)
 	})
-	scanRequests := func(rows pgx.Rows) error {
-		return scanOpenApprovalRequests(rows, facts.requests)
-	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		b.Queue(requestsAtCut, keys).Query(scanRequests)
-	} else {
-		b.Queue(requests, keys).Query(scanRequests)
+		requests = requestsAtCut
 	}
+	b.Queue(requests, keys).Query(func(rows pgx.Rows) error {
+		return scanOpenApprovalRequests(rows, facts.requests)
+	})
 	return facts
 }
 
@@ -363,7 +361,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -538,7 +536,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1041,7 +1039,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	defer tx.Rollback(r.Context())
 	_, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

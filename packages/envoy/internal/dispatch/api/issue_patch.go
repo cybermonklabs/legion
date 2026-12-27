@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -35,29 +34,31 @@ const IssuePatchApplicationName = "dispatch-issue-patch"
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type updateIssueInput struct {
-	Title                     *string               `json:"title"`
-	Status                    *string               `json:"status"`
-	Rank                      *rankInput            `json:"rank"`
-	Labels                    *[]string             `json:"labels"`
-	LabelsAdd                 *[]string             `json:"labels_add"`
-	ExpectedSeq               *int64                `json:"expected_sequence"`
-	Priority                  json.RawMessage       `json:"priority"`
-	Route                     *string               `json:"route"`
-	ExternalLinks             *[]model.ExternalLink `json:"external_links"`
-	Assignee                  json.RawMessage       `json:"assignee"`
-	Parent                    json.RawMessage       `json:"parent"`
-	Needs                     json.RawMessage       `json:"needs"`
-	BlockedBy                 json.RawMessage       `json:"blocked_by"`
-	waits                     issueWaitsInput
-	NeedsAdd                  *[]string       `json:"needs_add"`
-	NeedsRemove               *[]string       `json:"needs_remove"`
-	Advances                  *[]string       `json:"advances"`
-	AdvancesRevision          *int64          `json:"advances_revision"`
-	Components                json.RawMessage `json:"components"`
-	Repo                      json.RawMessage `json:"repo"`
-	DueDate                   json.RawMessage `json:"due_date"`
-	Actor                     *model.Actor    `json:"actor"`
-	RefuseOpenForeignChildren bool            `json:"refuse_open_foreign_children"`
+	Title         *string               `json:"title"`
+	Status        *string               `json:"status"`
+	Rank          *rankInput            `json:"rank"`
+	Labels        *[]string             `json:"labels"`
+	LabelsAdd     *[]string             `json:"labels_add"`
+	ExpectedSeq   *int64                `json:"expected_sequence"`
+	Priority      json.RawMessage       `json:"priority"`
+	Route         *string               `json:"route"`
+	ExternalLinks *[]model.ExternalLink `json:"external_links"`
+	Assignee      json.RawMessage       `json:"assignee"`
+	Parent        json.RawMessage       `json:"parent"`
+	Needs         json.RawMessage       `json:"needs"`
+	BlockedBy     json.RawMessage       `json:"blocked_by"`
+	waits         issueWaitsInput
+	NeedsAdd      *[]string `json:"needs_add"`
+	NeedsRemove   *[]string `json:"needs_remove"`
+	// may change at most one relation (refuseAdvancesRevision).
+	Advances         *[]string       `json:"advances"`
+	AdvancesRevision *int64          `json:"advances_revision"`
+	Components       json.RawMessage `json:"components"`
+	Repo             json.RawMessage `json:"repo"`
+	DueDate          json.RawMessage `json:"due_date"`
+	Actor            *model.Actor    `json:"actor"`
+	// while a child of another project is open (refuseOpenForeignChildren). The Legion daemon's
+	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
 }
 
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +132,7 @@ type issueWriteFence struct {
 	own      map[int64]bool
 }
 
+// refuseForeignEvents is the fence of one step, which holds the named issue's owner lock: 409
 func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, q queryer, named string) error {
 	rows, err := q.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
 	if err != nil {
@@ -413,7 +415,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	rankPlan, err := planBoardMove(ctx, tx, call)
 	if err != nil {
 		return issueWriteResult{}, err
@@ -471,8 +473,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if parent != nil {
 		named = append(named, *parent)
 		if checkStatusRights {
-			ancestors, err := sameProjectAncestors(ctx, tx, *parent, project)
-			if err != nil {
+			var ancestors []string
+			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
 				return issueWriteResult{}, err
 			}
 			named = append(named, ancestors...)
@@ -828,13 +830,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		var keep func(context.Context, pgx.Tx) error
-		if mutation != nil {
-			keep = func(ctx context.Context, tx pgx.Tx) error {
-				return s.goingIssueCommit(ctx, tx, mutation, "field", before, key, http.StatusOK)
-			}
-		}
-		if err := ledger.CommitReading(ctx, keep); err != nil {
+		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -912,6 +908,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			payload.ThreadLogins = movedLogins(nil, movedAssignees...)
 		}
 	}
+	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a
 	var issueNode graphstore.Uncaused
 	if len(changedFields) > 0 {
 		issueNode, err = graphstore.PlanChangedForRun(ctx, time.Now().UTC(), actor, func() (graphstore.Node, error) {
@@ -1068,13 +1065,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	var keep func(context.Context, pgx.Tx) error
-	if mutation != nil {
-		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return s.goingIssueCommit(ctx, tx, mutation, "field", before, key, http.StatusOK)
-		}
-	}
-	if err := ledger.CommitReading(ctx, keep); err != nil {
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1403,8 +1394,7 @@ func refuseTakenExternalLinks(ctx context.Context, q queryer, key string, existi
 	return nil
 }
 
-const externalLinksURLKey = "issue_external_links_url"
-
+// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))
@@ -1423,7 +1413,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		}
 		return nil
 	})
-	if state := store.ReadSQLState(err); state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == externalLinksURLKey {
+	if isUniqueViolation(err) {
 		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
 	}
 	return err

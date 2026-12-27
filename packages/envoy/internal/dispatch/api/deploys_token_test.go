@@ -1,3 +1,10 @@
+// deploys_token_test.go holds Dispatch to its deploys list. A deploy token comes from a pinned
+// reusable recorder and has only the deploys OAuth and project scopes. It names the caller
+// workflow as its service and no person or project. It can use only the routes whose declarations
+// state DeploysScope: deploy records and own-identity reads. Every other row and GET
+// /ws/live answer 403 DEPLOYS_ONLY_TOKEN before the route's handler, before the sign-in check
+// and before its Idempotency-Key is read (refuseLimitedToken). The walks are the results token's
+// (results_token_test.go).
 package api
 
 import (
@@ -11,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -90,11 +98,16 @@ func deploysLimitedToken() limitedToken {
 	}
 }
 
+// Dispatch lets a deploys token reach only POST /api/v1/deploys, POST /api/v2/deploys,
+// GET /api/v1/whoami and GET /api/v2/me. Neither socket admits it.
 func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, deploysLimitedToken())
 }
 
+// TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone: the mounted server answers a
+// deploys token 403 DEPLOYS_ONLY_TOKEN on every row but POST /api/v1/deploys,
+// POST /api/v2/deploys, GET /api/v1/whoami and GET /api/v2/me.
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, deploysLimitedToken())

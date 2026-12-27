@@ -36,11 +36,7 @@ func VersionSource(markdown string) ([]SourceBlock, error) {
 }
 
 func StoredVersionHasTypedBlock(markdown, blockType string) (found bool, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = panicked(&found, "finding typed blocks in stored markdown", recovered)
-		}
-	}()
+	defer recoverPanic(&found, &err, "finding typed blocks in stored markdown")
 	unmarked, _ := text.WithoutLeadingMark(LineFeeds(markdown))
 	source := []byte(nulAsReplacement(unmarked))
 	_, rest, unclosed := parseFrontmatterBlock(source)

@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -224,12 +223,8 @@ func (r *flowRun) accept() error {
 	target := r.document.anchors[suggestionAnchor]
 	var kind string
 	if err := r.operation("SuggestionKind", func() (any, error) {
-		var found bool
 		var err error
-		kind, found, err = r.side.service.SuggestionKind(r.ctx, r.ids.artifact, target.id)
-		if err == nil && !found {
-			err = fmt.Errorf("the document does not hold the suggestion mark %q", target.id)
-		}
+		kind, err = r.side.service.SuggestionKind(r.ctx, r.ids.artifact, target.id)
 		return kind, err
 	}); err != nil {
 		return err

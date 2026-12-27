@@ -228,23 +228,17 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}
 }
 
-var (
-	documentRefKeyStatement     = `select ref_key from artifacts a where a.id = $1::uuid`
-	documentRefKeySeenStatement = documentRefKeyStatement + ` and ` + access.DocumentClause("a", "$2")
-)
-
 func documentRefKey(ctx context.Context, q queryer, id string, reads model.Viewer) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
-	var row pgx.Row
-	if reads.All {
-		row = q.QueryRow(ctx, documentRefKeyStatement, id)
-	} else {
-		row = q.QueryRow(ctx, documentRefKeySeenStatement, id, access.VisibilityArgument(reads))
+	statement, args := `select ref_key from artifacts a where a.id = $1::uuid`, []any{id}
+	if !reads.All {
+		statement += ` and ` + access.DocumentClause("a", "$2")
+		args = append(args, access.VisibilityArgument(reads))
 	}
 	var refKey string
-	if err := row.Scan(&refKey); err != nil {
+	if err := q.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}

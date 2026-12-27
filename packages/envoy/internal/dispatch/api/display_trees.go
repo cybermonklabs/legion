@@ -97,7 +97,7 @@ func buildDisplayTrees(count int, build func(index int)) {
 func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 	reader := builtDisplayTrees(trees)
 	shape(reader)
-	reader.fill()
+	reader.resolve()
 }
 
 type askOptionRead struct {

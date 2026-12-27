@@ -60,6 +60,8 @@ func (s *server) retractCheckResultAs(
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
 	person := s.callerHoldsScope(r, model.ScopePerson)
+	// (withinProjectScope, projectOfRetractedCheck), so a check of a private project that the
+	// takes the owner lock of the check's issue (refuseRetractionOfUncoveredCheck).
 	callerProject, _ := s.callerProject(r)
 	if !s.requireCallerReads(w, r, retractedResultMissing(), projectPathResult) {
 		return model.CheckResultRetraction{}, false
@@ -203,6 +205,7 @@ func claimingSession(ctx context.Context, q queryer, key string) (string, error)
 	return holder, nil
 }
 
+// (refuseRetractionOfUncoveredCheck). This read takes no row lock, so it leaves the transaction
 func readRetractedResult(ctx context.Context, q queryer, id string) (retractedResult, error) {
 	var result retractedResult
 	err := q.QueryRow(ctx, `
@@ -239,6 +242,7 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, ch
 	return nil
 }
 
+// (scanProjectKey). withinProjectScope asks it of the retraction route beside the result's own
 func projectOfRetractedCheck(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
 	id, ok := postgresUUID(path.PathValue("id"))
 	if !ok {

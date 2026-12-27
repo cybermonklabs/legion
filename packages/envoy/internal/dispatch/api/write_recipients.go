@@ -281,11 +281,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 				}
 			}
 		}
-		recorded, err := s.recordedWriteRecipients(ctx, event.Event)
-		for _, item := range recorded {
-			addRecipient(item)
-		}
-		if err != nil {
+		if err := s.addRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
 			answer.Known = false
 		}
 		if len(pendingPeople) != 0 {
@@ -342,8 +338,7 @@ var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + `
 var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
 	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
 
-func (s *server) recordedWriteRecipients(ctx context.Context, event model.Event) ([]model.WriteRecipient, error) {
-	var items []model.WriteRecipient
+func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
 	id, _ := payload["id"].(string)
 	if (event.Type == "comment.created" && id != "") || event.Type == "comment.delivery" {
@@ -354,31 +349,31 @@ func (s *server) recordedWriteRecipients(ctx context.Context, event model.Event)
 			target, _ := payload["target"].(string)
 			attempt, _ := payload["attempt"].(float64)
 			if commentID == "" || target == "" || attempt == 0 {
-				return items, errors.New("comment delivery event has no attempt identity")
+				return errors.New("comment delivery event has no attempt identity")
 			}
 			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, int(attempt)}
 		}
 		rows, err := s.deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
-			return items, err
+			return err
 		}
 		for rows.Next() {
 			attempt := model.WriteRecipientAttempt{ItemID: commentID}
 			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery); err != nil {
 				rows.Close()
-				return items, err
+				return err
 			}
 			attempt.Kept = attempt.State == "queued"
 			recipient := model.WriteRecipient{Kind: "session", ID: strings.TrimPrefix(attempt.Target, "session:"), State: "attempted", Attempts: []model.WriteRecipientAttempt{attempt}}
 			if role, ok := strings.CutPrefix(attempt.Target, "role:"); ok {
 				recipient.Kind, recipient.ID, recipient.SessionID = "role", role, attempt.SessionID
 			}
-			items = append(items, recipient)
+			add(recipient)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return items, err
+			return err
 		}
 	}
 	if (event.Type == "message.created" && id != "") || event.Type == "message.delivery" {
@@ -388,20 +383,20 @@ func (s *server) recordedWriteRecipients(ctx context.Context, event model.Event)
 			messageID, _ = payload["message_id"].(string)
 			attempt, _ := payload["attempt"].(float64)
 			if messageID == "" || attempt == 0 {
-				return items, errors.New("message delivery event has no attempt identity")
+				return errors.New("message delivery event has no attempt identity")
 			}
 			filter, args = " and d.attempt = $2", []any{messageID, int(attempt)}
 		}
 		rows, err := s.deps.Store.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
 		if err != nil {
-			return items, err
+			return err
 		}
 		for rows.Next() {
 			attempt := model.WriteRecipientAttempt{ItemID: messageID}
 			var session string
 			if err := rows.Scan(&attempt.Target, &session, &attempt.State, &attempt.Attempt, &attempt.Delivery); err != nil {
 				rows.Close()
-				return items, err
+				return err
 			}
 			if session != "" {
 				attempt.SessionID = new(session)
@@ -411,18 +406,16 @@ func (s *server) recordedWriteRecipients(ctx context.Context, event model.Event)
 			if role, ok := strings.CutPrefix(attempt.Target, "role:"); ok {
 				recipient.Kind, recipient.ID, recipient.SessionID = "role", role, attempt.SessionID
 			}
-			items = append(items, recipient)
+			add(recipient)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return items, err
+			return err
 		}
 	}
-	human, err := s.humanWriteRecipients(ctx, event, payload)
-	items = append(items, human...)
-	if err != nil {
-		return items, err
+	if err := s.addHumanWriteRecipients(ctx, event, payload, add); err != nil {
+		return err
 	}
 	askID := ""
 	if strings.HasPrefix(event.Type, "ask.") {
@@ -431,33 +424,33 @@ func (s *server) recordedWriteRecipients(ctx context.Context, event model.Event)
 		askID, _ = payload["ask_id"].(string)
 	}
 	if askID == "" {
-		return items, nil
+		return nil
 	}
 	pool := s.deps.Store.Pool
 	var person *string
-	err = pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
+	err := pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return items, nil
+		return nil
 	}
 	if err != nil {
-		return items, err
+		return err
 	}
 	if person == nil {
-		return items, nil
+		return nil
 	}
 	viewer, err := access.RecordedViewer(ctx, pool, model.Actor{Kind: "user", ID: *person})
 	if err != nil {
-		return items, err
+		return err
 	}
 	var visible bool
 	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
 		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
-		return items, err
+		return err
 	}
 	if visible {
-		items = append(items, model.WriteRecipient{Kind: "person", ID: *person, State: "inbox"})
+		add(model.WriteRecipient{Kind: "person", ID: *person, State: "inbox"})
 	}
-	return items, nil
+	return nil
 }
 
 func takeStoredWriteRecipients(headers http.Header) *model.WriteRecipients {
@@ -601,11 +594,10 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	return s.writeRecipients(ctx, []int64{eventID})
 }
 
-func (s *server) humanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any) ([]model.WriteRecipient, error) {
-	var items []model.WriteRecipient
+func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any, add func(model.WriteRecipient)) error {
 	id, _ := payload["id"].(string)
 	if id == "" {
-		return items, nil
+		return nil
 	}
 	comment := model.Comment{ID: id}
 	if ask, _ := payload["ask_id"].(string); ask != "" {
@@ -643,20 +635,20 @@ func (s *server) humanWriteRecipients(ctx context.Context, event model.Event, pa
 			order by u.login
 		`, thread, writer)
 		if err != nil {
-			return items, err
+			return err
 		}
 		for rows.Next() {
 			var login string
 			if err := rows.Scan(&login); err != nil {
 				rows.Close()
-				return items, err
+				return err
 			}
-			items = append(items, model.WriteRecipient{Kind: "person", ID: login, State: "inbox"})
+			add(model.WriteRecipient{Kind: "person", ID: login, State: "inbox"})
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return items, err
+			return err
 		}
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
@@ -666,23 +658,23 @@ func (s *server) humanWriteRecipients(ctx context.Context, event model.Event, pa
 			where `+rootFilter+`
 		`, id)
 		if err != nil {
-			return items, err
+			return err
 		}
 		for rows.Next() {
 			var login string
 			if err := rows.Scan(&login); err != nil {
 				rows.Close()
-				return items, err
+				return err
 			}
-			items = append(items, model.WriteRecipient{Kind: "person", ID: login, State: "inbox"})
+			add(model.WriteRecipient{Kind: "person", ID: login, State: "inbox"})
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return items, err
+			return err
 		}
 	}
-	return items, nil
+	return nil
 }
 
 func mergeWriteRecipientAttempts(existing, incoming []model.WriteRecipientAttempt) []model.WriteRecipientAttempt {

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -172,7 +173,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -284,7 +285,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
 	if !ok {
 		return
@@ -376,6 +377,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var commentNode graphstore.Uncaused
 	if previousBody != comment.Body {
 		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
@@ -489,6 +491,7 @@ func carriedBlocksRefusal(err error) error {
 	return err
 }
 
+// (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
 func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comment, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil
@@ -566,7 +569,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -581,7 +584,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return mutation.keepEffect(ctx, tx, nil, http.StatusOK)
+			return mutation.keep(ctx, tx, nil, http.StatusOK)
 		}
 		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
@@ -613,9 +616,13 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	switch action {
 	case "resolve":
-		if projectionKind, _, err = s.commentProjectionKind(documentCtx, comment); err != nil {
-			s.writeHandlerError(w, r, err)
+		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
+		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
+			s.writeHandlerError(w, r, kindErr)
 			return
+		}
+		if kindErr == nil {
+			projectionKind = kind
 		}
 		resolvedAt, err := ledger.Now(r.Context())
 		if err != nil {
@@ -638,9 +645,13 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if projectionKind, _, err = s.commentProjectionKind(documentCtx, comment); err != nil {
-			s.writeHandlerError(w, r, err)
+		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
+		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
+			s.writeHandlerError(w, r, kindErr)
 			return
+		}
+		if kindErr == nil {
+			projectionKind = kind
 		}
 		if comment.Anchor != nil {
 			var markErr error
@@ -726,7 +737,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		comment.ResolvedBy = &actor
 		comment.ResolvedAt = timestampPtr(&resolvedAt)
 	}
-	registerCommentAnchor(ledger, comment)
+	s.registerCommentAnchor(ledger, comment, actor, true)
 	if comment.Anchor != nil {
 		replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", comment.ID)
 		if err != nil {

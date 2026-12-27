@@ -32,7 +32,9 @@ const (
 type writeScope string
 
 const (
-	scopeProject    writeScope = "project"
+	scopeProject writeScope = "project"
+	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
+	//     credential past the session check (withinSessionScope).
 	scopeSession    writeScope = "session"
 	scopeDeployment writeScope = "deployment"
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
@@ -138,9 +140,10 @@ type routeDecl struct {
 
 	ID *idRoute
 
-	HidesRow              func(id string) error
-	Reread                keyedReread
+	HidesRow func(id string) error
+
 	ResolvesQueryIDPrefix bool
+
 	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones

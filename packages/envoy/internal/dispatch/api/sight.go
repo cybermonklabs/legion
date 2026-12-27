@@ -32,6 +32,8 @@ const (
 	sightProjectSettings
 )
 
+// String is the class as a route's declaration names it, for a refusal of the table and a test's
+// message.
 func (class sightClass) String() string {
 	switch class {
 	case sightPath:
@@ -329,6 +331,8 @@ func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []
 	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
 }
 
+// RestrictedMember reports whether login is a restricted member, for the router's routes beside
+// the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
 func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
 	kind, err := access.MemberKind(ctx, database.Pool, login)
 	return kind == model.MemberRestricted, err
@@ -366,6 +370,7 @@ func viewerReadRefusal(err error) error {
 	return err
 }
 
+// check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
 	if holdsEveryCaller(route) {
@@ -414,6 +419,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 	}
 	name := route.Method + " " + route.Pattern
 	if s.heldByTheHiddenTargetCheck(route) {
+		// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 		return s.carryViewer(next)
 	}
 	if _, addressed := sightStatements[route.ProjectOf]; !addressed {
@@ -489,18 +495,7 @@ func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathVa
 }
 
 func (s *server) holdOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		r, viewer, resolved, err := s.requestViewerOf(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		if err := fullMemberRefusal(message, viewer); resolved && err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		next(w, r)
-	}
+	return s.holdForFullMembers(message, s.requestViewerOf, s.writeAuthenticationError, next)
 }
 
 func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {

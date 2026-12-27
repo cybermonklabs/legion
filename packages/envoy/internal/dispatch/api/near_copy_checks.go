@@ -164,13 +164,14 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 	if check == nil {
 		return
 	}
+	write := func(ctx context.Context) error { return s.writeNearCopyCheckApart(ctx, row, check) }
 	first, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
-	err := s.writeNearCopyCheckApart(first, row, check)
+	err := write(first)
 	cancel()
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.writeNearCopyCheckApart(ctx, row, check) }, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 

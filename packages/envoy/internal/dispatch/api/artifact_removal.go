@@ -65,10 +65,10 @@ func artifactDeletedError(artifact model.Artifact) error {
 }
 
 func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
-	if err != nil {
-		return model.Artifact{}, err
+	if err == nil {
+		err = artifactDeletedError(artifact)
 	}
-	if err := artifactDeletedError(artifact); err != nil {
+	if err != nil {
 		return model.Artifact{}, err
 	}
 	return artifact, nil
@@ -99,6 +99,8 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 	}
 }
 
+// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
+// its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

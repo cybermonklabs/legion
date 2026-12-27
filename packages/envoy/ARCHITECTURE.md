@@ -137,7 +137,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time, with each rule the write meets after it.
   A refusal that only a lock not taken in time or another writer's concurrent change decides, or that only stored state no write of this server produces can cause, is neither.
   The layers a request meets and the judges the route runs for them come from one ordered table, so the route decides a step's rules in the order its write meets them.
-  The route judges in one read-only transaction and writes nothing, and `//packages/envoy:code_rules_vet` holds every such write to all of this.
+  The route judges in one read-only transaction and writes nothing.
+  Tests hold this by real calls: the capability matrices ask about a call and then make it, for each class of credential, and `TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets` takes its routes from the judges' own registry.
+  A rule that a write gains with no judge that calls it, and no paired call that meets it, fails no test: the advice then says `allowed`, and the write refuses.
   A refusal that rests on a body member a command can leave out names that member (`inputErrorf`), so the route answers at-call there.
   No analyzer checks this, so the author adds the member to the drives of `TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut`.
 
@@ -294,10 +296,6 @@ The three share one module, which pins their dependency versions, and one image;
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
-
-- Code-rule facts carry the full module dependency closure, because analysis drivers do not forward imported package facts.
-  SQL dependency pins retain known sources and require `BuiltReads` entries to justify named opaque leaves.
-  They do not prove collection storage, aliases, receivers or initializer effects.
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
 

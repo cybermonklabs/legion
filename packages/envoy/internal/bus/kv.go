@@ -544,10 +544,14 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 	var lost <-chan struct{}
 	stop := func() {}
 	defer func() { stop() }()
-	if first.conn != nil {
+	follow := func(w connWatch) {
+		stop()
 		var bounded context.Context
-		bounded, stop = followBoundedConnection(ctx, first, stop)
-		followed, lost = first, bounded.Done()
+		bounded, stop = w.bound(ctx)
+		followed, lost = w, bounded.Done()
+	}
+	if first.conn != nil {
+		follow(first)
 	}
 	answered := func(got boundedAnswer[T]) (T, bool, error) {
 		got.raise(log)
@@ -587,9 +591,7 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 		case taken := <-pending:
 			pending = nil
 			if next, ok := followed.takenOver(taken); ok {
-				var bounded context.Context
-				bounded, stop = followBoundedConnection(ctx, next, stop)
-				followed, lost = next, bounded.Done()
+				follow(next)
 			}
 		case <-lost:
 			if got, ok := run.ready(); ok {
@@ -602,11 +604,6 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 			return zero, false, run.leave(log, err)
 		}
 	}
-}
-
-func followBoundedConnection(ctx context.Context, watch connWatch, stop context.CancelFunc) (context.Context, context.CancelFunc) {
-	stop()
-	return watch.bound(ctx)
 }
 
 func watchBefore(owner *Client, conn *nats.Conn) connWatch {

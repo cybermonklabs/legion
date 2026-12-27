@@ -22,7 +22,7 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	key, err := resolveIssueRef(r.Context(), s.deps.Store.Pool, r.URL.Query().Get("ref"))
+	key, err := s.resolveIssueRef(r.Context(), r.URL.Query().Get("ref"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -30,8 +30,8 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, issueRefResolved{Key: key})
 }
 
-func resolveIssueRef(ctx context.Context, q queryer, ref string) (string, error) {
-	keys, err := issueRefKeys(ctx, q, ref)
+func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error) {
+	keys, err := s.issueRefKeys(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -55,7 +55,11 @@ func oneIssueRefKey(ref string, keys []string) (string, error) {
 	}
 }
 
-func issueRefKeys(ctx context.Context, q queryer, ref string) ([]string, error) {
+func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error) {
+	return issueRefKeysOn(ctx, s.deps.Store.Pool, ref)
+}
+
+func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
 	if text.IsIssueKey(ref) {
 		var key string

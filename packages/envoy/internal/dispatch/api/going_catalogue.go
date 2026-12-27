@@ -31,6 +31,7 @@ const (
 var goingCLIOnly = struct{ action, argument, command string }{
 	action: "dispatch_issue_update", argument: "remove_external_link", command: "dispatch issue-update --remove-external-link",
 }
+
 var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
 	{"dispatch_parent_approve", "a parent approval records the parent architect's own decision"},

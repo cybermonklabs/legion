@@ -25,11 +25,7 @@ func FindDecisionCard(markdown string) (DecisionCard, bool) {
 }
 
 func findDecisionCard(markdown string) (card DecisionCard, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = panicked(&card, "finding a decision card", recovered)
-		}
-	}()
+	defer recoverPanic(&card, &err, "finding a decision card")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(nulAsReplacement(unmarked))
 	loneCRsAsLineFeeds(source)

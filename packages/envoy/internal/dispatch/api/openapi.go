@@ -751,6 +751,7 @@ var callerCodes = []apicode.Code{
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
+// refuseUnstorableParameters), and the server's own fault (INTERNAL);
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
@@ -760,6 +761,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
+		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
 		if !route.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
 		}
@@ -821,6 +823,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
 		if !route.CallerIntrospection {
+			// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 			codes = append(codes, apicode.SignInRequired)
 		}
 		switch route.Scope {

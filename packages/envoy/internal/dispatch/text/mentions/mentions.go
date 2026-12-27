@@ -91,10 +91,7 @@ type bareMention struct {
 	id     string
 }
 
-func bareCandidates(body string, spans [][]int) ([]bareMention, []string, bool) {
-	var candidates []bareMention
-	var keys []string
-	hasID := false
+func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys []string, hasID bool) {
 	seen := map[string]struct{}{}
 	scan := func(from, to int) {
 		for i := from; i < to; i++ {

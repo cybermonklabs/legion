@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/lint/capabilitycensus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -208,27 +207,6 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 
 func TestAStatusChangeDryRunIsJudgedByTheCloseChecksAsItsWriteAnswersThem(t *testing.T) {
 	t.Parallel()
-	census, err := capabilitycensus.Read(".")
-	if err != nil {
-		t.Fatalf("read census tables: %v", err)
-	}
-	if len(census.AtCalls) == 0 || len(census.AtCallReasons) == 0 {
-		t.Fatalf("Census.AtCalls (%d) or Census.AtCallReasons (%d) is empty", len(census.AtCalls), len(census.AtCallReasons))
-	}
-	site := capabilitycensus.SiteKey{Function: censusName((*server).closeChecksAtCall), Form: "ruleAtCallOf", Ordinal: 1}
-	named := census.AtCalls[site]
-	if first := censusName(closeChecksRefusal); len(named) == 0 || named[0] != first {
-		t.Errorf("Census.AtCalls names %q at %+v, want %s first, the rule that answers ISSUE_CHECKS_NOT_PASSING", named, site, first)
-	}
-	if shared := censusName((*server).startCloseCheckRead); slices.Contains(named, shared) {
-		t.Errorf("Census.AtCalls names %s at %+v, whose basis refusal each close judge denies itself", shared, site)
-	}
-	for _, name := range named {
-		if census.AtCallReasons[name] == "" {
-			t.Errorf("Census.AtCallReasons gives no reason for %s, which the at-call of the close checks names", name)
-		}
-	}
-
 	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], "person-broker")
 	for _, row := range []issuePatchRow{
 		{name: "a dry run whose repository moves the basis of its checks", issue: matrixUnruledIssue(matrixUnruledBasisMoves),

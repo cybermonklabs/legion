@@ -305,13 +305,21 @@ func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, deli
 	if err != nil {
 		return err
 	}
-	var kept keptRoleReplier
-	if !roleReply.allows(target) {
-		if kept, err = s.keptMessageReplier(r.Context(), delivery.message.ID, delivery.attempt); err != nil {
-			return err
-		}
+	if roleReply.allows(target) {
+		return nil
 	}
-	return delegatedReplierRefusal(roleReply, kept, delivery, actor.ID)
+	session := ""
+	if delivery.session != nil {
+		session = *delivery.session
+	}
+	kept, err := s.keptMessageReplier(r.Context(), delivery.message.ID, delivery.attempt)
+	if err != nil {
+		return err
+	}
+	if kept.takes(target, session, delivery.state, actor.ID) {
+		return nil
+	}
+	return delegationRefusal("the conversation delivery is not authorized for this subject")
 }
 
 func delegationV1Body(operation delegationWrite, data []byte) (any, error) {
@@ -444,19 +452,4 @@ func (s *server) delegatedReplyRefusal(ctx context.Context, q queryer, covers, s
 		return nil, nil
 	}
 	return &delivery, nil
-}
-
-func delegatedReplierRefusal(roleReply roleHolderReply, kept keptRoleReplier, delivery delegatedDelivery, subject string) error {
-	target := messageTarget(delivery.message.Target)
-	if roleReply.allows(target) {
-		return nil
-	}
-	session := ""
-	if delivery.session != nil {
-		session = *delivery.session
-	}
-	if kept.takes(target, session, delivery.state, subject) {
-		return nil
-	}
-	return delegationRefusal("the conversation delivery is not authorized for this subject")
 }

@@ -185,21 +185,3 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 		want:       matrixAgentUploadWant,
 		restricted: new(wantDenied("ARTIFACT_INPUT"))},
 }
-
-var _ = capabilityMatrixStates{
-	"api.sessionActorOf":              {cases: []string{"dispatch_artifact/actor-of-another-session"}},
-	"api.refuseClosed":                {cases: []string{"dispatch_artifact/closed-issue"}},
-	"api.artifactDeletedError":        {cases: []string{"dispatch_artifact/deleted-document"}},
-	"api.retiredDocumentRefusal":      {cases: []string{"dispatch_artifact/retired-document"}},
-	"api.decisionsAreNodes":           {cases: []string{"dispatch_artifact/decisions-document"}},
-	"api.newArtifactKeyRefusal":       {cases: []string{"dispatch_artifact/key-past-its-bound"}},
-	"api.server.uploadDestinationOf":  {cases: []string{"dispatch_artifact/markdown-over-a-file"}},
-	"api.firstUploadTokenRefusal":     {cases: []string{"dispatch_artifact/first-upload-naming-a-token"}},
-	"docs.ValidateUploadPrecondition": {cases: []string{"dispatch_artifact/empty-precondition-token"}},
-	"api.fileUnderRoleNameRefusal": {noInput: "dispatch_artifact's bindings send a JSON body, which an upload stores as a markdown document (uploadKind), " +
-		"so no planned step uploads the file or the image fileUnderRoleNameRefusal refuses under a role document's slug"},
-	"api.server.refuseUploadBeforeItsObject": {noInput: "dispatch_artifact's bindings send a JSON body, which an upload stores as a markdown document (uploadKind), " +
-		"so no planned step uploads the file or the image whose object putUploadedFile writes"},
-	"api.fileBaseRefusal": {noInput: "dispatch_artifact's bindings send a JSON body, which an upload stores as a markdown document (uploadKind), " +
-		"so no planned step names the token of a file's or an image's version"},
-}

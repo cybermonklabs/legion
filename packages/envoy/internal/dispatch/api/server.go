@@ -2891,6 +2891,7 @@ func (s *server) limitedTokenGate(facts limitedTokenFacts, next http.HandlerFunc
 		timed := authTimeOf(r.Context())
 		timed.start()
 		r = s.resolvePersonalToken(r)
+		// Before any answer, so a refusal here or by any layer behind carries it too.
 		w = nameTokenExpiry(w, r)
 		err := limitedCallerRefusal(resolvedActor(r.Context()), facts, s.limitedTokenMessages(), r.Method, r)
 		timed.stop()
@@ -3014,6 +3015,8 @@ func limitedTokenRefusal(credential *model.Credential, facts limitedTokenFacts, 
 	return nil
 }
 
+// credentialNeedsBrowserRefusal is the message of the refusal shared by the whole-route gate
+// (refuseLimitedToken) and the state gate (writeCredentialNeedsBrowser).
 const credentialNeedsBrowserRefusal = "this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route"
 
 func credentialNeedsBrowserError() *apiError {
@@ -3055,6 +3058,10 @@ func resultsOnlyRefusal(routes []apiRoute) string {
 		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
+// callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
+// caller-introspection routes the server mounts, which a results-only and an approve-only token
+// may also call. The same message names both sets of routes on every refusal, /api/v1 and
+// GET /ws/live included.
 func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 	var names []string
 	for _, route := range routes {
@@ -3348,6 +3355,8 @@ func restoreGoingPersonAct(ctx context.Context, person *model.Actor, act *model.
 }
 
 func actingPersonOf(actor model.Actor, sent string) (model.Actor, error) {
+	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
+	// all.
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		named := strings.TrimSpace(sent)
@@ -3718,7 +3727,7 @@ func decodeJSONValue(body io.Reader, value any, tooLarge *apiError) ([]byte, err
 		}
 		return nil, invalidJSONBody(err)
 	}
-	if checked, ok := value.(memberCheckedBody); ok {
+	if checked, ok := value.(interface{ validateJSONBody([]byte) error }); ok {
 		if err := checked.validateJSONBody(read.Bytes()); err != nil {
 			return nil, err
 		}
@@ -3729,17 +3738,13 @@ func decodeJSONValue(body io.Reader, value any, tooLarge *apiError) ([]byte, err
 	return read.Bytes(), nil
 }
 
-type memberCheckedBody interface{ validateJSONBody([]byte) error }
-
 func invalidJSONBody(err error) error {
 	return errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
-type jsonAnswerWriter interface{ writeJSON(int, any) }
-
 // WriteJSON writes body as the JSON response with the given status.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(jsonAnswerWriter); ok {
+	if writer, ok := w.(interface{ writeJSON(int, any) }); ok {
 		writer.writeJSON(status, body)
 		return
 	}
@@ -3951,19 +3956,15 @@ func (s *server) readyPool() (*store.Pool, error) {
 // statement after the lock, sent with it, so it sees a close the lock's previous holder
 // committed while this one waited (store.LockOwnerAndRead).
 func (s *server) lockIssue(ctx context.Context, tx pgx.Tx, key string) (string, error) {
-	var status string
-	var open bool
-	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), issueStatusRead, []any{key}, &status, &open); err != nil {
-		return "", err
-	}
-	return status, nil
+	status, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
+	return status, err
 }
 
 // issueStatusRead reads an issue's lifecycle status and whether it is open.
 const issueStatusRead = `select status, closed_at is null from issues where key = $1`
 
 // issueStatus is that read made through read: under the issue's owner lock for the check that
-// decides (ownerStatus), and through the pool for the check a comment makes before
+// decides (lockIssue, ownerStatus), and through the pool for the check a comment makes before
 // its transaction opens, which reads exactly what the locked check will. It refuses nothing:
 // each write that a closed issue refuses decides that from open. An issue ctx marks as one its
 // request's caller does not read (hidesIssue) answers pgx.ErrNoRows, as a key no issue has, reading
@@ -3974,7 +3975,7 @@ func issueStatus(ctx context.Context, key string, read ownerRead) (string, bool,
 	}
 	var status string
 	var open bool
-	if err := read(ctx, store.IssueOwner(key), issueStatusStatement, []any{key}, &status, &open); err != nil {
+	if err := read(ctx, store.IssueOwner(key), issueStatusRead, []any{key}, &status, &open); err != nil {
 		return "", false, err
 	}
 	return status, open, nil
@@ -4034,11 +4035,11 @@ func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.L
 		return nil, nil
 	}
 	current, found, err := transactionVersionMarkdown(ctx, tx, ledger, artifactID, version.Number)
+	if err == nil && !found {
+		err = pgx.ErrNoRows
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load current artifact version: %w", err)
-	}
-	if !found {
-		return nil, fmt.Errorf("load current artifact version: version %d of %s is missing from its own transaction", version.Number, artifactID)
 	}
 	diff := text.UnifiedDiff(previous, current)
 	return &diff, nil

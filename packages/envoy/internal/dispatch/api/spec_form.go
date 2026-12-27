@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// refuseSpecForm refuses, at its two call sites: the opening or hand-back of an approval request
+
 const specFormFindingsHeld = 500
 
 const termsSlug = "terms-md"
@@ -276,6 +278,7 @@ func (r specFormResult) summaryFor(ctx context.Context, q queryer, artifactID st
 	return summary, nil
 }
 
+// specFormRefusal is the error refuseSpecForm answers: writeHandlerError writes its body whole,
 type specFormRefusal struct {
 	act       specform.Act
 	findings  []specFormFinding
@@ -369,10 +372,6 @@ func (r *specFormRefusal) body(code string) specFormError {
 }
 
 func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	return f.specFormUnder(ctx, q, documents, act)
-}
-
-func (f SpecForm) specFormUnder(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	judge, result, read, err := f.readSpecForm(ctx, q, documents, act)
 	if err != nil || judge == nil {
 		return result, err
@@ -383,7 +382,7 @@ func (f SpecForm) specFormUnder(ctx context.Context, q queryer, documents []mode
 	return result, nil
 }
 
-func (f SpecForm) lockedSpecFormUnder(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+func (f SpecForm) lockedSpecFormOf(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	judge, result, read, err := f.readSpecForm(ctx, q, documents, act)
 	if err != nil || judge == nil {
 		return result, err
@@ -446,13 +445,14 @@ func (j *specFormJudge) judgeRead(ctx context.Context, result *specFormResult, r
 	return nil
 }
 
+// refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
 func (f SpecForm) refuseSpecForm(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	result, err := f.specFormUnder(ctx, q, documents, act)
+	result, err := f.specFormOf(ctx, q, documents, act)
 	return refusedSpecForm(ctx, q, result, err, act)
 }
 
 func (f SpecForm) lockedRefuseSpecForm(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	result, err := f.lockedSpecFormUnder(ctx, q, documents, act)
+	result, err := f.lockedSpecFormOf(ctx, q, documents, act)
 	return refusedSpecForm(ctx, q, result, err, act)
 }
 
@@ -470,6 +470,7 @@ func refusedSpecForm(ctx context.Context, q queryer, result specFormResult, err 
 	return result, nil
 }
 
+// (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
 func (f SpecForm) approvalDocuments(ctx context.Context, q queryer, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
 	documents := approvalDocumentsOf(request, document)
 	if state == "approved" {

@@ -50,7 +50,7 @@ var ApprovalCallers = map[string][]string{
 	"lockedApprovalDocuments":   {"carryBreaksForm", "queueApprovalReviews"},
 	"refuseSpecForm":            {"approvalDocuments", "judgeApprovalRequest", "requestApproval"},
 	"lockedRefuseSpecForm":      {"lockedApprovalDocuments", "takeParentApproval"},
-	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests"},
+	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
 }

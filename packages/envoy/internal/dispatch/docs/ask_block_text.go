@@ -201,13 +201,13 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	edit = withoutUnchanged(current, edit)
 
 	if edit.Question != nil {
-		var rebuilt []*pmdoc.Node
-		var err error
-		if edit.QuestionMarkdown {
-			rebuilt, err = questionMarkdownBlocks(normalizeAskQuestion(*edit.Question), budget)
-		} else {
-			rebuilt, err = questionBlocks(normalizeAskQuestion(*edit.Question), budget, edit.lines())
+		build := func(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+			return questionBlocks(question, budget, edit.lines())
 		}
+		if edit.QuestionMarkdown {
+			build = questionMarkdownBlocks
+		}
+		rebuilt, err := build(normalizeAskQuestion(*edit.Question), budget)
 		if err != nil {
 			return nil, err
 		}

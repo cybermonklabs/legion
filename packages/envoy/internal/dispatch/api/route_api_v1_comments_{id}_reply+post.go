@@ -40,7 +40,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	Delegation: delegationCommentReply,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
-	Reread:     (*server).rereadCommentReply,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{},
 		Also: []routeAnswer{

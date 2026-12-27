@@ -773,10 +773,10 @@ const messageThreadCTE = `
 			select m.id, m.target, m.in_reply_to from messages m join thread t on m.id = t.in_reply_to
 		)`
 
-func threadRootDelivery(ctx context.Context, q queryer, inReplyTo string) (*string, string, error) {
+func threadRootDelivery(ctx context.Context, tx pgx.Tx, inReplyTo string) (*string, string, error) {
 	var target *string
 	var delivery *string
-	err := q.QueryRow(ctx, messageThreadCTE+`
+	err := tx.QueryRow(ctx, messageThreadCTE+`
 		select
 			(select target from thread where in_reply_to is null),
 			(select d.delivery from message_deliveries d join thread t on d.message_id = t.id

@@ -42,7 +42,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer discardLedger(ledger)
+	defer ledger.Discard()
 	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "delete")
 	if !ok {
 		return
@@ -130,11 +130,8 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		if written.Wrote {
 			settled = &written
 		}
-		if err := s.giveCommentAnchorRefreshes(documentCtx, tx, ledger, comment, actor, true); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 	}
+	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
 	commentNode, err := planCommentChangedForRun(r.Context(), tx, comment, deletedAt, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

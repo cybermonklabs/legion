@@ -11,14 +11,18 @@ import (
 
 const BlockIDAttr = "blockId"
 
-var blockIDGenerator struct {
+var blockIDGenerator = struct {
 	sync.RWMutex
 	mint func() string
-}
+}{mint: newBlockID}
 
 func SetBlockIDGenerator(mint func() string) {
 	blockIDGenerator.Lock()
 	defer blockIDGenerator.Unlock()
+	if mint == nil {
+		blockIDGenerator.mint = newBlockID
+		return
+	}
 	blockIDGenerator.mint = mint
 }
 
@@ -26,9 +30,6 @@ func mintBlockID() string {
 	blockIDGenerator.RLock()
 	mint := blockIDGenerator.mint
 	blockIDGenerator.RUnlock()
-	if mint == nil {
-		return newBlockID()
-	}
 	return mint()
 }
 
@@ -121,8 +122,7 @@ func EnsureBlockIDsCount(tree *Node) (stamped int) {
 	return ensureBlockIDs(tree, mintBlockID)
 }
 
-func ensureBlockIDs(tree *Node, mint func() string) int {
-	stamped := 0
+func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) {
