@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,6 +46,7 @@ func (w *slowWriter) Flush() {
 
 type durationRig struct {
 	handler  http.Handler
+	database *store.Store
 	observer *accesslog.Observer
 	registry *metrics.Registry
 	clock    *clocktest.Fake
@@ -55,7 +57,7 @@ func newDurationRig(t *testing.T) durationRig {
 	t.Helper()
 	clock := clocktest.Held()
 	registry := metrics.New()
-	handler, _, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 	observer := accesslog.NewObserver(registry, methods)
 	server := httptest.NewUnstartedServer(handler)
@@ -64,7 +66,7 @@ func newDurationRig(t *testing.T) durationRig {
 	}
 	server.Start()
 	testcleanup.Add(t, server.Close)
-	return durationRig{handler: handler, observer: observer, registry: registry, clock: clock, url: server.URL}
+	return durationRig{handler: handler, database: database, observer: observer, registry: registry, clock: clock, url: server.URL}
 }
 
 func (rig durationRig) series(t *testing.T, route, code string) (int64, float64) {
@@ -166,6 +168,13 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
 			run := decodeBody[askedRun](t, asked)
+			testwait.Until(t, "the run's ending, which is stored under a deadline on the held clock that the next write moves past", func() (int, bool) {
+				var frames int
+				if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from going_events where request_id = $1`, run.ID).Scan(&frames); err != nil {
+					t.Fatalf("count the run's frames: %v", err)
+				}
+				return frames, frames > 0
+			})
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/stream", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}
