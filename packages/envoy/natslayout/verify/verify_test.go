@@ -757,6 +757,9 @@ func verifierRows() []verifierRow {
 		{"relay-of-part-of-an-import", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.p1.r1", "")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.p1.r1", false},
+		{"relay-of-a-jetstream-call", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "$JS.API.INFO", "")
+		}, RuleServiceRelay, "$JS.API.INFO", false},
 		{"relay-through-an-alias-at-the-first-hold", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, "notifications.envoy.mailbox.role.>", "relayed.role.>")
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "relayed.role.>", "")

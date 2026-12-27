@@ -822,10 +822,10 @@ func contextSourceCrossing(j *judge) {
 // CrossesContextSource reports whether from's export of subject to the account to carries a request
 // or a message of rows, the subjects of the context-source crossing, at step. Before the containment
 // cut the notification stream's account holds the context records and exports its whole JetStream
-// API, so only a row under its own name counts. After it any overlap does, but for two exports: one
-// that overlaps a flow-control row, as every stream's flow-control export does, which the rule
-// flow-control-export judges, and a store account's export of any consumer's info to its own reader
-// account.
+// API, so only a row under its own name counts. At the cut an overlap counts too, except with a
+// flow-control row, which every stream's flow-control export overlaps and the rule
+// flow-control-export judges. A store account's export of any consumer's info to its own reader
+// account, which reads every consumer, never counts.
 func CrossesContextSource(step natslayout.Step, rows []string, from, to, subject string) bool {
 	if to == natslayout.ReaderAccount(from) && subject == jsAPI+"CONSUMER.INFO.*.*" {
 		return false
@@ -1039,10 +1039,12 @@ func catchupSessionPublish(j *judge) {
 
 func catchupLiveExport(j *judge) {
 	sessions := placeOf(j.l, natslayout.Occupant{Kind: natslayout.KindSession})
-	catchup := append([]string{native.CatchupPrefix + ">"}, j.l.CatchupLiveSubjects...)
+	catchup := func(subject string) bool {
+		return slices.ContainsFunc(append([]string{native.CatchupPrefix + ">"}, j.l.CatchupLiveSubjects...), func(p string) bool { return natsgrant.SubjectsOverlap(subject, p) })
+	}
 	for _, a := range j.l.Accounts {
 		for _, e := range a.StreamExports {
-			if a.Name != natslayout.ServingAccount && slices.Contains(e.To, sessions) && slices.ContainsFunc(catchup, func(p string) bool { return natsgrant.SubjectsOverlap(e.Subject, p) }) {
+			if a.Name != natslayout.ServingAccount && slices.Contains(e.To, sessions) && catchup(e.Subject) {
 				j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "only %s exports catch-up's subjects to %s, which holds sessions", natslayout.ServingAccount, sessions)
 			}
 		}
@@ -1053,7 +1055,7 @@ func catchupLiveExport(j *judge) {
 		}
 	}
 	for _, x := range j.arrivals {
-		if x.Stream != nil && x.Account == sessions && x.From != natslayout.ServingAccount && slices.ContainsFunc(catchup, func(p string) bool { return natsgrant.SubjectsOverlap(x.Subject, p) }) {
+		if x.Stream != nil && x.Account == sessions && x.From != natslayout.ServingAccount && catchup(x.Subject) {
 			j.refuse(RuleCatchupLiveExport, x.From, x.Subject, "%s, which holds sessions, takes it as one of catch-up's subjects, which come only from %s", sessions, natslayout.ServingAccount)
 		}
 	}
