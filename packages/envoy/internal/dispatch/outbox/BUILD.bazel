@@ -95,6 +95,7 @@ go_test(
         "core_denied_test.go",
         "delivery_intents_copy_decision_test.go",
         "delivery_intents_day_bound_test.go",
+        "delivery_intents_edited_answer_test.go",
         "delivery_intents_expiry_boundary_test.go",
         "delivery_intents_kill_test.go",
         "delivery_intents_mention_rule_test.go",
