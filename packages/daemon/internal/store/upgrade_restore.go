@@ -102,12 +102,13 @@ func restorePersonHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConve
 				and t.generation = (h.row_image->>'generation')::bigint
 				and t.task = h.row_image->>'task'
 				and t.plan_version = (h.row_image->>'plan_version')::integer),
-		kept as (insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for, held_at)
+		kept as (insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for, held_at, captured_seq)
 			select $1, m.row_image->>'issue', (m.row_image->>'generation')::bigint, m.plan_version, m.row_image->>'task',
 				coalesce(m.row_image->>'hold_reason', ''),
 				coalesce((select a.ask from root_asks a where a.issue = m.row_image->>'issue'
 					and a.open and a.waiting_on = 'human' order by a.seq desc limit 1), ''),
-				coalesce(k.held_at, (m.row_image->>'step_wait_since')::timestamptz, now())
+				coalesce(k.held_at, (m.row_image->>'step_wait_since')::timestamptz, now()),
+				`+personHoldCapturedSeq("m.row_image->>'issue'")+`
 			from matched m left join issue_holds k on k.issue = m.row_image->>'issue'
 			on conflict do nothing returning 1)
 		insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
@@ -125,14 +126,15 @@ func restorePersonHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConve
 			and coalesce(row_image->>'hold_reason', '') in ('', 'escalated')),
 		matched as (select h.row_key, h.row_image from held h
 			join issues i on i.key = h.row_image->>'key' and i.generation = (h.row_image->>'generation')::bigint),
-		kept as (insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for, held_at)
+		kept as (insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for, held_at, captured_seq)
 			select $1, m.row_image->>'key', (m.row_image->>'generation')::bigint,
 				coalesce((select max(v.version) from issue_plans v where v.issue = m.row_image->>'key'
 					and v.generation = (m.row_image->>'generation')::bigint), 0),
 				'', coalesce(m.row_image->>'hold_reason', ''),
 				coalesce((select a.ask from root_asks a where a.issue = m.row_image->>'key'
 					and a.open and a.waiting_on = 'human' order by a.seq desc limit 1), ''),
-				coalesce(k.held_at, now())
+				coalesce(k.held_at, now()),
+				`+personHoldCapturedSeq("m.row_image->>'key'")+`
 			from matched m left join issue_holds k on k.issue = m.row_image->>'key'
 			on conflict do nothing returning 1)
 		insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
@@ -143,6 +145,14 @@ func restorePersonHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConve
 		return fmt.Errorf("restore the person hold of each held issue: %w", err)
 	}
 	return nil
+}
+
+// personHoldCapturedSeq is the Dispatch sequence a restored person hold is captured at: the newer of
+// the issue fact the daemon applied and the issue's last Dispatch sequence, read in the conversion's
+// transaction. A release at or below it releases nothing.
+func personHoldCapturedSeq(issue string) string {
+	return `greatest(coalesce((select d.applied_seq from dispatch_issues d where d.key = ` + issue + `), 0),
+					coalesce((select i.last_dispatch_seq from issues i where i.key = ` + issue + `), 0))`
 }
 
 var supersededByStopMark = `marks as (

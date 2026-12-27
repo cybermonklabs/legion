@@ -227,7 +227,7 @@ func TestAConversionHoldsTheTasksAndTheIssuesThatWaitForAPerson(t *testing.T) {
 		`insert into issues (key, tree, project, title, phase, held_from, hold_reason, generation, status, rank,
 			last_dispatch_seq) values
 			('LEGION-300', 'LEGION-300', 'legion', 'two tasks, one held', 'implementing', null, null, 1, 'in_progress', 'A', 1),
-			('LEGION-301', 'LEGION-301', 'legion', 'held at its own phase', 'held', 'implementing', 'escalated', 1, 'in_progress', 'B', 1),
+			('LEGION-301', 'LEGION-301', 'legion', 'held at its own phase', 'held', 'implementing', 'escalated', 1, 'in_progress', 'B', 6),
 			('LEGION-302', 'LEGION-302', 'legion', 'a held task with no claim', 'implementing', null, null, 1, 'in_progress', 'C', 1),
 			('LEGION-303', 'LEGION-303', 'legion', 'held for its children', 'implementing', null, null, 1, 'in_progress', 'D', 1)`,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -249,6 +249,9 @@ func TestAConversionHoldsTheTasksAndTheIssuesThatWaitForAPerson(t *testing.T) {
 			('LEGION-301', '2026-12-21T10:00:00Z'), ('LEGION-302', '2026-12-21T11:00:00Z')`,
 		`insert into root_asks (issue, ask, kind, open, seq, waiting_on, waiting_on_seq)
 			values ('LEGION-301', 'ask-7', 'question', true, 4, 'human', 4)`,
+		`insert into dispatch_issues (key, project, status, blockers, dispatch_seq, applied_seq) values
+			('LEGION-300', 'legion', 'in_progress', '{}', 9, 9),
+			('LEGION-301', 'legion', 'in_progress', '{}', 2, 2)`,
 		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry)
 			values ('legion-legion-legion-300-implementer', 'legion', 'LEGION-300', 'LEGION-300', 'implementer', 1, 7,
@@ -256,16 +259,18 @@ func TestAConversionHoldsTheTasksAndTheIssuesThatWaitForAPerson(t *testing.T) {
 	)})
 
 	holds := rowsOf(t, st, `select issue || ' ' || quote_literal(task) || ' ' || quote_literal(hold_reason) || ' ' ||
-		quote_literal(waits_for) || ' ' || plan_version::text || ' ' || to_char(held_at, 'HH24:MI')
+		quote_literal(waits_for) || ' ' || plan_version::text || ' ' || to_char(held_at, 'HH24:MI') || ' ' ||
+		captured_seq::text
 		from person_holds where conversion_id = $1 order by issue, task`, conversion)
 	want := []string{
-		"LEGION-300 'a' '' '' 1 09:00",
-		"LEGION-301 '' 'escalated' 'ask-7' 1 10:00",
-		"LEGION-302 'd' 'escalated' '' 1 11:00",
+		"LEGION-300 'a' '' '' 1 09:00 9",
+		"LEGION-301 '' 'escalated' 'ask-7' 1 10:00 6",
+		"LEGION-302 'd' 'escalated' '' 1 11:00 1",
 	}
 	if strings.Join(holds, "|") != strings.Join(want, "|") {
 		t.Fatalf("the person holds = %q, want %q: a held task is task-scoped, an issue held at its own phase is "+
-			"issue-scoped, and a hold for an issue's children is no person's", holds, want)
+			"issue-scoped, a hold for an issue's children is no person's, and each hold is captured at the newer "+
+			"of its issue's applied Dispatch fact and its last Dispatch sequence", holds, want)
 	}
 	sibling := oneRow(t, st, `select state from plan_tasks where issue = 'LEGION-300' and task = 'b'`)
 	if sibling != "running" {
