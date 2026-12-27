@@ -140,7 +140,13 @@ type MicroVMConfig struct {
 	DefaultMemory int
 	StorageClass  string
 	KeepVolume    bool
+	BlockWork     *BlockWorkConfig
 	Metadata      *MetadataConfig
+}
+
+type BlockWorkConfig struct {
+	Image, WorkerImage string
+	Issues             []string
 }
 
 type MetadataConfig struct {
@@ -993,6 +999,38 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		if keep.Tag != "!!bool" || keep.Decode(&block.KeepVolume) != nil {
 			return nil, fmt.Errorf("%s.keep_volume must be true or false", microVMKey)
 		}
+	}
+	if work := fields["block_work"]; work != nil {
+		const key = microVMKey + ".block_work"
+		if work.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping", key)
+		}
+		members, err := describedMembers(work, key, key)
+		if err != nil {
+			return nil, err
+		}
+		image, err := requiredString(members["image"], key+".image", ": a workdisk image pinned by digest")
+		if err != nil {
+			return nil, err
+		}
+		if !imageDigestRef.MatchString(image) {
+			return nil, fmt.Errorf("%s.image must be pinned by digest (@sha256:…)", key)
+		}
+		worker, err := optionalString(members["worker_image"], key+".worker_image")
+		if err != nil {
+			return nil, err
+		}
+		if worker != "" && !imageDigestRef.MatchString(worker) {
+			return nil, fmt.Errorf("%s.worker_image must be pinned by digest (@sha256:…)", key)
+		}
+		issues, err := readIssueKeys(members["issues"], key+".issues")
+		if err != nil {
+			return nil, err
+		}
+		if members["issues"] != nil && len(issues) == 0 {
+			return nil, fmt.Errorf("%s.issues must be omitted or name at least one issue", key)
+		}
+		block.BlockWork = &BlockWorkConfig{Image: image, WorkerImage: worker, Issues: issues}
 	}
 	if block.Metadata, err = readMetadata(fields["metadata"]); err != nil {
 		return nil, err
