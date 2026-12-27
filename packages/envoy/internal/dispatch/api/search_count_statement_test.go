@@ -173,11 +173,9 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 					t.Fatalf("countBM25 counted in a statement of its own: %t, want %t", read.matched != nil, counts)
 				}
 				page := presentPageStatement(parameters, row.meaning)
-				got := readStatementAnswer(t, ctx, database, page, withMeaningVectorChoiceWhere(t, ctx, database, parameters, row.meaning,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true)), nil)
-				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning),
-					withMeaningVectorChoiceWhere(t, ctx, database, parameters, row.meaning,
-						searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true)), nil)
+				arguments := searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true)
+				got := readStatementAnswer(t, ctx, database, page, arguments, nil)
+				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning), arguments, nil)
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}

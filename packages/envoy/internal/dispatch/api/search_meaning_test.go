@@ -1572,7 +1572,7 @@ func cutSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 		}
 		return bound
 	}
-	unlabelled := boundAtTheCut("the statement written for before the fill", searchAsOfMeaningQuery(versions, true, 0, false))
+	unlabelled := boundAtTheCut("the statement written for before the fill", searchAsOfMeaningQuery(versions, true, 0))
 	scoped := boundAtTheCut("the scoped statement", searchAsOfMeaningScopedQuery(versions, true, 0))
 	query := url.Values{"q": {searchAtCutQuery}, "project": {project}, asOfParameter: {cut.String()}}.Encode()
 

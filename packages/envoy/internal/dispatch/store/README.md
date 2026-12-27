@@ -264,7 +264,8 @@ Ship the contraction no earlier than the following release, once no running buil
 - An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store once the process serves rather than by a migration ([Retired indexes](#retired-indexes)).
 
 - The release whose issue, ask and message meaning arms read `meaning_vectors` keeps `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained: the release before it walks those graphs of `embeddings`, and may still serve beside it during the roll or after a rollback.
-  A later release retires them ([Retired indexes](#retired-indexes)).
+  Its own searches walk them too, of the present and at a past time, while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done ([The arms switch](#the-arms-switch)).
+  A later release retires them, no earlier than the one after the release that drops that mode ([Retired indexes](#retired-indexes)).
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
@@ -806,7 +807,7 @@ Migration `0072` still builds `embeddings_cosine` on a new database, and is not 
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
-No statement of this release reads it: the issue, ask and message meaning arms read `meaning_vectors`, or `embeddings` exactly ([Meaning vectors](#meaning-vectors)); no meaning statement holds a comment or document arm over `embeddings`'s graphs, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)) and a search of the present reads them from `meaning_vectors` ("The meaning queue").
+No statement of this release reads it: the issue, ask and message meaning arms read `meaning_vectors`, or `embeddings` through the graph of their own kind or exactly ([Meaning vectors](#meaning-vectors)); no meaning statement holds a comment or document arm over `embeddings`'s graphs, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)) and a search of the present reads them from `meaning_vectors` ("The meaning queue").
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
 The release that drops it deploys in this order:
@@ -942,9 +943,9 @@ A call that leaves windows to copy moves its repair behind the repairs queued af
 `meaning_vectors_repair_owner(text, text)` still copies every window of the owner in one call: the release before this one calls it during a rolling deploy, or after a rollback that keeps this schema, and its worker deletes the queue row after each call, whatever was copied (`TestTheReleaseBeforesRepairCallStillCopiesALargeOwnerWhole`).
 Search's meaning arms read this table one slice at a time, a project's copies of the arm's kind, walking the project's graph of that kind or reading the slice exactly ("The meaning queue", below).
 The related-item check's issue, ask and message arms and its cross-project leg read it the same way.
-Until `meaning_vectors_fill` records itself done, this table lacks every vector written before its migration, so the issue, ask and message arms read `embeddings` exactly instead, held inline in the page statement (`api.searchMeaningVectorArmAt`), and walk no graph; they read so too while `DISPATCH_MEANING_VECTOR_ARMS` is off ("The arms switch", below).
-This read and the exact read at a past time order by the distance plus 0 (`searchMeaningVectorArmAt`, `meaningItemArm.statement`): `embeddings` has an HNSW index for each of the three kinds, and the planner can answer an order by the bare distance from it, which is an approximate walk.
-The inline read includes unlabelled rows whose current owner belongs to a requested project, so an unfinished labels fill cannot hide an otherwise readable item.
+Until `meaning_vectors_fill` records itself done, this table lacks every vector written before its migration, so every arm reads `embeddings` instead, as it does while `DISPATCH_MEANING_VECTOR_ARMS` is off ("The arms switch", below).
+Its issue, ask and message arms then walk that table's graph of their kind, `embeddings_cosine_issue`, `embeddings_cosine_ask_part` or `embeddings_cosine_message_block`.
+The queue's exact read at a past time takes its rows from `embeddings` too, and orders them by the distance plus 0 (`meaningItemArm.statement`), since the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.
 A process reads the fill's record as it reads the server's other fills' records: a done record holds for the life of the process, and a record not done is read again at most once a second (`api.fillRecordRead`).
 The read of `embeddings_project_key_backfill`, the record of the fill of `embeddings.project_key`, waits at most 200 ms for a lock (`embeddingProjectKeysFilledLockWait`), since a lock held on that table would otherwise hold the search until its own bound.
 A read of that record that fails counts as a fill not done, which costs only speed: the statement for that case finds a window by its owner's project where the row has no label, so it leaves none out.
@@ -1151,11 +1152,13 @@ The partition move carries each row's mark (`attachMeaningVectorPartitionInTx`):
 
 `DISPATCH_MEANING_VECTOR_ARMS` is one switch over every meaning arm of search, read once at boot and `off` by default; turning it on or off rolls the server's pods one at a time, with no rebuild of the image.
 With it `on` and the `meaning_vectors` fill done, every arm a search ranks runs as its meaning queue (below): the five at the present, and the issue, ask and message arms at a past time, which has no document or comment arm.
-With it `on` before the fill, the document and comment arms run as the queue, and the issue, ask and message arms read every project exactly from `embeddings` inside the page statement and walk no graph.
-With it `off`, those three read so too, the document and comment arms do not run at all, and documents and comments are found by their keyword arms and the meaning of their own windows; the search exports no snapshot and holds one connection (`api.TestTheSwitchOffTakesTheBeforeFillPath`, `api.TestTheArmsSettingOffDarkensTheReadSideAlone`).
-Before it reads the projects that those exact arms read (`meaningInlineReach`), the search sets `statement_timeout` again to what is left of its deadline: the waits for the embedding and the queue come after the last bound it set, so without this the read could run past the deadline.
-`ExplainSearch` takes the same test of the switch and the fill (`meaningQueueArms`), and so do the related-item check of one project and its cross-project leg, which hold no document or comment arm: with the switch `on` and the fill done their arms run as a meaning queue (below), and otherwise read `embeddings` exactly (`api.relatedMeaningSearch`, `api.relatedOtherProjects`).
-An exact read of every project's vectors is slow at production's size, so the switch is an operator's emergency switch, not a safe fallback: a deployment turns it on once its fill is done and its graphs are built and recorded warm.
+With it `off`, or `on` before the fill, a search sends one meaning statement on one connection and exports no snapshot (`api.TestASearchBeforeTheVectorArmsRunAnswersMainsRows`, `api.TestTheArmsSettingOffDarkensTheReadSideAlone`).
+Its issue, ask and message arms, at the present and at a past time, walk the graphs of `embeddings` of their kind, `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` (`internal/dispatch/api/search_meaning_before_arms.go`), under `hnsw.ef_search = 400` and `hnsw.iterative_scan = relaxed_order`.
+At the present a walk that hands up fewer rows than its depth and leaves out one that qualifies gives way to an exact read of the arm's scope; at a past time the arm keeps the rows its walk found.
+The document and comment arms do not run, and documents and comments are found by their keyword arms and, at the present, the meaning of their own windows.
+Each of those graphs holds every project's vectors of its kind, so a window the reader may not read is never returned or counted, but it can change which readable items a walk finds (`api.TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow`).
+`ExplainSearch` takes the same test of the switch and the fill (`meaningQueueArms`), and so do the related-item check of one project and its cross-project leg, which hold no document or comment arm: with the switch `on` and the fill done their arms run as a meaning queue (below), and otherwise walk the graphs of `embeddings` (`api.relatedMeaningSearch`, `api.relatedOtherProjects`).
+A deployment turns the switch on once its fill is done and its graphs are built and recorded warm, and can turn it off again.
 It turns the read side alone: the copies, a hiding write's delete of its owner's copies and its rebuild want, the owner repair, the repeat pass, the stale-copy sweep, the graph builds and the prewarm run either way, so the partitions are current and their graphs warm when the arms are turned on.
 
 ### The meaning queue

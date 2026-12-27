@@ -72,9 +72,10 @@ func (w *vectorArmWorld) hiddenComment(t *testing.T, windows int) string {
 }
 
 // TestAHiddenRowChangesNoReadersMeaningResults holds R5 for the document and comment arms with
-// the twin above: in each case the hidden rows are nearest the query, and the reader, who may read
-// the world's project alone, reads the same items in the same order and the same total from the
-// subject and from its twin, whose walked partitions hold the same live copies.
+// the twin above, on a server whose vector arms are on over a finished meaning_vectors fill: in each
+// case the hidden rows are nearest the query, and the reader, who may read the world's project
+// alone, reads the same items in the same order and the same total from the subject and from its
+// twin, whose walked partitions hold the same live copies.
 //   - "a comment deleted" and "a comment of 300 windows deleted": the subject soft-deletes the
 //     comment through the route, the twin deletes its row; 300 dead copies near the query trap the
 //     walk on both sides alike.
