@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,17 +99,6 @@ func refusingHubGate(t *testing.T, refuse *atomic.Bool) bus.HubGateMaker {
 	}
 }
 
-// awaitHubRefusal waits until a's readiness shows its hub check refusing, as it does once a
-// connection event makes the check read again under a refusing seam.
-func awaitHubRefusal(t *testing.T, a *replica) {
-	t.Helper()
-	testwait.Until(t, "the hub check to refuse once the answering connection reconnects", func() (int, bool) {
-		recorder := httptest.NewRecorder()
-		a.service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-		return recorder.Code, recorder.Code == http.StatusServiceUnavailable
-	})
-}
-
 // refuseHub has the hub check of a, whose gates refusingHubGate(t, refuse) makes, refuse, at a
 // reconnect of its answering connection, and returns once it does.
 func refuseHub(t *testing.T, a *replica, refuse *atomic.Bool) {
@@ -140,8 +127,8 @@ func passHub(t *testing.T, a *replica, refuse *atomic.Bool) {
 // A witness attempt that runs while the replica's hub check refuses stores no witness: it asks the
 // hub check, beside the record form, before its publish, so an attempt of a dial that the check
 // passed before it came to refuse, a retry among them, stores nothing while it refuses. The hub
-// seam refuses the replica's connections once the answering connection reconnects, and readiness
-// shows the refusal before the attempt.
+// seam refuses the replica's connections once the answering connection reconnects, and the check
+// refuses before the attempt.
 func TestAWitnessAttemptStoresNothingWhileTheHubCheckRefuses(t *testing.T) {
 	var refuse atomic.Bool
 	r := newRig(t, rigConfig{})
@@ -149,10 +136,7 @@ func TestAWitnessAttemptStoresNothingWhileTheHubCheckRefuses(t *testing.T) {
 	parked := parkFollower(t, &h)
 	a := r.start("witness", 0, replicaConfig{hooks: h, hubGate: refusingHubGate(t, &refuse)})
 	parked()
-	refuse.Store(true)
-	a.answer.Cut()
-	a.answer.Restore()
-	awaitHubRefusal(t, a)
+	refuseHub(t, a, &refuse)
 	witnesses := lastSequenceOn(t, r, native.CatchupWitnessSubject)
 	if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 1); err == nil {
 		t.Error("a witness attempt while the hub check refuses answered nil, as for a stored witness")

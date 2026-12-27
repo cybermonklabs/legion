@@ -39,23 +39,32 @@ func (s *Service) checkHub(ctx context.Context) bool {
 	if pinned != nil && !pinned.Connected() {
 		pinned = nil
 	}
-	fresh := s.hub.gate == nil || s.hub.pinned != pinned || happened(s.hub.storeChanged) || happened(s.hub.answerChanged)
-	if fresh {
-		s.hub.storeChanged, s.hub.answerChanged, s.hub.pinned = store.ConnectionChanged(), answer.ConnectionChanged(), pinned
-		if pinned != nil {
-			s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, pinned, store, answer)
-		} else {
-			s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, store, answer)
-		}
-	}
 	connections := [3]hubConnection{{kind: "pinned"}, {kind: "storage"}, {kind: "answering"}}
-	reads := connections[:]
-	if pinned == nil {
-		reads = reads[1:]
+	var fresh bool
+	var reads []hubConnection
+	var err error
+	for {
+		fresh = s.hub.gate == nil || s.hub.pinned != pinned || happened(s.hub.storeChanged) || happened(s.hub.answerChanged)
+		if fresh {
+			s.hub.storeChanged, s.hub.answerChanged, s.hub.pinned = store.ConnectionChanged(), answer.ConnectionChanged(), pinned
+			if pinned != nil {
+				s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, pinned, store, answer)
+			} else {
+				s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, store, answer)
+			}
+		}
+		reads = connections[:]
+		if pinned == nil {
+			reads = reads[1:]
+		}
+		err = s.hub.gate.ServingWithBuilds(ctx, func(i int, build natsversion.HubBuild, err error) {
+			reads[i].build, reads[i].err = build, err
+		})
+		if err == nil || pinned == nil || ctx.Err() != nil || !pinEnded(ctx, pinned) {
+			break
+		}
+		pinned = nil
 	}
-	err := s.hub.gate.ServingWithBuilds(ctx, func(i int, build natsversion.HubBuild, err error) {
-		reads[i].build, reads[i].err = build, err
-	})
 	if err != nil && ctx.Err() != nil {
 		s.hub.gate = nil
 		return s.causeHolds(servingHubCheck)
@@ -71,6 +80,13 @@ func (s *Service) checkHub(ctx context.Context) bool {
 		s.logHubCheck(reads, err)
 	}
 	return err == nil
+}
+
+func pinEnded(ctx context.Context, pinned *bus.Client) bool {
+	if pinned.Connected() {
+		_, _ = pinned.HubBuild(ctx)
+	}
+	return !pinned.Connected()
 }
 
 type hubConnection struct {
@@ -110,9 +126,6 @@ func (s *Service) watchHub(ctx context.Context, client *bus.Client) {
 	}
 }
 
-// mayWork reports whether the replica may take work now: the hub check passes (checkHub) and it
-// serves. It is asked before the replica takes a request from its queue, answers on an endpoint
-// or starts a collection pass.
 func (s *Service) mayWork(ctx context.Context) bool {
 	return s.checkHub(ctx) && s.serving()
 }

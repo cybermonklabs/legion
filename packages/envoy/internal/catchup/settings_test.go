@@ -118,3 +118,49 @@ func TestTheReaderAndConstructorEnforceTheSixtySecondRequestCap(t *testing.T) {
 		}
 	})
 }
+
+func TestTheReaderAndConstructorBoundResponseThresholdByTheQueueAge(t *testing.T) {
+	t.Parallel()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("unused-before-start"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environ := []string{
+		catchup.NATSURLsSetting + "=nats://127.0.0.1:4222",
+		catchup.IdentitySetting + "=response-cap",
+		catchup.NATSTokenFileSetting + "=" + token,
+		catchup.ContextCapSetting + "=2",
+		catchup.ResponseThresholdSetting + "=1h",
+	}
+	values, err := catchup.ReadSettings(environ)
+	if err != nil {
+		t.Fatalf("reader refused R 1h with the defaults: %v", err)
+	}
+	config := catchup.Config{Settings: values, ProfileHistory: servedSeriesHistory{}}
+	if _, err := catchup.New(config); err != nil {
+		t.Fatalf("constructor refused R 1h with the defaults: %v", err)
+	}
+	for _, row := range []struct {
+		name                    string
+		queue, reads, threshold time.Duration
+	}{
+		{"one second above the queue age", 5 * time.Minute, 5 * time.Minute, time.Hour + time.Second},
+		{"a sum below R but above the queue age", 50 * time.Minute, 20 * time.Minute, 90 * time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			invalid := append(environ,
+				catchup.MaxQueueAgeSetting+"="+row.queue.String(),
+				catchup.ReadBoundSetting+"="+row.reads.String(),
+				catchup.ResponseThresholdSetting+"="+row.threshold.String())
+			if _, err := catchup.ReadSettings(invalid); err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
+				t.Errorf("reader took Q %s, D %s and R %s: %v, want a refusal naming %s", row.queue, row.reads, row.threshold, err, catchup.ResponseThresholdSetting)
+			}
+			config.Settings.MaxQueueAge = row.queue
+			config.Settings.ReadBound = row.reads
+			config.Settings.ResponseThreshold = row.threshold
+			if _, err := catchup.New(config); err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
+				t.Errorf("constructor took Q %s, D %s and R %s: %v, want a refusal naming %s", row.queue, row.reads, row.threshold, err, catchup.ResponseThresholdSetting)
+			}
+		})
+	}
+}

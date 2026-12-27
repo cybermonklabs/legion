@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A stored read by `since` searches with a two-clock-skew margin, then filters at the requested time.
+  Its `next_seq` passes skipped older rows only after rereading that range and leaving no eligible item out.
+  A healed item that does not fit stays owed to the next page.
+  A daemon page stops before a skipped copy's retention gap so its next page reports the gap.
+  Catch-up keeps its warning that two unsent ranges may have merged when a later write of the same
+  predecessor progress follows the write whose outcome is unknown.
+time: 2026-12-27T02:00:00Z
+custom:
+    Issue: INFRA-8632

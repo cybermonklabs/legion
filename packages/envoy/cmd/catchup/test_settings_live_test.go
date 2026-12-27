@@ -67,7 +67,7 @@ func TestTheTestBuildDividesRequestTimeLandingWaitAndTheDrainAlike(t *testing.T)
 func TestOnlyTheNatsliveBuildReadsTheTestSettings(t *testing.T) {
 	plain := cmdtest.Build(t, name)
 	tagged := cmdtest.Build(t, name, "natslive")
-	for _, setting := range []string{TestTimeDivisorEnv, TestClockOffsetEnv, TestSlotRateEnv, TestCopyTTLEnv, TestHistoryEnv, TestServedRefusalFileEnv} {
+	for _, setting := range []string{TestTimeDivisorEnv, TestClockOffsetEnv, TestSlotRateEnv, TestCopyTTLEnv, TestHistoryEnv, TestServedRefusalFileEnv, testRefundLogHoldEnv} {
 		t.Run(setting, func(t *testing.T) {
 			environ := validSettings(t)
 			environ[setting] = "never"
@@ -81,6 +81,123 @@ func TestOnlyTheNatsliveBuildReadsTheTestSettings(t *testing.T) {
 			}
 			booted.signal(t, syscall.SIGTERM)
 			booted.exited(t, "its SIGTERM")
+		})
+	}
+}
+
+func TestTheNatsliveRefundLogHoldRefusesMalformedSettingsByName(t *testing.T) {
+	cid := strings.Repeat("a", 64)
+	for _, raw := range []string{
+		"", "never", cid, "@127.0.0.1:1234", "not-a-context@127.0.0.1:1234",
+		cid + "@localhost:1234", cid + "@0.0.0.0:1234", cid + "@127.0.0.1",
+		cid + "@127.0.0.1:0", cid + "@127.0.0.1:-1", cid + "@127.0.0.1:+1234",
+		cid + "@127.0.0.1:65536", cid + "@127.0.0.1:never", cid + "@127.0.0.1:1234@127.0.0.1:5678",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			config := catchup.Config{Logger: slog.New(slog.DiscardHandler)}
+			err := readTestSettings([]string{testRefundLogHoldEnv + "=" + raw}, &config)
+			if err == nil || !strings.Contains(err.Error(), testRefundLogHoldEnv) {
+				t.Errorf("%s=%q answered %v, want a refusal naming %s", testRefundLogHoldEnv, raw, err, testRefundLogHoldEnv)
+			}
+		})
+	}
+}
+
+func TestTheRefundLogHoldPreservesJSONAttributesAndMatchesOnlyTheDroppedContext(t *testing.T) {
+	for _, wrong := range []string{"", "context", "kind", "message", "group", "overridden", "inline", "nonstring", "grouped-only"} {
+		t.Run("mismatch="+wrong, func(t *testing.T) {
+			hold := newRefundLogHandshake(t)
+			var actual, expected cmdtest.LockedBuffer
+			cid := strings.Repeat("a", 64)
+			settings := []string{testRefundLogHoldEnv + "=" + cid + "@" + hold.listener.Addr().String()}
+			options := &slog.HandlerOptions{Level: slog.LevelWarn}
+			config := catchup.Config{Logger: slog.New(slog.NewJSONHandler(&actual, options))}
+			if err := readTestSettings(settings, &config); err != nil {
+				t.Fatal(err)
+			}
+			prefix := actual.Len()
+			wrapped := config.Logger.Handler()
+			plain := slog.Handler(slog.NewJSONHandler(&expected, options))
+			attrs := []slog.Attr{slog.String("ctx", cid), slog.String("kind", "refund_dropped"), slog.Group("detail", slog.Int("charge", 7))}
+			if wrong == "inline" {
+				attrs = []slog.Attr{slog.Group("", slog.String("ctx", cid), slog.String("kind", "refund_dropped")), slog.Group("kind", slog.Group("empty"))}
+			}
+			if wrong == "grouped-only" {
+				attrs = []slog.Attr{slog.Group("nested", slog.String("ctx", cid), slog.String("kind", "refund_dropped"))}
+			}
+			wrapped, plain = wrapped.WithAttrs(attrs), plain.WithAttrs(attrs)
+			wrapped, plain = wrapped.WithGroup(""), plain.WithGroup("")
+			if wrong == "group" {
+				wrapped, plain = wrapped.WithGroup("nested"), plain.WithGroup("nested")
+			}
+			message := "budget refund lost"
+			if wrong == "message" {
+				message = "another message"
+			}
+			record := slog.NewRecord(time.Unix(1, 0), slog.LevelError, message, 0)
+			record.AddAttrs(slog.String("sid", drainSession), slog.Int64("charge", 7), slog.String("nonce", ""))
+			switch wrong {
+			case "context":
+				record.AddAttrs(slog.String("ctx", strings.Repeat("b", 64)))
+			case "kind":
+				record.AddAttrs(slog.String("kind", "refund_unknown"))
+			case "nonstring":
+				record.AddAttrs(slog.Int("ctx", 7))
+			case "group":
+				wrapped, plain = wrapped.WithAttrs([]slog.Attr{slog.String("ctx", "nested")}), plain.WithAttrs([]slog.Attr{slog.String("ctx", "nested")})
+			case "overridden":
+				wrapped, plain = wrapped.WithAttrs([]slog.Attr{slog.String("ctx", "not-the-held-context")}), plain.WithAttrs([]slog.Attr{slog.String("ctx", "not-the-held-context")})
+			}
+			if wrapped.Enabled(t.Context(), slog.LevelInfo) || !wrapped.Enabled(t.Context(), slog.LevelWarn) {
+				t.Error("the wrapper changed the JSON handler's warning threshold")
+			}
+			if err := plain.Handle(t.Context(), record); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- wrapped.Handle(t.Context(), record) }()
+			timer := time.NewTimer(exitMargin)
+			defer timer.Stop()
+			matches := wrong == "" || wrong == "group" || wrong == "inline"
+			if matches {
+				select {
+				case <-hold.accepted:
+					if hold.err != nil {
+						t.Fatal(hold.err)
+					}
+				case err := <-done:
+					t.Fatalf("matching handler returned before release: %v", err)
+				case <-timer.C:
+					t.Fatal("matching handler did not reach the handshake")
+				}
+				if got := actual.String()[prefix:]; got != expected.String() {
+					t.Errorf("JSON before hold = %s, want %s", got, expected.String())
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("matching handler returned while held: %v", err)
+				default:
+				}
+				hold.release()
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-timer.C:
+				t.Fatal("handler did not return")
+			}
+			if got := actual.String()[prefix:]; got != expected.String() {
+				t.Errorf("JSON = %s, want %s", got, expected.String())
+			}
+			if !matches {
+				select {
+				case <-hold.accepted:
+					t.Error("a nonmatching record activated the hold")
+				default:
+				}
+			}
 		})
 	}
 }
