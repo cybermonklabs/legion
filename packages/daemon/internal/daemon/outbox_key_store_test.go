@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -420,5 +421,224 @@ func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, row.ID)
 	if got := queuedNotices(t, pool); len(got) != 2 || got[1] != want {
 		t.Fatalf("the report of the retry's forward queued %v, its key kept %.1f hours before it (-1: not kept); want the row and its copy %s: the retry keeps the key afresh", got, hours, want)
+	}
+}
+
+// A notice row a refusal held goes out again under its key with the count of its refusals after
+// it (record.AfterRefusals), and the daemon keeps that key before the publish
+// (store.KeepPublishedNoticeKey), so the listener's report of a failed forward of that attempt
+// finds its row: the notice is queued again, and the copy goes out under that same key. The
+// control is a report under a key of the row that no attempt sent, a count of refusals the row
+// never met: no publish of this store's, so it queues nothing.
+func TestAReportOfAnAttemptAfterARefusalFindsItsRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	listener := newListenerStandIn(t, 0, "")
+	service := listener.answersAsRoleService(refusedUnclaimed)
+	runner, id, _ := queueWorkingArchitectsNotice(t, listener)
+	first := publishKey(t, runner.pool, id)
+	retried := record.AfterRefusals(first, 1)
+	runRowAt(t, runner, id, 0)
+	service.holderTakes()
+	runRowAt(t, runner, id, 5*time.Minute)
+	if keys := publishedKeys(listener); len(keys) != 2 || keys[1] != retried || !slices.Equal(service.takenKeys(), []string{retried}) {
+		t.Fatalf("UNKNOWN: publishes under %v, the holder took %v; want the attempt after the refusal delivered under %s, so the report tests nothing",
+			keys, service.takenKeys(), retried)
+	}
+	sent := listener.publishes()[1]
+	report := func(eventID, key string) {
+		t.Helper()
+		if err := runner.rehold(ctx, laneReport{eventID, "delivery_failed", sent.Topic, sent.Message, json.RawMessage(*sent.Payload), key, "ses_live"}.envelope(t)); err != nil {
+			t.Fatalf("rehold the report under %s: %v", key, err)
+		}
+	}
+	never := record.AfterRefusals(first, 2)
+	report("evt-never-sent", never)
+	if got := queuedNotices(t, runner.pool); len(got) != 0 {
+		t.Fatalf("a report under %s, a count of refusals row %d never met, queued %v; want nothing: no attempt sent that key", never, id, got)
+	}
+	service.forwardFailed(retried)
+	report("evt-retried", retried)
+	got := queuedNotices(t, runner.pool)
+	if len(got) != 1 || !strings.Contains(got[0], fmt.Sprintf(`"resend_of": %d`, id)) {
+		t.Fatalf("a report under %s, the key of the attempt after the refusal, queued %v; want the copy of row %d", retried, got, id)
+	}
+	runRowAt(t, runner, noticeRowID(t, runner.pool), time.Hour)
+	if keys := publishedKeys(listener); len(keys) != 3 || keys[2] != retried {
+		t.Fatalf("publishes under %v; want the copy under %s, the key of the forward that failed", keys, retried)
+	}
+}
+
+// A controller notice its listener answered 404 holder_lapsed waits for its holder, and once the
+// holder is back the retry goes out under the row's key with the count of the refusal after it,
+// and is delivered. The controller reads the notice back by the key its delivery named, and by the
+// key of the refused attempt, both keys of the row. The control is a key the daemon's parse
+// refuses (record.ParseOutboxKey): a count after a key of the row's id alone, and a count of 0,
+// each answered 400 INVALID_KEY.
+func TestTheControllerReadsBackANoticeDeliveredAfterARefusalByItsDeliverysKey(t *testing.T) {
+	t.Parallel()
+	listener := newListenerStandIn(t, 0, "")
+	for _, gap := range incompleteSavedPublicationCases {
+		for _, callerHasPin := range []bool{false, true} {
+			t.Run("an incomplete saved publication, "+gap.name+", caller has pin "+fmt.Sprint(callerHasPin), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				listener := newListenerStandIn(t, 0, "")
+				listener.answersAsRoleService(answeredTaken).holderTakes()
+				runner, id, _ := queueControllerNotice(t, listener)
+				savedKey := fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, runner.pool, id).Add(-time.Hour).UnixMicro())
+				first := record.FirstPublish{DedupeKey: savedKey, Message: "the saved controller summary",
+					Payload: fmt.Sprintf(`{"reason":%q,"kind":"held","role":"tester","phase":"testing","origin":"daemon","class":"escalation","key":%q}`,
+						gap.sentinel, savedKey)}
+				row, saved := claimIncompleteSavedPublication(t, runner, id, first, gap, callerHasPin)
+				executed := runner.execute(ctx, row)
+				runner.settle(ctx, row, executed)
+				if sent := listener.publishes(); len(sent) != 0 {
+					t.Errorf("the controller's incomplete saved publication sent %+v; want no HTTP publication", sent)
+				}
+				wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, 0)
+				if retained, ok, err := store.PublishedControllerNotice(ctx, runner.pool, runner.dispatchProject, id, runner.now()); err != nil || ok {
+					t.Errorf("the controller can read retained publication %+v, found %t (%v); want none for the incomplete saved record", retained, ok, err)
+				}
+			})
+		}
+	}
+	for _, callerHasPin := range []bool{false, true} {
+		t.Run("a saved publication, caller has pin "+fmt.Sprint(callerHasPin), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			listener := newListenerStandIn(t, 0, "")
+			listener.answersAsRoleService(answeredTaken).holderTakes()
+			runner, id, _ := queueControllerNotice(t, listener)
+			row := claimedRow(t, runner, id)
+			derived := fmt.Sprintf("legion-outbox:%d:%d", id, row.CreatedAt.UnixMicro())
+			savedKey := fmt.Sprintf("legion-outbox:%d:%d", id, row.CreatedAt.Add(-time.Hour).UnixMicro())
+			notice := record.ControllerNotice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: "the saved controller instructions"}
+			marked := markedNotice{Notice: record.Notice(notice), Origin: noticeOrigin, Class: record.ClassEscalation, Key: savedKey}
+			payload, err := json.Marshal(marked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := record.FirstPublish{Message: "the saved controller summary", Payload: string(payload), DedupeKey: savedKey}
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := runner.records.KeepFirstPublish(ctx, tx, id, row.LeaseToken, first, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if callerHasPin {
+				row.FirstPublish = &first
+			}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("publish with the complete stored pin: %v", err)
+			}
+			sent := listener.publishes()
+			if len(sent) != 1 || sent[0].DedupeKey != savedKey || sent[0].Message != first.Message ||
+				sent[0].Payload == nil || *sent[0].Payload != first.Payload {
+				t.Fatalf("HTTP publication %+v, want saved key %s, message %q and payload %s", sent, savedKey, first.Message, first.Payload)
+			}
+			retained, ok, err := store.PublishedControllerNotice(ctx, runner.pool, runner.dispatchProject, id, runner.now())
+			if err != nil || !ok || retained.Key != savedKey {
+				t.Fatalf("retained publication %+v, found %t (%v), want saved key %s", retained, ok, err, savedKey)
+			}
+			requireSameJSONB(t, runner.pool, retained.Payload, []byte(first.Payload))
+			var encoded []byte
+			if err := runner.pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, id).Scan(&encoded); err != nil {
+				t.Fatal(err)
+			}
+			var kept record.FirstPublish
+			if err := json.Unmarshal(encoded, &kept); err != nil || kept != first {
+				t.Fatalf("stored pin %s (%v), want the unchanged complete publication %+v", encoded, err, first)
+			}
+			grants := credential.New(nil)
+			grant, err := grants.MintController("ses_controller", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: runner.pool, Project: "legion", DispatchProject: "LEGION",
+				Grants: grants, Now: runner.now}).Handler
+			for _, tc := range []struct {
+				key  string
+				want int
+			}{{savedKey, http.StatusOK}, {derived, http.StatusNotFound}} {
+				body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: tc.key})
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/controller/notice", bytes.NewReader(body)))
+				if response.Code != tc.want {
+					t.Fatalf("read under %s: got %d %s, want %d", tc.key, response.Code, response.Body, tc.want)
+				}
+				if tc.want == http.StatusOK {
+					var read api.ControllerNoticeResponse
+					if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+						t.Fatal(err)
+					}
+					if read.Issue != row.Issue {
+						t.Fatalf("read-back issue %q, want saved publication's issue %q", read.Issue, row.Issue)
+					}
+					requireSameJSONB(t, runner.pool, read.Notice, []byte(first.Payload))
+				}
+			}
+		})
+	}
+	service := listener.answersAsRoleService(refusedLapsed)
+	runner, id, _ := queueControllerNotice(t, listener)
+	first := publishKey(t, runner.pool, id)
+	delivered := record.AfterRefusals(first, 1)
+	runRowAt(t, runner, id, 0)
+	service.holderTakes()
+	runRowAt(t, runner, id, 5*time.Minute)
+	if keys := publishedKeys(listener); len(keys) != 2 || keys[1] != delivered {
+		t.Fatalf("UNKNOWN: publishes under %v, want the retry after the refusal under %s, so the read-back tests nothing", keys, delivered)
+	}
+	grants := credential.New(nil)
+	grant, err := grants.MintController("ses_controller", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := runner.now()
+	handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: runner.pool, Project: "legion", DispatchProject: "LEGION",
+		Grants: grants, Now: func() time.Time { return clock }}).Handler
+	for _, tc := range []struct {
+		name, key string
+		want      int
+		code      string
+	}{
+		{"the key of the delivery", delivered, http.StatusOK, ""},
+		{"the key of the refused attempt", first, http.StatusOK, ""},
+		{"control: a count of refusals after the row's id alone", record.AfterRefusals(record.OutboxKey(id), 1), http.StatusBadRequest, "INVALID_KEY"},
+		{"control: a count of 0", first + ":r0", http.StatusBadRequest, "INVALID_KEY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: tc.key})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/legion/v1/controller/notice", bytes.NewReader(body)))
+			if response.Code != tc.want {
+				t.Fatalf("read the notice under %s: got %d %s, want %d", tc.key, response.Code, response.Body, tc.want)
+			}
+			if tc.code != "" {
+				var failure api.Failure
+				if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || failure.Code != tc.code {
+					t.Fatalf("read the notice under %s: got %s (%v), want %s", tc.key, response.Body, err, tc.code)
+				}
+				return
+			}
+			var read api.ControllerNoticeResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+				t.Fatalf("decode the read-back under %s: %v", tc.key, err)
+			}
+			var marked struct {
+				Kind string `json:"kind"`
+				Key  string `json:"key"`
+			}
+			if err := json.Unmarshal(read.Notice, &marked); err != nil || read.Issue != "LEGION-2" || marked.Kind != "held" || marked.Key != delivered {
+				t.Fatalf("read the notice under %s: %+v (%v); want LEGION-2's held notice as its delivery under %s carried it", tc.key, read, err, delivered)
+			}
+		})
 	}
 }

@@ -127,6 +127,16 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//scripts/sessions:archive_reader",
 ]
 
+_JUDGE_DOCKER_DATA = _SCENARIO_DATA + _PACKS + _PLUGIN_FIXTURES + [
+    "//:.gitignore",
+    "//:.omp-pin",
+    "//packages/contracts:srcs",
+    "//packages/envoy/scripts:reads_pi_legion",
+    "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:all_files",
+    "//skills:tree",
+]
+
 _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
@@ -443,11 +453,10 @@ bun_test(
     srcs = _JUDGE_DOCKER_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _JUDGE_DOCKER_TESTS,
-    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    data = _JUDGE_DOCKER_DATA + ["@bubblewrap//:bwrap"],
     deadline = 60,
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
     git_index = "objects",
-    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
