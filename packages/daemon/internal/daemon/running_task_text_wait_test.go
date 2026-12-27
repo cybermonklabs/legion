@@ -141,7 +141,7 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	}
 }
 
-func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
+func TestAReturnOverALoweredCapStartsOnItsKeptSlotWithTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 	waiting, holding := r.issues[0].key, r.issues[1].key
@@ -152,8 +152,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	r.on(holding)
 	r.givePlan("implementer", "tester")
 	r.openGate(phase.Implementing)
-	holder := r.worker(claim.RoleImplementer)
-	holder.take()
+	r.worker(claim.RoleImplementer).take()
 
 	r.cfg.AdmissionCap = 1
 	r.restart()
@@ -161,47 +160,21 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	r.on(waiting)
 	child := r.childHoldsTheRoot()
 	implementer.endTurn()
-	r.personSetsChildDone(child)
-	r.waitsForTheSlot(holding, "the return of "+waiting)
 	r.textVersion(plan, one, two, 2)
-	r.waitsForTheSlot(holding, "version 2 of "+waiting+"'s plan")
-
-	r.on(holding)
-	r.github.open(claim.IssueBranch(holding), r.number)
-	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
-	r.runStep("tester", answerPass, phase.Merging)
-	r.on(waiting)
-	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, "", one)
+	r.personSetsChildDone(child)
+	r.waitPhase(phase.Implementing)
+	holdsTextThen(t, "returned implementer", takeText(r.worker(claim.RoleImplementer)), two, "", one)
+	r.keepsItsSlot(holding)
 }
 
-func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
+func (r *ownerStepsRig) keepsItsSlot(holder string) {
 	t := r.t
 	t.Helper()
-	var state api.State
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		state = r.d.state()
-		return state.Issues[r.key].Phase == phase.Implementing && slices.Contains(state.Admission.Waiting, r.key)
-	}) {
-		t.Fatalf("after %s, %s stands in %q, admission.waiting %v; want it in implementing, waiting in the line", after, r.key,
-			state.Issues[r.key].Phase, state.Admission.Waiting)
-	}
-	if issue := state.Issues[r.key]; issue.Slot != nil || state.Admission.Cap != 1 || !slices.Equal(state.Admission.Active, []string{holder}) {
-		t.Fatalf("after %s, %s holds slot %+v, the cap is %d and admission.active %v; want no slot of %s, under a cap of 1 that %s alone holds",
-			after, r.key, issue.Slot, state.Admission.Cap, state.Admission.Active, r.key, holder)
-	}
-	var owed int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = $2 and payload->>'phase' = $3`, r.key, string(claim.RoleImplementer),
-		string(phase.Implementing)).Scan(&owed); err != nil {
-		t.Fatalf("count the implementer's starts of %s: %v", r.key, err)
-	}
-	if owed != 1 {
-		t.Fatalf("after %s, the outbox holds %d starts of %s's implementer, want its one start waiting for a slot", after, owed, r.key)
-	}
-	select {
-	case prompt := <-r.worker(claim.RoleImplementer).prompts:
-		t.Fatalf("after %s, %s's implementer was sent %q while its start waits for a slot, want nothing", after, r.key, prompt.Message)
-	default:
+	state := r.d.state()
+	if issue := state.Issues[r.key]; issue.Slot == nil || state.Admission.Cap != 1 || slices.Contains(state.Admission.Waiting, r.key) ||
+		!slices.Contains(state.Admission.Active, r.key) || !slices.Contains(state.Admission.Active, holder) {
+		t.Fatalf("after the return of %s, it holds slot %+v under a cap of %d, admission.active %v, admission.waiting %v; want %s and %s each on the slot it held before the cap was lowered, and %s in no line: one slot serves one issue through every wait, and a lower cap takes no slot back (TestASlotHolderKeepsItsSlotThroughEveryWait)",
+			r.key, issue.Slot, state.Admission.Cap, state.Admission.Active, state.Admission.Waiting, r.key, holder, r.key)
 	}
 }
 

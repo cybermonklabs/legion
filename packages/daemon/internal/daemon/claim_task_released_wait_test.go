@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t *testing.T) {
@@ -33,16 +32,12 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	asker.endTurn()
 	asker.waitState(supervise.StateIdle)
 
-	released := func() bool {
-		var marked bool
-		err := r.st.Pool().QueryRow(context.Background(),
-			`select released_for_wait_at is not null and not exists (select 1 from slots where issue = $1) from issues where key = $1`,
-			r.key).Scan(&marked)
-		return err == nil && marked
-	}
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, released) {
-		t.Fatalf("%s still holds its admission slot after a's agent declared its wait, want it given back for the wait: the premise of this test\n%s",
-			r.key, r.diagnose())
+	var kept bool
+	if err := r.st.Pool().QueryRow(context.Background(),
+		`select released_for_wait_at is null and exists (select 1 from slots where issue = $1) from issues where key = $1`,
+		r.key).Scan(&kept); err != nil || !kept {
+		t.Fatalf("%s gave its admission slot back after a's agent declared its wait (%v), want it kept: one slot serves one issue through every wait (TestASlotHolderKeepsItsSlotThroughEveryWait)\n%s",
+			r.key, err, r.diagnose())
 	}
 	var pending int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from pending_task_deliveries where claim_token = $1`,
@@ -65,7 +60,7 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	}
 	answer := ask(asker)
 	if answer.Task == "" || answer.DeliveryID != "" {
-		t.Fatalf("the ask of b's agent, idle with its step open and no task, while a's wait gave %s's slot back, was answered %+v: "+
+		t.Fatalf("the ask of b's agent, idle with its step open and no task, while a's wait stands and %s keeps its slot, was answered %+v: "+
 			"want the resume task of b's step and no delivery id", r.key, answer)
 	}
 	if step, ok := taskStepOf(shimwire.Prompt{Message: answer.Task}); !ok || step.task != "b" || step.place != 1 || step.phase != string(phase.Implementing) {
