@@ -100,6 +100,11 @@ func (c *keptClient) Reconcile(ctx context.Context, r Reconcile) (Reconciliation
 	return out, c.invalidate(err)
 }
 
+func (c *keptClient) EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error) {
+	out, err := c.client.EndProcesses(ctx, r)
+	return out, c.invalidate(err)
+}
+
 func (c *keptClient) invalidate(err error) error {
 	if errors.Is(err, ErrUnreachable) || errors.Is(err, ErrUnauthorized) {
 		c.d.mu.Lock()

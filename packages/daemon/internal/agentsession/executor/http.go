@@ -21,6 +21,7 @@ type Commander interface {
 	Run(ctx context.Context, r Run) error
 	Kill(ctx context.Context, k Kill) error
 	Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error)
+	EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error)
 }
 
 var (
@@ -67,6 +68,7 @@ func Handler(c Commander, token string) (http.Handler, error) {
 	mux.HandleFunc("POST /run", serve(func(ctx context.Context, r Run) (any, error) { return nil, c.Run(ctx, r) }))
 	mux.HandleFunc("POST /kill", serve(func(ctx context.Context, k Kill) (any, error) { return nil, c.Kill(ctx, k) }))
 	mux.HandleFunc("POST /reconcile", serve(func(ctx context.Context, r Reconcile) (any, error) { return c.Reconcile(ctx, r) }))
+	mux.HandleFunc("POST /end-processes", serve(func(ctx context.Context, r EndProcesses) (any, error) { return c.EndProcesses(ctx, r) }))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		bearer, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 		got := sha256.Sum256([]byte(bearer))
@@ -158,6 +160,12 @@ func (c *Client) Kill(ctx context.Context, k Kill) error {
 func (c *Client) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error) {
 	var out Reconciliation
 	err := c.call(ctx, "/reconcile", r, &out)
+	return out, err
+}
+
+func (c *Client) EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error) {
+	var out []IncarnationOutcome
+	err := c.call(ctx, "/end-processes", r, &out)
 	return out, err
 }
 
