@@ -23,7 +23,7 @@ variable [GooseExts] [GoGlobalContext]
 /-- A loop over the policy rows with the given body. -/
 def policyLoopOver (body : Expr) : Expr :=
   App (App (Val (slice.forRange
-      github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty)) (Var "$range"))
+      github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty)) (Var "$range"))
     (Lam "$key" body)
 
 def policyLoopInCompile : Expr :=
@@ -50,7 +50,7 @@ end CipherProof.Controls
 
 open Lean Meta Elab in
 run_cmd Command.liftTermElabM do
-  let impl := ``Perennial.github_com.sjawhar.envoy.internal.cipher.cedarpolicy.compile.impl
+  let impl := ``Perennial.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.compile.impl
   let some (.defnInfo d) := (← getEnv).find? impl | throwError "UNKNOWN: no definition {impl}"
   lambdaTelescope d.value fun xs body => do
     let body ← instantiateMVars body

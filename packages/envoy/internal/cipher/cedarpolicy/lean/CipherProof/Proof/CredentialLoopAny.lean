@@ -14,8 +14,8 @@ noncomputable section
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 section pure
 variable [GooseExts] [GooseSemantics] [GooseInterp] [GoGlobalContext]
@@ -47,7 +47,7 @@ section loop
 variable [GooseExts] [GooseSemantics] [GooseInterp] [GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
 /--

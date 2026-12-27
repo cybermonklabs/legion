@@ -8,8 +8,8 @@ packages `compile` reaches, translated from Go 1.27.3.
 module
 
 public import CipherProof.Statements.Compile
-public import Perennial.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-public import Perennial.GeneratedProof.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
+public import Perennial.Code.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+public import Perennial.GeneratedProof.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.x.exp.ast
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.types
 public import Perennial.Golang.Theory
@@ -30,7 +30,7 @@ variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 
 /--
 `types.EntityUID` is a safe Go map key: its `==` answers `decide (k = k')`.
@@ -57,7 +57,7 @@ instance safeMapKey_entityUID (k : GoEntityUID) :
 /-- `resourceKey` is a safe Go map key: it is two `EntityUID`s, each of which is one. -/
 instance safeMapKey_resourceKey (k : GoResourceKey) :
     SafeMapKey (GF := GF)
-      github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty k where
+      github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.ty k where
   key_ok := trivial
   wp_go_eq_map_key k' _ s E Φ := by
     iintro HΦ
@@ -118,27 +118,27 @@ theorem intoValInj_entityUID {hlc : HasLC} {GF : BundledGFunctors} [HeapGS hlc G
 fields. -/
 theorem intoValInj_resourceKey {hlc : HasLC} {GF : BundledGFunctors} [HeapGS hlc GF]
     [go.Semantics] [github_com.cedar_policy.cedar_go.types.Assumptions]
-    [github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions] :
+    [github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions] :
     go.IntoValInj GoResourceKey :=
   ⟨fun a b heq => by
     haveI : go.IntoValInj GoEntityUID := intoValInj_entityUID (hlc := hlc) (GF := GF)
     have getField {f : GoString} (v : GoResourceKey) (w : GoEntityUID)
         (h : go.IsGoStepPureDetTagged under
           (StructFieldGet
-            github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.underlying f) #v
+            github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.underlying f) #v
           (Val #w)) := h.isGoStep_det_internal.isGoStep_pure_det
     have ha := getField a a.action'
-      (github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.TypeAssumptions.get_action a)
+      (github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.TypeAssumptions.get_action a)
     have ha' := getField b b.action'
-      (github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.TypeAssumptions.get_action b)
+      (github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.TypeAssumptions.get_action b)
     rw [heq, ha'] at ha
     have hA : a.action' = b.action' := by
       have h : Val #(a.action') = Val #(b.action') := (congrFun ha (Val #(b.action'))).mp rfl
       exact go.intoVal_inj (Expr.Val.inj h)
     have hr := getField a a.resource'
-      (github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.TypeAssumptions.get_resource a)
+      (github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.TypeAssumptions.get_resource a)
     have hr' := getField b b.resource'
-      (github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.TypeAssumptions.get_resource b)
+      (github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.TypeAssumptions.get_resource b)
     rw [heq, hr'] at hr
     have hR : a.resource' = b.resource' := by
       have h : Val #(a.resource') = Val #(b.resource') :=
@@ -220,7 +220,7 @@ def viewsRetainOn (visited : List GoResourceKey) (scopesOf : Loc → GoInterface
 
 section loop
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 
 /-- A key is not in the prefix before its own index: the loop's key list has no duplicates. -/
 theorem not_mem_take_of_getElem? {α : Type _} {keys : List α} {i : Nat} {k : α}
@@ -267,7 +267,7 @@ theorem wp_view_loop (mref : Loc) (views : GMap GoResourceKey Loc) (dq : DFrac)
             ⌜∀ k, (views !! k).isSome →
               viewStepped k scopes id pol (inner k) (before k)⌝) -∗ Φ executeVal) -∗
       WP (App (App (Val (map.forRange
-        github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty
+        github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.ty
         github_com.cedar_policy.cedar_go.PolicyMap.ty)) (Val #mref)) (Val #body)) @ s; E
         {{ Φ }} := by
   iintro ⟨Hm, Hviews, HR⟩ HΦ

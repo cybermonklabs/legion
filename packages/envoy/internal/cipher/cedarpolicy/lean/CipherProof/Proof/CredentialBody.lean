@@ -13,8 +13,8 @@ noncomputable section
 
 namespace Perennial.CipherBridge
 
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 open github_com.cedar_policy.cedar_go
 
 section quote

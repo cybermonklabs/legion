@@ -9,7 +9,7 @@ wraps. More than one `%w` is not covered.
 -/
 module
 
-public import Perennial.Proof.fmt.Link
+public import Perennial.Proof.fmt.LinkGo127
 public import Perennial.Proof.errors.Results
 
 @[expose] public section

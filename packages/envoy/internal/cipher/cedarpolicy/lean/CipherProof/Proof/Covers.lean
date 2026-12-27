@@ -13,7 +13,7 @@ noncomputable section
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std Iris.ProofMode
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 open github_com.cedar_policy.cedar_go.x.exp.ast
 
 section contains
@@ -149,7 +149,7 @@ section covers
 variable [GooseExts] [GooseSemantics] [GooseInterp] [GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
 variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 variable [slices_sem : slices.Assumptions]
@@ -219,9 +219,9 @@ theorem wp_scopeCovers (g : GoInterface) (id parent : GoEntityUID)
     (sl : GoSlice) (dq : DFrac) (ents : List GoEntityUID)
     (hg : ScopeCoversTyped g)
     (hsl : ∀ x : ScopeTypeInSet, g = interface.mkOk ScopeTypeInSet.ty #x → x.Entities' = sl) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         isPkgInit (PROP := IProp GF) pkg_id.slices ∗ (sl ↦*{dq} ents : IProp GF) }}
-      (App (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCovers))
+      (App (App (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCovers))
         (Val #g)) (Val #id)) (Val #parent))
     {{ (b : Bool), RET #b;
         (sl ↦*{dq} ents : IProp GF) ∗ ⌜ScopeCovers id parent ents g b⌝ }} := by

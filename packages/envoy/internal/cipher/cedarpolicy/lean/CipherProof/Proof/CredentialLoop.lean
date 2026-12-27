@@ -13,8 +13,8 @@ public import CipherProof.Proof.Keys
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 section pure
 variable [GooseExts] [GooseSemantics] [GooseInterp] [GoGlobalContext]
@@ -145,7 +145,7 @@ section loop
 variable [GooseExts] [GooseSemantics] [GooseInterp] [GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
 /--
@@ -161,7 +161,7 @@ noncomputable def credLoopInv (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Lo
     (rows : List CredentialRow) (n : Nat) : IProp GF :=
   iprop(∃ (old : CredentialRow) (names : GMap GoString CredentialRow)
       (V : GMap GoResourceKey Loc),
-    isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
     c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ old ∗ revision_ptr ↦ rev ∗
     res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
     ownMap cv.credentials' (DFrac.own 1) names ∗

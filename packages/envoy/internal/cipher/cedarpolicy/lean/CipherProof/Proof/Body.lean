@@ -21,7 +21,7 @@ variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
 variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
@@ -33,19 +33,19 @@ def viewBodyExpr (view key p id : Expr) : Expr :=
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (App (Val (GoInstruction (GoLoad (go.GoType.PointerType github_com.cedar_policy.cedar_go.Policy.ty)))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty go!"cedar"))) p))
+  (Let "$r0" (App (Val (GoInstruction (GoLoad (go.GoType.PointerType github_com.cedar_policy.cedar_go.Policy.ty)))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy.ty go!"cedar"))) p))
   (App (Val doExecute)
   (App (App (App (Val (map.insert github_com.cedar_policy.cedar_go.PolicyID.ty)) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.PolicyMap.ty))) view)) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.types.PolicyID.ty))) id)) (Var "$r0"))))))
-  (If (If (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (Let "$a0" (App (Val (GoInstruction (Convert github_com.cedar_policy.cedar_go.x.exp.ast.IsActionScopeNode.ty github_com.cedar_policy.cedar_go.x.exp.ast.IsScopeNode.ty))) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.x.exp.ast.IsActionScopeNode.ty))) (App (Val (GoInstruction (StructFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy.ty go!"Action"))) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty) go!"tree"))) p) (Val #())))))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.types.EntityUID.ty))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty go!"action"))) key))
-  (App (App (App (Val (GoInstruction (FuncResolve github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch []))) (Val #())) (Var "$a0")) (Var "$a1"))))) (Val #true) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (Let "$a0" (App (Val (GoInstruction (Convert github_com.cedar_policy.cedar_go.x.exp.ast.IsResourceScopeNode.ty github_com.cedar_policy.cedar_go.x.exp.ast.IsScopeNode.ty))) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.x.exp.ast.IsResourceScopeNode.ty))) (App (Val (GoInstruction (StructFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy.ty go!"Resource"))) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty) go!"tree"))) p) (Val #())))))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.types.EntityUID.ty))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty go!"resource"))) key))
-  (App (App (App (Val (GoInstruction (FuncResolve github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch []))) (Val #())) (Var "$a0")) (Var "$a1"))))))
+  (If (If (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (Let "$a0" (App (Val (GoInstruction (Convert github_com.cedar_policy.cedar_go.x.exp.ast.IsActionScopeNode.ty github_com.cedar_policy.cedar_go.x.exp.ast.IsScopeNode.ty))) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.x.exp.ast.IsActionScopeNode.ty))) (App (Val (GoInstruction (StructFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy.ty go!"Action"))) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy.ty) go!"tree"))) p) (Val #())))))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.types.EntityUID.ty))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.ty go!"action"))) key))
+  (App (App (App (Val (GoInstruction (FuncResolve github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCanMatch []))) (Val #())) (Var "$a0")) (Var "$a1"))))) (Val #true) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (Let "$a0" (App (Val (GoInstruction (Convert github_com.cedar_policy.cedar_go.x.exp.ast.IsResourceScopeNode.ty github_com.cedar_policy.cedar_go.x.exp.ast.IsScopeNode.ty))) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.x.exp.ast.IsResourceScopeNode.ty))) (App (Val (GoInstruction (StructFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy.ty go!"Resource"))) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy.ty) go!"tree"))) p) (Val #())))))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.types.EntityUID.ty))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.ty go!"resource"))) key))
+  (App (App (App (Val (GoInstruction (FuncResolve github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCanMatch []))) (Val #())) (Var "$a0")) (Var "$a1"))))))
   (App (Val doContinue) (Val #()))
   (App (Val doExecute)
   (Val #()))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty))) (Pair key (Var "$key")))))))
+  (App (Val (GoInstruction (GoStore github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.ty))) (Pair key (Var "$key")))))))
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore github_com.cedar_policy.cedar_go.PolicyMap.ty))) (Pair view (Var "$value"))))))
 
@@ -57,9 +57,9 @@ def viewBody (view_ptr key_ptr p_ptr id_ptr : Loc) : GoFunc :=
 at `p_ptr`, and the syntax tree `tl` of the cedar policy it holds, of which `scopes` are the action
 and resource scopes. -/
 def bodyOwns (view_ptr key_ptr p_ptr id_ptr tl : Loc)
-    (pv : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy) (id : GoPolicyID)
+    (pv : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy) (id : GoPolicyID)
     (scopes : GoInterface × GoInterface) : IProp GF :=
-  iprop(isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+  iprop(isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
     (∃ w : Loc, view_ptr ↦ w) ∗ (∃ w : GoResourceKey, key_ptr ↦ w) ∗ id_ptr ↦ id ∗
     p_ptr ↦ pv ∗ structFieldRef github_com.cedar_policy.cedar_go.Policy go!"ast" pv.cedar' ↦ tl ∗
     structFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy go!"Action" tl ↦ scopes.1 ∗
@@ -84,7 +84,7 @@ instance safeMapKey_policyID (id : GoPolicyID) :
 /-- One run of the body at key `k`: the view gets the row's policy when `GoKeeps` holds at `k`, and
 keeps what it had when it does not. Everything the body borrowed comes back. -/
 theorem wp_view_body (view_ptr key_ptr p_ptr id_ptr tl : Loc)
-    (pv : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy) (id : GoPolicyID)
+    (pv : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy) (id : GoPolicyID)
     (scopes : GoInterface × GoInterface)
     (h₁ : ScopeTyped scopes.1) (h₂ : ScopeTyped scopes.2)
     (k : GoResourceKey) (v : Loc) (m : GMap GoPolicyID Loc) (Q : IProp GF) (Ψ : val → IProp GF) :

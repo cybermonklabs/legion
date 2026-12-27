@@ -20,15 +20,11 @@ diff --git a/Perennial/Code/time.toml b/Perennial/Code/time.toml
 index ed06faf..129b40b 100644
 --- a/Perennial/Code/time.toml
 +++ b/Perennial/Code/time.toml
-@@ -1,4 +1,4 @@
+@@ -1,2 +1,2 @@
 -imports = ["!*", "errors", "sync/atomic", "internal/gomodel"]
 +imports = ["!*", "errors", "sync", "sync/atomic", "internal/gomodel"]
  # Primitive stubs (Perennial/TrustedCode/time.lean): `now` and `Sleep` are bodyless functions the
- # runtime defines (gc links them to the runtime's clock and sleep); `newRuntimeTimer`,
- # `newRuntimeTicker` and `runtimeTimerFire` are additions of the model (goose/model/overlay/time),
-@@ -62,8 +62,11 @@ translate = [
-   "Time.Unix",
-   "Unix",
+@@ -64,4 +64,7 @@ translate = [
    "unixTime",
 +  # `Date`, and what it calls. `Location.get` calls `localOnce.Do`, so `sync` is imported, as in Go
 +  "Date", "norm", "dateToAbsDays", "Location.lookup", "Location.get",
@@ -37,11 +33,7 @@ index ed06faf..129b40b 100644
 -  # the package variables, all but `asynctimerchan`, and the constants `std0x` uses
 +  # the package variables, and the constants `std0x` uses
    "std0x", "longDayNames", "shortDayNames", "shortMonthNames", "longMonthNames",
-   "errAtoi", "errBad", "errLeadingInt", "unitMap", "startNano", "UTC", "utcLoc",
-   "Local", "localLoc", "errLocation", "errBadData", "platformZoneSources",
-@@ -77,16 +80,6 @@ translate = [
- # translate the definitions of all type declarations goose supports
- translate_types = true
+@@ -79,12 +82,2 @@ translate_types = true
  
 -[[skip]]
 -names = ["asynctimerchan"]
@@ -54,28 +46,19 @@ index ed06faf..129b40b 100644
 -"""
 -
  # The Go model (goose/model/overlay/time): each declaration's MODEL: comment says why it has at least
- # Go's behaviours. The runtime's bodyless clock readings (`runtimeNow`, `runtimeNano`,
- # `runtimeIsBubbled`, over the stub `now`) and timers (`newTimer`, `stopTimer`, `resetTimer`:
 diff --git a/Perennial/Proof/time/Base.lean b/Perennial/Proof/time/Base.lean
-index c430eee..ce9f77e 100644
+index c430eee..10ce612 100644
 --- a/Perennial/Proof/time/Base.lean
 +++ b/Perennial/Proof/time/Base.lean
-@@ -53,10 +53,12 @@ module
- public import Perennial.Proof.ProofPrelude
+@@ -54,2 +54,3 @@
  public import Perennial.Proof.errors.Base
- public import Perennial.Proof.sync.atomic.Base
 +public import Perennial.Proof.sync.Base
- public import Perennial.Proof.internal.gomodel.Base
- public import Perennial.Code.time
- public import Perennial.GeneratedProof.time
+ public import Perennial.Proof.sync.atomic.Base
+@@ -59,2 +60,3 @@
  public import Perennial.Golang.Theory.Chan
 +public import Perennial.Golang.Theory.Unsafe
  public import Perennial.Golang.Theory.Chan.Idioms.Bag
- public import Perennial.GooseLang.Ext.Clock.Specs
- 
-@@ -874,6 +876,13 @@ variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
- variable [sem : go.Semantics]
- variable [package_sem : time.Assumptions]
+@@ -876,2 +878,9 @@ section wps
  
 +/-- What `Date` reads when it is given `UTC`: `UTC` is `&utcLoc`, `utcLoc` holds a `Location` with no
 +zone for good, and it is not `localLoc`, which `Location.get` would first load. -/
@@ -85,29 +68,18 @@ index c430eee..ce9f77e 100644
 +    ⌜globalAddr time.utcLoc ≠ globalAddr time.localLoc⌝)
 +
  /-- The package invariant: the global `startNano` (`runtimeNano() - 1`, set by the package's
- initialization; Go never writes it afterwards) holds a fixed value, which `Now`, `Since` and
- `Until` read; and so does the global `Local` (`&localLoc`, set by the initialization), which `Now`
-@@ -893,7 +902,8 @@ abbrev isInit : IProp GF :=
-     (∃ l : Loc, globalAddr time.UTC ↦□ l) ∗
-     clockLb (-2 ^ 63) ∗
+@@ -895,3 +904,4 @@ abbrev isInit : IProp GF :=
      (∃ v mono : w64, globalAddr time.startNano ↦□ v ∗
 -      machineClockLbAny (L := hG.goose_localGS) mono ∗ ⌜v + 1 = nanoOf mono⌝))
 +      machineClockLbAny (L := hG.goose_localGS) mono ∗ ⌜v + 1 = nanoOf mono⌝) ∗
 +    utcState)
  
- instance isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.time :=
-   define_is_pkg_init isInit
-@@ -918,13 +928,31 @@ theorem isPkgInit_startNano [ExtSemantics clockExt] [HasExt clockExt] :
-       ∃ v mono : w64, globalAddr time.startNano ↦□ v ∗
-         machineClockLb (L := hG.goose_localGS) mono ∗ ⌜v + 1 = nanoOf mono⌝ := by
+@@ -920,3 +930,3 @@ theorem isPkgInit_startNano [ExtSemantics clockExt] [HasExt clockExt] :
    iintro #H
 -  ihave ⟨-, -, -, -, %v, %mono, #Hv, #Hmono, %Heq⟩ := isInit_access $$ H
 +  ihave ⟨-, -, -, -, ⟨%v, %mono, #Hv, #Hmono, %Heq⟩, -⟩ := isInit_access $$ H
    ihave #Hlb := machineClockLbAny_elim (L := hG.goose_localGS) mono $$ Hmono
-   iexists v, mono
-   iframe Hv Hlb
-   ipureintro
-   exact Heq
+@@ -927,2 +937,20 @@ theorem isPkgInit_startNano [ExtSemantics clockExt] [HasExt clockExt] :
  
 +/-- A `Location` owned whole has no other owner. -/
 +theorem Location_own_false (l : Loc) (v w : Location) :
@@ -128,52 +100,32 @@ index c430eee..ce9f77e 100644
 +  iexact Hutc
 +
  end wps
- 
- 
 diff --git a/Perennial/Proof/time/Link.lean b/Perennial/Proof/time/Link.lean
-index a4c719f..566fb0f 100644
+index a4c719f..52e8489 100644
 --- a/Perennial/Proof/time/Link.lean
 +++ b/Perennial/Proof/time/Link.lean
-@@ -7,6 +7,7 @@ module
- 
- public import Perennial.Proof.errors.Link
- public import Perennial.Proof.internal.gomodel.Link
-+public import Perennial.Proof.sync.Link
+@@ -10,2 +10,3 @@
  public import Perennial.Proof.sync.atomic.Link
++public import Perennial.Proof.sync.Link
  public import Perennial.Proof.time.After
- public import Perennial.Proof.time.AfterFunc
-@@ -448,7 +449,7 @@ theorem time.wp_Until [ExtSemantics clockExt] [ClockSemOk] [HasExt clockExt] : t
-   time.Until.wp_proof time.wp_runtimeIsBubbled time.wp_runtimeNano time.wp_subMono time.wp_Now time.Time.wp_Sub
- 
+@@ -450,3 +451,3 @@ theorem time.wp_Until [ExtSemantics clockExt] [ClockSemOk] [HasExt clockExt] : t
  theorem time.wp_initialize' [ExtSemantics clockExt] [ClockSemOk] [HasExt clockExt] [HasExt reflectExt] : time.initialize'.spec (GF := GF) (hG := hG) :=
 -  time.initialize'.wp_proof errors.wp_initialize' internal.gomodel.wp_initialize' sync.atomic.wp_initialize' errors.wp_New time.wp_runtimeNano
 +  time.initialize'.wp_proof errors.wp_initialize' internal.gomodel.wp_initialize' sync.atomic.wp_initialize' sync.wp_initialize' errors.wp_New time.wp_runtimeNano
  
- end link
- 
 diff --git a/Perennial/Proof/time/initialize.lean b/Perennial/Proof/time/initialize.lean
-index 39eb10d..9b52db7 100644
+index 39eb10d..aff4e93 100644
 --- a/Perennial/Proof/time/initialize.lean
 +++ b/Perennial/Proof/time/initialize.lean
-@@ -8,6 +8,7 @@ public import Perennial.Spec.time.runtimeNano
- public import Perennial.Spec.errors.initialize
- public import Perennial.Spec.errors.New
- public import Perennial.Spec.internal.gomodel.initialize
-+public import Perennial.Spec.sync.initialize
+@@ -11,2 +11,3 @@
  public import Perennial.Spec.sync.atomic.initialize
++public import Perennial.Spec.sync.initialize
  
- @[expose] public section
-@@ -31,6 +32,7 @@ theorem time.initialize'.wp_proof
-     (wp_errors_initialize : errors.initialize'.spec (GF := GF) (hG := hG))
-     (wp_gomodel_initialize : internal.gomodel.initialize'.spec (GF := GF) (hG := hG))
+@@ -33,2 +34,3 @@ theorem time.initialize'.wp_proof
      (wp_atomic_initialize : sync.atomic.initialize'.spec (GF := GF) (hG := hG))
 +    (wp_sync_initialize : sync.initialize'.spec (GF := GF) (hG := hG))
      (wp_New : errors.New.spec (GF := GF) (hG := hG))
-     (wp_runtimeNano : time.runtimeNano.spec (GF := GF) (hG := hG)) :
-     time.initialize'.spec (GF := GF) (hG := hG) := by
-@@ -51,9 +53,16 @@ theorem time.initialize'.wp_proof
-     | wp_apply wp_GlobalAlloc (V := Loc) Local (go.PointerType Location.ty) as HLocal
-     | wp_apply wp_GlobalAlloc (V := Loc) UTC (go.PointerType Location.ty) as HUTC
+@@ -53,5 +55,12 @@ theorem time.initialize'.wp_proof
      | wp_apply wp_GlobalAlloc (V := Loc) _ (go.PointerType Location.ty) as _
 -    | wp_apply wp_GlobalAlloc (V := Location) _ Location.ty as _)
 -  wp_apply wp_atomic_initialize _ Hinit.2.2.2.1 $$ Hown as ⟨Hown, #Hatomic⟩
@@ -189,20 +141,12 @@ index 39eb10d..9b52db7 100644
 +  wp_apply wp_gomodel_initialize _ Hinit.2.2.2.1 $$ Hown as ⟨Hown, #Hgomodel⟩
 +  wp_apply wp_sync_initialize _ Hinit.2.2.1 $$ Hown as ⟨Hown, #Hsync⟩
    wp_apply wp_errors_initialize _ Hinit.2.1 $$ Hown as ⟨Hown, #Herrors⟩
-   -- the runtime clock: the global `runtimeClock`, a zero `int64`, in its invariant
-   imod mono_nat_own_alloc (GF := GF) (clockEnc (sint.Z (zero_val w64))) with ⟨%γ, Hauth, #Hlb0⟩
-@@ -82,6 +91,8 @@ theorem time.initialize'.wp_proof
-   ipersist HLocal
-   -- UTC = &utcLoc (set just after Local); likewise read only from here on
+@@ -84,2 +93,4 @@ theorem time.initialize'.wp_proof
    ipersist HUTC
 +  -- utcLoc = Location{name: "UTC"} (set before UTC, whose initialiser takes its address)
 +  ipersist HutcLoc
    repeat (first
-     | (wp_apply wp_New as %_ _)
-     | (wp_apply wp_slice_literal (V := GoString) _
-@@ -108,11 +119,22 @@ theorem time.initialize'.wp_proof
-     iapply monoNatLbOwn_le _ (by unfold clockEnc; omega) $$ Hlb0
-   -- startNano + 1 is runtimeNano() of the reading `mono`
+@@ -110,7 +121,18 @@ theorem time.initialize'.wp_proof
    ihave #Hany := machineClockLbAny_intro (L := hG.goose_localGS) mono $$ Hmono
 -  iexists _, mono
 -  iframe Hstart Hany
@@ -225,6 +169,4 @@ index 39eb10d..9b52db7 100644
 +    rfl
 +  · ipureintro
 +    exact hne
- 
- end proof
  

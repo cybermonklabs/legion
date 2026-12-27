@@ -19,7 +19,7 @@ variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
 variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
@@ -36,8 +36,8 @@ theorem wp_NewEntityUID (ty id : GoString) :
 
 /-- `uid` builds the entity of its two arguments. -/
 theorem wp_uid (ty id : GoString) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
-      (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.uid))
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
+      (App (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.uid))
         (Val #ty)) (Val #id))
     {{ RET #(github_com.cedar_policy.cedar_go.types.EntityUID.mk ty id); (True : IProp GF) }} := by
   wp_start
@@ -52,7 +52,7 @@ def effectWord (eff : Bool) : GoString := if eff then go!"permit" else go!"forbi
 /-- `(*Policy).Effect` answers the word for the effect of the policy's tree, and gives back what it
 read. -/
 theorem wp_Policy_Effect (p_ptr tl : Loc)
-    (pv : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy) (eff : Bool)
+    (pv : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy) (eff : Bool)
     (dq dq' dq'' : DFrac) (Ψ : val → IProp GF) :
     ⊢ ((p_ptr ↦{dq} pv : IProp GF) ∗
         structFieldRef github_com.cedar_policy.cedar_go.Policy go!"ast" pv.cedar' ↦{dq'} tl ∗
@@ -62,7 +62,7 @@ theorem wp_Policy_Effect (p_ptr tl : Loc)
         structFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy go!"Effect" tl ↦{dq''} eff) -∗
         Ψ #(effectWord eff)) -∗
       WP (App (Val #(methods
-        github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty.PointerType
+        github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy.ty.PointerType
         go!"Effect" #p_ptr)) (Val #())) {{ Ψ }} := by
   iintro Hpre HΦ
   icases Hpre with ⟨Hp, Hast, Heff⟩

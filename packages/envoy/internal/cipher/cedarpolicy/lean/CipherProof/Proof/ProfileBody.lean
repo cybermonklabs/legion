@@ -12,8 +12,8 @@ noncomputable section
 
 namespace Perennial.CipherBridge
 
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 open github_com.cedar_policy.cedar_go
 
 section quote
@@ -48,9 +48,9 @@ def profileBodyExprOf (ety insertField : GoString)
               (Val #(go!"github-app")))))
   (Let "$r0" (Val #(go!"use"))
   (Let "action" (App (Val (GoInstruction (GoAlloc
-      github_com.sjawhar.envoy.internal.cipher.policy.Action.ty)))
+      github_com.sjawhar.envoy.«internal».cipher.policy.Action.ty)))
     (App (Val (GoInstruction (GoZeroVal
-      github_com.sjawhar.envoy.internal.cipher.policy.Action.ty))) (Val #())))
+      github_com.sjawhar.envoy.«internal».cipher.policy.Action.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$r0" (App (App (Val (GoInstruction (FuncResolve go.make1 [PolicyMap.ty]))) (Val #()))
@@ -62,7 +62,7 @@ def profileBodyExprOf (ety insertField : GoString)
       (App (Val (GoInstruction (GoLoad (go.GoType.PointerType Compiled.ty)))) c))))
     (Let "$v0" (Let "$a0" (Val #(go!"Action"))
       (Let "$a1" (App (Val (GoInstruction (GoLoad
-          github_com.sjawhar.envoy.internal.cipher.policy.Action.ty))) (Var "action"))
+          github_com.sjawhar.envoy.«internal».cipher.policy.Action.ty))) (Var "action"))
       (App (App (App (Val (GoInstruction (FuncResolve uid []))) (Val #())) (Var "$a0"))
         (Var "$a1"))))
     (Let "$v1" (Let "$a0" (Val #ety)
@@ -83,12 +83,12 @@ def profileBodyExprOf (ety insertField : GoString)
   (Let "$r0" (Val #(go!"app-operation"))
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore
-      github_com.sjawhar.envoy.internal.cipher.policy.Action.ty)))
+      github_com.sjawhar.envoy.«internal».cipher.policy.Action.ty)))
     (Pair (Var "action") (Var "$r0")))))
   (App (Val doExecute) (Val #()))))))
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore
-      github_com.sjawhar.envoy.internal.cipher.policy.Action.ty)))
+      github_com.sjawhar.envoy.«internal».cipher.policy.Action.ty)))
     (Pair (Var "action") (Var "$r0")))))))
   (App (Val doExecute) (Val #())))))
   (App (Val doExecute)

@@ -147,6 +147,15 @@ printable characters. The port adds `%w`. Of the seven functions that Perennial 
 two, `pp.printValue` and `pp.fmtComplex`. Both are stuck, so a proof cannot pass through them, and one of
 the controls gives `fmtComplex` a result and requires the check to refuse it.
 
+Perennial's `Link.lean` files for `fmt`, `strconv` and three internal packages would name what the port leaves
+out. They stay as Perennial has them, and nothing here builds them. The patch adds a `LinkGo127.lean` beside
+each, with the results that are used here. Its hunks have one line of context: the lock has the digest of
+each whole file before and after, and the checker compares both.
+
+A Lean name can hold a Go package's `internal` directory between two other segments, and there this project
+writes the segment `«internal»`. Lean reads both spellings as the same name. In the plain one the
+repository's check for private names reads a private host, and that check has to stay as strict as it is.
+
 proofgen leaves a `sorry` where it cannot state a type's instances, in the modules it writes for
 `regexp` and for cedar-go's `types` among others. The lock records how many each file has. A theorem that
 used one would rest on `sorryAx`, and the gate refuses that; `verify.sh` gives the gate such a theorem

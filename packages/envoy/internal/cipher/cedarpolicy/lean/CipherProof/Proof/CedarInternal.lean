@@ -13,7 +13,7 @@ public import Perennial.GeneratedProof.fmt
 public import Perennial.Code.github_com.cedar_policy.cedar_go.internal
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.internal
 public import Perennial.Proof.errors.NewVar
-public import Perennial.Proof.internal.stringslite.Link
+public import Perennial.Proof.«internal».stringslite.LinkGo127
 
 @[expose] public section
 
@@ -60,7 +60,7 @@ variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.cedar_policy.cedar_go.internal.Assumptions]
+variable [package_sem : github_com.cedar_policy.cedar_go.«internal».Assumptions]
 variable [fmt_sem : fmt.Assumptions]
 -- whatever fact `fmt` is given: nothing here chooses it
 variable [fmtInit : IsPkgInit (IProp GF) pkg_id.fmt] [fmtWf : GetIsPkgInitWf (IProp GF) pkg_id.fmt]
@@ -68,17 +68,17 @@ variable [fmtInit : IsPkgInit (IProp GF) pkg_id.fmt] [fmtWf : GetIsPkgInitWf (IP
 /-- What cedar-go's `internal` holds once it is initialised: each of its six variables holds an
 `errors.New` error with its own text, for good. -/
 abbrev cedarGoInternalState : IProp GF :=
-  iprop(errors.newVar github_com.cedar_policy.cedar_go.internal.ErrDatetime
+  iprop(errors.newVar github_com.cedar_policy.cedar_go.«internal».ErrDatetime
       go!"error parsing datetime value" ∗
-    errors.newVar github_com.cedar_policy.cedar_go.internal.ErrDecimal
+    errors.newVar github_com.cedar_policy.cedar_go.«internal».ErrDecimal
       go!"error parsing decimal value" ∗
-    errors.newVar github_com.cedar_policy.cedar_go.internal.ErrDuration
+    errors.newVar github_com.cedar_policy.cedar_go.«internal».ErrDuration
       go!"error parsing duration value" ∗
-    errors.newVar github_com.cedar_policy.cedar_go.internal.ErrIP
+    errors.newVar github_com.cedar_policy.cedar_go.«internal».ErrIP
       go!"error parsing ip value" ∗
-    errors.newVar github_com.cedar_policy.cedar_go.internal.ErrNotComparable
+    errors.newVar github_com.cedar_policy.cedar_go.«internal».ErrNotComparable
       go!"incompatible types in comparison" ∗
-    errors.newVar github_com.cedar_policy.cedar_go.internal.ErrDurationRange
+    errors.newVar github_com.cedar_policy.cedar_go.«internal».ErrDurationRange
       go!"duration out of range")
 
 instance cedarGoInternal_isPkgInit_inst :
@@ -97,7 +97,7 @@ theorem cedarGoInternal_wp_initialize' (g : GoString → IProp GF)
       {{ ownInitializing (GF := GF) g' }} (App (Val fmt.initialize') (Val #()))
       {{ RET #(); ownInitializing g' ∗ isPkgInit (PROP := IProp GF) pkg_id.fmt }}) :
     {{ ownInitializing (GF := GF) g }}
-      (App (Val github_com.cedar_policy.cedar_go.internal.initialize') (Val #()))
+      (App (Val github_com.cedar_policy.cedar_go.«internal».initialize') (Val #()))
     {{ RET #(); ownInitializing g ∗
         isPkgInit (PROP := IProp GF) pkg_id.github_com.cedar_policy.cedar_go.internal }} := by
   wp_start as Hown
@@ -106,17 +106,17 @@ theorem cedarGoInternal_wp_initialize' (g : GoString → IProp GF)
   iintro Hown
   wp_auto
   wp_apply wp_GlobalAlloc (V := GoInterface)
-    github_com.cedar_policy.cedar_go.internal.ErrDurationRange go.error as H6
+    github_com.cedar_policy.cedar_go.«internal».ErrDurationRange go.error as H6
   wp_apply wp_GlobalAlloc (V := GoInterface)
-    github_com.cedar_policy.cedar_go.internal.ErrNotComparable go.error as H5
+    github_com.cedar_policy.cedar_go.«internal».ErrNotComparable go.error as H5
   wp_apply wp_GlobalAlloc (V := GoInterface)
-    github_com.cedar_policy.cedar_go.internal.ErrIP go.error as H4
+    github_com.cedar_policy.cedar_go.«internal».ErrIP go.error as H4
   wp_apply wp_GlobalAlloc (V := GoInterface)
-    github_com.cedar_policy.cedar_go.internal.ErrDuration go.error as H3
+    github_com.cedar_policy.cedar_go.«internal».ErrDuration go.error as H3
   wp_apply wp_GlobalAlloc (V := GoInterface)
-    github_com.cedar_policy.cedar_go.internal.ErrDecimal go.error as H2
+    github_com.cedar_policy.cedar_go.«internal».ErrDecimal go.error as H2
   wp_apply wp_GlobalAlloc (V := GoInterface)
-    github_com.cedar_policy.cedar_go.internal.ErrDatetime go.error as H1
+    github_com.cedar_policy.cedar_go.«internal».ErrDatetime go.error as H1
   wp_apply (hfmt _ Hinit.2.1) $$ Hown as ⟨Hown, #Hfmt⟩
   wp_apply (wp_Errorf_plain go!"error parsing datetime value" (by decide +kernel)) as %x1 #E1
   ipersist H1

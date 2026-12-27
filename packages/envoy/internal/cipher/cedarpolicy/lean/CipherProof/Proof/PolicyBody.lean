@@ -12,7 +12,7 @@ noncomputable section
 
 namespace Perennial.CipherBridge
 
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 
 section quote
 variable [GooseExts] [GoGlobalContext]
@@ -28,12 +28,12 @@ def policyBodyExprOf (storeField : GoString)
 (Lam "$value"
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty go!"ID"))) row))
+  (Let "$r0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty go!"ID"))) row))
   (Let "id" (App (Val (GoInstruction (GoAlloc github_com.cedar_policy.cedar_go.types.PolicyID.ty))) (App (Val (GoInstruction (GoZeroVal github_com.cedar_policy.cedar_go.types.PolicyID.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "__p" (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty go!"ID"))) row))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty go!"Text"))) row))
+  (Let "__p" (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty go!"ID"))) row))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty go!"Text"))) row))
   (App (App (App (Val (GoInstruction (FuncResolve ParsePolicy []))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (Let "$ret0" (Fst (Var "__p"))
   (Let "$ret1" (Snd (Var "__p"))
@@ -179,12 +179,12 @@ def policyBodyExprOf (storeField : GoString)
   (App (Val (GoInstruction (GoStore go.error))) (Pair (Var "err") (Var "$r1")))))))
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore bounds.ty))) (Pair (Var "ann") (Var "$r0")))))))))))))
-  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoOp GoEquals go.string))) (Pair (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType Policy.ty) go!"Effect"))) (Var "p")) (Val #())) (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty go!"Effect"))) row))))))
+  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoOp GoEquals go.string))) (Pair (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType Policy.ty) go!"Effect"))) (Var "p")) (Val #())) (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty go!"Effect"))) row))))))
   (Let "$r0" (App (Val (GoInstruction (Convert go.untypedNil (go.GoType.PointerType Compiled.ty)))) (Val UntypedNil))
   (Let "$r1" (App (Val (GoInstruction (Convert go.untypedNil (go.GoType.MapType github_com.cedar_policy.cedar_go.types.EntityUID.ty bounds.ty)))) (Val UntypedNil))
   (Let "$r2" (Let "$a0" (Val #(go!"policy %q: row effect %q disagrees with %s"))
-  (Let "$a1" (Let "$sl0" (App (Val (GoInstruction (Convert go.string go.any))) (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty go!"ID"))) row)))
-  (Let "$sl1" (App (Val (GoInstruction (Convert go.string go.any))) (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty go!"Effect"))) row)))
+  (Let "$a1" (Let "$sl0" (App (Val (GoInstruction (Convert go.string go.any))) (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty go!"ID"))) row)))
+  (Let "$sl1" (App (Val (GoInstruction (Convert go.string go.any))) (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty go!"Effect"))) row)))
   (Let "$sl2" (App (Val (GoInstruction (Convert go.string go.any))) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType Policy.ty) go!"Effect"))) (Var "p")) (Val #())))
   (App (Val (GoInstruction (CompositeLiteral (go.GoType.SliceType go.any)))) (LiteralValue [(KeyedElement none (ElementExpression go.any (Var "$sl0"))), (KeyedElement none (ElementExpression go.any (Var "$sl1"))), (KeyedElement none (ElementExpression go.any (Var "$sl2")))])))))
   (App (App (App (Val (GoInstruction (FuncResolve fmt.Errorf []))) (Val #())) (Var "$a0")) (Var "$a1"))))
@@ -239,7 +239,7 @@ def policyBodyExprOf (storeField : GoString)
   (Let "$r1" (App (Val (GoInstruction (Convert go.untypedNil (go.GoType.MapType github_com.cedar_policy.cedar_go.types.EntityUID.ty bounds.ty)))) (Val UntypedNil))
   (Let "$r2" (Let "$a0" (Val #(go!"revision %d: duplicate policy ID %q"))
   (Let "$a1" (Let "$sl0" (App (Val (GoInstruction (Convert go.int64 go.any))) (App (Val (GoInstruction (GoLoad go.int64))) revision))
-  (Let "$sl1" (App (Val (GoInstruction (Convert go.string go.any))) (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty go!"ID"))) row)))
+  (Let "$sl1" (App (Val (GoInstruction (Convert go.string go.any))) (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty go!"ID"))) row)))
   (App (Val (GoInstruction (CompositeLiteral (go.GoType.SliceType go.any)))) (LiteralValue [(KeyedElement none (ElementExpression go.any (Var "$sl0"))), (KeyedElement none (ElementExpression go.any (Var "$sl1")))]))))
   (App (App (App (Val (GoInstruction (FuncResolve fmt.Errorf []))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -264,7 +264,7 @@ def policyBodyExprOf (storeField : GoString)
   (App (Val doExecute)
   (Var "$key")))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore github_com.sjawhar.envoy.internal.cipher.policyrev.PolicyRow.ty))) (Pair row (Var "$value"))))))
+  (App (Val (GoInstruction (GoStore github_com.sjawhar.envoy.«internal».cipher.policyrev.PolicyRow.ty))) (Pair row (Var "$value"))))))
 
 /-- The body as it stands in `compile`. -/
 def policyBodyExpr (c row revision limits remember res0 res1 res2 : Expr) : Expr :=

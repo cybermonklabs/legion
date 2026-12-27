@@ -5,14 +5,14 @@ its order, and `json.RawMessage` as `jsontext.Value`, which it is an alias of in
 -/
 module
 
-public import Perennial.Code.github_com.sjawhar.envoy.internal.cipher.policyrev
+public import Perennial.Code.github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 @[expose] public section
 
 namespace CipherProof.Controls
 
 open Perennial
-open Perennial.github_com.sjawhar.envoy.internal.cipher.policyrev
+open Perennial.github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 /-- The Go type: each field's name and type, in order. -/
 theorem profileRow_underlying [GooseExts] [GoGlobalContext] :

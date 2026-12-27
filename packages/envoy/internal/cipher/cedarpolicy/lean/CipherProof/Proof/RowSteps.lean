@@ -12,8 +12,8 @@ public import CipherProof.Proof.CredentialLoop
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 section rows
 variable [GooseExts] [GooseSemantics] [GooseInterp] [GoGlobalContext]

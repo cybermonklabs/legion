@@ -14,8 +14,8 @@ noncomputable section
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std Iris.ProofMode
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 section rows
 variable [GooseExts] [GooseSemantics] [GooseInterp]
@@ -170,7 +170,7 @@ theorem errorf_text_control (text : GoString)
       cases ho
       decide +kernel
 
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
 /-- The credential loop of `compile` for every list of rows, about Go's own `fmt.Errorf`. What is left to

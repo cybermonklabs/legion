@@ -17,15 +17,15 @@ noncomputable section
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 section body
 variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
 /-- `cedar.PolicyID` is an alias of `types.PolicyID`, so the representation of the one is the
@@ -53,7 +53,7 @@ theorem wp_credential_body_notApp_freshName
     (hkind : row.Attributes'.Kind' ≠ go!"github-app")
     (hname : row.Name' ≠ go!"")
     (hfresh : names !! row.Name' = none) :
-    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ old ∗ revision_ptr ↦ rev ∗
         res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
         ownMap cv.credentials' (DFrac.own 1) names ∗
@@ -101,7 +101,7 @@ theorem wp_credential_body_app_freshName
     (hkind : row.Attributes'.Kind' = go!"github-app")
     (hname : row.Name' ≠ go!"")
     (hfresh : names !! row.Name' = none) :
-    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ old ∗ revision_ptr ↦ rev ∗
         res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
         ownMap cv.credentials' (DFrac.own 1) names ∗

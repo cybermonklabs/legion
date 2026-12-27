@@ -14,8 +14,8 @@ noncomputable section
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 section dup
 variable [GooseExts] [GooseSemantics] [GooseInterp]
@@ -23,7 +23,7 @@ variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
 variable [fmt_sem : fmt.Assumptions]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
@@ -33,7 +33,7 @@ theorem wp_policy_body_error_duplicate
     (c_ptr cl row_ptr revision_ptr limits_ptr remember_ptr res0 res1 res2 : Loc) (cv : Compiled) (rev : w64)
     (old row : PolicyRow) (v0 : Loc) (v1 : GoMap) (v2 : GoInterface) (policies : GMap GoPolicyID Loc)
     (dq : DFrac) (j : w64) (Φ : val → IProp GF) (hdup : policies !! row.ID' ≠ none) :
-    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         isPkgInit (PROP := IProp GF) pkg_id.fmt ∗
         c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ old ∗ revision_ptr ↦ rev ∗ res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
         ownMap cv.policies' dq policies) -∗

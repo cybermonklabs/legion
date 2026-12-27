@@ -192,7 +192,7 @@ models = ["internal/gomodel", "internal/reflectcore"]
 # time, with a body for Date, which cedar-go's types calls in its initialiser.
 [perennial_patch.time]
 file = "perennial-time.patch"
-sha256 = "73e745fb1374555d0e718df2e40e0aefff42b69c1834dbd085f348dc6f4b491e"
+sha256 = "045e819c8c07a3afe39ee546d4123b2087843c5a5508846284d92dd4df04fb87"
 packages = ["time"]
 generator_go = "1.26.11"
 patched_go = "1.27.3"
@@ -200,9 +200,9 @@ tags = "purego,math_big_pure_go"
 
 [perennial_patch.time.files]
 "Perennial/Code/time.toml" = { from = "9d562ff7e609a9c5dedf32afde9a1374617b93e986f3dba097fa8cb515197e10", to = "9e862db6db12bf9d214cca1263ebc0a058ed6570aa02ff8cfd85b84453537b7e" }
-"Perennial/Proof/time/Base.lean" = { from = "3e30a255bf922763ff3f8a0720f612e1f159fdcb0ade0e3f59a1853d1efe43fe", to = "e3c930f7c9d27dc70804a9804f439ea916b40136d65e865d29cbe00cbe483be8" }
-"Perennial/Proof/time/Link.lean" = { from = "61ff65b8df975546ca8ca861981b072dc31d4aa248cc8da0acfc07b0f0d7afcc", to = "12736292f1b46abcb6c3619971f21bfacd798fe1beaaa5a6937619d8df7c8371" }
-"Perennial/Proof/time/initialize.lean" = { from = "d02544f945bcc30ba5fd420bdbb00139d5f530db164a5f9a66337914802a6d3a", to = "42f471a6e9f185ef0097481e9bbad89250fe9e8e19965b4adaeb044161b17d05" }
+"Perennial/Proof/time/Base.lean" = { from = "3e30a255bf922763ff3f8a0720f612e1f159fdcb0ade0e3f59a1853d1efe43fe", to = "62f6c27f2f7d347558bbbc9fdc986abb6351f6168ee2cb697939403a7fe39cfe" }
+"Perennial/Proof/time/Link.lean" = { from = "61ff65b8df975546ca8ca861981b072dc31d4aa248cc8da0acfc07b0f0d7afcc", to = "8f3fc4ea71c23866e8c7891dadbc72200c7d4e36444a14c6bdc23b49bee71b6c" }
+"Perennial/Proof/time/initialize.lean" = { from = "d02544f945bcc30ba5fd420bdbb00139d5f530db164a5f9a66337914802a6d3a", to = "0f561911802958cd08a5e0916c09b7bd4621ae7098faa9d9343a10b9d4a84d87" }
 
 [perennial_patch.time.generated]
 "Perennial/Code/time.lean" = { from = "2d4a9a1818576826e8c8bcdebc4fb6a86844c4e22b717ac94eb3ba9bad1138a0", to = "3161eb1bb4904685d0bd0aa2b15a8addf9d5c37650553f63343b8b9cdaeddf0d" }
@@ -212,7 +212,7 @@ tags = "purego,math_big_pure_go"
 # them that differ between the two versions.
 [perennial_patch.fmt]
 file = "perennial-fmt.patch"
-sha256 = "6f5a10f3bb6b842038f292cd0f856ab036ff7e76a1a4b1c3aca66f9b1c8a0ed7"
+sha256 = "d510588a517a992cbf40702ea8ecd0f872d1e441bdf85d4ac2aab03df055564c"
 packages = ["internal/abi", "internal/bytealg", "internal/stringslite", "slices", "sync"]
 generator_go = "1.26.11"
 patched_go = "1.27.3"
@@ -220,12 +220,12 @@ tags = "purego,math_big_pure_go"
 
 [perennial_patch.fmt.files]
 "Perennial/Code/internal/bytealg.toml" = { from = "f622c0bc719bea6643699fd12a553d6a694629ec197149013aa70ad6f70b707c", to = "1c86e78d93dadf973605f1697eb4abbf951dc20aba10df5e1c36a36acd120a1b" }
-"Perennial/Proof/fmt/Base.lean" = { from = "e6373bd21c9e7dc4d5966c11c16d4a13c2c46ced39a3c2e5d243300a55b6b7f3", to = "9abead394d09e2daa5988be99c2947f2d0b1e27795843aa4dddad43948842b57" }
+"Perennial/Proof/fmt/Base.lean" = { from = "e6373bd21c9e7dc4d5966c11c16d4a13c2c46ced39a3c2e5d243300a55b6b7f3", to = "775b24fec88dbc01886acf8f59a4c48cba0be719afad84c2a0f5dca345bbaf7c" }
 "Perennial/Proof/fmt/DoPrintfLemmas.lean" = { from = "664260edbf22a809a538dce5ac8351091bc1b7ff20535f2aa7b360ea245a6e9c", to = "0106fc5e16434175d1bfc582b5f2e1d275f7a3f1ae1591dffc37f0c20df327b3" }
-"Perennial/Proof/fmt/Link.lean" = { from = "0ec1e7e980a491165f35ceb07a8749c53959c7d0d1458749854a25df665fdb60", to = "eefd935726401fb066d82ca4d339acf0c836772a1d559c488cd0a526b734d724" }
+"Perennial/Proof/fmt/LinkGo127.lean" = { from = "no file", to = "4d43f27d9b816aa4722fe72493657508d972f15cf25c244dd2f9470ea306f72b" }
 "Perennial/Proof/fmt/OutLemmas.lean" = { from = "42ae82ed36e9e06fd851c9148257a087b346431f81f2c4ba83a7970370a00a25", to = "1583df7f86ce1c2f47584c5d2c29ace6c8b16523722fe5b40584542b4390d0bf" }
 "Perennial/Proof/fmt/PrintDefs.lean" = { from = "291588a4c9bc29d0a1dad3bc0467b27d59f735533b505b01d62ceb96f549ac42", to = "ed7d08f24d82130c02daab4dcd024190e0daa3397854f9b727fc865d4dca8d94" }
-"Perennial/Proof/fmt/initialize.lean" = { from = "888fd18c4150fe0c7702887fbdf10d2376bc4c9885895eef37635b4272a5e2ef", to = "2cc4bd245f78d5ee50c6a53ef3dab017c3f2e92d2638f6cfe46506b173a7bb5a" }
+"Perennial/Proof/fmt/initialize.lean" = { from = "888fd18c4150fe0c7702887fbdf10d2376bc4c9885895eef37635b4272a5e2ef", to = "8960de7c2d3f0ab1ad9b89d0eeded6d3ea44811eb7b2d3baf39630608f6f4ce4" }
 "Perennial/Proof/fmt/newPrinter.lean" = { from = "c75c1eda16b73d18c5ef8cfa3a5c6373640ab431bb6227bba5519d98cc507819", to = "6be8f5ab2c6749dedf9b69cddccab168020de67b397752c5d88eedb7d357cdab" }
 "Perennial/Proof/fmt/pp__doPrintf.lean" = { from = "e4e9d052bab13db3a1be53f42407273d3522bcf670bdc49567202bcdba15b918", to = "74fe879f66097e3ff4d3aa9b4b11ac47898418e2e5178b5c94461086a9136aca" }
 "Perennial/Proof/fmt/pp__fmtBool.lean" = { from = "1fe887cb805019f65815dc19733e94d1abf9a28daaafdde682d271b73677d360", to = "01dfa6dcd6b2bff9129ccd6e6db1264f85a0c0db8be54d9432eed2ad85dabe7c" }
@@ -236,13 +236,14 @@ tags = "purego,math_big_pure_go"
 "Perennial/Proof/fmt/pp__handleMethods.lean" = { from = "84b38f1d2a2704a2f49b7f6980252a88a570372b2a1d26255fc345afe6d59d24", to = "9d3f1d51108cd156e575caf9418dac90374b4bc76c21937068f27ecc8c623648" }
 "Perennial/Proof/fmt/pp__printArg.lean" = { from = "ffae5f00eed77a16b5f980e2423edc0d65d05bd3594295b5856c1a01c1169f31", to = "413e1acad4c6b935eafb929aeff75c49c6d37403a9d2b16c75c9e608433a58a7" }
 "Perennial/Proof/internal/bytealg/Base.lean" = { from = "9c81282f003a942f285a7a8a923d42262345df6c69cc08e2d3597aaae52e8c15", to = "a58ac386d115e0242b34d27e1173330290b43742074304928a1dfaa339dc7979" }
-"Perennial/Proof/internal/bytealg/Link.lean" = { from = "8c93870e6f95e024a0f6069999f17ecd4bbb43d9bd6dfc96b8cd2544220e062c", to = "5a13e93def81712a8b2d37ade7ae9e9b431cbaef6e075ae0343871e9ca6b41cb" }
-"Perennial/Proof/internal/strconv/Link.lean" = { from = "21f8d0d1ea32901b5f02d0256adbebe2161e7f078f8897c255ebf4ad49a17696", to = "a2b13e84ac120967134552560f3e9962bc0dcf095be033b6d0967b407011eea7" }
+"Perennial/Proof/internal/bytealg/LinkGo127.lean" = { from = "no file", to = "ac3d0b642e9f42c8c1f08530211281fcef9638fb0dfe24723efd1b72488c2126" }
+"Perennial/Proof/internal/strconv/LinkGo127.lean" = { from = "no file", to = "3d87aaac7904e439e6234577c08d67c768a1e2dadc8da40a1581873b44b003eb" }
 "Perennial/Proof/internal/strconv/initialize.lean" = { from = "592159ff52e82348059607cf6368148bc77cdd20c986fcd95b5232aed06081f7", to = "232a3ba1f7cdaa068b555e0b30cab585e839abe0febc6f1ea57bbcf113037fb9" }
-"Perennial/Proof/internal/stringslite/Link.lean" = { from = "a9d38ff5b955e6757648de073d0bdf812662cb6e001a464cb84eb7c2f436c138", to = "d00e0be4ee2c44dccf7a181cae2fadc32969f0771e9de36d9db5f176aa7b7a9d" }
+"Perennial/Proof/internal/stringslite/LinkGo127.lean" = { from = "no file", to = "17e1c853f5016d9004c5a6c2de91dfe61f9e5f19e3e88d6423d9d523bc92d4f5" }
+"Perennial/Proof/reflect/Link.lean" = { from = "d15f7528323e4a5ec26f2074e1698be8883afedb82fd526e2916e3fe65d89fd9", to = "e969360229f1113cee34c01217f90506db82cd4dd4c7aee88c5447b0d0121f99" }
 "Perennial/Proof/strconv/Base.lean" = { from = "134eb8933ea533646c9f83fe3aa34161c6849fed94d9e06e7b4e9cb89b69564a", to = "397d08163fe04b3665d3bfa234436989c1bd779c46a50fc91f3637fcdfa96297" }
 "Perennial/Proof/strconv/IsPrint.lean" = { from = "6d78dbcbd5291dac30d4caa451b3ec33e686a8c912d382ee24fbb86864370311", to = "1ffe46ec9919002a22edb128153234e8b7a592485b7a9f71f744d65ee1076060" }
-"Perennial/Proof/strconv/Link.lean" = { from = "771c5106e1a718d779d578f682a08dae1b43d0dfb677e19611be1559262db916", to = "e6e98f3d438a0d12a0e42ebf1210f45de075a79c0e64b30d63d97b6e7ad698c7" }
+"Perennial/Proof/strconv/LinkGo127.lean" = { from = "no file", to = "97b019d21a02d42c3db19d5e25acf2305ecd46dabcf9f629a2b0fdba22b9075e" }
 "Perennial/Proof/strconv/initialize.lean" = { from = "3025d725a12aac15a88b88a088e1a7c6b3c9baebe34f214997f575972a1038ba", to = "4452da982b443df6a97dc0579d6e1c25353b0de43414716fddfcd70721fa23f1" }
 "Perennial/Spec/fmt/newPrinter.lean" = { from = "b19d7ffd234df9f0ae585b27bff88128ec31241fa896ae7cf41a09f1a3a7d9d9", to = "769e4d4abfb01615ea101af94ce7c25ff9965de04c992d814dc3324a9d44e271" }
 "Perennial/Spec/fmt/pp__doPrintf.lean" = { from = "cdb427cb6d3d5eb0f37b9657b240e738de6cf3d43e5954a81fdeb40814c42075", to = "30d910efdb0ed641b88f1092e0a0d08895fe4b5fb457bf262636bc4f6cc5b459" }

@@ -22,21 +22,21 @@ variable [GooseExts] [GoGlobalContext]
 /-- The loop as it must stand in `compile`. -/
 def viewLoopInCompile : Expr :=
   App (App (Val (map.forRange
-      github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty
+      github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.ty
       github_com.cedar_policy.cedar_go.PolicyMap.ty)) (Var "$range"))
     (Lam "$key" (viewBodyExpr (Var "view") (Var "key") (Var "p") (Var "id")))
 
 /-- Control: the same loop inserting into the key's cell. -/
 def viewLoopWrongCell : Expr :=
   App (App (Val (map.forRange
-      github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty
+      github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.ty
       github_com.cedar_policy.cedar_go.PolicyMap.ty)) (Var "$range"))
     (Lam "$key" (viewBodyExpr (Var "key") (Var "view") (Var "p") (Var "id")))
 
 /-- Control: the same loop over another policy. -/
 def viewLoopWrongPolicy : Expr :=
   App (App (Val (map.forRange
-      github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty
+      github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey.ty
       github_com.cedar_policy.cedar_go.PolicyMap.ty)) (Var "$range"))
     (Lam "$key" (viewBodyExpr (Var "view") (Var "key") (Var "q") (Var "id")))
 
@@ -44,7 +44,7 @@ end CipherProof.Controls
 
 open Lean Meta Elab in
 run_cmd Command.liftTermElabM do
-  let impl := ``Perennial.github_com.sjawhar.envoy.internal.cipher.cedarpolicy.compile.impl
+  let impl := ``Perennial.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.compile.impl
   let some (.defnInfo d) := (← getEnv).find? impl | throwError "UNKNOWN: no definition {impl}"
   lambdaTelescope d.value fun xs body => do
     let body ← instantiateMVars body

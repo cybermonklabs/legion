@@ -15,14 +15,14 @@ noncomputable section
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-open github_com.sjawhar.envoy.internal.cipher.policyrev
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 section prof
 variable [GooseExts] [GooseSemantics] [GooseInterp] [GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
 /-- The action a profile row's view is keyed by (`snapshot.go:62-65`): `app-operation` when the
@@ -44,7 +44,7 @@ theorem wp_profile_body_error_name
     (herr : ErrorfIsError (GF := GF)
       go!"revision %d: invalid or duplicate profile name %q"
       [interface.mkOk go.int64 #rev, interface.mkOk go.string #row.Name']) :
-    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         isPkgInit (PROP := IProp GF) pkg_id.fmt ∗
         c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ old ∗ revision_ptr ↦ rev ∗
         res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
@@ -109,7 +109,7 @@ theorem wp_profile_body_error_noCredential
       go!"revision %d: profile %q has no credential %q"
       [interface.mkOk go.int64 #rev, interface.mkOk go.string #row.Name',
         interface.mkOk go.string #row.Credential']) :
-    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         isPkgInit (PROP := IProp GF) pkg_id.fmt ∗
         c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ old ∗ revision_ptr ↦ rev ∗
         res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
@@ -164,7 +164,7 @@ theorem wp_profile_body_notApp
     (hfresh : profs !! row.Name' = none)
     (hcrow : creds !! row.Credential' = some crow)
     (hkind : crow.Attributes'.Kind' ≠ go!"github-app") :
-    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ old ∗ revision_ptr ↦ rev ∗
         res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
         ownMap cv.profiles' (DFrac.own 1) profs ∗
@@ -221,7 +221,7 @@ theorem wp_profile_body_app
     (hfresh : profs !! row.Name' = none)
     (hcrow : creds !! row.Credential' = some crow)
     (hkind : crow.Attributes'.Kind' = go!"github-app") :
-    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ old ∗ revision_ptr ↦ rev ∗
         res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
         ownMap cv.profiles' (DFrac.own 1) profs ∗

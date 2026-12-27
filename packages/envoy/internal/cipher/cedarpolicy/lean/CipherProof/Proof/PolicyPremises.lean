@@ -19,7 +19,7 @@ noncomputable section
 namespace Perennial.CipherBridge
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std Iris.ProofMode
-open github_com.sjawhar.envoy.internal.cipher.cedarpolicy
+open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 
 /-! ## A new pointer's scopes, beside those of the pointers already stored -/
 
@@ -95,7 +95,7 @@ variable [fmt_sem : fmt.Assumptions]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
 variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 
 /-- The Go policy tree, `x/exp/ast.Policy`. -/
 abbrev GoTree := github_com.cedar_policy.cedar_go.x.exp.ast.Policy
@@ -149,7 +149,7 @@ def parsedOwns (reads : GoString → GoInterface × GoInterface → Prop) (id te
 that cedar-go's parser meets it. -/
 def ParsesAs (parse : val) (reads : GoString → GoInterface × GoInterface → Prop) : Prop :=
   ∀ id text : GoString,
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
       (App (App (Val parse) (Val #id)) (Val #text))
     {{ (pv : Policy) (err : GoInterface), RET (PairV #pv #err); parsedOwns reads id text pv err }}
 

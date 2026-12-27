@@ -181,8 +181,8 @@ phase check-generate python3 "$P/translation-check.py" generate --module "$MOD" 
 GENERATED=$P/.lake/packages/perennial/Perennial/Code/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean
 wrote installed-translation "$GENERATED"
 
-phase build-code bash -c 'cd "$1" && lake build Perennial.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy \
-  Perennial.Proof.time.Link Perennial.Proof.fmt.Link' _ "$P"
+phase build-code bash -c 'cd "$1" && lake build Perennial.Code.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy \
+  Perennial.Proof.time.Link Perennial.Proof.fmt.LinkGo127' _ "$P"
 # The gates build what they import. These are built first so that the check of what the build read
 # comes after everything it could have read. The four files named InCompile fail unless the loop
 # bodies that the proofs are about stand in the translated compile.

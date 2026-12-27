@@ -10,7 +10,7 @@ module
 public import CipherProof.Proof.CedarInternal
 public import Perennial.Proof.time.Base
 public import Perennial.Proof.slices.Base
-public import Perennial.Proof.internal.stringslite.Base
+public import Perennial.Proof.«internal».stringslite.Base
 public import Perennial.Code.regexp
 public import Perennial.GeneratedProof.regexp
 public import Perennial.Code.github_com.cedar_policy.cedar_go.types
@@ -19,8 +19,8 @@ public import Perennial.Code.github_com.cedar_policy.cedar_go.x.exp.ast
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.x.exp.ast
 public import Perennial.Code.github_com.cedar_policy.cedar_go.x.exp.schema.validate
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.x.exp.schema.validate
-public import Perennial.Code.github_com.cedar_policy.cedar_go.internal.eval
-public import Perennial.Code.github_com.sjawhar.envoy.internal.cipher.policyrev
+public import Perennial.Code.github_com.cedar_policy.cedar_go.«internal».eval
+public import Perennial.Code.github_com.sjawhar.envoy.«internal».cipher.policyrev
 
 @[expose] public section
 
@@ -87,23 +87,23 @@ abbrev regexpState : IProp GF :=
 
 /-- `internal/eval` has ten error values. -/
 abbrev cedarGoEvalState : IProp GF :=
-  iprop(holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errOverflow ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errUnknownExtensionFunction ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errArity ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errAttributeAccess ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errTagAccess ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errEntityNotExist ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errUnspecifiedEntity ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errVariable ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.errIgnore ∗
-    holds GoInterface github_com.cedar_policy.cedar_go.internal.eval.ErrType)
+  iprop(holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errOverflow ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errUnknownExtensionFunction ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errArity ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errAttributeAccess ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errTagAccess ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errEntityNotExist ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errUnspecifiedEntity ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errVariable ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errIgnore ∗
+    holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.ErrType)
 
 /-- `policyrev` has four error values. -/
 abbrev policyrevState : IProp GF :=
-  iprop(holds GoInterface github_com.sjawhar.envoy.internal.cipher.policyrev.ErrHeadMoved ∗
-    holds GoInterface github_com.sjawhar.envoy.internal.cipher.policyrev.ErrConfiguration ∗
-    holds GoInterface github_com.sjawhar.envoy.internal.cipher.policyrev.ErrIncomplete ∗
-    holds GoInterface github_com.sjawhar.envoy.internal.cipher.policyrev.ErrActivationWaiting)
+  iprop(holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrHeadMoved ∗
+    holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrConfiguration ∗
+    holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrIncomplete ∗
+    holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrActivationWaiting)
 
 end state
 

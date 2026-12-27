@@ -18,7 +18,7 @@ variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
 variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
 /-- `(*cedar.Policy).AST` reads the `ast` field of the policy at `q` and returns it. -/
@@ -43,7 +43,7 @@ conversion is the identity on the address.
 holds; both are given back.
 -/
 theorem wp_Policy_tree (p_ptr : Loc)
-    (pv : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy) (astp : Loc)
+    (pv : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy) (astp : Loc)
     (dq dq' : DFrac) (Ψ : val → IProp GF) :
     ⊢ ((p_ptr ↦{dq} pv : IProp GF) ∗
         structFieldRef github_com.cedar_policy.cedar_go.Policy go!"ast" pv.cedar' ↦{dq'} astp) -∗
@@ -51,7 +51,7 @@ theorem wp_Policy_tree (p_ptr : Loc)
         structFieldRef github_com.cedar_policy.cedar_go.Policy go!"ast" pv.cedar' ↦{dq'} astp) -∗
         Ψ #astp) -∗
       WP (App (Val #(methods
-        github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty.PointerType
+        github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Policy.ty.PointerType
         go!"tree" #p_ptr)) (Val #())) {{ Ψ }} := by
   iintro Hpre HΦ
   icases Hpre with ⟨Hp, Hast⟩

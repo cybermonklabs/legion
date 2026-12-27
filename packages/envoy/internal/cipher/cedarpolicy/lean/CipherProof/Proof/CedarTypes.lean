@@ -66,7 +66,7 @@ theorem cedarGoTypes_wp_initialize'
     (hfmt : Initialises (GF := GF) pkg_id.fmt fmt.initialize')
     (htime : Initialises (GF := GF) pkg_id.time time.initialize')
     (hinternal : Initialises (GF := GF) pkg_id.github_com.cedar_policy.cedar_go.internal
-      github_com.cedar_policy.cedar_go.internal.initialize') :
+      github_com.cedar_policy.cedar_go.«internal».initialize') :
     Initialises (GF := GF) pkg_id.github_com.cedar_policy.cedar_go.types
       github_com.cedar_policy.cedar_go.types.initialize' := by
   intro g Hinit
@@ -256,7 +256,7 @@ variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
-variable [internal_sem : github_com.cedar_policy.cedar_go.internal.Assumptions]
+variable [internal_sem : github_com.cedar_policy.cedar_go.«internal».Assumptions]
 variable [fmt_sem : fmt.Assumptions] [time_sem : time.Assumptions] [errors_sem : errors.Assumptions]
 
 /-- The same with every import's initialiser proved but `fmt`'s. The four instances are what Perennial's

@@ -7,8 +7,8 @@ github.com/cedar-policy/cedar-go v1.9.4 that package names.
 module
 
 public import CipherProof.Statements.Bridge
-public import Perennial.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
-public import Perennial.GeneratedProof.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
+public import Perennial.Code.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
+public import Perennial.GeneratedProof.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.x.exp.ast
 public import Perennial.GeneratedProof.github_com.cedar_policy.cedar_go.types
 public import Perennial.Golang.Theory
@@ -36,7 +36,7 @@ variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 
 /-! ### What each package holds once it is initialised
 
@@ -85,11 +85,11 @@ instance cedarGoResolved_get_isPkgInit_wf_inst :
 
 /-- `internal/eval`'s ten error values. -/
 instance cedarGoEval_isPkgInit_inst :
-    IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.internal.eval :=
+    IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.«internal».eval :=
   define_is_pkg_init cedarGoEvalState
 
 instance cedarGoEval_get_isPkgInit_wf_inst :
-    GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.internal.eval :=
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.«internal».eval :=
   build_get_is_pkg_init_wf
 
 instance cedarGoValidate_isPkgInit_inst :
@@ -116,20 +116,20 @@ instance regexp_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.regexp 
 
 /-- A debt. `record` has package-level variables, and this says nothing of them. -/
 instance record_isPkgInit_inst :
-    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.record :=
+    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.record :=
   define_is_pkg_init iprop(True)
 
 instance record_get_isPkgInit_wf_inst :
-    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.record :=
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.record :=
   build_get_is_pkg_init_wf
 
 /-- A debt. `policy` has package-level variables, and this says nothing of them. -/
 instance policy_isPkgInit_inst :
-    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policy :=
+    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.policy :=
   define_is_pkg_init iprop(True)
 
 instance policy_get_isPkgInit_wf_inst :
-    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policy :=
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.policy :=
   build_get_is_pkg_init_wf
 
 /-- A debt. `jsontext` has package-level variables, and this says nothing of them. Only its types are
@@ -148,33 +148,33 @@ instance json_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.encoding.
   build_get_is_pkg_init_wf
 
 instance policyrev_isPkgInit_inst :
-    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policyrev :=
+    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.policyrev :=
   define_is_pkg_init policyrevState
 
 instance policyrev_get_isPkgInit_wf_inst :
-    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policyrev :=
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.policyrev :=
   build_get_is_pkg_init_wf
 
 /-- This package's four variables: the schema's text, the pattern of a policy id, and the two functions
 that load the schema and the validator. It does not yet say what the text or the functions are. -/
 instance isPkgInit_inst :
-    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy :=
+    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy :=
   define_is_pkg_init iprop(
-    holds GoSlice github_com.sjawhar.envoy.internal.cipher.cedarpolicy.schemaText ∗
-    holds Loc github_com.sjawhar.envoy.internal.cipher.cedarpolicy.policyID ∗
-    holds GoFunc github_com.sjawhar.envoy.internal.cipher.cedarpolicy.loadSchema ∗
-    holds GoFunc github_com.sjawhar.envoy.internal.cipher.cedarpolicy.loadValidator)
+    holds GoSlice github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.schemaText ∗
+    holds Loc github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.policyID ∗
+    holds GoFunc github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.loadSchema ∗
+    holds GoFunc github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.loadValidator)
 
 instance get_isPkgInit_wf_inst :
-    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy :=
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy :=
   build_get_is_pkg_init_wf
 
 /-- A scope node of any type other than `ScopeTypeEq`: the type assertion fails, `exact` is
 false, and `!exact` answers `true` without reading the entity. -/
 theorem wp_scopeCanMatch_other (t : go.GoType) (v : val) (ge : GoEntityUID)
     (hne : t ≠ github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeEq.ty) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
-      (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
+      (App (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCanMatch))
         (Val #(interface.mkOk t v))) (Val #ge))
     {{ (r : Bool), RET #r; ⌜r = true⌝ }} := by
   wp_start
@@ -191,8 +191,8 @@ theorem wp_scopeCanMatch_other (t : go.GoType) (v : val) (ge : GoEntityUID)
 `true`. With `wp_scopeCanMatch_other` and `wp_scopeCanMatch_eq` this covers every value the Go
 can be given, a dynamic type outside `x/exp/ast` included. -/
 theorem wp_scopeCanMatch_nil (ge : GoEntityUID) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
-      (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
+      (App (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCanMatch))
         (Val #(interface.nil : GoInterface))) (Val #ge))
     {{ (r : Bool), RET #r; ⌜r = true⌝ }} := by
   wp_start
@@ -208,8 +208,8 @@ theorem wp_scopeCanMatch_nil (ge : GoEntityUID) :
 /-- An equality scope: the type assertion gives the node's entity, and the answer is the Go
 equality of that entity with the one asked about. -/
 theorem wp_scopeCanMatch_eq (e ge : GoEntityUID) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
-      (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
+      (App (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCanMatch))
         (Val #(interface.mkOk github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeEq.ty
           #(github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeEq.mk e))))
         (Val #ge))
@@ -233,8 +233,8 @@ them with this function. -/
 theorem wp_scopeCanMatch (g : GoInterface) (s : Scope) (ge : GoEntityUID) (uid : EntityUID)
     (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (hs : ScopeHolds g s) (he : EntityUIDHolds ge uid) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
-      (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
+      (App (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCanMatch))
         (Val #g)) (Val #ge))
     {{ (r : Bool), RET #r; ⌜r = _root_.CipherProof.canMatch (Scope.eqBound s) uid⌝ }} := by
   cases s with
@@ -267,8 +267,8 @@ theorem wp_scopeCanMatch (g : GoInterface) (s : Scope) (ge : GoEntityUID) (uid :
 theorem wp_scopeCanMatch_action (g : GoInterface) (a : ActionScope) (ge : GoEntityUID)
     (uid : EntityUID) (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (ha : ActionScopeHolds g a) (he : EntityUIDHolds ge uid) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
-      (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
+      (App (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCanMatch))
         (Val #g)) (Val #ge))
     {{ (r : Bool), RET #r; ⌜r = _root_.CipherProof.canMatch
         (_root_.CipherProof.actionEqBound a) uid⌝ }} := by
@@ -285,8 +285,8 @@ theorem wp_scopeCanMatch_action (g : GoInterface) (a : ActionScope) (ge : GoEnti
 theorem wp_scopeCanMatch_resource (g : GoInterface) (r : ResourceScope) (ge : GoEntityUID)
     (uid : EntityUID) (hp : uid.ty.path = []) (hcol : ':' ∉ uid.ty.id.toList)
     (hr : ResourceScopeHolds g r) (he : EntityUIDHolds ge uid) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
-      (App (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch))
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
+      (App (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopeCanMatch))
         (Val #g)) (Val #ge))
     {{ (r' : Bool), RET #r'; ⌜r' = _root_.CipherProof.canMatch
         (_root_.CipherProof.resourceEqBound r) uid⌝ }} := by

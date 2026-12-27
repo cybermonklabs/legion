@@ -20,7 +20,7 @@ variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
 variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 
@@ -49,8 +49,8 @@ inductive ScopeEntity : GoInterface → GoEntityUID → Prop
       ScopeEntity g (zero_val GoEntityUID)
 
 theorem wp_scopedEntity (g : GoInterface) (hg : ScopeNodeTyped g) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy }}
-      (App (Val (@! github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopedEntity)) (Val #g))
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
+      (App (Val (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.scopedEntity)) (Val #g))
     {{ (e : GoEntityUID), RET #e; ⌜ScopeEntity g e⌝ }} := by
   obtain ⟨h₁, h₂, h₃⟩ := hg
   wp_start

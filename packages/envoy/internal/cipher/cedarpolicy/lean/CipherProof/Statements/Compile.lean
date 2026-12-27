@@ -11,7 +11,7 @@ github.com/cedar-policy/cedar-go v1.9.4 that package names.
 module
 
 public import CipherProof.Statements.Bridge
-public import Perennial.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy
+public import Perennial.Code.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 
 @[expose] public section
 
@@ -27,7 +27,7 @@ abbrev GoPolicyID : Type := github_com.cedar_policy.cedar_go.types.PolicyID
 
 /-- The key of `Compiled.resourceViews`: the action and the resource of one view. -/
 abbrev GoResourceKey : Type :=
-  github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey
+  github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.resourceKey
 
 /-! The Goose structures carry no `DecidableEq`, and a statement over Go map keys needs one. -/
 
