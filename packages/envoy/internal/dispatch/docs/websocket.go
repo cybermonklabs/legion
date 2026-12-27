@@ -95,6 +95,17 @@ func isShutdownLoad(ctx context.Context) bool {
 	return load
 }
 
+type roomCloseContextKey struct{}
+
+func withRoomClose(ctx context.Context) context.Context {
+	return context.WithValue(ctx, roomCloseContextKey{}, true)
+}
+
+func isRoomClose(ctx context.Context) bool {
+	closes, _ := ctx.Value(roomCloseContextKey{}).(bool)
+	return closes
+}
+
 type settlementLoadContextKey struct{}
 
 func withSettlementLoad(ctx context.Context) context.Context {
@@ -311,11 +322,9 @@ func loadableHistory(update []byte) error {
 	return nil
 }
 
-var errRoomRebuilding = fmt.Errorf("%w: the document is being rebuilt; retry", ErrServiceUnavailable)
-
 func (s *Service) refuseIfRebuilding(room string) error {
 	if _, rebuilding := s.rebuilding.Load(room); rebuilding {
-		return errRoomRebuilding
+		return fmt.Errorf("%w: the document is being rebuilt; retry", ErrServiceUnavailable)
 	}
 	return nil
 }
@@ -329,6 +338,12 @@ func (s *Service) allowWriteInject(ctx context.Context, info websocket.InjectInf
 }
 
 func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, open *bool) error {
+	if isRoomClose(ctx) {
+		if !s.roomHeld(info.Room) {
+			return websocket.ErrRoomNotFound
+		}
+		return nil
+	}
 	if err := s.refuseIfRebuilding(info.Room); err != nil {
 		return err
 	}

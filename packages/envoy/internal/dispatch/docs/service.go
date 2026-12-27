@@ -2026,45 +2026,14 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 	}
 	if instance == nil {
 		record()
-		found := s.srv.GetDoc(room)
+		load := s.currentLoad(room)
 		if persist {
 			s.persistClosedLastActor(ctx, room, snapshot)
 			persist = false
 		}
-		s.closeRoomForIssue(ctx, room, found)
+		s.closeRoomForIssue(ctx, room, load)
 	} else {
-		closeKnown := func() error {
-			var wait time.Duration
-			for {
-				live := s.srv.GetDoc(room)
-				if live == nil || s.instanceOf(live) != instance {
-					return nil
-				}
-				var closeErr error
-				err := s.srv.Apply(withOwnerVerified(WithoutRecoveryWait(ctx)), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
-					if held != live || s.instanceOf(held) != instance {
-						return
-					}
-					record()
-					_, closeErr = s.srv.closeInstance(room, held)
-				})
-				if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-					if !errors.Is(err, errRoomRebuilding) {
-						return err
-					}
-				} else if !errors.Is(closeErr, websocket.ErrRoomInUse) {
-					return closeErr
-				}
-				if s.stopping.Load() {
-					return ErrServiceUnavailable
-				}
-				wait = roomInUseBackoff.Next(wait)
-				if err := clock.Real().Sleep(ctx, wait); err != nil {
-					return err
-				}
-			}
-		}
-		err := closeKnown()
+		err := s.closePinnedRoom(ctx, room, func(held *crdt.Doc) bool { return s.instanceOf(held) == instance }, record)
 		if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 			s.log().Warn("dispatch: close a document room whose append was refused", "room", room, "error", err)
 		}
@@ -2146,13 +2115,13 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 	state := s.lockExistingState(room)
 	if state == nil {
 		if notified {
-			s.closeRoomForIssue(ctx, room, s.srv.GetDoc(room))
+			s.closeRoomForIssue(ctx, room, s.currentLoad(room))
 		}
 		return
 	}
 	alreadyClosed := state.closed
 	change := recordIssueChangeLocked(state, read)
-	found, held := s.srv.GetDoc(room), s.roomHeld(room)
+	load := s.currentLoad(room)
 	var (
 		snapshot  closeSnapshot
 		reopenSeq uint64
@@ -2178,9 +2147,7 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 		s.persistClosedLastActor(ctx, room, snapshot)
 	}
 	if closes {
-		if held {
-			s.closeRoomForIssue(ctx, room, found)
-		}
+		s.closeRoomForIssue(ctx, room, load)
 		change.cancel()
 		if !notified {
 			s.hooks.countRecheckedIssueClose(room)
@@ -2231,8 +2198,36 @@ func (s *Service) persistClosedLastActor(ctx context.Context, room string, snaps
 	}
 }
 
-func (s *Service) closeRoomForIssue(ctx context.Context, room string, found *crdt.Doc) {
-	if err := s.srv.closeFoundRoom(ctx, room, found); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
+func (s *Service) closePinnedRoom(ctx context.Context, room string, owns func(held *crdt.Doc) bool, beforeClose func()) error {
+	var wait time.Duration
+	for {
+		var closeErr error
+		err := s.srv.Apply(withRoomClose(ctx), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+			if !owns(held) {
+				return
+			}
+			beforeClose()
+			_, closeErr = s.srv.closeInstance(room, held)
+		})
+		if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+			return err
+		}
+		if !errors.Is(closeErr, websocket.ErrRoomInUse) {
+			return closeErr
+		}
+		if s.stopping.Load() {
+			return ErrServiceUnavailable
+		}
+		wait = roomInUseBackoff.Next(wait)
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *Service) closeRoomForIssue(ctx context.Context, room string, load *roomLoad) {
+	owns := func(*crdt.Doc) bool { return s.currentLoad(room) == load }
+	if err := s.closePinnedRoom(ctx, room, owns, func() {}); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document room of an issue that closed or reopened",
 			"room", room, "error", err)
 	}
