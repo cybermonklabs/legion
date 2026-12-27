@@ -56,11 +56,16 @@ other=$work/other.jsonl
   event skip example.com/b TestThree
   event run example.com/b TestFour
   event output example.com/b TestFour $'panic\n'
+  event run example.com/b TestOne
+  event pass example.com/b TestOne
   event fail example.com/b ''
 } > "$other"
 second=$'\t<testsuite errors="1" failures="0" skipped="0" tests="1" name="example.com/b.TestFour">
 \t\t<testcase classname="b" name="TestFour" time="0"><error message="The test started and did not end">panic
 </error></testcase>
+\t</testsuite>
+\t<testsuite errors="0" failures="0" skipped="0" tests="1" name="example.com/b.TestOne">
+\t\t<testcase classname="b" name="TestOne" time="1.5"></testcase>
 \t</testsuite>
 \t<testsuite errors="0" failures="0" skipped="1" tests="1" name="example.com/b.TestThree">
 \t\t<testcase classname="b" name="TestThree" time="1.5"><skipped message="Skipped">no server

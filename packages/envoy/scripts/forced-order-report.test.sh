@@ -71,4 +71,9 @@ for script in forced-order.sh forced-order-run.sh; do
   check "$script" passes-and-cannot-report '' 1 '' "$work/absent/test.xml"
   check "$script" fails-and-cannot-report case-fails 1 '' "$work/absent/test.xml"
 done
+printf '#!/usr/bin/env bash\nexit 2\n' > "$root/packages/envoy/scripts/go-test-report.sh"
+for script in forced-order.sh forced-order-run.sh; do
+  check "$script" passes-and-the-report-step-breaks '' 1 ''
+  check "$script" fails-and-the-report-step-breaks case-fails 1 ''
+done
 exit "$failed"
