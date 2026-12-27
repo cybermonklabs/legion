@@ -262,8 +262,6 @@ function jsonWebTokenSpans(text: string): [start: number, end: number][] {
   );
 }
 
-// Each form is found in the whole text before any is hidden: in `keyJson.foo.Bearer <token>`, hiding
-// what looks like a JSON web token first would leave the bearer token with nothing to find it by.
 function redactCredentials(text: string): string {
   const spans = CREDENTIAL_FORMS.flatMap((form) =>
     [...text.matchAll(form)].map(({ 0: whole, 1: ahead, index }): [number, number] => [

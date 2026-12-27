@@ -80,10 +80,10 @@ turn() {
 }
 notice() {
   local acts ends i=0
-  acts=$(jq -r '.notice.acts // -1' "$plan") ends=$(jq -r '.notice.ends' "$plan")
+  acts=$(jq -r '.notice.acts // -1' "$plan") ends=$(jq -r '.notice.ends // "abort"' "$plan")
   : >"$run/fake-omp.streaming"
   echo '{"type":"agent_start"}'
-  while [ "$i" -lt "$ends" ] && [ ! -e "$run/fake-omp.aborted" ]; do
+  while { [ "$ends" = abort ] || [ "$i" -lt "$ends" ]; } && [ ! -e "$run/fake-omp.aborted" ]; do
     [ "$i" != "$acts" ] || : >"$run/acts-made"
     sleep 0.1
     i=$((i + 1))
@@ -154,7 +154,7 @@ interface FakeOmpPlan {
   reminders?: number;
   omitReady?: boolean;
   exitStatus?: number;
-  notice?: { acts?: number; ends: number; held?: boolean };
+  notice?: { acts?: number; ends?: number; held?: boolean };
   controller?: { card: boolean };
 }
 
@@ -474,7 +474,7 @@ describe("RPC completed records", () => {
         "rests=0",
         "rpc_rest() { rests=$((rests + 1)); gate_append; }",
         'read -r _ now_ms <<<"$(rpc_now)"',
-        'status=0; rpc_wait 1 "$((now_ms + 30000))" || status=$?',
+        `status=0; rpc_wait 1 "$((now_ms + ${row.secondsLeft() * 1000}))" || status=$?`,
         'printf "wait=%s rests=%s\\n" "$status" "$rests"',
       ].join("\n"),
     });
@@ -497,7 +497,7 @@ describe("RPC completed records", () => {
         "continue",
       ].join("\n"),
       script: [
-        'read -r _ now_ms <<<"$(rpc_now)"; LEGION_PROOF_DEADLINE_MS=$((now_ms + 30000))',
+        `read -r _ now_ms <<<"$(rpc_now)"; LEGION_PROOF_DEADLINE_MS=$((now_ms + ${row.secondsLeft() * 1000}))`,
         "rpc_ready || exit $?",
         'printf start >"$R/start.txt"',
         'rpc_start_controller "$R/start.txt" "$LEGION_PROOF_DEADLINE_MS" || exit $?',
@@ -871,7 +871,7 @@ status=0; rpc_bound 30 1 || status=$?; echo bound=$status
         "rests=0",
         'rpc_rest() { rests=$((rests + 1)); test ! -s "$R/rpc-sent.jsonl" || exit 9; gate_append; }',
         'read -r _ now_ms <<<"$(rpc_now)"',
-        'status=0; rpc_part 1 "$((now_ms + 30000))" || status=$?',
+        `status=0; rpc_part 1 "$((now_ms + ${row.secondsLeft() * 1000}))" || status=$?`,
         'printf "part=%s rests=%s\\n" "$status" "$rests"',
       ].join("\n"),
     });
@@ -1213,7 +1213,7 @@ describe("launch_rpc", () => {
     const check = 'test -e "$R/acts-made"';
     const made = rpcRun(
       "rpc-part-acts",
-      { notice: { acts: 5, ends: 100 } },
+      { notice: { acts: 5 } },
       [],
       {},
       { thens: [question], check }
@@ -1288,7 +1288,7 @@ describe("launch_rpc", () => {
     for (const [name, notice, why, turn, sent] of [
       [
         "rpc-part-mark-acts",
-        { acts: 5, ends: 100 },
+        { acts: 5 },
         "each act of the case was made",
         "running",
         ["abort"],
@@ -1325,7 +1325,7 @@ describe("launch_rpc", () => {
     const bound = row.secondsLeft();
     const ran = rpcRun(
       "rpc-part-unsettled",
-      { notice: { acts: 3, ends: 100, held: true } },
+      { notice: { acts: 3, held: true } },
       [],
       {},
       { check: `bash ${JSON.stringify(check)} "$R"`, bound, endsAtAbort: true }
