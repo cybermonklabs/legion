@@ -91,12 +91,14 @@ test("a Legion pane reads its boot token from the file the daemon named, and nee
       LEGION_BOOT_TOKEN: "ignored",
       LEGION_DAEMON_URL: "http://daemon.test",
       CLAUDE_CONFIG_DIR: dir,
+      LEGION_ROLE: "architect",
     }),
   ).toEqual({
     daemonUrl: "http://daemon.test",
     bootToken,
     configDir: dir,
     launcherSaves: false,
+    role: "architect",
   })
   await expect(legionPane({ LEGION_BOOT_TOKEN: "t", CLAUDE_CONFIG_DIR: dir })).rejects.toThrow(
     "LEGION_DAEMON_URL is required for Legion",
@@ -111,6 +113,13 @@ test("a Legion pane reads its boot token from the file the daemon named, and nee
       CLAUDE_CONFIG_DIR: dir,
     }),
   ).rejects.toThrow("LEGION_BOOT_TOKEN_FILE")
+  await expect(
+    legionPane({
+      LEGION_BOOT_TOKEN: "t",
+      LEGION_DAEMON_URL: "http://daemon.test",
+      CLAUDE_CONFIG_DIR: dir,
+    }),
+  ).rejects.toThrow("LEGION_ROLE is required for Legion")
 })
 
 test("the transcript wait answers the file Claude Code wrote under any project, and stops when aborted", async () => {
@@ -737,13 +746,14 @@ async function bootOn(
 ): Promise<{
   readonly posted: Posted[]
   readonly transcript: string
-  readonly booted: Promise<void>
+  readonly claimed: Promise<void>
 }> {
   const configDir = await tempDir()
   const pane = await legionPane({
     LEGION_BOOT_TOKEN: "boot-1",
     LEGION_DAEMON_URL: "http://daemon.test",
     CLAUDE_CONFIG_DIR: configDir,
+    LEGION_ROLE: "implementer",
     ...env,
   })
   if (pane === undefined) throw new Error("no Legion pane")
@@ -778,12 +788,12 @@ async function bootOn(
     pollMs: 5,
     ...(delay === undefined ? {} : { delay }),
   })
-  return { posted, transcript, booted: claim.booted }
+  return { posted, transcript, claimed: claim.claimed }
 }
 
 test("in a pod whose launcher keeps the transcript, the registration waits for the launcher's first save", async () => {
   const polls: PromiseWithResolvers<void>[] = []
-  const { posted, transcript, booted } = await bootOn({ LEGION_CLAUDE_SESSION_ID: SESSION }, () => {
+  const { posted, transcript, claimed } = await bootOn({ LEGION_CLAUDE_SESSION_ID: SESSION }, () => {
     const poll = Promise.withResolvers<void>()
     polls.push(poll)
     return poll.promise
@@ -797,7 +807,7 @@ test("in a pod whose launcher keeps the transcript, the registration waits for t
   expect(posted).toEqual([])
   await writeFile(`${transcript}${SAVED_MARKER_SUFFIX}`, "")
   polls[12]?.resolve()
-  await booted
+  await claimed
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
@@ -807,8 +817,8 @@ test("in a pod whose launcher keeps the transcript, the registration waits for t
 })
 
 test("a pane no launcher keeps registers once the transcript exists, waiting for no save", async () => {
-  const { posted, transcript, booted } = await bootOn({})
-  await booted
+  const { posted, transcript, claimed } = await bootOn({})
+  await claimed
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",

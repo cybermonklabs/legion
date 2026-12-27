@@ -141,6 +141,10 @@
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
     },
+    "./controller-request": {
+      "types": "./src/controller-request.ts",
+      "bun": "./src/controller-request.ts"
+    },
     "./stall-watchdog": {
       "types": "./src/stall-watchdog.ts",
       "bun": "./src/stall-watchdog.ts"

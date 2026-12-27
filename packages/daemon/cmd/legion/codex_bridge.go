@@ -81,7 +81,7 @@ func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
 		home, bootToken := shimwire.EnvValue(env, runtime.CodexHomeVariable), shimwire.EnvValue(env, "LEGION_BOOT_TOKEN_FILE")
 		gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable)
 		cfg.ShellArgs = func(privateDir string) ([]string, error) {
-			return runtime.CodexShellPolicy(home, privateDir, bootToken, gatewayPath)
+			return runtime.CodexShellPolicy(home, dir, privateDir, bootToken, gatewayPath)
 		}
 		cfg.Register = func(ctx context.Context, nativeEnv []string) error {
 			cmd := exec.CommandContext(ctx, bun, runtime.CodexRoleArgs(entry, "register")...)

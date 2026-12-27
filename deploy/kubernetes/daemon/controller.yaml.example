@@ -45,11 +45,12 @@ dispatch_token_file: ./dispatch-token
 # dispatch_token_broker: true
 # The deployment's standing rules, appended to the controller's system prompt like every pane's.
 instructions: ./instructions.md
-# The program the controller runs: omp (the default), claude or codex, as worker_backends names
-# them in legion.yaml. `legion controller start` runs the program at your terminal, and refuses
-# claude and codex by name before it reads or mints anything: Legion starts both through its
-# bridge, which speaks a machine protocol over stdin and stdout. Have the daemon launch the
-# controller (controller: daemon) to run it on one of those.
+# The program this command runs: omp (the default), claude or codex. This key alone chooses it:
+# worker_backends.controller in the daemon's legion.yaml names the program of a controller the
+# daemon launches, and does not reach a controller you start by hand. The command runs at your
+# terminal, so it refuses claude and codex by name before it reads any file this one names: Legion
+# starts both through its bridge, which speaks a machine protocol over stdin and stdout. To run the
+# controller on one of those, have the daemon launch it (controller: daemon).
 # backend: omp
 # How Oh My Pi is launched on this machine (defaults: no prefix and no pinned invocation — set
 # omp_invocation, or set LEGION_OMP_PATH to an absolute omp, and it resolves the invocation as the
