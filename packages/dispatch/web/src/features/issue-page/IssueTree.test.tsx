@@ -6304,25 +6304,26 @@ test("a folded question the page opens on is held and taken back under the page'
   });
   const { container } = tree.view;
   try {
-    expect(rowsFor(container, "ask-mine"), "the question is not folded at first").toHaveLength(1);
     await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
-    const opened = rowsFor(container, "ask-mine")[0];
-    if (opened === undefined) throw new Error("the opening drew no row for ask-mine");
-    expect(tree.readerMoved(), "the page took its own unfolding for the reader's move").toBe(false);
-    spyOn(opened, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, window.innerHeight + 400, 600, 28)
-    );
-    scrolled.mockClear();
-    await sizes.resized(document.body);
-    expect(scrolled, "the unfolded question was not held on screen").toHaveBeenCalledWith(0, 436);
+    const expectHeld = async (when: string) => {
+      const row = rowsFor(container, "ask-mine")[0];
+      if (row === undefined) throw new Error(`${when} drew no row for ask-mine`);
+      expect(tree.readerMoved(), `${when} was taken for the reader's move`).toBe(false);
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, `${when} left the question off the screen`).toHaveBeenCalledWith(0, 436);
+      return row;
+    };
+    const opened = await expectHeld("the opening");
 
     tree.redraw(page(replaced("comment-0", replaced("comment-1", question))));
     await nextFrame();
     expect(rowsFor(container, "ask-mine")[0], "the read kept the question's row").not.toBe(opened);
     expect(focusedRow(container), "the read left the focus off the question").toBe("ask-mine");
-    expect(tree.readerMoved(), "the page took its second unfolding for the reader's move").toBe(
-      false
-    );
+    await expectHeld("the read");
   } finally {
     tree.view.unmount();
     sizes.restore();
