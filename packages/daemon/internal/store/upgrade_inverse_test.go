@@ -456,8 +456,15 @@ func widenedReviewHead(object schemaObject) bool {
 // no not-null constraint on a column 6ca8f1c4 has, and no column without a value 6ca8f1c4 does not
 // write. A not-null constraint PostgreSQL 18 catalogues for a column the downgrade keeps counts
 // with that column. The one difference is the head checks of 20261224171038, whose header keeps
-// them widened. The controls are the converted store, and the downgraded store with a 6ca8f1c4
-// column made not null and another one made nullable, which each differ.
+// them widened. The reference is a store at 6ca8f1c4's versions built from 6ca8f1c4's own migration
+// files, byte for byte the ones this build embeds for those versions. It leaves out by construction
+// what the design and 6ca8f1c4 keep outside the migrated schema: claims_architect, which 6ca8f1c4
+// builds concurrently while it serves (6ca8f1c4 store/claim_indexes.go:21-23, and
+// 20261225235304_claims_over.up.sql:65-66), is in neither store, and the archive the downgrade keeps
+// (upgrade_cutover, the capture tables, writer_retirements and the consumed holds, design line 313)
+// is on no table 6ca8f1c4 writes, so it is no residue. The controls are the converted store, and the
+// downgraded store with a 6ca8f1c4 column made not null and another one made nullable, an index of
+// claims dropped and a check constraint added to close_comments, which each differ.
 func TestTheDowngradeTo6ca8f1c4LeavesTheSchemaThe6ca8f1c4DaemonReads(t *testing.T) {
 	t.Parallel()
 	const project = "INVSCHEMA"
@@ -489,6 +496,17 @@ func TestTheDowngradeTo6ca8f1c4LeavesTheSchemaThe6ca8f1c4DaemonReads(t *testing.
 			if !strings.Contains(broken, named) {
 				t.Errorf("control: PostgreSQL %d's not-null constraints read\n%s\nwant %q", version, broken, named)
 			}
+		}
+	}
+	dropped := oneRow(t, st, `select c.relname::text from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = 'claims'::regclass and not i.indisunique order by c.relname limit 1`)
+	execAll(t, st, `drop index `+pgx.Identifier{dropped}.Sanitize(),
+		`alter table close_comments add constraint planted_issue_named check (issue <> '')`)
+	broken = strings.Join(residueBreaksTheOldReader(want, schemaOf(t, st)), "\n")
+	for _, named := range []string{"missing index: CREATE INDEX " + dropped + " ON public.claims",
+		"extra constraint on a 6ca8f1c4 table: close_comments planted_issue_named CHECK"} {
+		if !strings.Contains(broken, named) {
+			t.Errorf("control: with an index dropped and a constraint added the comparison reads\n%s\nwant %q", broken, named)
 		}
 	}
 }
