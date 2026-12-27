@@ -215,11 +215,17 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 		}
 	}
 	r.callerPID.Store(int64(tree.services[0]))
+	before := time.Now()
 	signed := r.call(t, Request{Op: "sign-request", Secrets: []string{"DEEL_API_KEY"}, Reason: "x"})
+	after := time.Now()
 	if !signed.OK {
 		t.Fatalf("sign-request from a service of session-b's process: %+v", signed)
 	}
-	ro, err := record.VerifyRequestObject(signed.RequestObject, r.srv.Broker.URL.Raw(), time.Minute, requestObjectIssuedAt(t, signed.RequestObject))
+	issuedAt := requestObjectIssuedAt(t, signed.RequestObject)
+	if issuedAt.Before(before.Truncate(time.Second)) || issuedAt.After(after) {
+		t.Fatalf("the request object's issue time is %s; want within the signing interval from %s to %s", issuedAt, before.Truncate(time.Second), after)
+	}
+	ro, err := record.VerifyRequestObject(signed.RequestObject, r.srv.Broker.URL.Raw(), time.Minute, issuedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
