@@ -377,7 +377,11 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if err != nil || !os.SameFile(workspaceIdentity, heldWorkspace) {
 		t.Fatalf("the recovered daemon replaced workspace %q: %v", originalWorkspace, err)
 	}
-	recoveredAttempt := assertImportedWriterPlacement(t, read(), run, original, wantPlacement)
+	// Confirming the report records the recovered IDs on the original launch (RecordTaskLaunchIdentity), so
+	// the launch keeps every field the earlier writer gave it and gains the IDs of the recovery record.
+	recoveredPlacement := wantPlacement
+	recoveredPlacement.RepositoryID, recoveredPlacement.PullID = taskImportRepositoryID, taskImportPullID
+	recoveredAttempt := assertImportedWriterPlacement(t, read(), run, original, recoveredPlacement)
 	if got := taskImportCheckoutHead(r, originalWorkspace); got != checkoutHead {
 		t.Fatalf("importing the report moved the original checkout from %s to %s", checkoutHead, got)
 	}
