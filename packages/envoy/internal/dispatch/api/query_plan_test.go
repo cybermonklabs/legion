@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -92,25 +94,64 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}
 }
 
-// A viewer's unread replies are read under every root they sent a session, for the count of every
-// session and for one conversation by its root, and both walk each visited message's replies by
-// that message's id. Nested loops are off, so a walk whose depths the planner may join as it
-// chooses reads messages by a hash or a merge instead, and only a lookup held to its parent's row
-// still reads messages keyed by the walked message's id.
-func TestUnreadDirectRepliesWalkSeeksEachParent(t *testing.T) {
+// Nested loops are off, so a walk whose depths the planner may join as it chooses reads its table
+// by a hash or a merge instead, and only a lookup held to its parent's row still reads that table
+// keyed by the walked row.
+func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
 	session := "s1"
-	for _, form := range []struct {
-		name string
-		cte  string
-		args []any
+	for _, walk := range []struct {
+		name, statement, relation, keyed string
+		args                             []any
 	}{
-		{"every session's unread replies", unreadDirectRepliesCTE, unreadDirectRepliesArgs("alice", nil)},
-		{"one conversation's unread replies", unreadDirectRepliesOfRootCTE,
-			append(unreadDirectRepliesArgs("alice", &session), "10000000-0000-0000-0000-000000000001")},
+		{
+			name:      "comment reply chain",
+			statement: fmt.Sprintf(replyChainQuery, "reply_to"),
+			relation:  "comments",
+			keyed:     "reply_to = r.id",
+			args:      []any{"10000000-0000-0000-0000-000000000001"},
+		},
+		{
+			name:      "message reply chains",
+			statement: messageReplyChainsQuery,
+			relation:  "messages",
+			keyed:     "in_reply_to = r.id",
+			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}},
+		},
+		{
+			name:      "scoped message reply chains",
+			statement: scopedMessageReplyChainsQuery,
+			relation:  "messages",
+			keyed:     "in_reply_to = r.id",
+			args: []any{
+				[]string{"10000000-0000-0000-0000-000000000001"},
+				refs.VisibilityArg(model.Actor{ID: "alice", Kind: "user"}),
+			},
+		},
+		{
+			name:      "inbox ask reply chains",
+			statement: inboxsql.AskReplyChains,
+			relation:  "comments",
+			keyed:     "reply_to = r.id",
+			args:      []any{[]string{"20000000-0000-0000-0000-000000000002"}},
+		},
+		{
+			name:      "every session's unread direct replies",
+			statement: "with recursive" + unreadDirectRepliesCTE + " select count(*) from unread_direct_replies",
+			relation:  "messages",
+			keyed:     "in_reply_to = direct_thread",
+			args:      unreadDirectRepliesArgs("alice", nil),
+		},
+		{
+			name:      "one conversation's unread direct replies",
+			statement: "with recursive" + unreadDirectRepliesOfRootCTE + " select count(*) from unread_direct_replies",
+			relation:  "messages",
+			keyed:     "in_reply_to = direct_thread",
+			args:      append(unreadDirectRepliesArgs("alice", &session), "10000000-0000-0000-0000-000000000001"),
+		},
 	} {
-		t.Run(form.name, func(t *testing.T) {
+		t.Run(walk.name, func(t *testing.T) {
 			ctx := context.Background()
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -121,15 +162,14 @@ func TestUnreadDirectRepliesWalkSeeksEachParent(t *testing.T) {
 				t.Fatalf("disable sequential scans and nested loops: %v", err)
 			}
 			var raw []byte
-			if err := tx.QueryRow(ctx, `explain (format json) with recursive`+form.cte+`
-				select count(*) from unread_direct_replies`, form.args...).Scan(&raw); err != nil {
+			if err := tx.QueryRow(ctx, "explain (format json) "+walk.statement, walk.args...).Scan(&raw); err != nil {
 				t.Fatalf("explain the walk: %v", err)
 			}
 			plan := explaintest.OnePlan(t, raw)
 			if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
-				return scan.Relation == "messages" && strings.Contains(scan.Cond, "in_reply_to = direct_thread")
+				return scan.Relation == walk.relation && strings.Contains(scan.Cond, walk.keyed)
 			}) {
-				t.Fatalf("no read of messages is keyed by the walked message's id:\n%s", plan)
+				t.Fatalf("no index read of %s is keyed by the walked row (%s):\n%s", walk.relation, walk.keyed, plan)
 			}
 		})
 	}
