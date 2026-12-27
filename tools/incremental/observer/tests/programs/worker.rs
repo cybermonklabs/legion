@@ -33,6 +33,7 @@ fn main() {
     let mark_at = std::env::var_os("INCREMENTAL_MARK").map(PathBuf::from);
     let mut over: Vec<std::process::Child> = Vec::new();
     let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    let mut servers = Vec::new();
     for line in std::io::stdin().lock().lines() {
         let line = line.expect("an order");
         let mut words = line.split_whitespace();
@@ -45,6 +46,12 @@ fn main() {
             }
             "read" => drop(read(&what)),
             "lock" => drop(std::fs::File::open(&what).expect("a file").try_lock()),
+            "serve" => {
+                let server = std::os::unix::net::UnixListener::bind(&what).expect("an address");
+                servers.push(server.try_clone().expect("the same server"));
+                std::thread::spawn(move || while server.accept().is_ok() {});
+            }
+            "call" => drop(std::os::unix::net::UnixStream::connect(&what).expect("a server")),
             "make" => std::fs::write(&what, "made\n").expect("a file"),
             // A process that the unit starts and that is still running when the unit ends.
             "child" => {

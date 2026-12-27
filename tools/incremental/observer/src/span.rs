@@ -336,6 +336,11 @@ impl Spans {
         (counts, !more.is_empty())
     }
 
+    /// Whether this is what a family of processes did outside the units.
+    pub fn is_family(&self, target: usize) -> bool {
+        target != SHARED && !self.targets[target].is_unit
+    }
+
     /// Whether some process marked the begin of this unit.
     pub fn is_marked(&self, unit: &str) -> bool {
         self.units.contains_key(unit)

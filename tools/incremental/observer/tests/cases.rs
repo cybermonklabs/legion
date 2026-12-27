@@ -705,10 +705,17 @@ const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_clone3", "as fork"),
 ];
 
-/// Calls that no case can rest on under gVisor. It does not know the first. A new attribute moves no time of the file there,
-/// so what the record says of the file is the same whether the call was seen or not.
-const NOT_ON_GVISOR: &[&str] =
-    &["SYS_fchmodat2", "SYS_setxattr", "SYS_lsetxattr", "SYS_removexattr", "SYS_lremovexattr"];
+/// Calls that no case can rest on under gVisor. It does not know the first three. A new attribute moves no time of the file
+/// there, so what the record says of the file is the same whether the call was seen or not.
+const NOT_ON_GVISOR: &[&str] = &[
+    "SYS_openat2",
+    "SYS_io_uring_setup",
+    "SYS_fchmodat2",
+    "SYS_setxattr",
+    "SYS_lsetxattr",
+    "SYS_removexattr",
+    "SYS_lremovexattr",
+];
 
 macro_rules! numbers {
     ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };

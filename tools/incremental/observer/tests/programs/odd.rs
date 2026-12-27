@@ -184,7 +184,8 @@ fn send_list(call: &str, to: &str) {
             println!("{}", sendmsg(from, &raw const message, 0));
         } else {
             let mut all = [mmsghdr { msg_hdr: message, msg_len: 0 }];
-            println!("{}", sendmmsg(from, all.as_mut_ptr(), 1, 0));
+            // The call itself, since musl makes several `sendmsg` of it.
+            println!("{}", syscall(SYS_sendmmsg, from, all.as_mut_ptr(), 1, 0));
         }
     }
 }

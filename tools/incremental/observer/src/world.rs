@@ -689,21 +689,26 @@ impl World {
     /// Who answers at this address, asked before the call goes there. What anything but the unit itself answers is in no
     /// record of that unit.
     fn reach(&self, call: &Call, peer: Peer) {
-        // Which span made what answers there. `Ok(None)`: nobody is there, and the record says so.
-        let found: Result<Option<usize>, String> = match &peer {
+        // Which spans made what can answer there. None of them: nobody is there, and the record says so.
+        let found: Result<Vec<usize>, String> = match &peer {
             Peer::Unix(path) => {
-                self.look(call.tid, path);
-                let state = self.state();
-                let by = state.bound.get(&peer).copied().or_else(|| state.maker(path));
-                match (answer::stat(path, true), by) {
-                    (Err(_), _) => Ok(None),
-                    (Ok(_), Some(by)) => Ok(Some(by)),
-                    (Ok(_), None) => Err("what it answers is not in the record".to_owned()),
+                let is_there = answer::stat(path, true).is_ok();
+                let by = {
+                    let state = self.state();
+                    state.bound.get(&peer).copied().or_else(|| state.maker(path))
+                };
+                match by {
+                    // The name of a socket that the work made can be another one at the next run, and says nothing.
+                    Some(by) if is_there => Ok(vec![by]),
+                    _ => {
+                        self.look(call.tid, path);
+                        if is_there { Err("what it answers is not in the record".to_owned()) } else { Ok(Vec::new()) }
+                    }
                 }
             }
             Peer::Abstract(_) => {
                 let by = self.state().bound.get(&peer).copied();
-                by.map(Some).ok_or_else(|| "what it answers is not in the record".to_owned())
+                by.map(|by| vec![by]).ok_or_else(|| "what it answers is not in the record".to_owned())
             }
             Peer::Inet(address) if !net::is_here(address.ip()) => {
                 Err("what it answers is not in the record".to_owned())
@@ -723,20 +728,19 @@ impl World {
                 match there {
                     // It was the work's own and is closed. That nobody has it now is no answer from outside.
                     Ok(who) if who.is_empty() => match state.own_ports.get(&address.port()) {
-                        Some(by) => Ok(Some(*by)),
+                        Some(by) => Ok(vec![*by]),
                         None => Err("nobody listens there, and that is in no record".to_owned()),
                     },
                     Ok(who) => {
                         let own: Option<Vec<usize>> =
                             who.iter().map(|one| state.own_sockets.get(one).copied()).collect();
-                        match own.as_deref() {
-                            Some([by, ..]) => {
-                                // The kernel may have picked the port, so that bind did not name it.
-                                state.own_ports.insert(address.port(), *by);
-                                Ok(Some(*by))
-                            }
-                            _ => Err("what it answers is not in the record".to_owned()),
+                        // Several can share a port, and the kernel picks one of them for each call.
+                        let own = own.ok_or_else(|| "what it answers is not in the record".to_owned());
+                        // The kernel may have picked the port, so that bind did not name it.
+                        if let Ok(by) = &own {
+                            state.own_ports.insert(address.port(), by[0]);
                         }
+                        own
                     }
                     Err(error) => Err(format!("error {error} at the question who listens there")),
                 }
@@ -744,9 +748,13 @@ impl World {
         };
         let mut state = self.state();
         let target = state.spans.target(call.tid);
-        let why = match found {
+        let why = match found.map(|by| by.into_iter().find(|by| !state.spans.is_own(*by, target))) {
             Ok(None) => return,
-            Ok(Some(by)) if state.spans.is_own(by, target) => return,
+            // As a pipe from there. There are such families only where the client answers for what they hand over.
+            Ok(Some(by)) if state.spans.is_family(by) => {
+                let what = format!("it talks to a program that the plug-in started, at {}", peer.text());
+                return state.spans.gap(target, crate::PLUG_IN, b"", what);
+            }
             Ok(Some(_)) => "another unit of this process started it, and what it holds is in no record".to_owned(),
             Err(why) => why,
         };

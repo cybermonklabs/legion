@@ -252,3 +252,24 @@ fn a_gap_about_a_path_that_the_client_answers_for_is_none() {
     assert_eq!(one.gaps, Vec::<String>::new());
     worker.end();
 }
+
+#[test]
+fn a_server_of_the_plug_in_is_as_a_pipe_from_it_and_one_of_another_unit_is_a_gap() {
+    // The plug-in's own process starts a worker that serves, and another one that does the units and calls it.
+    let line = "(sleep 0.2; echo serve theirs; sleep 3) | WORKER > /dev/null & \
+                while ! test -S theirs; do sleep 0.02; done; WORKER; true";
+    for accepts in [false, true] {
+        let (_scratch, mut worker) = hand_out(line, if accepts { "server" } else { "server-strict" }, accepts);
+        for order in ["begin one", "call theirs", "serve ours", "end one", "begin two", "call ours", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let one = worker.watched.seen("one", &[], &[]);
+        assert_eq!(one.gaps, Vec::<String>::new());
+        let named = one.accepted.iter().any(|what| what.contains("a program that the plug-in started, at unix"));
+        assert_eq!(named, accepts, "{:?}", one.accepted);
+        assert!(!files(&one.asked).contains(&"theirs".to_owned()), "its name says nothing: {:?}", files(&one.asked));
+        let two = worker.watched.seen("two", &[], &[]);
+        assert!(two.gaps.iter().any(|gap| gap.contains("another unit of this process started it")), "{:?}", two.gaps);
+        worker.end();
+    }
+}
