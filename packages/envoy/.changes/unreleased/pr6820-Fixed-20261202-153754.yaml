@@ -28,7 +28,6 @@ body: |-
   after its handler has returned. A sign-out no longer waits for a push that is being sent.
   The apply and the reversal of a command's plan exclude each other for the whole run, and their
   writes stay on the session that holds the lock, so a lost session ends the write.
-  A membership that turns an hour old during a transaction no longer counts as confirmed in it.
   A pull request's kept row no longer takes the issue of a second spelling of its repository
   without an event. An answer that Dispatch kept for a key keeps the client's `Vary` names.
   A `SELECT ... INTO`, which creates a table, counts as a write.
