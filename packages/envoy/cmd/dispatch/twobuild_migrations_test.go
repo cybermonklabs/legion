@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,11 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/migrationsoverlay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -37,8 +35,6 @@ type editedFile struct {
 	release pgmigrate.Migration
 	edited  []byte
 }
-
-const nextReleaseVariable = "DISPATCH_NEXT_RELEASE_BUILDS"
 
 func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFile) {
 	t.Helper()
@@ -64,54 +60,32 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 			leftOut = append(leftOut, migration.Name)
 		}
 	}
-	current := currentTwoBuildExecutable(t)
-	current.input.Control = "migration-overlay"
-	if builds, declared := os.LookupEnv(nextReleaseVariable); declared {
-		variant := filepath.Join(builds, strings.Join(names, ","))
-		for _, file := range files {
-			got, err := os.ReadFile(filepath.Join(variant, file.release.Name))
-			if err != nil {
-				t.Fatalf("%s holds no next release editing %s: %v", nextReleaseVariable, strings.Join(names, ", "), err)
-			}
-			if string(got) != string(file.edited) {
-				t.Fatalf("the declared next release's %s is not the text this row edits it to:\n%s\nwant:\n%s", file.release.Name, got, file.edited)
-			}
-		}
-		got, err := os.ReadFile(variant + ".left-out")
-		if err != nil {
-			t.Fatalf("%s holds no list of the baselines the next release editing %s left out: %v", nextReleaseVariable, strings.Join(names, ", "), err)
-		}
-		if gotLeftOut := strings.Fields(string(got)); !slices.Equal(gotLeftOut, leftOut) {
-			t.Fatalf("the declared next release left out the baselines %v; this row leaves out %v", gotLeftOut, leftOut)
-		}
-		current.path = filepath.Join(variant, "envoy-dispatch")
-		return current, files
-	}
-	dir := t.TempDir()
-	replace := map[string]string{}
+	edits := make(map[string][]byte, len(files))
 	for _, file := range files {
-		source := testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", file.release.Name))
-		replacement := filepath.Join(dir, file.release.Name)
-		if err := os.WriteFile(replacement, file.edited, 0o644); err != nil {
+		edits[file.release.Name] = file.edited
+	}
+	next := currentTwoBuildExecutable(t)
+	next.input.Control = "migration-overlay"
+	next.overlay = writeMigrationsOverlay(t, edits, leftOut)
+	return next, files
+}
+
+func writeMigrationsOverlay(t *testing.T, files map[string][]byte, leftOut []string) *migrationsOverlay {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), text, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		replace[source] = replacement
 	}
-	for _, name := range leftOut {
-		replace[testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", name))] = ""
+	if err := os.WriteFile(filepath.Join(dir, migrationsoverlay.LeftOut), []byte(strings.Join(leftOut, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
+	overlay, err := migrationsoverlay.New(store.Migrations(), "migrations", os.DirFS(dir))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("layer the migrations overlay %s over this tree's migrations: %v", dir, err)
 	}
-	overlayFile := filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp, serverTag)
-	command.Flags = append(command.Flags, "-overlay", overlayFile)
-	current.path = cmdtest.BuildCommand(t, command)
-	return current, files
+	return &migrationsOverlay{dir: dir, digest: overlay.Digest()}
 }
 
 func accepts(m pgmigrate.Migration, checksum string) bool {
@@ -190,6 +164,7 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	if _, err := b.database.Pool.Exec(ctx, "update schema_migrations set checksum = $1 where version = 1", pgmigrate.Checksum(edited)); err != nil {
 		t.Fatalf("control: move the row to N+1's identity: %v", err)
 	}
+	boot(next, "release N+1, whose file is the edited text, over the moved row,")
 	refusedBoot(t, b, b.databaseURL(t), b.executable.path, "control: release N over the moved row",
 		"migrations refused, none applied: version 1 is recorded as "+first.Name+" sha256:"+pgmigrate.Checksum(edited))
 }
@@ -271,6 +246,10 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 			t.Fatalf("control: record the edit's own text of %s: %v", file.release.Name, err)
 		}
 	}
+	holder := next.start(t, fresh, options)
+	waitTwoBuildHealthy(t, holder)
+	stop(t, holder)
+	t.Log("release N+1, whose files are the edited texts, booted over rows that record them")
 	options.Binary = current.path
 	refused := startDispatchProcessWith(t, fresh, options)
 	refused.WaitExit(t, "control: release N over rows that record N+1's own texts")

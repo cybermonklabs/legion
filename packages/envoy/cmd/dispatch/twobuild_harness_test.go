@@ -149,6 +149,9 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 		t.Fatalf("measure solo migration executable: %v", err)
 	}
 	key := "solo " + file.sha256
+	if binary.overlay != nil {
+		key += " overlay " + binary.overlay.digest
+	}
 	t.Logf("solo template for %s is keyed %s", binary.path, key)
 	return storetest.Built{
 		Key: key, From: storetest.Template1,
@@ -293,6 +296,7 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_NATS_DISABLED=1",
 		"GOMAXPROCS=2",
 	}
+	cmd.Env = append(cmd.Env, binary.migrationsOverlayEnv()...)
 	cmd.Env = append(cmd.Env, fixtureEnv...)
 	step := &laneMigrate{binary: binary}
 	if binary.input != (twoBuildInput{}) {
@@ -305,6 +309,7 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	step.WaitExit(t, "its migrate step")
+	step.binary.requireOverlayApplied(t, step.Output.String())
 	if step.file != nil {
 		recordTwoBuildCommand(t, step.binary, step.file, step.Cmd)
 	}

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `DISPATCH_TEST_MIGRATIONS_OVERLAY`, a test-only setting of a testhooks build refused without
+  `DISPATCH_TEST_HOOKS=1` and refused by every other build, names an absolute directory whose files
+  the server, `migrate` and `migrate wait` add to the embedded migrations or put in place of the file
+  of their name, hiding each name its `left-out` file lists, before any migration is read; a read
+  before it refuses startup. The process logs `dispatch: test hook: migrations overlay applied` with
+  the overlay's digest and the counts of files added, replaced and hidden. The planted-migration and
+  next-release two-build rows run this tree's own test servers with an overlay, in place of the
+  builds `dispatch_planted_migration_builds` and `dispatch_next_release_build` made, which are
+  removed with `//packages/envoy/cmd/dispatch/nextrelease`.
+time: 2026-12-27T21:15:38Z
+custom:
+  Issue: INFRA-8087

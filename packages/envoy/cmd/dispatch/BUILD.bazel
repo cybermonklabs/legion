@@ -1,13 +1,12 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
-load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
+load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
-load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
@@ -20,6 +19,7 @@ workspace_sources(name = "tree")
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
 # gazelle:build_tags taskprogressroll
+# gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 
 # gazelle:exclude proof_failover_test.go
@@ -658,6 +658,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/migrationsoverlay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
@@ -1125,39 +1126,7 @@ _CURRENT_DATA = [
 _CURRENT_DECLARE = {
     "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd_twobuild",
     "DISPATCH_CURRENT_CLI": ("//packages/envoy-client:dispatch_cli_bundle", "dispatch.js"),
-    "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
-    "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
-
-dispatch_next_release_build(
-    name = "dispatch_next_release_builds",
-    migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
-    sets = [
-        "0001_init.up.sql",
-        "0001_init.up.sql,20261105070440_pull_request_heads_attribution_rule.up.sql,20261202072449_search_text_versions_spec.up.sql,20261203165018_question_map_revisions.up.sql,20261205112557_reference_excerpt_owed.up.sql",
-    ],
-    sources = ":dispatch_go_sources",
-    stamp = _CURRENT_COMMIT,
-)
-
-dispatch_planted_migration_builds(
-    name = "dispatch_planted_migration_builds",
-    migrations = "packages/envoy/internal/dispatch/store/migrations",
-    plants = {
-        "20991231235959_twobuild_blocked.up.sql": "alter table projects add column twobuild_pending int;",
-        "20991231235959_twobuild_unreadable.up.sql": "alter table projects rename column name to lane_project_name;",
-    },
-    sources = ":dispatch_go_sources",
-)
-
-# keep
-go_source_tree(
-    name = "dispatch_go_sources",
-    srcs = [
-        ":dispatch_go_srcs",
-        "//:go_work",
-    ],
-)
 
 # keep
 _TWOBUILD_LONG_CASES = [

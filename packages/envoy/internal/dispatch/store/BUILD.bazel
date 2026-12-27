@@ -1,5 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
 
 # keep
 ISOLATED = {
@@ -46,6 +48,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/store/migrationsoverlay",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -170,6 +173,17 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "store_testhooks_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    deadline = 60,
+    services = [],
+    tag = "testhooks",
 )
 
 # keep

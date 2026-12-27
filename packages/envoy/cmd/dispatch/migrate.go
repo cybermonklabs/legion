@@ -50,6 +50,10 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 	if !printConfigCheck(problems, stdout, stderr) {
 		return 1
 	}
+	if err := boot.applyMigrationsOverlay(); err != nil {
+		printCommandOutput(stderr, "migrate: %v\n", err)
+		return 1
+	}
 	serverURL := ""
 	if cfg.Dispatch != nil {
 		serverURL = cfg.Dispatch.ServerURL
@@ -144,6 +148,10 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		printCommandOutput(stderr, "migrate wait: resolve boot config: %v\n", err)
+		return 1
+	}
+	if err := boot.applyMigrationsOverlay(); err != nil {
+		printCommandOutput(stderr, "migrate wait: %v\n", err)
 		return 1
 	}
 	build, err := readinessBuild(boot)

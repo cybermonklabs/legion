@@ -20,7 +20,7 @@ func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.
 }
 
 func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (*pgmigrate.VersionCheck, error) {
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	migrations, err := pgmigrate.Load(readMigrations(), "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
@@ -49,7 +49,7 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 }
 
 func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	migrations, err := pgmigrate.Load(readMigrations(), "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}

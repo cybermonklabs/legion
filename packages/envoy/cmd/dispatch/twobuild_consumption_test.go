@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -32,9 +33,39 @@ type twoBuildInput struct {
 }
 
 type twoBuildExecutable struct {
-	path  string
-	input twoBuildInput
-	stamp string
+	path    string
+	input   twoBuildInput
+	stamp   string
+	overlay *migrationsOverlay
+}
+
+type migrationsOverlay struct {
+	dir    string
+	digest string
+}
+
+func (binary twoBuildExecutable) overlayDigest() string {
+	if binary.overlay == nil {
+		return ""
+	}
+	return binary.overlay.digest
+}
+
+func (binary twoBuildExecutable) migrationsOverlayEnv() []string {
+	if binary.overlay == nil {
+		return nil
+	}
+	return []string{"DISPATCH_TEST_HOOKS=1", migrationsOverlaySetting + "=" + binary.overlay.dir}
+}
+
+func (binary twoBuildExecutable) requireOverlayApplied(t *testing.T, output string) {
+	t.Helper()
+	if binary.overlay == nil {
+		return
+	}
+	if want := `msg="` + migrationsOverlayAppliedLine + `" digest=` + binary.overlay.digest; !strings.Contains(output, want) {
+		t.Fatalf("%s, given the migrations overlay %s, did not log %q:\n%s", binary.path, binary.overlay.dir, want, output)
+	}
 }
 
 func (b previousBuild) executable() twoBuildExecutable {
@@ -194,12 +225,15 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 		t.Fatalf("measure launch executable: %v", err)
 	}
 	options.Binary = binary.path
-	if _, set := options.Env["GOMAXPROCS"]; !set {
-		env := make(map[string]string, len(options.Env)+1)
-		maps.Copy(env, options.Env)
+	env := make(map[string]string, len(options.Env)+2)
+	maps.Copy(env, options.Env)
+	if _, set := env["GOMAXPROCS"]; !set {
 		env["GOMAXPROCS"] = "2"
-		options.Env = env
 	}
+	if binary.overlay != nil {
+		env[migrationsOverlaySetting] = binary.overlay.dir
+	}
+	options.Env = env
 	process := startDispatchProcessWith(t, databaseURL, options)
 	twoBuildLaunches.Store(process, twoBuildLaunch{executable: binary, file: file})
 	t.Cleanup(func() { twoBuildLaunches.Delete(process) })
@@ -213,22 +247,23 @@ func waitTwoBuildHealthy(t *testing.T, process *dispatchProcess) {
 }
 
 type twoBuildConsumption struct {
-	Schema         int           `json:"schema"`
-	Test           string        `json:"test"`
-	RunID          string        `json:"run_id"`
-	InvocationID   string        `json:"invocation_id"`
-	Kind           string        `json:"kind"`
-	Input          twoBuildInput `json:"input"`
-	Component      string        `json:"component"`
-	Path           string        `json:"path"`
-	ExecutablePath string        `json:"executable_path,omitempty"`
-	SHA256         string        `json:"sha256"`
-	Measurement    string        `json:"measurement"`
-	PID            int           `json:"pid"`
-	Address        string        `json:"address,omitempty"`
-	HealthCommit   *string       `json:"health_commit,omitempty"`
-	ServerPID      int           `json:"server_pid,omitempty"`
-	ExitCode       *int          `json:"exit_code,omitempty"`
+	Schema                  int           `json:"schema"`
+	Test                    string        `json:"test"`
+	RunID                   string        `json:"run_id"`
+	InvocationID            string        `json:"invocation_id"`
+	Kind                    string        `json:"kind"`
+	Input                   twoBuildInput `json:"input"`
+	Component               string        `json:"component"`
+	Path                    string        `json:"path"`
+	ExecutablePath          string        `json:"executable_path,omitempty"`
+	SHA256                  string        `json:"sha256"`
+	MigrationsOverlayDigest string        `json:"migrations_overlay_digest,omitempty"`
+	Measurement             string        `json:"measurement"`
+	PID                     int           `json:"pid"`
+	Address                 string        `json:"address,omitempty"`
+	HealthCommit            *string       `json:"health_commit,omitempty"`
+	ServerPID               int           `json:"server_pid,omitempty"`
+	ExitCode                *int          `json:"exit_code,omitempty"`
 }
 
 var twoBuildConsumptionRun = uuid.NewString()
@@ -265,6 +300,7 @@ func recordTwoBuildServer(t *testing.T, process *dispatchProcess) {
 	if stamp != binary.stamp || (stamp == "" && binary.input.Control == "") {
 		t.Fatalf("running executable %s reports commit %q, want %q (control %q)", binary.path, stamp, binary.stamp, binary.input.Control)
 	}
+	binary.requireOverlayApplied(t, process.Output.String())
 	select {
 	case <-process.Exited:
 		t.Fatal("two-build process exited during its identity measurement")
@@ -275,7 +311,8 @@ func recordTwoBuildServer(t *testing.T, process *dispatchProcess) {
 		t.Fatal(err)
 	}
 	keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "server", Input: binary.input,
-		Component: "envoy-dispatch", Path: path, ExecutablePath: executablePath, SHA256: actual.sha256, Measurement: measurement,
+		Component: "envoy-dispatch", Path: path, ExecutablePath: executablePath, SHA256: actual.sha256,
+		MigrationsOverlayDigest: binary.overlayDigest(), Measurement: measurement,
 		PID: process.Cmd.Process.Pid, Address: process.url(""), HealthCommit: &stamp})
 }
 
@@ -309,8 +346,8 @@ func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBui
 		t.Fatal(err)
 	}
 	keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "command", Input: binary.input,
-		Component: "envoy-dispatch", Path: path, SHA256: file.sha256, Measurement: "pre-post-path-identity",
-		PID: command.Process.Pid, ExitCode: &code})
+		Component: "envoy-dispatch", Path: path, SHA256: file.sha256, MigrationsOverlayDigest: binary.overlayDigest(),
+		Measurement: "pre-post-path-identity", PID: command.Process.Pid, ExitCode: &code})
 }
 
 func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {

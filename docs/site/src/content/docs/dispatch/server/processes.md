@@ -869,9 +869,12 @@ The same-build target reads `dispatch_current_build` as its previous build, this
 Only those targets write declared receipts.
 `dispatch_twobuild_previous_test` uses a declared build of the checked-in previous release.
 To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel.
-Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
-With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
-The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
+Release N+1, which the two next-release rows boot (`nextRelease`), and the candidate of the two rows that plant a migration of their own (`candidateWithLaneMigration`) are this tree's own servers given a migrations overlay, so they need no build of their own.
+Each row writes the files it adds or replaces, N+1's edited texts or the planted migration, and a `left-out` file naming the baselines it hides, to a directory of its own, and starts the server and its `migrate` with `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_MIGRATIONS_OVERLAY` naming that directory.
+The next-release rows start the stamped `dispatch_test_current` and the planted rows the unstamped `dispatch_twobuild_plain`, both built with `testhooks` and `twobuild`; a native run starts the builds `cmdtest` makes of this tree.
+The server layers the directory over its embedded migrations before it reads any, refuses to start where a migration was read first, and logs `dispatch: test hook: migrations overlay applied` with the overlay's digest, which each row requires in the process's output.
+The next-release rows also require N+1 to boot over rows that record its edited texts' own checksums, which release N refuses, so they fail where N+1 is N.
+The consumption record of an overlaid server or command, and the solo template key of an overlaid build, carry the overlay's digest beside the executable's SHA-256, so the records and templates of N and N+1, whose bytes are the same, stay apart.
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps served build R live while failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
 Before the kill, R reads F's issue, comment, created document and edit of R's document.

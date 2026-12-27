@@ -22,6 +22,11 @@ import (
 
 const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
 
+const (
+	migrationsOverlaySetting     = "DISPATCH_TEST_MIGRATIONS_OVERLAY"
+	migrationsOverlayAppliedLine = "dispatch: test hook: migrations overlay applied"
+)
+
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
@@ -165,6 +170,18 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.TestCutoverHoldDirectory = dir
 		}
 	}
+	if dir := env.get(migrationsOverlaySetting); dir != "" {
+		switch {
+		case !boot.TestHooksEnabled:
+			problems.invalid(migrationsOverlaySetting, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", migrationsOverlaySetting))
+		case !migrationsOverlayTestHooks:
+			problems.invalid(migrationsOverlaySetting, fmt.Errorf("%s requires a build with the testhooks tag", migrationsOverlaySetting))
+		case !filepath.IsAbs(dir):
+			problems.invalid(migrationsOverlaySetting, fmt.Errorf("%s must name an absolute directory", migrationsOverlaySetting))
+		default:
+			boot.TestMigrationsOverlay = dir
+		}
+	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
 		if !boot.TestHooksEnabled {
 			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH"))
@@ -175,6 +192,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		}
 	}
 	return boot
+}
+
+func (boot bootConfig) applyMigrationsOverlay() error {
+	if boot.TestMigrationsOverlay == "" {
+		return nil
+	}
+	return useMigrationsOverlay(boot.TestMigrationsOverlay)
 }
 
 const oidcDiscoveryRetryBound = time.Second

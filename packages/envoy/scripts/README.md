@@ -2404,9 +2404,7 @@ include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_r
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
 `:dispatch_rollback_floor_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
-`//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
-N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
-edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
+`//packages/envoy/cmd/dispatch:dispatch_current_build`.
 `.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
 release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
 When checkout lacks the release tag, the helper fetches its exact remote object and verifies its commit before creating the pin-push key.

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -191,44 +189,11 @@ func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	}
 }
 
-const plantedMigrationBuildsVariable = "DISPATCH_PLANTED_MIGRATION_BUILDS"
-
 func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutable {
 	t.Helper()
 	file := "20991231235959_twobuild_" + name + ".up.sql"
-	dir, commit := twoBuildCurrentSource(t)
-	candidate := twoBuildExecutable{input: twoBuildInput{Directory: dir, CheckoutCommit: commit,
-		Control: "migration-overlay " + file}}
-	if builds, declared := os.LookupEnv(plantedMigrationBuildsVariable); declared {
-		variant := filepath.Join(builds, file)
-		got, err := os.ReadFile(filepath.Join(variant, file))
-		if err != nil {
-			t.Fatalf("%s holds no build planting %s: %v", plantedMigrationBuildsVariable, file, err)
-		}
-		if string(got) != sql+"\n" {
-			t.Fatalf("the declared build's %s is not the migration this row plants:\n%s\nwant:\n%s", file, got, sql)
-		}
-		candidate.path = filepath.Join(variant, "envoy-dispatch")
-		return candidate
-	}
-	checkout, err := testcheckout.Find()
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := filepath.Join(checkout, "..", "..", "internal", "dispatch", "store", "migrations", file)
-	tmp := t.TempDir()
-	migration, overlay := filepath.Join(tmp, file), filepath.Join(tmp, "overlay.json")
-	if err := os.WriteFile(migration, []byte(sql+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(map[string]map[string]string{"Replace": {source: migration}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(overlay, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	candidate.path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-tags", serverTag, "-overlay", overlay}})
+	candidate := unstampedTwoBuildExecutable(t, "migration-overlay "+file)
+	candidate.overlay = writeMigrationsOverlay(t, map[string][]byte{file: []byte(sql + "\n")}, nil)
 	return candidate
 }
 

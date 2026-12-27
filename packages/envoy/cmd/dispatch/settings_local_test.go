@@ -174,6 +174,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("cutover hold directory = %q, want %q", got, dir)
 		}
 	},
+	"DISPATCH_TEST_MIGRATIONS_OVERLAY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MIGRATIONS_OVERLAY"
+		dir := t.TempDir()
+		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		if !migrationsOverlayTestHooks {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}, name+" requires a build with the testhooks tag")
+			return
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "relative"}, name+" must name an absolute directory")
+		if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}).TestMigrationsOverlay; got != dir {
+			t.Errorf("migrations overlay directory = %q, want %q", got, dir)
+		}
+	},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SettlementResumePeriod != 0 {

@@ -105,8 +105,9 @@ go_source_tree = rule(
     doc = """One directory holding srcs at their paths from the repository's root.
 
 A build action that runs go on this repository's sources takes it as one input
-(dispatch_next_release_build, packages/envoy/scripts/defs.bzl, which builds release N+1 of
-envoy-dispatch with migrations edited) and builds in a copy of it in real files: go:embed refuses a
-link, and the files a sandbox stages are links. One directory, so the action holds these files alone.
+(alert_check_binary, packages/envoy/alerts/check/build.bzl, which compiles the alert expression
+checks of //packages/envoy/alerts:test_rules) and builds in a copy of it in real files: go:embed
+refuses a link, and the files a sandbox stages are links. One directory, so the action holds these
+files alone.
 """,
 )

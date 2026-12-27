@@ -55,8 +55,21 @@ func (s *Store) lockTimeout() time.Duration {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
+var (
+	migrationsMu   sync.Mutex
+	migrations     fs.FS = migrationFiles
+	migrationsRead bool
+)
+
+func readMigrations() fs.FS {
+	migrationsMu.Lock()
+	defer migrationsMu.Unlock()
+	migrationsRead = true
+	return migrations
+}
+
 func EmbeddedVersions() ([]pgmigrate.Migration, error) {
-	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	return pgmigrate.LoadBuilt(readMigrations(), "migrations")
 }
 
 const poolSizeParam = "pool_max_conns"
@@ -277,11 +290,11 @@ func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, appli
 }
 
 func Migrations() fs.FS {
-	return migrationFiles
+	return readMigrations()
 }
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	return loadMigrationsWithTexts(migrationFiles, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
+	return loadMigrationsWithTexts(readMigrations(), "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
 		return earlierTexts
 	})
 })
@@ -358,14 +371,15 @@ func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
 }
 
 func MigrationText(version int) (string, error) {
-	names, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
+	fsys := readMigrations()
+	names, err := fs.Glob(fsys, fmt.Sprintf("migrations/%d_*.up.sql", version))
 	if err != nil {
 		return "", fmt.Errorf("find migration %d: %w", version, err)
 	}
 	if len(names) != 1 {
 		return "", fmt.Errorf("find migration %d: %d embedded forward migrations carry it, want one", version, len(names))
 	}
-	text, err := migrationFiles.ReadFile(names[0])
+	text, err := fs.ReadFile(fsys, names[0])
 	if err != nil {
 		return "", fmt.Errorf("read migration %d: %w", version, err)
 	}
@@ -382,11 +396,12 @@ func MigrationCount() (int, error) {
 
 func MigrationsDigest() (string, error) {
 	h := sha256.New()
-	err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
+	fsys := readMigrations()
+	err := fs.WalkDir(fsys, "migrations", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		data, err := migrationFiles.ReadFile(path)
+		data, err := fs.ReadFile(fsys, path)
 		if err != nil {
 			return err
 		}

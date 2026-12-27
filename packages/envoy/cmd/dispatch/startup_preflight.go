@@ -30,6 +30,10 @@ func prepareStartup() *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	if err := boot.applyMigrationsOverlay(); err != nil {
+		slog.Error("dispatch: test hook: migrations overlay refused", "error", err)
+		os.Exit(1)
+	}
 	logConnectionBudget(boot.ConnectionBudget)
 	if boot.EnvoyGoogleAudience != "" {
 		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
