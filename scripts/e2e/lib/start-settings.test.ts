@@ -2229,7 +2229,6 @@ function docSection(heading: string): string {
   return doc.split(/^### /m).find((part) => part.startsWith(heading)) ?? "";
 }
 
-/** The first two cells of each row of a doc section's table, `| \`file\` | \`cell\` | reason |`. */
 function docRows(heading: string): { file: string; cell: string }[] {
   return [...docSection(heading).matchAll(/^\| `([^`]+)` \| `([^`]+)` \| \S/gm)].map(
     ([, file = "", cell = ""]) => ({ file, cell })

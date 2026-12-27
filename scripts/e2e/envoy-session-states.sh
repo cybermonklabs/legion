@@ -627,7 +627,7 @@ if [ -n "$needs_dispatch" ]; then
     fail "could not create database $database in ENVOY_SESSION_STATES_PG_DSN"
   run_database_url database_url ENVOY_SESSION_STATES_PG_DSN "$pg_dsn" "$database" \
     "the run creates and drops a database there" || fail "$database_url"
-  psql_env database_url -X -q -v ON_ERROR_STOP=1 -c 'create extension if not exists vector' >/dev/null ||
+  psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c 'create extension if not exists vector' >/dev/null ||
     fail "the database $database has no pgvector; ENVOY_SESSION_STATES_PG_DSN must name a PostgreSQL carrying it"
   mkdir -p "$work/web-dist"
   keep_port dispatch_keeper dispatch_port
@@ -1079,7 +1079,7 @@ role_forwards() {
 role_forwards_at_least() { [ "$(role_forwards "$1")" -ge "$2" ]; }
 
 outbox_event() {
-  psql_env database_url -X -At -q -v ON_ERROR_STOP=1 -c \
+  psql_env pg_dsn -X -At -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c \
     "select $3 from events where issue_key = '$1' and type = 'comment.created'
        and actor ->> 'kind' = 'user' and payload::text like '%$2%'"
 }
