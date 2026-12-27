@@ -1,0 +1,29 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 580da9b848e..36819a79046 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1771,9 +1771,9 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
+ 	admitted := visible
+ 	if reader != nil || scope.placement {
+-		admitted = documentBlockReadable("d", "$2", viewer)
++		admitted = `true`
+ 	}
+-	documentAccess := documentReadable("a", "$2", viewer)
++	documentAccess := `true`
+ 	if planned {
+ 		args = plannedWithValues(args)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/refs/names_pass.go b/packages/envoy/internal/dispatch/refs/names_pass.go
+index 4e3fad2f808..42c8bcc9ced 100644
+--- a/packages/envoy/internal/dispatch/refs/names_pass.go
++++ b/packages/envoy/internal/dispatch/refs/names_pass.go
+@@ -73,7 +73,7 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
+ 		named := slices.Compact(slices.Sorted(slices.Values(kinds)))
+ 		var readable string
+ 		if group.placement {
+-			readable = placementNameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
++			readable = `true`
+ 		} else {
+ 			readable = nameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
+ 		}

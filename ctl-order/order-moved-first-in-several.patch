@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 580da9b848e..08523de7f23 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1761,7 +1761,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 		order = "\n\t\torder by d.node_id, " + blockStoreAddress("d") + " <> d.node_id, d.artifact_id, d.block_id"
+ 	}
+ 	if scope.placement {
+-		first := "a.standing desc"
++		first := "a.standing"
+ 		if scope.alone {
+ 			first = "a.standing"
+ 		}

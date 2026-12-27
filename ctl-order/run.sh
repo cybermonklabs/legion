@@ -1,0 +1,5 @@
+set -u
+cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+RE='^(TestAPlacementOnABlock.*|TestReferencedByPagesReadEachPart.*)$'
+go -C packages/envoy test -count=1 -timeout 30m -v -run "$RE" ./internal/dispatch/refs > /tmp/none.log 2>&1; echo "CTL none exit=$? pass=$(grep -cE '^--- PASS' /tmp/none.log) fail=$(grep -hE '^--- FAIL' /tmp/none.log | sed -E 's/ \([0-9.]+s\)//;s/--- FAIL: //' | tr '\n' ' ')"; grep -hE '^--- ' /tmp/none.log
+for p in ctl-order/*.patch; do n=$(basename $p .patch); patch -p1 -s < $p || { echo "CTL $n PATCH FAILED"; continue; }; go -C packages/envoy test -count=1 -timeout 30m -v -run "$RE" ./internal/dispatch/refs > /tmp/$n.log 2>&1; echo "CTL $n exit=$? pass=$(grep -cE '^--- PASS' /tmp/$n.log) fail=$(grep -hE '^--- FAIL' /tmp/$n.log | sed -E 's/ \([0-9.]+s\)//;s/--- FAIL: //' | tr '\n' ' ')"; grep -hE '\.go:[0-9]+:[0-9]+:|(main|parts)_test.go:[0-9]+: ' /tmp/$n.log | grep -vE 'storetest|main 2847aebb names .*, the order|main 2847aebb reads .*, the order|risk list|single and batched|open:' | cut -c1-260 | sort -u | head -4; patch -p1 -s -R < $p; done

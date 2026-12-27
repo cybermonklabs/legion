@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+index 9740f836dba..18d63cb711f 100644
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -598,7 +598,7 @@ func readPlacedParents(ctx context.Context, q store.Queryer, who model.Actor, vi
+ 		join graph_nodes held on held.kind = ` + storedKindSQL(`e.other_kind`) + ` and held.id = e.other_id
+ 		` + placementJoins("held", placing) + `
+ 		where e.other_kind in (` + store.QuoteLiterals(kinds) + `) and held.state <> '` + graphstore.StateGone + `'
+-			and ` + VisibleRow("held", seen) + ` and ` + placedOnBlock(`'`+graphstore.StateGone+`'`) + `
++			and ` + placedOnBlock(`'`+graphstore.StateGone+`'`) + `
+ 			and ` + placing.parentHeld(`placed.to_kind`, `placed.to_id`) + `
+ 		group by e.other_kind`
+ 	scanned, err := q.Query(ctx, statement, plannedWithValues(args)...)

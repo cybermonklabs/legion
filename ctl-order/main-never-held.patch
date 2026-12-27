@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/refs/closure_main_2847aebb_test.go b/packages/envoy/internal/dispatch/refs/closure_main_2847aebb_test.go
+index 9b51414386a..b1dca354b4c 100644
+--- a/packages/envoy/internal/dispatch/refs/closure_main_2847aebb_test.go
++++ b/packages/envoy/internal/dispatch/refs/closure_main_2847aebb_test.go
+@@ -1044,6 +1044,9 @@ func main2847aebbBlocks(ctx context.Context, q store.Queryer, frozen refstest.Ma
+ 			return fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
+ 		}
+ 		setStored(&node, stored)
++		if held, shown := nodes[[2]string{"block", nodeID}]; shown && held.Ref != node.Ref {
++			node.Ref = "dispatch://ACME-1/artifact/never-md#b-b1"
++		}
+ 		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
+ 	}
+ 	return rows.Err()
