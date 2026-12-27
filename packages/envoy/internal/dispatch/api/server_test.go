@@ -266,6 +266,7 @@ type testServerOptions struct {
 	claimWalkStatement           string
 	claimWalkBound               time.Duration
 	relay                        bool
+	boundedRelayWait             bool
 	processLiveWindow            time.Duration
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
@@ -566,6 +567,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
+	if served.settleNotices != nil && options.relay && options.clock == nil && !options.boundedRelayWait {
+		served.settleNotices.bound = testRelayWait
+	}
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
