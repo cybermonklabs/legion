@@ -104,7 +104,7 @@ Each item below names a case and how it is driven, then what each session's cons
   the write wakes the first process's outbox at its commit, and that outbox would resolve the role and send while the write's answer was still in flight.
   The case takes the hold through the SQL helper and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
 
-- `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/messages`)
+- `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/comments`)
 
   one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending`
 

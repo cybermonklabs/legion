@@ -3158,8 +3158,8 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENC
 
 ### The write routes
 
-`route-timings.sh` times the six write routes against one running server: the median wall time of
-50 requests to each of `POST /api/v1/issues/{key}/comments`, `.../asks`, `.../messages`,
+`route-timings.sh` times the five write routes against one running server: the median wall time of
+50 requests to each of `POST /api/v1/issues/{key}/comments`, `.../asks`,
 `.../artifacts` under a name that already exists, that same upload over a 100-660 KB document,
 and `PATCH /api/v1/issues/{key}` with a title alone. It prints one tab-separated line per route -
 the label, the route, the median in milliseconds and every reading - so a reader sees the spread.
