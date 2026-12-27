@@ -20,7 +20,6 @@ import (
 
 const sweepSlowReadLine = "listener kept role sweep ended this pass's stretch reads at a slow read"
 
-// laneReadStarts records when the server receives each read by role's lane subject.
 func laneReadStarts(t *testing.T, url, role string) func() []time.Time {
 	t.Helper()
 	conn := testnats.Connect(t, url)

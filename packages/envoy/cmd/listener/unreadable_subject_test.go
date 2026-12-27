@@ -232,7 +232,7 @@ func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 	}
 	var hold keptSweepHold
 	walked := []walkedKeptCopy{{seq: d.kept, stored: time.Now(), window: roleKeepWindow}}
-	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, &hold)
+	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, keptOpenRange{}, &hold)
 	if hold.kept.seq != d.kept || hold.reason != keptSweepHoldUnread {
 		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.seq, hold.reason, d.kept, keptSweepHoldUnread)
 	}
@@ -249,12 +249,12 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 	}
 	lane := keptLane{role: role}
 	reads.Fail(bustest.NextRead, lane.subject(), -1)
-	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax)
+	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now())
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wake scan of a lane whose copy the leader cannot read = %t, %v; want bus.ErrUnreadableSubject", wakes, err)
 	}
 	reads.Heal()
-	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now()); err != nil || !wakes {
 		t.Fatalf("the wake scan once the leader reads the lane again = %t, %v; want the copy to wake role %s", wakes, err, role)
 	}
 }
@@ -373,11 +373,10 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				if err != nil {
 					t.Fatalf("read the walk mark's stream identity: %v", err)
 				}
-				sweep.from = stored.Sequence + 1
-				sweep.mark = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(bus.StoredMessage{Time: stored.Time})}
-				kind, subject = bustest.NextRead, bus.KeptTopicPrefix+">"
+				sweep.through, sweep.throughAt, sweep.from = stored.Sequence, stored.Time, stored.Sequence+1
+				kind, subject = bustest.SequenceRead, ""
 			}
-			from, mark, stream := sweep.from, sweep.mark, sweep.stream
+			mark := sweep.through
 			if row.fail {
 				reads.Fail(kind, subject, -1)
 			}
@@ -386,7 +385,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				sweepAgain(t, harness.config, sweep)
 				witnessed := false
 				for _, read := range reads.Reads()[before:] {
-					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.seq) {
+					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark) {
 						witnessed = true
 					}
 				}
@@ -396,9 +395,8 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 					}
 				}
 				requirePending(1 + pass)
-				if row.fail && row.mark && (sweep.from != from || sweep.mark != mark || sweep.stream != stream) {
-					t.Errorf("the unreadable walk mark moved: from %d, mark %+v, stream %q; want %d, %+v, %q",
-						sweep.from, sweep.mark, sweep.stream, from, mark, stream)
+				if row.fail && row.mark && (sweep.from == 0 || sweep.from > mark) {
+					t.Errorf("after a pass that could not read its walk mark at %d, the sweep owes from %d; want it to still owe the kept copy at the mark", mark, sweep.from)
 				}
 				if row.fail && !row.mark {
 					after, err := js.GetLastMsg(bus.Stream, blocked)
