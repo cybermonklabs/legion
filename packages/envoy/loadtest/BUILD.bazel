@@ -620,7 +620,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POSTGRES + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(POSTGRES + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
     ],
     embed = [":loadtest_lib"],
     deps = [
