@@ -20,7 +20,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hosttrust"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolusers"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
+
+// hostExecutorBinaries names the helper and the reaper the host service runs: the versioned ones
+// setup-host installed where only root may write (D30). A --toolwrap or --toolreap of the caller's
+// own choice is refused, since the service would then run a program a user could replace.
+func hostExecutorBinaries(toolwrapFlag, toolreapFlag string) (helper, reaper string, err error) {
+	switch {
+	case toolwrapFlag != "":
+		return "", "", fmt.Errorf("--toolwrap is refused on a host: the service runs the helper setup-host installed at %s", toolwrap.HostHelperPath())
+	case toolreapFlag != "":
+		return "", "", fmt.Errorf("--toolreap is refused on a host: the service runs the reaper setup-host installed at %s", toolwrap.HostReaperPath())
+	}
+	return toolwrap.HostHelperPath(), toolwrap.HostReaperPath(), nil
+}
 
 // hostGateway is what the host's service tells its gateway about the local socket's peers.
 type hostGateway struct {

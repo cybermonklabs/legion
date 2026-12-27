@@ -218,6 +218,7 @@ type executorFlags struct {
 	workdir   string
 	toolUser  string
 	toolwrap  string
+	toolreap  string
 }
 
 func (f *executorFlags) register(cmd *cobra.Command) {
@@ -229,6 +230,7 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 		cmd.Flags().StringVar(&f.workdir, "workdir", "", "the directory used to derive the local executor ID; the current directory when empty")
 	}
 	cmd.Flags().StringVar(&f.toolwrap, "toolwrap", "", "the legion-toolwrap binary each tool runs under; the one beside this executable when empty")
+	cmd.Flags().StringVar(&f.toolreap, "toolreap", "", "the legion-toolreap binary that forks each session's tools and outlives this process; the one beside this executable when empty")
 	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the non-root Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files (the DSN file, the gateway's token files, the model key files); empty runs them as this process's user")
 }
 
@@ -241,7 +243,7 @@ func (f executorFlags) config(log *sessionlog.PG, id, token, cgroupRoot string, 
 	}
 	return executor.Config{
 		ID: id, Token: token, CgroupRoot: cgroupRoot,
-		Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap,
+		Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap, Reaper: f.toolreap,
 		User:                 identity,
 		EnableToolNamespaces: true,
 		Resolve:              registry.Resolver(), Log: log, Start: procgroup.NoReaper,
@@ -489,13 +491,20 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	activity, stopRelease := releaseIdleHeap(ctx, logger)
 	defer stopRelease()
 	cgroupRoot := ""
+	var helper, reaper string
 	if endpoint.socket != "" {
+		if helper, reaper, err = hostExecutorBinaries(ef.toolwrap, ef.toolreap); err != nil {
+			return err
+		}
 		cgroupRoot = host.cgroupRoot
 	}
 	token := rand.Text()
 	execCfg, err := ef.config(log, hf.executorID, token, cgroupRoot, identity, logger, activity)
 	if err != nil {
 		return err
+	}
+	if endpoint.socket != "" {
+		execCfg.Toolwrap, execCfg.Reaper = helper, reaper
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

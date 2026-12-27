@@ -12,6 +12,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolusers"
 )
 
+func TestTheHostServiceRunsOnlyTheInstalledBinaries(t *testing.T) {
+	t.Parallel()
+	helper, reaper, err := hostExecutorBinaries("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if helper != "/usr/local/libexec/legion/legion-toolwrap-p1" || reaper != "/usr/local/libexec/legion/legion-toolreap-p1" {
+		t.Fatalf("host binaries = %q, %q; want the versioned ones setup-host installs", helper, reaper)
+	}
+	if _, _, err := hostExecutorBinaries("/home/alice/legion-toolwrap", ""); err == nil || !strings.Contains(err.Error(), "--toolwrap is refused on a host") {
+		t.Fatalf("a --toolwrap of the caller's choice = %v; want the refusal", err)
+	}
+	if _, _, err := hostExecutorBinaries("", "/home/alice/legion-toolreap"); err == nil || !strings.Contains(err.Error(), "--toolreap is refused on a host") {
+		t.Fatalf("a --toolreap of the caller's choice = %v; want the refusal", err)
+	}
+}
+
 func TestHostPeerUsersJoinTheToolUsersAndTheirPeople(t *testing.T) {
 	t.Parallel()
 	users := map[string]toolusers.User{"alice": {Name: "alice", UID: 3000}, "bob": {Name: "bob", UID: 3001}}
