@@ -219,6 +219,7 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
+	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
 	for _, subject := range bus.SessionOwnSubjects(sessionID) {
 		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, readsEnd)
 		count += stored
