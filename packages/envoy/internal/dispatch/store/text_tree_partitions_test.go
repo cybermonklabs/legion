@@ -242,16 +242,6 @@ func TestAnEnsureMakesOnePartitionForItsVersion(t *testing.T) {
 	}
 }
 
-// The database's set of ensured versions (Store.TextTreeVersions, which Open makes) keeps the
-// versions it has made the partition of, and the shared pool and its display tree fill's pool,
-// each given that set, share it: a second ensureTextTreePartitionOnce of a version on either reads
-// the partitions no more and takes no key, so the database's catalog is read once for each
-// version. The shared pool is a traced copy of the store's, and the fill's pool is opened beside
-// it, so the test counts each read of the partitions on either (partitionReads). Another process
-// holds TextTreePartitionLockKey while they run, so an ensure that took the key again would wait
-// out textTreeEnsureLockTimeout and fail with 55P03. The controls are a full ensure of a version no
-// partition covers yet beside the same holder, which takes the key to make one and fails so, and
-// the fill's pool given a set of its own, whose ensure reads the partitions again.
 func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

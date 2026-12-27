@@ -1743,28 +1743,6 @@ var twoBuildCLIDir string
 
 const serverTag = "testhooks"
 
-// TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
-// test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
-// process of the signed-IAP pair (iap_fixture_entry_test.go). It sets the package's default
-// -parallel (dispatchTestParallelism) before parsing the command line, so an explicit -parallel
-// still wins, and opens each test's store under the cut decorator, as main opens the pool it
-// serves from (asof.WithCutDecorator). It starts selected builds, and, before running the tests,
-// makes Open's template and the package's two filled templates, the boot test's
-// (issueSessionsBootTemplate) and restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack),
-// under storetest.RunProcesses, so no test pays for them: made by that test's OpenFilled,
-// restoreTemplate's write and fill of the short specs would be in the test's own time. So making
-// it here saves no work: it moves 0.45 to 0.7 s of fixture preparation on the pod out of the
-// tests' own times. A named run such as dispatch_alone_test pays it too. The build comparisons
-// set lazyTemplatesEnv because none of their selected tests uses Open's template or either
-// filled template. The tests run through mergewindowtest.Run, whose origin each merge-window
-// harness copies. Before the templates, RunProcesses takes the binary's
-// slots of the test connection budget for its tests and for up to
-// testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
-// testlimits.FewestProcesses, and TestMain sizes dispatchSlots at the processes the take allows,
-// before any test reads it. A copy run as the server makes neither template and takes no slot: it
-// runs main and exits before RunProcesses. Only TestMain makes a server of a copy a test starts:
-// without it, such a copy runs the tests, each of which starts copies that run them again.
-// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal).
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {

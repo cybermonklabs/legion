@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Every session Dispatch opens on its database runs with JIT off (sessionSettings says why): the
-// shared pool, before and after the reset the migration runner gives a connection; each purpose
-// pool PurposePool.Open opens and the connections Hijack and Dedicated hand out; a pool or a
-// connection opened from Pool.Config or from a pooled connection's own configuration, as the server
-// process registry's pool, the migration runner's lock watch and the tests' own pools are; and the
-// connections of CheckVersions. The database is given jit = on as its own default
-// first, so a session that does not send the setting reads on whatever the server's default is,
-// and the control, a plain connection to the same database, must read on: a row that reads off
-// then reads what Dispatch sent.
 func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

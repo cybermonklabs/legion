@@ -116,9 +116,6 @@ func TestExclusiveFreesTheLeaseWhenThePassReturns(t *testing.T) {
 	}
 }
 
-// A callback stuck past serving shutdown does not keep the lease pool's close
-// (store.LeaseCallers.Close) waiting. Its session still excludes another process until the
-// callback returns, and the cancelled pass serves no period.
 func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

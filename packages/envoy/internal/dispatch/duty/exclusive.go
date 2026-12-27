@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// Leases is the slice of a connection pool a lease needs, named here so this package depends on no
-// store: *pgxpool.Pool satisfies it, and the one the server passes is a reservation of its lease
-// pool (LeasePoolName, store.LeaseCallers.For), a pool of its own so a pass that runs for minutes
-// holds none of the shared pool's connections.
 type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }

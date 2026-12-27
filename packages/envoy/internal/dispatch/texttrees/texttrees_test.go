@@ -348,13 +348,6 @@ func partitionOf(t *testing.T, database *store.Store, text string, mode pmdoc.Di
 	return table, true
 }
 
-// Two databases of one test process both store at one version, and both stores land: the set of
-// versions known to have a partition is each database's (store.Store.TextTreeVersions), so the
-// second database's first store makes its own partition before its insert rather than trusting the
-// first database's. Each test database is cloned from a template migrated from empty, whose legacy
-// partition covers no version, so every database needs its own. The second database's statements
-// are traced: an insert that Postgres refuses for want of a partition (23514) would mean the store
-// trusted a set it does not own and landed only through the retry after the refusal.
 func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
 	ctx := context.Background()
 	first, second := storetest.Open(t), storetest.Open(t)

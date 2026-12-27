@@ -247,28 +247,6 @@ func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, 
 	})
 }
 
-// A process killed with mention sends in flight - SIGKILL, an out-of-memory kill, a lost node -
-// leaves their attempts pending, each with its delivery intent pending under the claim its write
-// wrote, and the comment behind them the same. A kill releases no publisher hold, so the next
-// process on the database waits for the killed one's hold to lapse, which it reports within six
-// seconds of that process's last renewal (publisherHoldOptions in
-// internal/dispatch/outbox), and its relay then takes every pending intent: an attempt carrying
-// the claim its own intent carries is the relay's to take back (intentClaimHeldHere in
-// internal/dispatch/api), so nothing here waits a claim lease out or needs a delivery sweep.
-// Each comment reaches its recipients within a claim lease and a sweep interval of the kill, the
-// outer bound this test holds the deployment to. Each resend repeats an idempotency key the
-// listener has seen, so it is answered as a duplicate and not handed over again: every recipient is
-// handed each comment exactly once, and the next process resends each held send once. The killed
-// process's own retry can come first: its call to the listener has a window (envoy.CallWindow), and
-// a kill that lands after the window finds the send made again under its key. So the test counts
-// the sends the listener took by the kill and wants one more of each. Both processes take one
-// DISPATCH_SIGNING_KEY, as every process of a deployment does: the killed process's registry row is
-// still live when the next starts, and a key the next minted in its own data dir would hold its
-// start up to a live window, until that row lapsed (processes.Register).
-//
-// The test runs in parallel from its start and holds one process slot: the killed process has
-// exited before the next one starts, and the next waits out the hold's six seconds rather than a
-// claim lease, so there is no product minute to wait for.
 func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)

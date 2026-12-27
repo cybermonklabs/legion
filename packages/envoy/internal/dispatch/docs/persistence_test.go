@@ -435,10 +435,6 @@ func (p *mappedTestPersistence) artifactIDForRoom(room string) string {
 	return id
 }
 
-// The rooms pool a load uses belongs to the store that loads through it (PgVersioned's document
-// pools) and is released with it (Close). A load after that is an error - a caller that reaches one
-// has outlived its store - and never a nil-pool dereference, including when nothing had loaded a
-// room before the close.
 func TestLoadAfterClosingThePoolErrors(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
