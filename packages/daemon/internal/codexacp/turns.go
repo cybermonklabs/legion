@@ -28,8 +28,12 @@ type Turns struct {
 	home        string
 	dir, wanted string
 
+	took    func(ids ...string)
 	asking  sync.Mutex
 	awaited []acpbridge.Message
+	taken   []string
+	given   Given
+	unread  bool
 
 	mu      sync.Mutex
 	message string
@@ -45,6 +49,12 @@ func (t *Turns) Update(u acpclient.Update) {
 		return
 	}
 	t.Wakes.Update(u)
+	if t.asking.TryLock() {
+		if len(t.awaited) != 0 {
+			t.observe()
+		}
+		t.asking.Unlock()
+	}
 	if u.Kind != "agent_message_chunk" {
 		return
 	}
@@ -92,11 +102,15 @@ func (t *Turns) prompt(ctx context.Context, s promptedSession, m acpbridge.Messa
 	if m.Dir != "" {
 		t.wanted = m.Dir
 	}
-	if !t.follow(ctx, s) {
-		return acpbridge.Turn{Left: []acpbridge.Message{m}, Lost: true}, nil
-	}
+	open := t.follow(ctx, s)
 	t.asking.Lock()
-	t.awaited = []acpbridge.Message{m}
+	t.awaited = append(t.awaited, m)
+	if !open {
+		defer t.asking.Unlock()
+		turn := acpbridge.Turn{Lost: true}
+		turn.Taken, turn.Left = t.settle()
+		return turn, nil
+	}
 	t.asking.Unlock()
 	t.mu.Lock()
 	t.message = ""
@@ -107,14 +121,8 @@ func (t *Turns) prompt(ctx context.Context, s promptedSession, m acpbridge.Messa
 
 	t.asking.Lock()
 	defer t.asking.Unlock()
-	given := t.settle()
 	turn := acpbridge.Turn{Usage: ReadUsage(answer)}
-	if given != nil {
-		turn.Taken, turn.Left = sorted(t.awaited, given.Messages)
-	} else {
-		t.log.Error("codex: it is unknown which messages of this turn entered the conversation", "messages", ids(t.awaited))
-	}
-	t.awaited = nil
+	turn.Taken, turn.Left = t.settle()
 	t.mu.Lock()
 	turn.Text = t.text.String()
 	t.mu.Unlock()
@@ -123,7 +131,7 @@ func (t *Turns) prompt(ctx context.Context, s promptedSession, m acpbridge.Messa
 	case failed == nil:
 		return turn, nil
 	case errors.Is(failed, acpclient.ErrNotSent):
-		return acpbridge.Turn{}, failed
+		return t.withhold(turn, m), failed
 	case AgentLost(failed), errors.Is(failed, acpclient.ErrLost):
 		turn.Lost = true
 		return turn, nil
@@ -133,10 +141,16 @@ func (t *Turns) prompt(ctx context.Context, s promptedSession, m acpbridge.Messa
 	case ctx.Err() == nil:
 		turn.Failure = &acpbridge.TurnFailure{Message: failed.Error()}
 	}
-	if turn.Failure == nil && len(turn.Taken) == 0 {
-		return acpbridge.Turn{}, failed
+	if turn.Failure == nil && !slices.Contains(turn.Taken, m.ID) {
+		return t.withhold(turn, m), failed
 	}
 	return turn, nil
+}
+
+func (t *Turns) withhold(turn acpbridge.Turn, m acpbridge.Message) acpbridge.Turn {
+	t.taken = turn.Taken
+	t.awaited = slices.DeleteFunc(turn.Left, func(held acpbridge.Message) bool { return held.ID == m.ID })
+	return acpbridge.Turn{}
 }
 
 func (t *Turns) follow(ctx context.Context, s OpenSession) (open bool) {
@@ -192,32 +206,62 @@ func (t *Turns) Compact(ctx context.Context, s *acpclient.Session) error { retur
 
 func (t *Turns) compact(ctx context.Context, s Prompter) error {
 	t.TurnStarted()
-	defer t.settle()
-	return Compact(ctx, s)
+	err := Compact(ctx, s)
+	t.asking.Lock()
+	defer t.asking.Unlock()
+	t.finish()
+	return err
 }
 
-func (t *Turns) settle() *Given {
-	defer t.TurnEnded()
+func (t *Turns) finish() {
+	t.observe()
+	t.Given(t.given.Ends...)
+	t.TurnEnded()
+	t.given = Given{}
+}
+
+func (t *Turns) observe() {
 	given, err := t.uptake.Read()
 	if err != nil {
-		t.log.Error("codex: what reached the model cannot be read", "error", err)
-		return nil
+		if !t.unread {
+			t.log.Error("codex: what reached the model cannot be read", "error", err)
+		}
+		t.unread = true
+		return
 	}
-	t.Given(given.Ends...)
-	return &given
+	t.unread = false
+	t.given.Ends = append(t.given.Ends, given.Ends...)
+	t.given.Messages = append(t.given.Messages, given.Messages...)
+	var taken []string
+	t.awaited = slices.DeleteFunc(t.awaited, func(m acpbridge.Message) bool {
+		text, _ := textOf(m)
+		at := slices.Index(t.given.Messages, text)
+		if at < 0 {
+			return false
+		}
+		t.given.Messages = slices.Delete(t.given.Messages, at, at+1)
+		taken = append(taken, m.ID)
+		return true
+	})
+	if len(taken) == 0 {
+		return
+	}
+	t.taken = append(t.taken, taken...)
+	if t.took != nil {
+		t.took(taken...)
+	}
 }
 
-func sorted(messages []acpbridge.Message, entered []string) (taken []string, left []acpbridge.Message) {
-	entered = slices.Clone(entered)
-	for _, m := range messages {
-		text, _ := textOf(m)
-		at := slices.Index(entered, text)
-		if at < 0 {
-			left = append(left, m)
-			continue
-		}
-		entered = slices.Delete(entered, at, at+1)
-		taken = append(taken, m.ID)
+func (t *Turns) settle() (taken []string, left []acpbridge.Message) {
+	t.finish()
+	taken, left = t.taken, t.awaited
+	if t.unread {
+		t.log.Error("codex: it is unknown which messages of this turn entered the conversation", "messages", ids(left))
+		left = nil
+	}
+	t.taken, t.awaited = nil, nil
+	if len(left) == 0 {
+		left = nil
 	}
 	return taken, left
 }

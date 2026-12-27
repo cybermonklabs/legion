@@ -139,8 +139,15 @@ func (r reopener) Resume(ctx context.Context, id acp.SessionId, request acpclien
 }
 
 // Turns runs the turns of that thread. Codex starts no turn by itself, so host hears nothing.
-func (l *Launch) Turns(log *slog.Logger, adapter int, _ acpbridge.Host) (acpbridge.Turns, error) {
-	return l.turns(log, adapter)
+func (l *Launch) Turns(log *slog.Logger, adapter int, host acpbridge.Host) (acpbridge.Turns, error) {
+	turns, err := l.turns(log, adapter)
+	if err != nil {
+		return nil, err
+	}
+	if hears, ok := host.(interface{ Took(ids ...string) }); ok {
+		turns.took = hears.Took
+	}
+	return turns, nil
 }
 
 func (l *Launch) turns(log *slog.Logger, adapter int) (*Turns, error) {

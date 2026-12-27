@@ -236,6 +236,158 @@ func TestATurnThatEndsBeforeItsSteerIsAnsweredStillAccountsForIt(t *testing.T) {
 	}
 }
 
+func TestASteerThatNoTurnTookIsAccountedForByTheNextTurn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		entered     []string
+		taken, left []string
+	}{
+		"it never entered":            {nil, []string{"prompt"}, []string{"late"}},
+		"it entered beside a compact": {[]string{"late text"}, []string{"late", "prompt"}, []string{}},
+	} {
+		f := newTurns(t)
+		unknown := &scriptedSession{steer: func(string) error { return acpclient.ErrSteerUnknown }}
+		if err := f.steer(t.Context(), unknown, say("late", "late text")); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.compact(t.Context(), &scriptedSession{answer: well, during: func() { f.entered(t, tc.entered...) }}); err != nil {
+			t.Fatal(err)
+		}
+		turn := f.run(t, &scriptedSession{answer: well, during: func() { f.entered(t, "work") }}, "work")
+		if !slices.Equal(turn.Taken, tc.taken) || !slices.Equal(ids(turn.Left), tc.left) {
+			t.Errorf("%s: taken %q and left out %q, want %q and %q", name, turn.Taken, ids(turn.Left), tc.taken, tc.left)
+		}
+	}
+}
+
+func TestAHeldMessageOutlivesAPromptThatNoTurnTook(t *testing.T) {
+	t.Parallel()
+	f := newTurns(t)
+	unknown := &scriptedSession{steer: func(string) error { return acpclient.ErrSteerUnknown }}
+	for _, m := range []acpbridge.Message{say("late", "late text"), say("in", "it entered")} {
+		if err := f.steer(t.Context(), unknown, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.entered(t, "it entered")
+	for _, refusal := range []error{&acp.RequestError{Code: -32002, Message: "Session not found"}, errors.Join(acpclient.ErrNotSent, context.Canceled)} {
+		if turn, err := f.prompt(t.Context(), &scriptedSession{err: refusal}, say("refused", "work")); err == nil {
+			t.Fatalf("the prompt is the turn %+v", turn)
+		}
+	}
+	turn := f.run(t, &scriptedSession{answer: well, during: func() { f.entered(t, "work") }}, "work")
+	if !slices.Equal(turn.Taken, []string{"in", "prompt"}) || !slices.Equal(ids(turn.Left), []string{"late"}) {
+		t.Errorf("the next turn took %q and left out %q", turn.Taken, ids(turn.Left))
+	}
+}
+
+func TestTheSenderHearsDuringTheTurnThatItsMessageWasTaken(t *testing.T) {
+	t.Parallel()
+	f := newTurns(t)
+	var heard []string
+	f.took = func(ids ...string) { heard = append(heard, ids...) }
+	works := func() { f.Update(recordedUpdate(t, "command-spawned")) }
+	expect := func(when string, want ...string) {
+		t.Helper()
+		if !slices.Equal(heard, want) {
+			t.Errorf("%s the sender heard of %q, want %q", when, heard, want)
+		}
+	}
+	session := &scriptedSession{answer: well}
+	session.during = func() {
+		works()
+		expect("before anything entered,", []string{}...)
+		f.entered(t, "work")
+		works()
+		expect("after the prompt entered,", "prompt")
+		if err := f.steer(t.Context(), session, say("steer", "a")); err != nil {
+			t.Error(err)
+		}
+		works()
+		expect("before the steer entered,", "prompt")
+		f.entered(t, "a")
+		works()
+		works()
+		expect("after the steer entered,", "prompt", "steer")
+		if err := f.steer(t.Context(), session, say("last", "b")); err != nil {
+			t.Error(err)
+		}
+		f.entered(t, "b")
+	}
+	turn := f.run(t, session, "work")
+	expect("at the end of the turn,", "prompt", "steer", "last")
+	if !slices.Equal(turn.Taken, []string{"prompt", "steer", "last"}) || len(turn.Left) != 0 {
+		t.Errorf("the turn took %q and left out %q", turn.Taken, ids(turn.Left))
+	}
+}
+
+func TestAnEndThatWasReadEarlyInItsTurnStaysGiven(t *testing.T) {
+	t.Parallel()
+	f := newTurns(t)
+	turn := f.run(t, &scriptedSession{answer: well, during: func() {
+		f.Update(recordedUpdate(t, "command-spawned"))
+		f.Update(recordedUpdate(t, "command-completed"))
+		appendTo(t, f.commands, "call_bg_6\n")
+		f.Update(recordedUpdate(t, "command-completed"))
+		f.Update(recordedUpdate(t, "command-completed"))
+		f.entered(t, "work")
+	}}, "work")
+	if text, due := f.Due(); due || !slices.Equal(turn.Taken, []string{"prompt"}) {
+		t.Errorf("the model read the output in the turn %+v, and Due() = %q", turn, text)
+	}
+}
+
+func TestWhatOneTurnReadIsNotCountedForTheNext(t *testing.T) {
+	t.Parallel()
+	f := newTurns(t)
+	f.run(t, &scriptedSession{answer: well, during: func() {
+		f.entered(t, "work", "same words")
+		appendTo(t, f.commands, "call_bg_6\n")
+	}}, "work")
+	turn := f.run(t, &scriptedSession{answer: well, during: func() {
+		f.Update(recordedUpdate(t, "command-spawned"))
+		f.Update(recordedUpdate(t, "command-completed"))
+	}}, "same words")
+	if len(turn.Taken) != 0 || !slices.Equal(ids(turn.Left), []string{"prompt"}) {
+		t.Errorf("the text of an earlier turn counts for this one: taken %q, left out %q", turn.Taken, ids(turn.Left))
+	}
+	if _, due := f.Due(); !due {
+		t.Error("an end that an earlier turn was given drops this turn's")
+	}
+}
+
+func TestAnUpdateDoesNotWaitForTheSteerThatWaitsForIt(t *testing.T) {
+	t.Parallel()
+	f := newTurns(t)
+	session := &scriptedSession{answer: well, steer: func(string) error {
+		handled := make(chan struct{})
+		go func() {
+			f.Update(recordedUpdate(t, "command-spawned"))
+			close(handled)
+		}()
+		select {
+		case <-handled:
+			return nil
+		case <-time.After(10 * time.Second):
+			return errors.New("the client answers a steer only after the updates before it, and one of them waits for the steer")
+		}
+	}}
+	session.during = func() {
+		f.entered(t, "work", "a")
+		if err := f.steer(t.Context(), session, say("steer", "a")); err != nil {
+			t.Error(err)
+		}
+	}
+	started := time.Now()
+	turn := f.run(t, session, "work")
+	if time.Since(started) > 5*time.Second {
+		t.Error("the update and the steer waited for each other")
+	}
+	if !slices.Equal(turn.Taken, []string{"prompt", "steer"}) {
+		t.Errorf("the turn took %q", turn.Taken)
+	}
+}
+
 func TestATurnTellsAModelsFailureFromADeadCodex(t *testing.T) {
 	t.Parallel()
 	refused := &acp.RequestError{Code: -32603, Message: "Internal error", Data: json.RawMessage(`{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":529}}}`)}
@@ -336,10 +488,13 @@ func TestASessionThatDoesNotOpenAgainIsLost(t *testing.T) {
 	f, codex := newTurns(t), newMovingCodex(t)
 	f.agent, f.home, f.dir = codex, codex.home, "/launch"
 	codex.next, codex.resumeErr = nil, errors.New("refused")
+	if err := f.steer(t.Context(), &scriptedSession{steer: func(string) error { return acpclient.ErrSteerUnknown }}, say("late", "a")); err != nil {
+		t.Fatal(err)
+	}
 	m := say("prompt", "work")
 	m.Dir = t.TempDir()
 	turn, err := f.prompt(t.Context(), movedSession{&scriptedSession{during: func() { t.Error("a turn started in a closed session") }}, codex}, m)
-	if err != nil || !turn.Lost || !slices.Equal(ids(turn.Left), []string{"prompt"}) {
+	if err != nil || !turn.Lost || !slices.Equal(ids(turn.Left), []string{"late", "prompt"}) {
 		t.Errorf("the turn is %+v, %v", turn, err)
 	}
 }
