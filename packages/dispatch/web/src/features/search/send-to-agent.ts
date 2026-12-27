@@ -1,3 +1,5 @@
+import { failedSendText } from "@legion/contracts/dispatch-api-constants";
+
 import { api } from "../../api/client";
 import type { Message } from "../../api/types";
 import { deliveryOutcomeState } from "../conversation/delivery";
@@ -43,7 +45,10 @@ export function sendToAgentOutcome(message: Message | null): SendToAgentOutcome 
   if (attempt === undefined) return { kind: "sent" };
   const state = deliveryOutcomeState(attempt.state);
   if (state === "failed") {
-    return { kind: "refused", refusal: attempt.error ?? "Dispatch gave no reason." };
+    return {
+      kind: "refused",
+      refusal: failedSendText(attempt.error ?? "Dispatch gave no reason.", attempt),
+    };
   }
   if (state === "pending") return { kind: "pending", messageId: message.id };
   return { kind: state };

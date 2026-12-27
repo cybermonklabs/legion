@@ -1,6 +1,7 @@
 import {
   DELETED_POST_DELIVERY_ERROR,
   type DeliveryAttemptState,
+  failedSendText,
 } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
@@ -58,8 +59,10 @@ export interface TargetedMessageAttempt {
   readonly delivery: MessageDeliveryMode;
   readonly duplicate?: boolean;
   readonly error?: string | null;
+  readonly firstTriedAt?: string | undefined;
   readonly keptForRole?: boolean;
   readonly state: DeliveryAttemptState;
+  readonly stoppedAt?: string | undefined;
   readonly targetName?: AgentPart;
   readonly withdrawnAt?: string | null;
 }
@@ -68,10 +71,14 @@ export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): 
   return deliveries.at(-1)?.acceptedAs === "user_turn";
 }
 
-function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
-  return attempt.error === DELETED_POST_DELIVERY_ERROR
-    ? endedByDeleteText
-    : `Failed: ${attempt.error ?? "delivery failed"}`;
+function failedText(
+  attempt: Pick<TargetedMessageAttempt, "error" | "firstTriedAt" | "stoppedAt">
+): string {
+  if (attempt.error === DELETED_POST_DELIVERY_ERROR) return endedByDeleteText;
+  return `Failed: ${failedSendText(attempt.error ?? "delivery failed", {
+    first_tried_at: attempt.firstTriedAt,
+    stopped_at: attempt.stoppedAt,
+  })}`;
 }
 
 const WITHDRAWN = "A stop withdrew this message before it ran.";

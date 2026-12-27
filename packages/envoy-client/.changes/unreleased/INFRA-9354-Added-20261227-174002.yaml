@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch read` of a comment or a message prints a line for each delivery attempt that failed, with
+  its target, its reason, and when Dispatch first tried it and stopped.
+time: 2026-12-27T17:40:02Z
+custom:
+  Issue: INFRA-9354

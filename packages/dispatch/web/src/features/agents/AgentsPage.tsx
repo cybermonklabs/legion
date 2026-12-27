@@ -271,6 +271,9 @@ function AgentTargetedMessage({
         <>
           <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnCanvas}`}>
             <AgentName actor={read.message.author} className="font-semibold" inline />
+            {read.message.target?.startsWith("role:") ? (
+              <span className="break-words">to {read.message.target}</span>
+            ) : null}
             <span>
               <Timestamp at={read.message.created_at} />
               <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />

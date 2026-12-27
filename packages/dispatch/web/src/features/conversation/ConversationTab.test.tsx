@@ -779,6 +779,54 @@ test("a mention its session answered with an error is pointed at a new comment, 
   }
 });
 
+test("a failed mention says why, when Dispatch first tried it and when it stopped", async () => {
+  const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+  const failed = (session: string, over: Partial<CommentDelivery>): CommentDelivery =>
+    mentionAttempt({
+      created_at: "2026-12-20T10:01:00Z",
+      error: `${session} failed`,
+      session_id: session,
+      target: `session:${session}`,
+      ...over,
+    });
+  const sessions = ["tried", "untried", "earlier", "deleted"];
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@tried and the others, take a look",
+        deliveries: [
+          failed("tried", times),
+          failed("untried", { stopped_at: times.stopped_at }),
+          failed("earlier", {}),
+          failed("deleted", { ...times, error: DELETED_POST_DELIVERY_ERROR }),
+        ],
+        mentions: sessions.map((session) => ({
+          delivery: "steer",
+          session_id: session,
+          target: `session:${session}`,
+        })),
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent)
+    ).toEqual([
+      "session:tried… · failed · tried failed. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
+      "session:untried… · failed · untried failed. Dispatch never tried it, and stopped at 10:02 UTC on 28 December.",
+      "session:earlier… · failed · earlier failed",
+      "session:deleted… · Ended by the post's delete",
+    ]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
   const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };

@@ -682,6 +682,34 @@ export const RECEIPT_TIMEOUT_CAUSE =
  */
 export const DELETED_POST_DELIVERY_ERROR = "ended by the post's delete";
 
+function utcMoment(time: string): string {
+  const at = new Date(time);
+  const day = at.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+  return `${at.toISOString().slice(11, 16)} UTC on ${day}`;
+}
+
+/**
+ * Why a send failed, and, where Dispatch kept the times of the attempt, when it first tried it
+ * and when it stopped. The dashboard and the `dispatch` command both read a failed attempt by
+ * these words. An attempt that the post's delete ended gives its reason alone: the delete says
+ * when it ended.
+ */
+export function failedSendText(
+  reason: string,
+  attempt: {
+    readonly first_tried_at?: string | null | undefined;
+    readonly stopped_at?: string | null | undefined;
+  }
+): string {
+  if (attempt.stopped_at == null || reason === DELETED_POST_DELIVERY_ERROR) return reason;
+  const stopped = `stopped at ${utcMoment(attempt.stopped_at)}.`;
+  const times =
+    attempt.first_tried_at == null
+      ? `Dispatch never tried it, and ${stopped}`
+      : `First tried at ${utcMoment(attempt.first_tried_at)}, ${stopped}`;
+  return `${reason}${/[.!?]$/.test(reason) ? "" : "."} ${times}`;
+}
+
 /**
  * The cause a delivery attempt records when the listener answered its send 503 with the code that
  * says the message may be stored (`maybe_stored`): the listener published it and the message bus

@@ -869,7 +869,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			status = http.StatusCreated
 		}
 	case input.Error != nil && attempt.State == "failed":
-		response = attempt
+		timed, err := timedMessageAttempt(r.Context(), tx, attempt)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		response = timed
 	case input.Error != nil:
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set state = 'failed', error = $3 where message_id = $1 and attempt = $2
@@ -1081,9 +1086,13 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 }
 
 func loadMessageDeliveryAttempt(ctx context.Context, q queryer, messageID string, attempt int) (model.MessageDelivery, error) {
-	return scanMessageDelivery(q.QueryRow(ctx, `
+	read, err := scanMessageDelivery(q.QueryRow(ctx, `
 		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
 	`, messageID, attempt))
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
+	return timedMessageAttempt(ctx, q, read)
 }
 
 func (s *server) loadMessageDeliveries(ctx context.Context, q queryer, messageIDs []string) (map[string][]model.MessageDelivery, error) {
@@ -1109,7 +1118,18 @@ func (s *server) loadMessageDeliveries(ctx context.Context, q queryer, messageID
 		}
 		deliveries[delivery.MessageID] = append(deliveries[delivery.MessageID], delivery)
 	}
-	return deliveries, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	var failed []failedAttempt
+	for _, attempts := range deliveries {
+		failed = appendFailedMessageAttempts(failed, attempts)
+	}
+	if err := loadMessageAttemptTimes(ctx, q, failed); err != nil {
+		return nil, err
+	}
+	return deliveries, nil
 }
 
 func (s *server) hydrateWrittenMessage(ctx context.Context, q queryer, message *model.Message) error {

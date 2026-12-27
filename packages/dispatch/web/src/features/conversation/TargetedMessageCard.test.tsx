@@ -10,6 +10,7 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
@@ -284,6 +285,51 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
   } finally {
     standing.unmount();
+  }
+});
+
+test("a failed attempt says why, when Dispatch first tried it and when it stopped", () => {
+  const failed = (number: number, over: Partial<MessageDelivery>): MessageDelivery => ({
+    ...messageDeliveryFields(),
+    attempt: number,
+    created_at: "2026-12-27T10:01:00Z",
+    delivery: "steer",
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} s1`,
+    message_id: "message-1",
+    reply_id: null,
+    session_id: "planner",
+    state: "failed",
+    ...over,
+  });
+  const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+  const attempts = deliveryAttempts(
+    [
+      failed(1, { error: "not sent", stopped_at: times.stopped_at }),
+      failed(2, {}),
+      failed(3, { ...times, error: DELETED_POST_DELIVERY_ERROR }),
+      failed(4, times),
+    ],
+    "planner",
+    "session:planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(
+      screen.getByText(
+        `Failed: ${NO_LIVE_SESSION} s1. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.`,
+        { exact: false }
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getAllByText("Attempt", { exact: false }).map((line) => line.textContent)
+    ).toEqual([
+      "Attempt 1: Failed: not sent. Dispatch never tried it, and stopped at 10:02 UTC on 28 December.",
+      `Attempt 2: Failed: ${NO_LIVE_SESSION} s1`,
+      "Attempt 3: Ended by the post's delete",
+    ]);
+  } finally {
+    view.unmount();
   }
 });
 

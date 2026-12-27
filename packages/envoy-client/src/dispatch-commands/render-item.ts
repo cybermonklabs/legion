@@ -5,15 +5,23 @@ import type {
   AskWithTrees,
   BlockPath,
   Comment,
+  CommentDelivery,
   CommentRead,
   GraphEdge,
   GraphReferences,
+  Message,
+  MessageDelivery,
   MessageRead,
   OpenAsk,
   OpenAsksResponse,
   PostHistoryRead,
 } from "@legion/contracts";
-import { actorActText, encodeBlockId, POST_HISTORY_PAGE_LIMIT } from "@legion/contracts";
+import {
+  actorActText,
+  encodeBlockId,
+  failedSendText,
+  POST_HISTORY_PAGE_LIMIT,
+} from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "../ask-answer";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
@@ -209,6 +217,31 @@ function postBodyLines(
   ];
 }
 
+function failedAttemptLine(
+  target: string,
+  attempt: Pick<
+    CommentDelivery | MessageDelivery,
+    "attempt" | "error" | "first_tried_at" | "state" | "stopped_at"
+  >
+): string[] {
+  if (attempt.state !== "failed") return [];
+  const reason = failedSendText(attempt.error ?? "no reason was recorded", attempt);
+  return [`Attempt ${attempt.attempt} to ${target} failed: ${reason}`];
+}
+
+function failedCommentAttemptLines({ deliveries }: Pick<Comment, "deliveries">): string[] {
+  return (deliveries ?? []).flatMap((attempt) => failedAttemptLine(attempt.target, attempt));
+}
+
+function failedMessageAttemptLines({
+  deliveries,
+  target,
+}: Pick<Message, "deliveries" | "target">): string[] {
+  return (deliveries ?? []).flatMap((attempt) =>
+    failedAttemptLine(target ?? `session:${attempt.session_id}`, attempt)
+  );
+}
+
 export function postHistorySummary(
   kind: "Comment" | "Message",
   ref: string,
@@ -246,6 +279,7 @@ export function commentSummary(
     ...anchorLines(comment),
     ...replyBlockLines(comment, asOf),
     ...postBodyLines(comment, asOf),
+    ...failedCommentAttemptLines(comment),
   ];
   const chain = (replies ?? []).flatMap((reply) => [
     `${reply.id} · ${actorText(reply.author)}`,
@@ -253,6 +287,7 @@ export function commentSummary(
     ...replyBlockLines(reply, asOf),
     ...(reply.answers != null && reply.answers !== comment.id ? [`Answers: ${reply.answers}`] : []),
     ...postBodyLines(reply, asOf),
+    ...failedCommentAttemptLines(reply),
   ]);
   return [
     "Comment:",
@@ -348,11 +383,13 @@ export function messageSummary(
     `${message.id} · ${actorText(message.author)}`,
     ...replyBlockLines(message, asOf),
     ...postBodyLines(message, asOf),
+    ...failedMessageAttemptLines(message),
   ];
   const chain = (replies ?? []).flatMap((reply) => [
     `${reply.id} · ${actorText(reply.author)}`,
     ...replyBlockLines(reply, asOf),
     ...postBodyLines(reply, asOf),
+    ...failedMessageAttemptLines(reply),
   ]);
   return [
     "Message:",

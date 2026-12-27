@@ -87,6 +87,14 @@ func (s *server) relayIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
+	if intent.FirstTriedAt == nil {
+		if _, err := s.deps.Store.Pool.Exec(ctx, stampFirstTrySQL, intent.ID); err != nil {
+			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+				return model.IntentOutcome{}, undoErr
+			}
+			return model.IntentOutcome{}, err
+		}
+	}
 	outcome := s.sendResolvedDelivery(ctx, send)
 	fence.Answered()
 
@@ -265,6 +273,9 @@ func (s *server) settleRelayIntent(
 		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, intentState, lastError, receiptID)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
 			model.DeliverySettledChannel, intent.ID)
+		if intent.PostKind == model.IntentPostComment && intentState == model.IntentFailed && !wrote {
+			b.Queue("mark the comment whose attempt failed before its intent ended", markCommentListSQL, intent.PostID)
+		}
 		return nil
 	}); err != nil {
 		return model.IntentOutcome{}, err
@@ -308,6 +319,13 @@ const settleIntentSQL = `
 		    next_attempt_at = null,
 		    receipt_event_id = $4
 		where id = $1 and state = 'pending'`
+
+const stampFirstTrySQL = `
+		update delivery_intents set first_tried_at = now()
+		where id = $1 and state = 'pending' and first_tried_at is null`
+
+const markCommentListSQL = `
+		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`
 
 func attemptStateToIntentState(state string) string {
 	switch state {
@@ -455,8 +473,7 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 		),
 		upd as (
 			update delivery_intents
-			set claimed_at = (select claimed_at from att),
-			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))
+			set claimed_at = (select claimed_at from att)
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
 		)
 		select ` + columns + ` from att`

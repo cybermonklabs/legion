@@ -5,6 +5,7 @@ import {
   ARTIFACT_NAME_EXISTS_RULE,
   type Artifact,
   type BlockPath,
+  DELETED_POST_DELIVERY_ERROR,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
@@ -17464,6 +17465,123 @@ describe("executeDispatchTool", () => {
       "comment-4 · session reviewer-1",
       "Body: Agreed",
       "Referenced by:",
+      "- none",
+    ]);
+  });
+
+  test("a read of a comment and of a message prints each failed attempt with its reason and its times", async () => {
+    const id = "22222222-2222-4222-8222-222222222222";
+    const failed = (fields: Record<string, unknown>) => ({
+      attempt: 1,
+      delivery: "steer",
+      session_id: "s1",
+      envelope_id: null,
+      state: "failed",
+      reply_id: null,
+      created_at: "2026-12-27T10:01:00Z",
+      ...fields,
+    });
+    const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+    const post = (fields: Record<string, unknown>) => ({
+      issue_key: "DSP-1",
+      author: { kind: "user", id: "sami" },
+      body: "Look at this.",
+      created_at: "2026-12-27T10:01:00Z",
+      ...fields,
+    });
+    const answers: Record<string, unknown> = {
+      [`/api/v1/comments/${id}`]: {
+        comment: post({
+          id,
+          deliveries: [
+            failed({ target: "session:s1", error: "no live session s1", ...times }),
+            failed({ target: "session:s1", attempt: 2, state: "sent", error: null }),
+            failed({ target: "session:s2", error: "not sent", stopped_at: times.stopped_at }),
+            failed({ target: "session:s3", error: "side turn failed" }),
+            failed({ target: "session:s4", error: DELETED_POST_DELIVERY_ERROR, ...times }),
+          ],
+        }),
+        replies: [
+          post({
+            id: "comment-3",
+            deliveries: [failed({ target: "role:reviewer", error: "refused.", ...times })],
+          }),
+        ],
+      },
+      [`/api/v1/issues/DSP-1/messages/${id}`]: {
+        message: post({
+          id,
+          target: "session:s1",
+          deliveries: [
+            failed({ error: "no live session s1", ...times }),
+            failed({ attempt: 2, state: "queued", error: null }),
+          ],
+        }),
+        replies: [],
+      },
+      [`/api/v1/messages/${id}`]: {
+        message: post({
+          id,
+          issue_key: null,
+          target: "role:reviewer",
+          deliveries: [
+            failed({ error: "no live session s1", ...times }),
+            failed({ attempt: 2, session_id: "", error: "no session holds it", ...times }),
+          ],
+        }),
+        replies: [],
+      },
+      "/api/v1/references": emptyGraph("comment"),
+    };
+    const read = (
+      kind: string,
+      args: Record<string, string> = { ref: `dispatch://DSP-1/${kind}/${id}` }
+    ) =>
+      executeDispatchTool({
+        tool: "dispatch_read",
+        args,
+        sessionId: "s1",
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async (url: RequestInfo | URL): Promise<Response> => {
+          const answer = answers[new URL(String(url)).pathname];
+          if (answer === undefined) throw new Error(`unexpected request: ${url}`);
+          return response(answer);
+        }) as typeof fetch,
+      });
+
+    expect((await read("comment")).text.split("\n").slice(0, 12)).toEqual([
+      "Comment:",
+      `${id} · user sami`,
+      "Body: Look at this.",
+      "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
+      "Attempt 1 to session:s2 failed: not sent. Dispatch never tried it, and stopped at 10:02 UTC on 28 December.",
+      "Attempt 1 to session:s3 failed: side turn failed",
+      `Attempt 1 to session:s4 failed: ${DELETED_POST_DELIVERY_ERROR}`,
+      "Reply chain:",
+      "comment-3 · user sami",
+      "Body: Look at this.",
+      "Attempt 1 to role:reviewer failed: refused. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
+      "Referenced by:",
+    ]);
+    expect((await read("message")).text.split("\n").slice(0, 6)).toEqual([
+      "Message:",
+      `${id} · user sami`,
+      "Body: Look at this.",
+      "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
+      "Reply chain:",
+      "- none",
+    ]);
+    expect((await read("message", { message: id })).text.split("\n").slice(0, 7)).toEqual([
+      "Message:",
+      `${id} · user sami`,
+      "Body: Look at this.",
+      "Attempt 1 to role:reviewer failed: no live session s1. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
+      "Attempt 2 to role:reviewer failed: no session holds it. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
+      "Reply chain:",
       "- none",
     ]);
   });

@@ -572,6 +572,11 @@ role. Start the comment with `/btw` or `/aside` followed by a space to choose ho
 receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
 
+A failed delivery says why it failed, when Dispatch first tried it and when it stopped, with both times in UTC.
+If Dispatch never tried it, the delivery says so.
+A comment's mention, a message to an agent and each recipient of a broadcast all read this way.
+A delivery that failed after Dispatch had sent it, such as one its session answered with an error, shows its reason alone.
+
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.

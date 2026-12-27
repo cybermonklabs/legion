@@ -3481,6 +3481,9 @@ type CommentDelivery struct {
 	ResolveError *string   `json:"resolve_error"`
 	ReplyID      *string   `json:"reply_id"`
 	CreatedAt    time.Time `json:"created_at"`
+
+	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt. Left out where Dispatch never tried it, and wherever stopped_at is."`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch stopped trying to send this failed attempt. Left out where the attempt has not failed, where it failed after its send, and where Dispatch did not keep the time."`
 }
 
 // CommentDeliveryEventPayload is the durable outcome of one mention delivery attempt.
@@ -3816,6 +3819,9 @@ type MessageDelivery struct {
 	AcceptedAt  *time.Time `json:"accepted_at"`
 	AcceptedAs  *string    `json:"accepted_as"`
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+
+	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt. Left out where Dispatch never tried it, and wherever stopped_at is."`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch stopped trying to send this failed attempt. Left out where the attempt has not failed, where it failed after its send, and where Dispatch did not keep the time."`
 }
 
 const connectedOnlyMark = "connected_only"

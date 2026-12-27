@@ -299,10 +299,18 @@ test("a stranded send older than the duplicate window is not promised a single d
 });
 
 test("a failed attempt offers the same-mode retry and the mode changes", async () => {
-  const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
+  const failed = attempt({
+    error: NO_LIVE_SESSION,
+    first_tried_at: "2026-12-27T10:02:30Z",
+    state: "failed",
+    stopped_at: "2026-12-27T10:02:42Z",
+  });
   const page = renderBroadcast(broadcast([failed]));
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
+    expect(row).toHaveTextContent(
+      `Failed: ${NO_LIVE_SESSION}. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 27 December.`
+    );
     const buttons = within(row)
       .getAllByRole("button")
       .map((button) => button.textContent);

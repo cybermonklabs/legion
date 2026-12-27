@@ -2733,6 +2733,58 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
   }
 });
 
+test("a message to a role that nobody took names the role on the row of the session its send named", async () => {
+  const user = userEvent.setup();
+  const failed = {
+    ...messageDeliveryFields(),
+    attempt: 1,
+    created_at: "2026-12-27T10:02:00Z",
+    delivery: "steer",
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} planner-session`,
+    first_tried_at: "2026-12-27T10:02:30Z",
+    reply_id: null,
+    session_id: "planner-session",
+    state: "failed",
+    stopped_at: "2026-12-28T10:02:42Z",
+  } as const;
+  const page = renderAgents({
+    messages: [
+      {
+        message: message("Can this ship?", {
+          deliveries: [{ ...failed, message_id: "message-1" }],
+          target: "role:reviewer",
+        }),
+        replies: [],
+      },
+      {
+        message: message("Where is the dashboard?", {
+          deliveries: [{ ...failed, message_id: "message-2" }],
+          id: "message-2",
+        }),
+        replies: [],
+      },
+    ],
+  });
+
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    const turnOf = async (body: string) =>
+      (await within(planner).findByText(body)).closest("[data-turn]")?.textContent;
+    const toRole = await turnOf("Can this ship?");
+    expect(toRole).toContain("to role:reviewer");
+    expect(toRole).toContain(
+      `Failed: ${NO_LIVE_SESSION} planner-session. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.`
+    );
+    await user.click(within(planner).getByRole("button", { name: "Show 1 older" }));
+    expect(await turnOf("Where is the dashboard?")).not.toContain("role:");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("a root targeted-message retry on the Agents page checks the role's current holder after a handoff", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {

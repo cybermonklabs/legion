@@ -39,8 +39,10 @@ export function deliveryAttempts(
       delivery: deliveryMode(attempt.delivery) ?? "steer",
       duplicate: attempt.duplicate,
       error: attempt.error,
+      firstTriedAt: attempt.first_tried_at,
       keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
       state,
+      stoppedAt: attempt.stopped_at,
       targetName:
         attempt.session_id === ""
           ? targetName

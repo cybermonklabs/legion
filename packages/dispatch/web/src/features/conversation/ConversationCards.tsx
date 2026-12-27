@@ -1,4 +1,7 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  failedSendText,
+} from "@legion/contracts/dispatch-api-constants";
 import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
 import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
@@ -572,6 +575,8 @@ function CommentDeliveryList({
         const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
+        const failure =
+          delivery.error === null || ended ? undefined : failedSendText(delivery.error, delivery);
         return (
           <li
             className="flex flex-wrap items-center gap-x-2"
@@ -593,9 +598,9 @@ function CommentDeliveryList({
               ) : (
                 delivery.state
               )}
-              {delivery.error === null || ended
+              {failure === undefined
                 ? ""
-                : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
+                : ` · ${guidance === undefined ? failure : withGuidance(failure, guidance)}`}
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
             {!canRetry || !safeRetry ? null : (

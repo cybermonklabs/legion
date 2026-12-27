@@ -280,6 +280,9 @@ test.each([
               ...pending,
               envelope_id: state === "failed" ? null : "envelope-one",
               error,
+              ...(error === null
+                ? {}
+                : { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-27T10:02:42Z" }),
               session_id: session,
               state,
             },
@@ -317,7 +320,11 @@ test.each([
       await waitFor(() =>
         expect(screen.getByTestId("search-send-to-agent-said").textContent).toContain(text)
       );
-      if (error !== null) expect(screen.getByRole("alert").textContent).toContain(error);
+      if (error !== null) {
+        expect(screen.getByRole("alert").textContent).toEndWith(
+          `: ${error} First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 27 December.`
+        );
+      }
       expect(bar.createAgentMessage).toHaveBeenCalledTimes(1);
     } finally {
       getMessage.mockRestore();
