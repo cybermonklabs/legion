@@ -134,6 +134,8 @@ const STRANGER = sessionUser("sess-protocol-stranger");
 const DUAL_ORIGIN = sessionUser("sess-protocol-dual-origin");
 const DEAD_GONE = sessionUser("sess-protocol-dead-gone");
 const DEAD_BAD = sessionUser("sess-protocol-dead-bad");
+const DEAD_BAD_RESTART = sessionUser("sess-protocol-dead-bad-restart");
+const DEAD_HELD = sessionUser("sess-protocol-dead-held");
 const DEAD_RETRIED = sessionUser("sess-protocol-dead-retried");
 const DEAD_RESTORED = sessionUser("sess-protocol-dead-restored");
 const DEAD_RETIRED = sessionUser("sess-protocol-dead-retired");
@@ -339,23 +341,24 @@ function recording(host: HostStandIn): {
       });
       sessions.push(session);
       await caughtUp(ORDER, stand, 1);
+      const watch = await watchPosition(harness, ORDER);
       const second = await storeCopy(cluster, harness, ORDER, { label: "second" });
       const thirdCopy = await storeCopy(cluster, harness, ORDER, { label: "third" });
       await until("the third copy given to the host", () => thirdCalled);
       // The second copy's write becomes durable while the third one's handling waits, and the
       // record names the second copy, not the third.
-      const waiting = await until("the position at the second copy", async () => {
-        const read = await readPosition(harness, ORDER);
-        return read?.position.mailbox_seq === second.seq ? read.position : undefined;
-      });
+      // A watermark's write can follow a copy's at once, so the copy's own is the first there.
+      const waiting = await until("the position at the second copy", () =>
+        watch.writes.find((write) => write.mailbox_seq === second.seq)
+      );
       expect(waiting.outcome).toBe("handled");
       third.resolve();
       await until("the republished copies handled", () => shown(stand, ORDER.sid).length === 3);
       expect(shown(stand, ORDER.sid)).toEqual([first.digest, second.digest, thirdCopy.digest]);
-      const position = await until("the position at the third copy", async () => {
-        const read = await readPosition(harness, ORDER);
-        return read?.position.mailbox_seq === thirdCopy.seq ? read.position : undefined;
-      });
+      const position = await until("the position at the third copy", () =>
+        watch.writes.find((write) => write.mailbox_seq === thirdCopy.seq)
+      );
+      watch.stop();
       expect(position).toMatchObject({ outcome: "handled", read_seq: thirdCopy.seq, repeats: 0 });
       // A republish keeps the stored copy's Nats-TTL; none was dropped for it.
       expect(session.counters().frames).toMatchObject({ forbidden_header: 0, wrong_stream: 0 });
@@ -1654,6 +1657,8 @@ describe.skipIf(!takesStandInRows)(
       sessions: [
         DEAD_GONE,
         DEAD_BAD,
+        DEAD_BAD_RESTART,
+        DEAD_HELD,
         DEAD_RETIRED,
         DEAD_UNKNOWN,
         DEAD_RETRIED,
@@ -1791,6 +1796,113 @@ describe.skipIf(!takesStandInRows)(
       try {
         const started = await begin(DEAD_BAD);
         await endedOnce(DEAD_BAD, started, copies, "bad_request", watch, errors);
+      } finally {
+        watch.stop();
+        errors.mockRestore();
+      }
+    });
+
+    /** `user`'s session once its context is activated, so a copy stored after comes live and no
+     *  read's end moves the position past it. */
+    async function activated(user: NativeSessionUser) {
+      const started = await begin(user);
+      await positionWhen(harness, user, "the context activated", (p) => p.activated === true);
+      await requestsAnswered(started.clock, periods);
+      return started;
+    }
+
+    async function stopAll(): Promise<void> {
+      for (const session of sessions.splice(0)) await session.close();
+    }
+
+    test("(d2, restart) a dead letter answered bad_request moves the position past its copy at once, as accounted, so a start before any other mail does not meet the copy again: one request, one count and one ERROR line", async () => {
+      const user = DEAD_BAD_RESTART;
+      const errors = spyOn(console, "error").mockImplementation(() => {});
+      const first = await activated(user);
+      const watch = await watchPosition(harness, user);
+      try {
+        catchup.refuse("deadletter", { code: "bad_request" });
+        const refused = await storeCopy(cluster, harness, user, {
+          label: "refused",
+          envelope: NO_JSON,
+        });
+        await positionWhen(harness, user, "the position past the copy", (p) => {
+          return p.mailbox_seq === refused.seq;
+        });
+        await until("its write watched", () => watch.writes.at(-1)?.mailbox_seq === refused.seq);
+        expect(watch.writes.at(-1)).toMatchObject({
+          outcome: "accounted",
+          activated: true,
+          read_seq: refused.seq,
+        });
+        expect(first.session.counters().deadLetterRefusals).toEqual(endedBy("bad_request"));
+        await stopAll();
+        const again = await activated(user);
+        const further = await storeCopy(cluster, harness, user, { label: "further" });
+        await until("the further copy", () => shown(again.host, user.sid).includes(further.digest));
+        expect(catchup.requestsOf("deadletter", user)).toHaveLength(1);
+        expect(again.session.counters().deadLetterRefusals).toEqual(endedBy());
+        expect(errorLines(errors, refused.seq)).toHaveLength(1);
+      } finally {
+        watch.stop();
+        errors.mockRestore();
+      }
+    });
+
+    test("(e) a dead letter answered restricted_lane, which ends nothing and names no retry, holds its copy: the session runs on, no position passes the copy through the next heartbeat's tail check, each answer is counted and one ERROR line logged, after a restart the copy comes again, and once an answer stores the dead letter the position passes it and the later mail's receipt follows", async () => {
+      const user = DEAD_HELD;
+      const errors = spyOn(console, "error").mockImplementation(() => {});
+      const asked = () => catchup.requestsOf("deadletter", user).length;
+      const first = await activated(user);
+      const watch = await watchPosition(harness, user);
+      try {
+        catchup.refuse("deadletter", { code: "restricted_lane" }, 3);
+        const refused = await storeCopy(cluster, harness, user, {
+          label: "refused",
+          envelope: NO_JSON,
+        });
+        const further = await storeCopy(cluster, harness, user, { label: "further" });
+        const pause = async (clock: DrivenClock, times: number) => {
+          await until(`answer ${times}`, () => asked() === times);
+          const armed = await until("the pause armed", () =>
+            clock.pending().find((timer) => timer.ms === periods.unavailableRetryMs)
+          );
+          clock.advance(armed.dueAt - clock.now());
+        };
+        await pause(first.clock, 1);
+        await until("the second answer", () => asked() === 2);
+        const tails = catchup.requestsOf("tail", user).length;
+        const beat = await until("the heartbeat armed", () =>
+          first.clock.pending().find((timer) => timer.ms === periods.heartbeatMs)
+        );
+        // The heartbeat is past the pause, so the third request goes before it.
+        first.clock.advance(beat.dueAt - first.clock.now());
+        await until("the heartbeat's tail check", () => {
+          return catchup.requestsOf("tail", user).length > tails;
+        });
+        await until("the third answer", () => asked() === 3);
+        expect(watch.writes.filter((write) => write.mailbox_seq >= refused.seq)).toEqual([]);
+        expect(first.session.counters().deadLetterHolds).toEqual({
+          not_native: 0,
+          restricted_lane: 3,
+          subject_not_visible: 0,
+          other_project: 0,
+        });
+        expect(first.session.counters().deadLetterRefusals).toEqual(endedBy());
+        const lines = errorLines(errors, refused.seq);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain("restricted_lane");
+        await stopAll();
+
+        const again = await begin(user);
+        await until("the later mail passed", () =>
+          watch.writes.some((write) => write.mailbox_seq === further.seq)
+        );
+        expect(asked()).toBe(4);
+        expect(catchup.deadLettersOf(user)).toHaveLength(1);
+        expect(shown(again.host, user.sid)).toContain(further.digest);
+        const passed = watch.writes.filter((write) => write.mailbox_seq === refused.seq);
+        expect(passed.map((write) => write.outcome)).toEqual(["refused"]);
       } finally {
         watch.stop();
         errors.mockRestore();

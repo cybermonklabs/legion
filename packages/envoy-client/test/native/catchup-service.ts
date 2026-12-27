@@ -227,6 +227,9 @@ export interface CatchupService {
    *  than with exit 0, and for a registration whose marker the rig could not store. */
   stop(deadline: number): Promise<void>;
   control(route: string, body: unknown): Promise<void>;
+  /** The value of the unlabelled counter `name` in the program's `/metrics` now: 0 for one that has
+   *  counted nothing, which it leaves out. */
+  count(name: string): Promise<number>;
   /** Histories' methods: the reading or the error each read of session `sid` gets from now on. */
   readonly histories: {
     set(sid: string, reading: ProfileReading): Promise<void>;
@@ -623,6 +626,11 @@ export function catchupService(
     },
 
     control,
+    async count(name) {
+      const response = await fetch(`http://${address}/metrics`);
+      const line = (await response.text()).split("\n").find((each) => each.startsWith(`${name} `));
+      return line === undefined ? 0 : Number(line.slice(name.length + 1));
+    },
     histories: {
       set: (sid, reading) => control("/histories/set", { sid, reading }),
       fail: (sid, error) => control("/histories/fail", { sid, error }),

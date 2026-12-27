@@ -617,8 +617,11 @@ keeps no lane list of its own. Such a copy is dead-lettered through catch-up, by
 its frame's `mailbox_stream_id` and its exact `Nats-Time-Stamp` as `stored_at`, without rounding
 to milliseconds. Its position passes it only once the dead letter is durable. `copy_not_found`
 (a copy gone from the stream or under another identity) or `bad_request` ends the dead letter:
-it is counted by its code (`deadLetterRefusals`) and logged as an error, and the copy passes with
-no `refused` record, since none can exist.
+it is counted by its code (`deadLetterRefusals`) and logged as an error, and the position passes
+the copy at once as `accounted`, with no `refused` record, since none can exist. Any other code
+that names no retry (`not_native`, `restricted_lane`, `subject_not_visible`, `other_project`) ends
+nothing: the copy and what follows it wait, each such answer is counted (`deadLetterHolds`), one
+error is logged for the copy, and the library asks again after `unavailableRetryMs`.
 For an inherited copy, either explicit terminal code counts that copy as excluded in the
 successful read's completed contiguous prefix, which can then be reported as predecessor progress.
 Reporting it moves neither session's own position, creates no handled record or role receipt, and
@@ -687,8 +690,8 @@ its tests drive a clock and wait on no real period, and every wire fact it uses 
 `@legion/contracts`.
 
 A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
-through the host's durable record and answers `applied`, `already-applied` or `wait`, only once
-that record is durable; the library has up to 16 such calls of the context's own copies out at
+through the host's durable record and answers `applied`, `already-applied`, `wait` or `unopened`,
+only once that record is durable; any other answer ends the session with an error. The library has up to 16 such calls of the context's own copies out at
 once, started in stored order, writes their positions in that order, and after a `wait` starts no
 later copy until the retry period, when it calls again from the waiting copy. One inherited read
 can go out while the host waits, and no other until the host takes an item, so a same-principal
@@ -698,6 +701,14 @@ registration pair, hands over again each copy it has not finished, so one whose 
 can get its second call beside it. It passes what it finished of its own mailbox, at or below the
 saved `mailbox_seq`, with no second call or report. A handled copy of another mailbox of the
 session, or one read after a mailbox restore, comes back and is answered `already-applied`.
+`unopened` ends the wait on a message that may already have run and that the agent did not open.
+The host alone decides when: the library asks again for as long as the answer is `wait`, and each
+call gives the copy's stored time (`storedAtNs`), from which the host counts the message's 72 hours.
+Once every earlier message is finished, the library stores a dead letter of the reason `unopened`,
+whose sender reads that the result is not known, and then passes the message with the position
+outcome `gap`; it starts no later copy before that. A message whose stored copy is gone gets no dead
+letter and is passed. A role's message gets a refusal receipt of that reason instead, under the pair
+its copy came under, and a replayed copy sends nothing.
 `savedSourcePlace(session, ctx, place)` comes once for each start, before its first `handle` call:
 the highest source the saved position says the host handled, or `undefined` for none. Each copy of
 session mail names its own `source`, which the host saves with its record of the message, and again

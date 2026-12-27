@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A dead letter that catch-up refuses with a code that ends nothing no longer ends the native
+  session: the message waits, counted by the code in deadLetterHolds, and the session asks again.
+  After a final answer the position passes the message at once, so a restart before any other mail
+  does not meet it again.
+time: 2026-12-27T06:45:00Z
+custom:
+  Issue: INFRA-9025

@@ -477,6 +477,11 @@ export const AGENT_INPUT_REFUSAL_CASES = [
 ] as const;
 export type AgentInputRefusalCase = (typeof AGENT_INPUT_REFUSAL_CASES)[number];
 
+/** The reason of the dead letter, or of the role's refusal receipt, of a message that the agent
+ *  never opened after a crash in which it may already have run. The result is not known, so no
+ *  reader counts the message as refused or as handled, or tells its sender either. */
+export const UNOPENED_REASON = "unopened" as const;
+
 export interface AgentInput {
   readonly token: string;
   readonly project: string;

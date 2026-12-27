@@ -60,7 +60,7 @@ import {
   watchPosition,
 } from "../../test/native/session-harness";
 import { type NativePeriods, nativePeriods } from "../native/clock";
-import type { HandleOutcome, NativeGapReport, NativeHost } from "../native/host";
+import type { GapOutcome, NativeGapReport, NativeHost } from "../native/host";
 import { type AgentStreamControl, type NativeSession, startNativeSession } from "../native/session";
 
 // Predecessor mail on the three-server cluster: a heartbeat tail check that finds a predecessor
@@ -129,6 +129,8 @@ const PRED_GAP_RESTARTED = sessionUser("sess-inherit-pred-gap-restarted");
 const DEAD_GONE = sessionUser("sess-inherit-dead-gone");
 const PRED_DEAD_GONE = sessionUser("sess-inherit-pred-dead-gone");
 const DEAD_HELD = sessionUser("sess-inherit-dead-held");
+const DEAD_CODE = sessionUser("sess-inherit-dead-code");
+const PRED_DEAD_CODE = sessionUser("sess-inherit-pred-dead-code");
 const PRED_DEAD_HELD = sessionUser("sess-inherit-pred-dead-held");
 const TERMINAL_PREFIX = [
   {
@@ -185,7 +187,7 @@ async function beginOn(
     readonly token?: TokenAnswer;
     readonly gate?: ConnectionGate;
     readonly periods?: NativePeriods;
-    readonly closeOn?: (gap: NativeGapReport, outcome: HandleOutcome) => boolean;
+    readonly closeOn?: (gap: NativeGapReport, outcome: GapOutcome) => boolean;
     readonly bufferFrames?: number;
   } = {}
 ): Promise<Begun> {
@@ -657,6 +659,7 @@ describe.skipIf(!takesStandInRows)(
         GAP_RESTARTED,
         DEAD_GONE,
         DEAD_HELD,
+        DEAD_CODE,
         ...TERMINAL_PREFIX.map(({ user }) => user),
         ...LOST_PREFIX.map(({ user }) => user),
         RETRIED_PREFIX,
@@ -964,6 +967,58 @@ describe.skipIf(!takesStandInRows)(
         watch.stop();
         errors.mockRestore();
         log.stop();
+      }
+    });
+
+    test("(e) a dead letter of a predecessor's copy answered restricted_lane, which ends nothing and names no retry, holds the copy: no progress passes it and P's further copy waits, through the next heartbeat's tail check and until the session stops; a restart meets the copy again, and once an answer stores the dead letter the progress passes both", async () => {
+      const { sid, ctx } = DEAD_CODE;
+      const errors = spyOn(console, "error").mockImplementation(() => {});
+      const asked = () => catchup.requestsOf("deadletter", DEAD_CODE).length;
+      const progress = () => catchup.predecessorProgress(sid, ctx, PRED_DEAD_CODE.sid)?.progress;
+      try {
+        const directory = hostDirectory();
+        const first = await beginOn(cluster, sessions, DEAD_CODE, directory);
+        const { refused, further } = await predecessorCopies(first, DEAD_CODE, PRED_DEAD_CODE);
+        catchup.refuse("deadletter", { code: "restricted_lane" }, 2);
+        heartbeat(first.clock);
+        await until("the first answer", () => {
+          first.running();
+          return asked() === 1;
+        });
+        await until("the pause armed", () =>
+          first.clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)
+        );
+        const tails = catchup.requestsOf("tail", DEAD_CODE).length;
+        // The next heartbeat is past the pause, so the second request goes before it.
+        heartbeat(first.clock);
+        await until("the second answer and the heartbeat's tail check", () => {
+          first.running();
+          return asked() === 2 && catchup.requestsOf("tail", DEAD_CODE).length > tails;
+        });
+        expect(progress() ?? 0).toBeLessThan(refused.seq);
+        expect(shown(first.host, sid)).toEqual([]);
+        expect(first.session.counters().deadLetterHolds.restricted_lane).toBe(2);
+        const lines = errors.mock.calls
+          .map((call) => String(call[0]))
+          .filter((line) => line.includes(` mailbox_seq ${refused.seq} `));
+        expect(lines).toHaveLength(1);
+        for (const session of sessions.splice(0)) await session.close();
+
+        const second = await beginOn(cluster, sessions, DEAD_CODE, directory);
+        await until("the further copy", () => {
+          second.running();
+          return shown(second.host, sid).includes(further.digest);
+        });
+        expect(asked()).toBe(3);
+        expect(catchup.deadLettersOf(DEAD_CODE)).toHaveLength(1);
+        await requestsAnswered(second.clock, periods);
+        heartbeat(second.clock);
+        await until("the progress past both", () => {
+          second.running();
+          return progress() === further.seq;
+        });
+      } finally {
+        errors.mockRestore();
       }
     });
 

@@ -53,7 +53,7 @@ import {
   watchPosition,
 } from "../../test/native/session-harness";
 import { nativePeriods } from "../native/clock";
-import type { HandleOutcome, NativeGapReport, NativeHost } from "../native/host";
+import type { GapOutcome, NativeGapReport, NativeHost } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { NativeSession } from "../native/session";
 
@@ -264,7 +264,7 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
       const { session } = await begin(ANSWER, directory, {
         handed: (host) => ({
           ...host,
-          reportGap: () => Promise.resolve("unopened" as HandleOutcome),
+          reportGap: () => Promise.resolve("unopened" as unknown as GapOutcome),
         }),
       });
       const end = await settled("the session's end", session.ended);

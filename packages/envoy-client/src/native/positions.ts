@@ -30,10 +30,11 @@ import { wireText } from "./wire-text";
  *   it came from the context's own mailbox; `handled` and `repeat` raise the source to the copy's;
  * - a frame the position filter dropped as a duplicate raises `repeats` alone, keeping the
  *   position and its outcome, and `repeat` raises it too;
- * - a gap the host recorded is the write's outcome `gap` and moves no sequence; a gap item, a
- *   `withheld` one, which stands in the place of a copy catch-up withheld, or a stored gap marker
- *   the host was told of, is the write's outcome `gap` too and advances the sequences past itself
- *   as a refused copy does;
+ * - a gap the host recorded is the write's outcome `gap` and moves no sequence; an item passed as
+ *   a gap (`gap_item`), a `withheld` one, which stands in the place of a copy catch-up withheld, a
+ *   stored gap marker the host was told of or a copy the host ended `unopened` once its dead letter
+ *   is durable, is the write's outcome `gap` too and advances the sequences past itself as a refused
+ *   copy does;
  * - a registration in force, a first one and one again after `retired` or `unknown` alike, is the
  *   write's outcome `registered`: it sets `registration_seq` and `registration_stream`, the pair its
  *   commit answer names, and the first watermark its register answer returns (`accounted_seq`,
@@ -53,9 +54,11 @@ import { wireText } from "./wire-text";
  *   `repeats`. It is one of two kinds. One advances `read_seq`, and `mailbox_seq` with it after
  *   the activation point: a merged read that ended before the activation point and accounted for
  *   every copy of the view through its tail moves `read_seq` to that tail, past the copies the
- *   view excludes, under the registration it read; a marker of the context's own mailbox, which
- *   carries nothing for the host, moves `read_seq` to its sequence, and `mailbox_seq` too once the
- *   context passed its activation point, whose own marker is the view's last item. The other moves
+ *   view excludes, under the registration it read; an item passed with nothing handled, a marker of
+ *   the context's own mailbox, which carries nothing for the host, an item of it finished before
+ *   the view started again or a copy whose dead letter got a final answer, moves `read_seq` to its
+ *   sequence, and `mailbox_seq` too for one of that mailbox once the context passed its activation
+ *   point, whose own marker is the view's last item. The other moves
  *   only the watermark (`accounted_seq`, `accounted_at`), by a read the session accounted for or an
  *   empty tail check, never lowering `accounted_seq` and keeping it when an offered tail is below
  *   it while still moving `accounted_at`, at most once in `watermarkMinIntervalMs` of the injected
@@ -196,8 +199,8 @@ export type PositionEvent =
   | { readonly type: "duplicate" }
   /** A gap the host recorded that no stored item stands for. */
   | { readonly type: "gap"; readonly mailboxStreamId: string }
-  /** The gap item at `place`: a `withheld` one, which hands the host nothing, or a stored gap
-   *  marker the host was told of. */
+  /** The item at `place`, passed as a gap: a `withheld` one, which hands the host nothing, a stored
+   *  gap marker the host was told of, or a copy the host ended `unopened`. */
   | { readonly type: "gap_item"; readonly place: CopyPlace }
   /** A read, or a tail check that found nothing new, accounted for every eligible copy through
    *  `accountedSeq`, its tail captured at `accountedAt` by the catch-up service's clock. */
@@ -216,13 +219,14 @@ export type PositionEvent =
       readonly registration: RegistrationPair;
       readonly readSeq: number;
     }
-  /** A marker of the context's own mailbox at `seq`, which carries nothing for the host, or an
-   *  item of it finished before the view started again, once every item before it was handled;
-   *  `activated` when the context had passed its activation
-   *  point by the marker, its activation point among them, so that `mailbox_seq` moves with
-   *  `read_seq` and the position records that it is activated. */
+  /** The item at `seq`, passed with nothing handled once every item before it was: a marker of the
+   *  context's own mailbox, which carries nothing for the host, an item of that mailbox finished
+   *  before the view started again, or a copy whose dead letter got a final answer. `activated`
+   *  for an item of the context's own mailbox where the context had passed its activation point by
+   *  it, its activation point among them, so that `mailbox_seq` moves with `read_seq` and the
+   *  position records that it is activated. */
   | {
-      readonly type: "marker";
+      readonly type: "accounted_item";
       readonly mailboxStreamId: string;
       readonly seq: number;
       readonly activated: boolean;
@@ -300,7 +304,7 @@ function outcomeOf(
       return undefined;
     case "watermark":
     case "read":
-    case "marker":
+    case "accounted_item":
       // `movedBy` gives `position` itself back for such an event when it moves no field.
       return moved === position ? undefined : "accounted";
   }
@@ -391,7 +395,7 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
         return position;
       }
       return { ...position, read_seq: event.readSeq };
-    case "marker": {
+    case "accounted_item": {
       if (event.mailboxStreamId !== position.mailbox_stream_id) return position;
       const mailboxSeq = event.activated
         ? Math.max(position.mailbox_seq, event.seq)

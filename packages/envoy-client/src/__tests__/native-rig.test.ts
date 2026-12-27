@@ -398,6 +398,7 @@ otherDescribe("the host stand-in", () => {
     origin: { subject: agentSubject(PROJECT, SID), project: PROJECT },
     envelope: new TextEncoder().encode("{}"),
     mailbox: { subject: MAILBOX, sequence: 1n, mailboxStreamId: "a".repeat(32) },
+    storedAtNs: 0n,
     replay: false,
   };
 

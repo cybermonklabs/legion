@@ -812,6 +812,7 @@ interface BeginOptions {
               sequence: 1n,
               mailboxStreamId: "x",
             },
+            storedAtNs: 0n,
             replay: false,
           })
         ).toBe("applied");

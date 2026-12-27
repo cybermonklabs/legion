@@ -46,12 +46,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A native context has up to 16 handle calls of its own copies out at once, started in stored order, and writes their positions in stored order, a refused copy's only once its dead letter is durable.
   A host makes each copy's record durable in the order its call started and answers only once it is, so the position moves over a recorded prefix alone.
   After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy; role receipts stay one at a time.
-  A refused copy's dead letter names the copy's sequence, its frame's mailbox stream identity and its stored time to the nanosecond; `copy_not_found`, for a copy gone from the stream or under another identity, or `bad_request` ends it, counted by its code and logged as an error, and the copy passes with no record, since none can exist.
+  A refused copy's dead letter names the copy's sequence, its frame's mailbox stream identity and its stored time to the nanosecond; `copy_not_found`, for a copy gone from the stream or under another identity, or `bad_request` ends it, counted by its code and logged as an error, and the position passes the copy at once as `accounted`, with no record of its own, since none can exist.
+  Any other code that names no retry proves nothing of the copy, so the copy waits, counted and logged, and the library asks again; ending the session instead would end it again at each start.
   `retired` and `unknown` speak of the context, not the copy: no copy passes, the context registers again, and the drain meets the copy again from there.
   Once the session holds another mailbox identity than the frame's, the dead letter ends with no outcome, asks no more and takes no later answer, since catch-up keeps no record of a stream it no longer serves and the new stream's read brings the copy again.
   A terminally refused inherited copy counts as excluded in the successful read's completed contiguous prefix, so it cannot permanently block later mail in a bounded read.
   Reporting that prefix changes neither session's own position, records no handled outcome and passes no pending earlier work or unsuccessful read.
   Progress remains reportable until a successful answer acknowledges it, since a lost request may never have reached storage.
+
+- Only the host ends a message that the agent never opened, with the answer `unopened`; the library ends no wait at any age and takes no other reason, since it cannot see whether the agent could have opened the message.
+  Whether the agent acted on such a message is not known, so it counts as neither handled nor refused: its dead letter carries that reason alone, its position outcome is `gap`, and a role's message gets a refusal receipt of that reason and moves nothing itself.
+  Its dead letter goes only once every earlier message is finished, and nothing later starts until it is stored; calls already out stay out, and their receipts wait.
 
 - A native session hands its host no copy whose envelope's source the contracts' `publisherSourceAllowed` refuses from the copy's `Envoy-Origin-Subject`, and keeps no lane list of its own.
   A session publishes directly and its grant decides only the subject, so a source that only its publishers send is taken only from their subjects, never from a field the publisher writes.

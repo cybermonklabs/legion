@@ -219,8 +219,8 @@ describe("a write that handles nothing", () => {
   // marker keeps it.
   test("a marker of the own mailbox moves read_seq alone before the activation point; the activating marker moves mailbox_seq to itself and sets activated, which a later marker keeps", () => {
     const handled = after(identity, registration, sibling);
-    const earlier: Extract<PositionEvent, { readonly type: "marker" }> = {
-      type: "marker",
+    const earlier: Extract<PositionEvent, { readonly type: "accounted_item" }> = {
+      type: "accounted_item",
       mailboxStreamId: MAILBOX,
       seq: 7,
       activated: false,
@@ -246,7 +246,7 @@ describe("a write that handles nothing", () => {
   // identity lowers mailbox_seq.
   test("activated is left out of a write for another pair, another identity or the view's start again, a retry keeps it, and no write under one identity lowers mailbox_seq", () => {
     const activated = after(identity, registration, own, {
-      type: "marker",
+      type: "accounted_item",
       mailboxStreamId: MAILBOX,
       seq: 8,
       activated: true,
@@ -499,7 +499,7 @@ describe("the position keeper", () => {
   test("writes nothing for a read, a marker or a watermark that moves no field", async () => {
     const { store, keeper } = await registered();
     keeper.apply({ type: "read", mailboxStreamId: MAILBOX, registration: PAIR, readSeq: 6 });
-    keeper.apply({ type: "marker", mailboxStreamId: MAILBOX, seq: 6, activated: false });
+    keeper.apply({ type: "accounted_item", mailboxStreamId: MAILBOX, seq: 6, activated: false });
     expect(keeper.offerWatermark(MAILBOX, 2, at(START_MS - 1_000))).toBe(false);
     await settled("no write owed", keeper.whenDurable());
     expect(store.writes.map((write) => write.outcome)).toEqual(["registered", "handled"]);

@@ -15,12 +15,21 @@ import type { AcceptedGap } from "./frame-acceptance";
  */
 
 /**
- * The host's answer to a copy or a gap. `applied`: its durable record now holds it, after it was
- * shown. `already-applied`: the record held it already, so nothing is shown again. `wait`: the
- * authority that answers cannot (it is away, or the initialized-session record is lost), so the
- * handling and the position wait and the library asks again.
+ * The host's answer to a gap. `applied`: its durable record now holds it, after it was shown.
+ * `already-applied`: the record held it already, so nothing is shown again. `wait`: the authority
+ * that answers cannot (it is away, or the initialized-session record is lost), so the position waits
+ * and the library asks again. Any other answer is an error.
  */
-export const HANDLE_OUTCOMES = ["applied", "already-applied", "wait"] as const;
+export const GAP_OUTCOMES = ["applied", "already-applied", "wait"] as const;
+export type GapOutcome = (typeof GAP_OUTCOMES)[number];
+
+/**
+ * The host's answer to a copy: a gap's three, `wait` also while a copy that may already have run
+ * waits for the agent to open it, and `unopened`, which ends that wait: the agent did not open it,
+ * and whether it acted on it is not known. The host alone decides when a wait ends; the library
+ * ends none at any age and takes no other reason.
+ */
+export const HANDLE_OUTCOMES = [...GAP_OUTCOMES, "unopened"] as const;
 export type HandleOutcome = (typeof HANDLE_OUTCOMES)[number];
 
 /** The host's answer to `contextIsNew`: `new`, a context its session never began, which the host
@@ -60,6 +69,9 @@ export interface NativeCopy {
    *  the message, and again when it answers `already-applied`, since a message sent again has a
    *  new one. A role copy names none, which proves no loss. */
   readonly source?: NativeSourcePlace;
+  /** When the mailbox stream stored the copy, in nanoseconds since the Unix epoch, from which the
+   *  host counts the message's 72 hours. */
+  readonly storedAtNs: bigint;
   readonly replay: boolean;
 }
 
@@ -176,14 +188,14 @@ export interface NativeHost {
    *  waits on nothing the host does with it. */
   savedSourcePlace(session: string, ctx: string, place: NativeSourcePlace | undefined): void;
   /** Shows and records one copy, keyed by `copy.session` and `copy.publicationDigest`. A copy can
-   *  come again, answered `already-applied` once the record holds it, and while an earlier call
-   *  of it is still out. */
+   *  come again, answered `already-applied` once the record holds it or `unopened` once it ended so,
+   *  and while an earlier call of it is still out. */
   handle(copy: NativeCopy): Promise<HandleOutcome>;
   /** Shows and records one gap, a role gap keyed by the session and its gap identity, a context's
    *  gap by the session, its `ctx` and its `recordKey`. A challenge's report is asked again after
    *  `hostRetryMs` while it answers `wait`, throws or is not answered within `hostAnswerWaitMs`,
    *  and the context registers again only once it answered `applied` or `already-applied`. */
-  reportGap(gap: NativeGapReport): Promise<HandleOutcome>;
+  reportGap(gap: NativeGapReport): Promise<GapOutcome>;
   /** Whether context `ctx` of `session` is one the session never began, asked over a challenge
    *  over a missing head, before any report: `generationSeen` is the challenge's
    *  `generation_seen`, absent where the challenge carries none. On `new` the context registers

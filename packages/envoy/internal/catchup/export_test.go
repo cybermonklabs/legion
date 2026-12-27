@@ -667,7 +667,7 @@ func StoreDeadLetterForTest(ctx context.Context, s *Service, subject string, rec
 // PublishNoticeForTest sends record's notice as its sender does (publishNotice), with the refused
 // copy's event id eventID.
 func PublishNoticeForTest(ctx context.Context, s *Service, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
-	return s.publishNotice(ctx, record, eventID)
+	return s.publishNotice(ctx, storedDeadLetter{record: record}, eventID)
 }
 
 // NoticeWaitersForTest counts the callers that wait for the outcome of a notice sender of s
@@ -685,7 +685,7 @@ func NoticeWaitersForTest(s *Service) int {
 // NoticeEnvelope is record's notice to its sender at now, with the refused copy's event id eventID
 // (noticeEnvelope).
 func NoticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string, now time.Time) (listenerwire.Envelope, error) {
-	return noticeEnvelope(record, eventID, now)
+	return noticeEnvelope(storedDeadLetter{record: record}, eventID, now)
 }
 
 // ReplyFamily is the reply family of the caller kind that subject names, and whether the service

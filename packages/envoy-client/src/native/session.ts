@@ -25,6 +25,7 @@ import {
   gapChallengeRecordKey,
   gapLossRecordKey,
   type InheritedReadAnswer,
+  type NativeFrame,
   type NativeHeaders,
   type NativeOrigin,
   type ProgressReport,
@@ -39,6 +40,7 @@ import {
   sessionReplyPrefix,
   type TokenAnswer,
   tokenAnswerContextId,
+  UNOPENED_REASON,
 } from "@legion/contracts/envoy-native";
 import type {
   ConnectionOptions,
@@ -84,6 +86,7 @@ import {
   type RolePageBound,
 } from "./frame-acceptance";
 import {
+  HANDLE_OUTCOMES,
   type HandleOutcome,
   type NativeGapReport,
   type NativeHost,
@@ -95,6 +98,7 @@ import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
 import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason, type InboxOutcome } from "./inbox";
 import { copyOrigin } from "./origin";
 import {
+  type CopyPlace,
   natsPositionStore,
   type PositionDraft,
   type PositionEvent,
@@ -338,6 +342,9 @@ export interface NativeSessionCounters {
   /** Dead letters that `copy_not_found` (a copy gone from the stream or of another stream
    *  identity) or `bad_request` ended, by that code: the copy passes with no dead letter. */
   readonly deadLetterRefusals: Readonly<Record<DeadLetterRefusal, number>>;
+  /** Answers to a dead letter that refused it by a code that ends it nowhere and names no retry, by
+   *  that code: the copy is held and its dead letter asked again. */
+  readonly deadLetterHolds: Readonly<Record<DeadLetterHold, number>>;
   /** The role adapter's drops. */
   readonly roles: Readonly<Record<RoleDropReason, number>>;
   /** The role receipts' counts. */
@@ -508,6 +515,16 @@ type DeadLetterEnd = "stored" | "excluded" | "passed" | "recover";
 const DEAD_LETTER_REFUSALS = ["copy_not_found", "bad_request"] as const;
 type DeadLetterRefusal = (typeof DEAD_LETTER_REFUSALS)[number];
 
+/** The refusals of a dead letter that are neither a final answer nor a retry nor speak of the
+ *  context. None proves that the copy can have no dead letter, so the copy waits. */
+const DEAD_LETTER_HOLDS = [
+  "not_native",
+  "restricted_lane",
+  "subject_not_visible",
+  "other_project",
+] as const;
+type DeadLetterHold = (typeof DEAD_LETTER_HOLDS)[number];
+
 /**
  * The most calls of the context's own order out at once: its copies' handle calls, and the dead
  * letters of those the host must never see. A host makes each copy's record durable in the order
@@ -516,9 +533,14 @@ type DeadLetterRefusal = (typeof DEAD_LETTER_REFUSALS)[number];
  */
 const HANDLE_CALLS_IN_FLIGHT = 16;
 
-/** What a started item's call came to: `wait`, `recover`, or the receipt it writes once every
- *  item started before it wrote its own. */
-type Answered = "wait" | "recover" | (() => Promise<void> | void);
+/** What a started item's call came to: `wait`, `recover`, the copy the host ended `unopened`, whose
+ *  dead letter goes once every item started before it wrote its receipt, or the receipt it writes
+ *  then. */
+type Answered =
+  | "wait"
+  | "recover"
+  | { readonly unopened: AcceptedCopy }
+  | (() => Promise<void> | void);
 
 /** How the drain takes an item: alone, once nothing it started is out, or started beside the items
  *  out, a `call` among them counting toward HANDLE_CALLS_IN_FLIGHT. */
@@ -534,6 +556,8 @@ interface Started {
   readonly answered: Promise<Answered>;
   /** Its call was answered or threw. */
   settled: boolean;
+  /** Its answer was no receipt, or its call threw: nothing starts until the drain acted on it. */
+  stops: boolean;
 }
 
 /** A copy as the library reads it, counting nothing: its verified origin, the newer format that
@@ -783,9 +807,6 @@ class Session implements NativeSession {
   private started: Started[] = [];
   /** Each queued item's step, decided once (`stepOf`). */
   private readonly steps = new WeakMap<Work, Step>();
-  /** A started call was answered `wait` or threw: nothing more starts until the drain goes again
-   *  from it. */
-  private callStopped = false;
   /** Wakes the drain loop that waits on its first started item, once an item is queued. */
   private wake: (() => void) | undefined;
   /** The withheld gap items counted of the catch-up read that brought them, not yet told to the
@@ -816,6 +837,9 @@ class Session implements NativeSession {
    *  told of. */
   private readonly parked = new Set<string>();
   private readonly deadLetterRefusals = zeroCounts(DEAD_LETTER_REFUSALS);
+  private readonly deadLetterHolds = zeroCounts(DEAD_LETTER_HOLDS);
+  /** The copies whose held dead letter was logged, by mailbox, stream identity and sequence. */
+  private readonly loggedHolds = new Set<string>();
   private presenceFailures = 0;
   /** The presence each put writes, made once at the start (`presenceEntry`). */
   private presence: PresenceEntry | undefined;
@@ -866,6 +890,7 @@ class Session implements NativeSession {
       forgedSource: this.forgedSource,
       newerFormat: this.newerFormat,
       deadLetterRefusals: { ...this.deadLetterRefusals },
+      deadLetterHolds: { ...this.deadLetterHolds },
       roles: this.roles.counters(),
       receipts: this.receipts?.counters() ?? zeroCounts(ROLE_RECEIPT_COUNTERS),
       presenceFailures: this.presenceFailures,
@@ -2389,7 +2414,8 @@ class Session implements NativeSession {
 
   /**
    * An item of predecessor `predecessor`'s mailbox: a copy goes to the host, or to catch-up's
-   * dead-letter intake when the host must never see it, as any copy, and a gap marker of any kind
+   * dead-letter intake when the host must never see it or ended it `unopened`, as any copy, and a
+   * gap marker of any kind
    * or a retention gap item to the host as its gap (`tellPredecessorGap`); then the predecessor's
    * progress passes it, never a position of the context's own. Any other item carries nothing for
    * the host and passes at once.
@@ -2398,13 +2424,19 @@ class Session implements NativeSession {
     if (isAcceptedCopy(accepted)) {
       const verified = this.verifyCopy(accepted);
       if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
+      let refusal: RoleReceiptRequestRefusal | undefined;
       if ("refused" in verified) {
-        const end = await this.deadLetter(accepted, verified.refused);
+        refusal = verified.refused;
+      } else {
+        const answer = await this.show(accepted, verified.origin);
+        if (answer === "wait") return "wait";
+        if (answer === "unopened") refusal = { reason: UNOPENED_REASON };
+      }
+      if (refusal !== undefined) {
+        const end = await this.deadLetter(accepted, refusal);
         if (end !== "stored" && end !== "excluded") {
           return end === "recover" ? "recover" : "done";
         }
-      } else if ((await this.show(accepted, verified.origin)) === "wait") {
-        return "wait";
       }
     } else if (isAcceptedGap(accepted) && accepted.frame.item.gap.kind !== "withheld") {
       if (!(await this.tellPredecessorGap(accepted))) return "wait";
@@ -2489,7 +2521,9 @@ class Session implements NativeSession {
    * HANDLE_CALLS_IN_FLIGHT calls are out when it makes one, and writes its receipt once every item
    * started before it wrote its own; any other item goes alone, once nothing started is out.
    * Nothing starts while the context is not registered, has handed its handler over or waits out
-   * a `wait`, nor after a started call was answered `wait` or threw. A started item that a new
+   * a `wait`, nor once a started call was answered with no receipt or threw, until the drain comes
+   * to it: a copy answered `unopened` holds the later mail back until its dead letter is stored,
+   * which goes once every item before it is finished (`endUnopened`). A started item that a new
    * start of the merged view took off the queue (`viewStarted`) writes no receipt. One answered
    * `wait` stops the drain once the items before it wrote their receipts (`waitOut`); one whose
    * call threw fails the session there. It clears `draining` in the same turn it finds nothing to
@@ -2498,7 +2532,11 @@ class Session implements NativeSession {
   private async drainQueue(): Promise<void> {
     try {
       while (!this.stopped) {
-        const mayStart = this.registered && this.handing && !this.hostWaiting && !this.callStopped;
+        const mayStart =
+          this.registered &&
+          this.handing &&
+          !this.hostWaiting &&
+          !this.started.some((started) => started.stops);
         const work = mayStart
           ? this.queue.find(
               (item) =>
@@ -2544,7 +2582,16 @@ class Session implements NativeSession {
           await this.recoverOut();
           return;
         }
-        if (this.queue.includes(head.work)) await answered();
+        if (this.queue.includes(head.work)) {
+          const end =
+            typeof answered === "function"
+              ? await answered()
+              : await this.endUnopened(answered.unopened);
+          if (end === "recover") {
+            await this.recoverOut();
+            return;
+          }
+        }
         this.started.shift();
         this.dequeue(head.work);
       }
@@ -2555,15 +2602,21 @@ class Session implements NativeSession {
   }
 
   private begin(work: Work, step: Extract<Step, { readonly start: unknown }>): void {
-    const started: Started = { work, call: step.call, answered: step.start(), settled: false };
+    const started: Started = {
+      work,
+      call: step.call,
+      answered: step.start(),
+      settled: false,
+      stops: false,
+    };
     started.answered.then(
       (answered) => {
         started.settled = true;
-        if (answered === "wait" || answered === "recover") this.callStopped = true;
+        started.stops = typeof answered !== "function";
       },
       () => {
         started.settled = true;
-        this.callStopped = true;
+        started.stops = true;
       }
     );
     this.started.push(started);
@@ -2597,12 +2650,11 @@ class Session implements NativeSession {
   private async waitOut(): Promise<void> {
     await Promise.allSettled(this.started.map((started) => started.answered));
     this.started = [];
-    this.callStopped = false;
     this.holdForHost();
   }
 
   /**
-   * The first started item, a dead letter, was refused `retired` or `unknown`: the context
+   * The dead letter of the first started item was refused `retired` or `unknown`: the context
    * registers again (`recover`). The drain lets every later call settle, keeps every started item
    * queued, writes none of their receipts, and hands them over again from the refused copy once
    * the context is registered.
@@ -2610,7 +2662,6 @@ class Session implements NativeSession {
   private async recoverOut(): Promise<void> {
     await Promise.allSettled(this.started.map((started) => started.answered));
     this.started = [];
-    this.callStopped = false;
     this.recover();
   }
 
@@ -2671,9 +2722,10 @@ class Session implements NativeSession {
 
   /**
    * How the drain takes a frame. A copy to show is a handle call, and its receipt is `handled`, or
-   * `repeat` when the host answers `already-applied`. A copy the host must never see is its dead
-   * letter, and its receipt `refused` once the dead letter is durable, or none where a refusal no
-   * retry changes ended it; a replay of one is refused again and moves nothing. A withheld gap item,
+   * `repeat` when the host answers `already-applied`; one it answers `unopened` ends as
+   * `endUnopened` says. A copy the host must never see is its dead letter, and its receipt
+   * (`passEnded`) `refused` once the dead letter is durable; a replay of one is refused again and
+   * moves nothing. A withheld gap item,
    * any marker but a gap marker, and an item the context finished with before its view started
    * again (`finished`) make no call. A predecessor's frame, a registration marker that names
    * another pair (`checkPair`), another marker of the context's own pair read while it is activated
@@ -2689,7 +2741,7 @@ class Session implements NativeSession {
     if (viewAgain) return { alone: () => this.startViewAgain() };
     if (pairCheck) return { alone: () => this.checkPair(accepted, activated) };
     if (this.finished(accepted)) {
-      return { call: false, start: async () => () => this.passFinished(accepted) };
+      return { call: false, start: async () => () => this.passAccounted(accepted) };
     }
     if (isAcceptedGap(accepted)) {
       if (accepted.frame.item.gap.kind === "withheld") {
@@ -2711,22 +2763,18 @@ class Session implements NativeSession {
         call: true,
         start: () =>
           this.deadLetter(accepted, read.refused).then((end) =>
-            end === "recover"
-              ? "recover"
-              : async () => {
-                  if (end === "stored") await this.commitCopy(accepted, "refused");
-                }
+            end === "recover" ? "recover" : () => this.passEnded(accepted, end, "refused")
           ),
       };
     }
     return {
       call: true,
       start: () =>
-        this.show(accepted, read.origin).then((answer) =>
-          answer === "wait"
-            ? "wait"
-            : () => this.commitCopy(accepted, answer === "applied" ? "handled" : "repeat")
-        ),
+        this.show(accepted, read.origin).then((answer): Answered => {
+          if (answer === "wait") return "wait";
+          if (answer === "unopened") return { unopened: accepted };
+          return () => this.commitCopy(accepted, answer === "applied" ? "handled" : "repeat");
+        }),
     };
   }
 
@@ -2879,7 +2927,8 @@ class Session implements NativeSession {
    * A held role's copy: shown to the host with its verified origin, then its handled receipt
    * queued under `hold`. A copy the host must never see (`verifyCopy`) reaches no host callback;
    * its refusal receipt takes the copy's place in the receipt order, since only the role service
-   * moves a role mailbox's position past a refused copy.
+   * moves a role mailbox's position past a refused copy, and so does the receipt of a copy the host
+   * ended `unopened`.
    */
   private async handleRoleCopy(accepted: AcceptedCopy, hold: RoleHold): Promise<Handled> {
     const receipts = this.receipts as RoleReceipts;
@@ -2890,8 +2939,10 @@ class Session implements NativeSession {
       receipts.enqueue(hold, sequence, verified.refused);
       return "done";
     }
-    if ((await this.show(accepted, verified.origin)) === "wait") return "wait";
-    receipts.enqueue(hold, sequence);
+    const answer = await this.show(accepted, verified.origin);
+    if (answer === "wait") return "wait";
+    if (answer === "unopened") receipts.enqueue(hold, sequence, { reason: UNOPENED_REASON });
+    else receipts.enqueue(hold, sequence);
     return "done";
   }
 
@@ -2934,11 +2985,13 @@ class Session implements NativeSession {
     return replay ? "done" : "parked";
   }
 
-  /** Hands the host one accepted copy, keyed by the receiving session and its digest. */
-  private show(accepted: AcceptedCopy, origin: NativeOrigin): Promise<HandleOutcome> {
+  /** Hands the host one accepted copy, keyed by the receiving session and its digest. An answer
+   *  that is none of HANDLE_OUTCOMES is an error, so no host ends a message for a reason of its
+   *  own. */
+  private async show(accepted: AcceptedCopy, origin: NativeOrigin): Promise<HandleOutcome> {
     const { frame, payload, replay, session } = accepted;
     const source = copySource(accepted);
-    return this.host.handle({
+    const answer = await this.host.handle({
       session,
       publicationDigest: frame.item.copy.publication_digest,
       origin,
@@ -2949,8 +3002,38 @@ class Session implements NativeSession {
         mailboxStreamId: frame.mailbox_stream_id,
       },
       ...(source === undefined ? {} : { source }),
+      storedAtNs: frame.stored_at_ns,
       replay,
     });
+    if (HANDLE_OUTCOMES.includes(answer)) return answer;
+    throw new TypeError(`the host answered a copy ${String(answer)}`);
+  }
+
+  /**
+   * Ends copy `accepted`, which the host answered `unopened`, once every item before it is
+   * finished: its dead letter, with that reason alone, and then its receipt. A replay ends nothing.
+   */
+  private async endUnopened(accepted: AcceptedCopy): Promise<DeadLetterEnd> {
+    if (accepted.replay) return "passed";
+    const end = await this.deadLetter(accepted, { reason: UNOPENED_REASON });
+    await this.passEnded(accepted, end, "gap");
+    return end;
+  }
+
+  /**
+   * The receipt of a copy whose dead letter ended as `end`: `outcome` once the dead letter is
+   * durable, `gap` for a message that is neither handled nor refused. After a final answer no
+   * outcome names the copy, and the position passes it as `accounted`, at once, so that a start
+   * before the next item does not meet it again. Any other end moves nothing.
+   */
+  private async passEnded(
+    accepted: AcceptedCopy,
+    end: DeadLetterEnd,
+    outcome: "refused" | "gap"
+  ): Promise<void> {
+    if (end === "excluded") await this.passAccounted(accepted);
+    else if (end === "stored" && outcome === "gap") await this.passGapItem(accepted);
+    else if (end === "stored") await this.commitCopy(accepted, "refused");
   }
 
   /** Writes the receipt of a copy of one of the session's mailboxes, durably. */
@@ -2970,11 +3053,7 @@ class Session implements NativeSession {
   ): PositionEvent | undefined {
     const { frame, replay } = accepted;
     if (replay || frame.mailbox !== "session") return undefined;
-    const place = {
-      mailboxStreamId: frame.mailbox_stream_id,
-      seq: Number(frame.sequence),
-      own: frame.subject === this.ownMailbox,
-    };
+    const place = this.placeOf(frame);
     if (outcome === "refused") return { type: "copy", outcome, place };
     const source = copySource(accepted);
     if (source === undefined) return undefined;
@@ -2999,15 +3078,27 @@ class Session implements NativeSession {
     );
   }
 
-  /** An item the context finished with before its view started again: the view's cursor passes it
-   *  in its turn, with no host call. */
-  private passFinished({ frame }: AcceptedFrame): void {
-    (this.keeper as PositionKeeper).apply({
-      type: "marker",
+  /** The position passes the item of `accepted`, which hands the host nothing, once every item
+   *  before it is handled, and `mailbox_seq` with it for one of the context's own mailbox after its
+   *  activation point. A replay moves nothing. */
+  private async passAccounted({ frame, replay }: AcceptedFrame): Promise<void> {
+    if (replay) return;
+    const keeper = this.keeper as PositionKeeper;
+    const { mailboxStreamId, seq, own } = this.placeOf(frame);
+    await keeper.commit({
+      type: "accounted_item",
+      mailboxStreamId,
+      seq,
+      activated: own && keeper.current().activated === true,
+    });
+  }
+
+  private placeOf(frame: NativeFrame): CopyPlace {
+    return {
       mailboxStreamId: frame.mailbox_stream_id,
       seq: Number(frame.sequence),
-      activated: false,
-    });
+      own: frame.subject === this.ownMailbox,
+    };
   }
 
   /**
@@ -3025,7 +3116,7 @@ class Session implements NativeSession {
     const keeper = this.keeper as PositionKeeper;
     const position = keeper.current();
     keeper.apply({
-      type: "marker",
+      type: "accounted_item",
       mailboxStreamId: frame.mailbox_stream_id,
       seq: Number(frame.sequence),
       activated:
@@ -3033,32 +3124,26 @@ class Session implements NativeSession {
     });
   }
 
-  /** The receipt, outcome `gap`, of a withheld gap item, which reaches no host callback, or of a
-   *  gap marker the host was told of: once every item before it is handled, the position passes
-   *  it, durably. A replay moves nothing. */
-  private async passGapItem(accepted: AcceptedGap): Promise<void> {
-    const { frame, replay } = accepted;
+  /** The receipt, outcome `gap`, of a withheld gap item, which reaches no host callback, of a gap
+   *  marker the host was told of, or of a copy it ended `unopened`: once every item before it is
+   *  handled, the position passes it, durably. A replay moves nothing. */
+  private async passGapItem({ frame, replay }: AcceptedFrame): Promise<void> {
     if (replay) return;
-    await (this.keeper as PositionKeeper).commit({
-      type: "gap_item",
-      place: {
-        mailboxStreamId: frame.mailbox_stream_id,
-        seq: Number(frame.sequence),
-        own: frame.subject === this.ownMailbox,
-      },
-    });
+    await (this.keeper as PositionKeeper).commit({ type: "gap_item", place: this.placeOf(frame) });
   }
 
   /**
-   * Sends the dead letter of the refused copy `accepted`, naming its frame's sequence, mailbox
-   * stream identity and exact stored time, until the catch-up service stores it: the same request
-   * again after a retry refusal's interval or a lost answer. `stored` once it is durable. `passed`,
+   * Sends the dead letter of copy `accepted`, which the library refused or the host ended
+   * `unopened`, naming its frame's sequence, mailbox stream identity and exact stored time, until
+   * the catch-up service stores it: the same request again after a retry refusal's interval or a
+   * lost answer, and after `unavailableRetryMs` where a refusal ends nothing and names no retry
+   * (DEAD_LETTER_HOLDS), counted by its code each time and logged once for the copy. `stored` once it is durable. `passed`,
    * with nothing written, when the session stopped or holds another mailbox identity than the
    * frame's, since the new stream's read brings the copy again. `excluded` after an explicit
    * `copy_not_found` or `bad_request`: no dead letter can exist, so the refusal is counted by its
    * code and logged, and the copy passes with no `refused` record. `recover` when it was refused
    * `retired` or `unknown`, which speak of the context: nothing passes the copy, and the context
-   * registers again and meets the copy again. Any other refusal fails the session.
+   * registers again and meets the copy again.
    */
   private async deadLetter(
     accepted: AcceptedCopy,
@@ -3066,7 +3151,7 @@ class Session implements NativeSession {
   ): Promise<DeadLetterEnd> {
     const client = this.client as CatchupClient;
     const requestId = client.newRequestId();
-    const { sequence, mailbox_stream_id, stored_at_ns, item } = accepted.frame;
+    const { subject, sequence, mailbox_stream_id, stored_at_ns, item } = accepted.frame;
     const body = {
       mailbox_seq: Number(sequence),
       mailbox_stream_id,
@@ -3090,12 +3175,25 @@ class Session implements NativeSession {
           if (code === "copy_not_found" || code === "bad_request") {
             this.deadLetterRefusals[code] += 1;
             console.error(
-              `ERROR envoy native session ${this.session} context ${this.context}: catch-up refused the dead letter of the copy at mailbox_seq ${sequence} of ${mailbox_stream_id} with ${code} (the copy was refused ${refusal.reason}; publication digest ${item.copy.publication_digest}); it passes with no dead letter`
+              `ERROR envoy native session ${this.session} context ${this.context}: catch-up refused the dead letter of the copy at mailbox_seq ${sequence} of ${mailbox_stream_id} with ${code} (of reason ${refusal.reason}; publication digest ${item.copy.publication_digest}); it passes with no dead letter`
             );
             return "excluded";
           }
-          if (!isRetryRefusal(reply.refusal)) throw new RefusedRequest("deadletter", code);
-          await this.sleep(reply.refusal.retry_after_ms);
+          if (isRetryRefusal(reply.refusal)) {
+            await this.sleep(reply.refusal.retry_after_ms);
+            break;
+          }
+          const hold = DEAD_LETTER_HOLDS.find((held) => held === code);
+          if (hold === undefined) throw new RefusedRequest("deadletter", code);
+          this.deadLetterHolds[hold] += 1;
+          const key = `${subject} ${mailbox_stream_id} ${sequence}`;
+          if (!this.loggedHolds.has(key)) {
+            this.loggedHolds.add(key);
+            console.error(
+              `ERROR envoy native session ${this.session} context ${this.context}: catch-up refused the dead letter of the copy at mailbox_seq ${sequence} of ${mailbox_stream_id} with ${code} (of reason ${refusal.reason}; publication digest ${item.copy.publication_digest}), which ends nothing; the copy and every later one of its order wait while the library asks again`
+            );
+          }
+          await this.sleep(this.periods.unavailableRetryMs);
           break;
         }
         case "no_responders":

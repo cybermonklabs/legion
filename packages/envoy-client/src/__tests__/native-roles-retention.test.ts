@@ -13,6 +13,7 @@ import {
   sessionMailboxSubject,
   type TokenAnswer,
   tokenAnswerContextId,
+  UNOPENED_REASON,
 } from "@legion/contracts/envoy-native";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -55,6 +56,7 @@ import {
   PROJECT,
   readPosition,
   requestsAnswered,
+  SOURCE_STREAM,
   START_MS,
   sessionOptions,
   sessionUser,
@@ -65,7 +67,13 @@ import { rowDrivesRetries } from "../../test/native/unavailable-retries";
 import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
 import { NATIVE_TIMER_MAX_MS, type NativePeriods, nativePeriods } from "../native/clock";
 import type { LiveBufferBound, RolePageBound } from "../native/frame-acceptance";
-import type { HandleOutcome, NativeGapReport, NativeHost, RoleGapKind } from "../native/host";
+import type {
+  HandleOutcome,
+  NativeCopy,
+  NativeGapReport,
+  NativeHost,
+  RoleGapKind,
+} from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { RoleDropReason, RoleEpochPair } from "../native/roles";
 import { changeNativeScope } from "../native/scope";
@@ -100,6 +108,20 @@ const FIVE_CLAIMED = {
   retry: sessionUser("sess-roles-five-claimed-retry"),
   late: sessionUser("sess-roles-five-claimed-late"),
   host: sessionUser("sess-roles-five-claimed-host"),
+  unopened: sessionUser("sess-roles-five-claimed-unopened"),
+} as const;
+/** The sessions of a role message the agent never opened: one that keeps the role, one that loses it
+ *  to the next holder, and one that holds it again at a newer pair. */
+const UNOPENED = {
+  kept: sessionUser("sess-roles-unopened-kept"),
+  lost: sessionUser("sess-roles-unopened-lost"),
+  next: sessionUser("sess-roles-unopened-next"),
+  again: sessionUser("sess-roles-unopened-again"),
+} as const;
+/** The sessions whose last handled mail is a role's, one with session mail before it. */
+const ROLE_LAST = {
+  "role mail alone": sessionUser("sess-roles-last-alone"),
+  "session mail and then role mail": sessionUser("sess-roles-last-both"),
 } as const;
 const SIX = {
   frame: sessionUser("sess-roles-six-frame"),
@@ -264,6 +286,8 @@ function receiptLog(standIn: RoleStandIn) {
         FOUR,
         FIVE,
         ...Object.values(FIVE_CLAIMED),
+        ...Object.values(UNOPENED),
+        ...Object.values(ROLE_LAST),
         ...Object.values(SIX),
         SEVEN,
         EIGHT,
@@ -966,6 +990,7 @@ function receiptLog(standIn: RoleStandIn) {
         "a receipt that reaches the service only then, refused, and whose timeout comes due",
       ],
       ["host", "a copy the host answers applied"],
+      ["unopened", "a copy the host answers unopened"],
     ] as const) {
       test(`(5, new claim) ${what} after a restore and a claim at a higher generation sends no receipt under the new pair: the other message the restored mailbox holds at that number reaches the host as new, and only its own receipt commits`, async () => {
         const user = FIVE_CLAIMED[owed];
@@ -984,12 +1009,14 @@ function receiptLog(standIn: RoleStandIn) {
         const { clock, log, session, started } = run;
         await holdAndRead(run, standIn);
         const old = await roleCopy(standIn, "old");
-        const oldCall = owed === "host" ? holdCall(old.digest) : undefined;
+        const withHost = owed === "host" || owed === "unopened";
+        const oldCall = withHost ? holdCall(old.digest) : undefined;
+        if (owed === "unopened") run.record.endUnopened(user.sid, old.digest);
         if (owed === "retry") standIn.retryNext(dueMs);
         if (owed === "late") standIn.holdNext();
         await standIn.sendFrame(old.sequence);
         await until("the old message's call", () => started.includes(old.digest));
-        const sent = owed === "host" ? 0 : 1;
+        const sent = withHost ? 0 : 1;
         await until("the old message's receipt", () => standIn.receipts.length === sent);
         if (owed === "retry") {
           await until("its retry", () => session.counters().receipts.retried === 1);
@@ -1029,7 +1056,7 @@ function receiptLog(standIn: RoleStandIn) {
         otherCall.resolve();
         await until("the other receipt", () => session.counters().receipts.completed === 1);
         expect(log.filter((handed) => handed.item === "copy")).toEqual([
-          { item: "copy", key: old.digest, answer: "applied" },
+          { item: "copy", key: old.digest, answer: owed === "unopened" ? "unopened" : "applied" },
           { item: "copy", key: other.digest, answer: "applied" },
         ]);
         expect(standIn.receipts.slice(sent)).toMatchObject([
@@ -1037,6 +1064,143 @@ function receiptLog(standIn: RoleStandIn) {
             request: { receipt_seq: other.sequence, holder_generation: 2n },
             answer: { outcome: "success", position: other.sequence },
           },
+        ]);
+      });
+    }
+
+    /** Moves `run`'s clock past the host's retry once it is armed. */
+    async function askAgain({ clock }: { readonly clock: DrivenClock }): Promise<void> {
+      const retry = await until("the host's retry armed", () =>
+        clock.pending().find((timer) => timer.ms === periods.hostRetryMs)
+      );
+      clock.advance(retry.dueAt - clock.now());
+    }
+
+    /** `user`'s run of `standIn`'s role, whose first copy the host answered `wait`, since it may
+     *  already have run. */
+    async function unresolvedRole(user: NativeSessionUser, role: string) {
+      const standIn = await standInFor(user, role);
+      const run = await begin(user, standIn);
+      await holdAndRead(run, standIn);
+      const copy = await roleCopy(standIn, "may have run");
+      run.record.waitOn(copy.digest);
+      await standIn.sendFrame(copy.sequence);
+      await until("the wait", () => run.log.some((handed) => handed.answer === "wait"));
+      return { standIn, run, copy };
+    }
+
+    test("a role message the host ends unopened gets one refusal receipt of that reason, sent again under the same pair while it gets no answer, no dead letter of catch-up and no position of the session's; the session's own mail goes on meanwhile", async () => {
+      const user = UNOPENED.kept;
+      const { standIn, run, copy } = await unresolvedRole(user, "case-unopened-kept");
+      const own = await storeCopy(cluster, harness, user, { label: "the session's own mail" });
+      run.record.endUnopened(user.sid, copy.digest);
+      standIn.commitAndDropNext();
+      await askAgain(run);
+      await until("the refusal receipt", () => standIn.receipts.length === 1);
+      await until("the session's own mail", () =>
+        run.log.some((handed) => handed.key === own.digest && handed.answer === "applied")
+      );
+      expect(run.session.roleReceiptQueue(PROJECT, standIn.role)?.pending).toBe(copy.sequence);
+      const timeout = await until("the receipt's timeout armed", () =>
+        run.clock.pending().find((timer) => timer.ms === periods.requestTimeoutMs)
+      );
+      run.clock.advance(timeout.dueAt - run.clock.now());
+      await until("the receipt completed", () => run.session.counters().receipts.completed === 1);
+      const refusal = {
+        receipt_seq: copy.sequence,
+        holder_generation: PAIR.holder_generation,
+        holder_epoch: PAIR.holder_epoch,
+        refusal: { reason: UNOPENED_REASON },
+      };
+      expect(standIn.receipts.map((receipt) => receipt.request)).toMatchObject([refusal, refusal]);
+      expect(standIn.receipts[1]?.body).toBe(standIn.receipts[0]?.body);
+      expect(standIn.position).toBe(copy.sequence);
+      expect(service.requestsOf("deadletter", user)).toEqual([]);
+    });
+
+    test("a role message the host ends unopened once another session holds the role: its receipt is refused, the former holder's later mail goes on, and the next holder gets the message as new", async () => {
+      const { standIn, run, copy } = await unresolvedRole(UNOPENED.lost, "case-unopened-lost");
+      standIn.setLease({ kind: "held", ...UNOPENED.next, generation: 2n, epoch: 1n });
+      run.record.endUnopened(UNOPENED.lost.sid, copy.digest);
+      const own = await storeCopy(cluster, harness, UNOPENED.lost, { label: "later mail" });
+      await askAgain(run);
+      await until("the receipt refused", () => run.session.counters().receipts.ended === 1);
+      expect(standIn.receipts[0]?.answer).toMatchObject({ outcome: "refused" });
+      await until("the former holder's later mail", () =>
+        run.log.some((handed) => handed.key === own.digest && handed.answer === "applied")
+      );
+      expect(standIn.position).toBe(0n);
+
+      const clock = drivenClock(origin);
+      const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+      const next = await startNativeSession(
+        sessionOptions({ cluster, user: UNOPENED.next, clock, host, periods })
+      );
+      sessions.push(next);
+      hold(next, standIn, { holder_generation: 2n, holder_epoch: 1n });
+      await until("the next holder's message", () =>
+        host.events().some((event) => event.key === copy.digest && event.step === "effect")
+      );
+      await until("its receipt", () => next.counters().receipts.completed === 1);
+      expect(standIn.position).toBe(copy.sequence);
+    });
+
+    test("a role message the host ends unopened once the session holds the role again at a newer pair: nothing is sent under the old pair, the message comes again under the new pair, and the host's answer then ends it", async () => {
+      const user = UNOPENED.again;
+      const { standIn, run, copy } = await unresolvedRole(user, "case-unopened-again");
+      standIn.setLease({ kind: "held", ...user, generation: 2n, epoch: 1n });
+      hold(run.session, standIn, { holder_generation: 2n, holder_epoch: 1n });
+      run.record.endUnopened(user.sid, copy.digest);
+      await askAgain(run);
+      await until(
+        "the receipt under the new pair",
+        () => run.session.counters().receipts.completed === 1
+      );
+      expect(standIn.receipts.map((receipt) => receipt.request)).toMatchObject([
+        { receipt_seq: copy.sequence, holder_generation: 2n, refusal: { reason: UNOPENED_REASON } },
+      ]);
+      expect(run.log.map((handed) => handed.answer)).toEqual(["wait", "unopened", "unopened"]);
+      const own = await storeCopy(cluster, harness, user, { label: "later mail" });
+      await until("the later mail", () => run.log.some((handed) => handed.key === own.digest));
+    });
+
+    for (const [handled, user] of Object.entries(ROLE_LAST)) {
+      const withSessionMail = handled !== "role mail alone";
+      test(`a start after ${handled} tells the host, before its first call, ${withSessionMail ? "the session message's source place" : "that there is no saved source place"}, and a role copy names none`, async () => {
+        const sources: (NativeCopy["source"] | "none")[] = [];
+        const beforeHandle = async (copy: NativeCopy) => {
+          sources.push(copy.source ?? "none");
+        };
+        const standIn = await standInFor(user, `case-role-last-${withSessionMail}`);
+        const first = await begin(user, standIn, { beforeHandle });
+        if (withSessionMail) {
+          const own = await storeCopy(cluster, harness, user, { label: "own", sourceSeq: 7n });
+          await until("the session's own mail", () =>
+            first.log.some((handed) => handed.key === own.digest)
+          );
+        }
+        await holdAndRead(first, standIn);
+        const copy = await roleCopy(standIn, "role mail");
+        await standIn.sendFrame(copy.sequence);
+        await until("its receipt", () => first.session.counters().receipts.completed === 1);
+        await requestsAnswered(first.clock, periods);
+        for (const session of sessions.splice(0)) await session.close();
+        for (const reads of readStandIns.splice(0)) await reads.close();
+
+        const again = await begin(user, standIn, { beforeHandle });
+        await holdAndRead(again, standIn);
+        const further = await roleCopy(standIn, "further");
+        await standIn.sendFrame(further.sequence);
+        await until("the further role mail", () => again.log.length === 1);
+        const events = again.record.events();
+        const told = events.findIndex((event) => event.item === "source");
+        expect(events[told]?.source).toBe(withSessionMail ? `${SOURCE_STREAM} 7` : undefined);
+        expect(told).toBeGreaterThanOrEqual(0);
+        expect(told).toBeLessThan(events.findIndex((event) => event.item === "copy"));
+        expect(sources).toEqual([
+          ...(withSessionMail ? [{ streamId: SOURCE_STREAM, sequence: 7n }] : []),
+          "none",
+          "none",
         ]);
       });
     }

@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   ContextIsNewAnswer,
+  GapOutcome,
   HandleOutcome,
   NativeCopy,
   NativeGapReport,
@@ -41,6 +42,10 @@ import type {
  * Its record keeps the source place of each copy it answered `applied` or `already-applied`, and it
  * says of the place a start tells it whether the record holds it: a place it does not hold means
  * the conversation is an older one (`restoreConversation`).
+ *
+ * A copy that may already have run waits for the agent to open it (`waitOn`): the host answers it
+ * `wait`, and every later call of its session. Once the wait ends `unopened` (`endUnopened`), the
+ * record keeps that end, so the copy is answered `unopened` at once whenever it comes again.
  */
 
 /** Where a host stops when a test crashes it: before it shows the item, after it showed it and
@@ -115,6 +120,8 @@ export interface HostRecord {
       readonly copies: Record<string, number>;
       readonly gaps: Record<string, number>;
       readonly sources: Record<string, string>;
+      /** The copies that ended `unopened`, each with the time it did. */
+      readonly unopened: Record<string, number>;
     }
   >;
 }
@@ -148,6 +155,12 @@ export interface HostStandIn extends NativeHost {
   /** Puts back the conversation as it was when the session's first `kept` copies were recorded:
    *  the record holds those alone, and none of the later ones or their source places. */
   restoreConversation(session: string, kept: number): void;
+  /** Leaves copy `key` waiting for the agent to open it: its calls, and every call made while it
+   *  waits, are answered `wait`. None waits for undefined. */
+  waitOn(key: string | undefined): void;
+  /** Ends copy `key` of session `session` as `unopened`, which its record keeps, and the wait on
+   *  it. */
+  endUnopened(session: string, key: string): void;
   /** Crashes the host at `point` of the next copy or gap that reaches it. */
   crashAt(point: HostCrashPoint): void;
   /** Sets the topics `follows` answers. */
@@ -241,6 +254,7 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
   const contextsFile = join(directory, CONTEXTS_FILE);
   let follows = [...(options.follows ?? [])];
   let away = false;
+  let waitingOn: string | undefined;
   let crashPoint: HostCrashPoint | undefined;
   let crashed: HostCrash | undefined;
   /** Which copies' calls are held: every one, none, or those of the keys. */
@@ -346,7 +360,7 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
       held.push({ session, key, go: gate.resolve });
       if ((await gate.promise) === "wait") return answer("wait");
     }
-    if (away) return answer("wait");
+    if (away || waitingOn !== undefined) return answer("wait");
     const record = readRecord();
     const at = now();
     for (const [pruned, entries] of Object.entries(record.sessions)) {
@@ -368,7 +382,7 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
         writeFileSync(recordFile, JSON.stringify(record));
         return answer("wait");
       }
-      entries = { copies: {}, gaps: {}, sources: {} };
+      entries = { copies: {}, gaps: {}, sources: {}, unopened: {} };
       record.sessions[session] = entries;
       writeFileSync(markersFile, JSON.stringify([...markers, session]));
     }
@@ -377,6 +391,10 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     if (kept[key] !== undefined) {
       writeFileSync(recordFile, JSON.stringify(record));
       return answer("already-applied");
+    }
+    if (item === "copy" && entries.unopened[key] !== undefined) {
+      writeFileSync(recordFile, JSON.stringify(record));
+      return answer("unopened");
     }
     crashIf("before-effect", base);
     event({ ...base, step: "effect" });
@@ -407,7 +425,9 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     reportGap(gap: NativeGapReport) {
       reports.push(gap);
       const answer = reportAnswers.shift();
-      if (answer === undefined) return apply("gap", gap.session, gapKey(gap), undefined);
+      if (answer === undefined) {
+        return apply("gap", gap.session, gapKey(gap), undefined) as Promise<GapOutcome>;
+      }
       const base = { item: "gap", session: gap.session, key: gapKey(gap) } as const;
       event({ ...base, step: "called" });
       if (answer === "wait") {
@@ -468,6 +488,25 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
       );
       record.sessions[session] = { ...entries, copies, sources };
       writeFileSync(recordFile, JSON.stringify(record));
+    },
+    waitOn(key) {
+      waitingOn = key;
+    },
+    endUnopened(session, key) {
+      const record = readRecord();
+      const entries = record.sessions[session] ?? {
+        copies: {},
+        gaps: {},
+        sources: {},
+        unopened: {},
+      };
+      record.sessions[session] = { ...entries, unopened: { ...entries.unopened, [key]: now() } };
+      writeFileSync(recordFile, JSON.stringify(record));
+      const markers = readMarkers();
+      if (!markers.includes(session)) {
+        writeFileSync(markersFile, JSON.stringify([...markers, session]));
+      }
+      if (waitingOn === key) waitingOn = undefined;
     },
     crashAt(point) {
       crashPoint = point;

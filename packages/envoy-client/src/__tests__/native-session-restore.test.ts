@@ -318,6 +318,7 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
               sequence: 1n,
               mailboxStreamId: "x",
             },
+            storedAtNs: 0n,
             replay: false,
           })
         ).toBe("applied");
