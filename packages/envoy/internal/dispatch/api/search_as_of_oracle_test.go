@@ -253,6 +253,11 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // closes, and the twelve cases set up beside each other held 84 backends of up to 285 MiB each,
 // past the 3 GiB a test server may have.
 //
+// That template and its copies are original's alone. Each case of one_message_crosses_cap builds
+// the scenario in a database of its own (openCutCrossingCase), with the same counts and writes and
+// a crossing message and a cut of its own, and then makes only the writes the case stands on, none
+// of which touches the crossing message.
+//
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
@@ -272,8 +277,9 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // scanned, are its own.
 // With nothing changed and every reader, it plants the controls of rules 1, 2 and 5 in original
 // (cutControlTies, cutControlPage) and those of rules 3 and 4 in one_message_crosses_cap
-// (cutControlCrossing), and requires there that main's message arm holds the run of one owner
-// that crosses the limit, so that the scenario cannot stop testing rule 3 unseen; in each scenario
+// (cutControlCrossing); in every case of one_message_crosses_cap it requires that main's message
+// arm keeps the limit's count of the crossing message's windows, in a run of that one owner that
+// crosses the limit, so that the scenario cannot stop testing rule 3 unseen; in each scenario
 // it requires that the ask arm keeps the ask of no issue on both sides (cutKeepsDocumentAsk) and
 // plants the two controls of rule 6 on the search of the project searched
 // (cutControlReadsMainAsHead, cutControlReadsExtraScan); and in original it requires that each
@@ -345,7 +351,14 @@ func cutScenarioName(crossing bool) string {
 }
 
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
-	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	var database *store.Store
+	if crossing {
+		database = openCutCrossingCase(t)
+		// The raw counts name the owners of this case's own database.
+		rawByProject = make(map[string]map[string]map[string]int, 1)
+	} else {
+		database = storetest.OpenFilled(t, cutScenarioFilled(t))
+	}
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -374,9 +387,11 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			for _, count := range scoped.raw[kind] {
 				windows += count
 			}
-			if limit := cutWalkLimit(kind); windows <= limit {
+			limit := cutWalkLimit(kind)
+			if windows <= limit {
 				t.Fatalf("the %s walk has %d input windows, want more than its limit %d", kind, windows, limit)
 			}
+			t.Logf("the %s walk has %d input windows against its limit %d", kind, windows, limit)
 		}
 	}
 	scoped.routes = newRoutes()
@@ -401,7 +416,19 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
-	cutReadsCaseChanges(t, database, c)
+	if crossing {
+		// The case's database is its own, so it makes only the writes the case stands on. They leave the
+		// database as cutReadsCaseChanges's writes would, but for the crossing message, which no change
+		// touches.
+		if c.every > 0 {
+			cutReadsChangeEvery(t, database, c.every, written.crossingMessage)
+		}
+		if c.few {
+			cutReadsFewItems(t, database, true)
+		}
+	} else {
+		cutReadsCaseChanges(t, database, c)
+	}
 	sampler := cutReadsSampler{database: database}
 	if !crossing {
 		sampler = holdCutPlannerInputs(t, database)
@@ -409,14 +436,18 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
+		if crossing {
+			message := arms["message"]
+			_, run, crossed := cutWalkCrossing(message.main, message.limit)
+			owner := refs.ItemMessage.WindowOwnerKey(written.crossingMessage)
+			if !crossed || run.owners[owner] != message.limit {
+				t.Errorf("%s: main's message arm does not keep %d windows of %s in a run of one owner that crosses the limit: the scenario no longer tests rule 3",
+					label, message.limit, owner)
+			}
+		}
 		switch {
 		case controls && crossing:
-			message := arms["message"]
-			if _, _, found := cutWalkCrossing(message.main, message.limit); !found {
-				t.Errorf("%s: main's message arm holds no run of one owner that crosses the limit of %d: the scenario no longer tests rule 3",
-					label, message.limit)
-			}
-			cutControlCrossing(t, message)
+			cutControlCrossing(t, arms["message"])
 			cutControlDegradedPage(t, database, embedder, cut, scoped, label)
 		case controls:
 			for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -464,47 +495,76 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 }
 
-func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
+func cutScenarioCounts() asOfSyntheticCounts {
 	counts := cutReadsCounts
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true, false)
-	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing),
+	return counts
+}
+
+func cutScenarioFilled(t *testing.T) storetest.Filled {
+	corpus := cutReadsCorpusFilled(t, cutScenarioCounts(), true, false)
+	return storetest.Filled{Key: corpus.Key + ", original (cutScenarioFilled)",
 		Fill: func(ctx context.Context, database *store.Store) error {
 			if err := corpus.Fill(ctx, database); err != nil {
 				return err
 			}
-			project := readCutReadsCorpus(t, database).project
-			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
-			defer stop()
-			cutNow := func() asof.Cut {
-				awaitBackgroundWrites(t, served)
-				safeHorizon(t, served)
-				stop()
-				return cutReadsCutNowWith(t, database, fillOfflineTextVersionsPast)
-			}
-			written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
-			if crossing {
-				written.cut = cutReadsCrossingFixture(t, database, handler, embedder, project, cutNow)
-			} else {
-				written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
-				written.cut = cutNow()
-			}
-			asOfSyntheticFinish(t, database, "128MB", 0)
-			if retiredGraphStands(t, database) {
-				t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
-			}
-			recordCutScenario(t, database, written)
+			fillCutScenario(t, database, false)
 			return nil
 		}}
 }
 
+// openCutCrossingCase builds one case of one_message_crosses_cap in a database of its own: the
+// corpus of cutScenarioCounts, as original's template holds it, but built without the steps that
+// fillCutScenario redoes after the crossing message (cutReadsCorpusOptions.compact), and then the
+// crossing message and the scenario's writes. A template of the scenario would not make the slowest
+// case faster: the first crossing case of each test process would build it and then also copy it,
+// and CI runs each crossing test in a shard of its own.
+func openCutCrossingCase(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	buildCutReadsCorpus(t, database, cutScenarioCounts(), cutReadsCorpusOptions{ties: true, compact: true})
+	fillCutScenario(t, database, true)
+	return database
+}
+
+func fillCutScenario(t *testing.T, database *store.Store, crossing bool) {
+	t.Helper()
+	ctx := t.Context()
+	project := readCutReadsCorpus(t, database).project
+	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
+	handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
+	defer stop()
+	cutNow := func() asof.Cut {
+		awaitBackgroundWrites(t, served)
+		safeHorizon(t, served)
+		stop()
+		return cutReadsCutNowWith(t, database, fillOfflineTextVersionsPast)
+	}
+	written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
+	if crossing {
+		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project, cutNow)
+	} else {
+		written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
+		written.cut = cutNow()
+	}
+	asOfSyntheticFinish(t, database, "128MB", 0)
+	if crossing {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
+			t.Fatalf("vacuum the keyword table: %v", err)
+		}
+	}
+	if retiredGraphStands(t, database) {
+		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
+	}
+	recordCutScenario(t, database, written)
+}
+
 type cutScenarioWrites struct {
-	cut         asof.Cut
-	documentAsk string
-	eventless   cutEventlessIssue
+	cut                          asof.Cut
+	documentAsk, crossingMessage string
+	eventless                    cutEventlessIssue
 }
 
 const cutScenarioTable = "corpus.cut_scenario"
@@ -522,7 +582,7 @@ func cutScenarioTexts(written *cutScenarioWrites) map[string]*string {
 
 func recordCutScenario(t *testing.T, database *store.Store, written cutScenarioWrites) {
 	t.Helper()
-	named := map[string]string{cutScenarioCut: written.cut.String()}
+	named := map[string]string{cutScenarioCut: written.cut.String(), "crossing_message": written.crossingMessage}
 	for name, text := range cutScenarioTexts(&written) {
 		named[name] = *text
 	}
@@ -562,7 +622,10 @@ func readCutScenario(t *testing.T, database *store.Store, crossing bool) cutScen
 	if err != nil {
 		t.Fatalf("%s holds no cut of the scenario (%q): %v", cutScenarioTable, named[cutScenarioCut], err)
 	}
-	written := cutScenarioWrites{cut: cut}
+	written := cutScenarioWrites{cut: cut, crossingMessage: named["crossing_message"]}
+	if crossing && written.crossingMessage == "" {
+		t.Fatalf("%s holds no crossing message", cutScenarioTable)
+	}
 	for name, text := range cutScenarioTexts(&written) {
 		if named[name] == "" && (!crossing || name == "document_ask") {
 			t.Fatalf("%s holds no %s: %v", cutScenarioTable, name, named)
@@ -813,7 +876,7 @@ func cutReadsSchedule(t *testing.T, database *store.Store, visit func(c cutReads
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
 		if every > 0 {
-			cutReadsChangeEvery(t, database, every)
+			cutReadsChangeEvery(t, database, every, "")
 		}
 		for _, c := range cutReadsCasesOf(every) {
 			if c.few {
@@ -841,11 +904,15 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase) {
 	}
 }
 
-func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
+func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMessage string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
 		update public.search_text_versions set body = body || ' (then)'
-		where hashtext(id) % $1 = 0 and body not like '% (then)'`, every); err != nil {
+		where hashtext(id) % $1 = 0 and body not like '% (then)'
+		  and not (kind = 'message' and id = $2)`, every, keepMessage)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
@@ -859,7 +926,7 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
 			t.Fatal(err)
 		}
-	} else {
+	} else if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		for _, part := range []struct{ kind, from string }{
 			{"issue", "select key as id from public.issues"},
 			{"artifact", "select ref_key as id from public.artifacts"},
@@ -867,13 +934,16 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 			{"ask", "select id::text from public.asks"},
 			{"message", "select id::text from public.messages"},
 		} {
-			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			if _, err := tx.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
 				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
 				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
-				t.Fatal(err)
+				return err
 			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
 		t.Fatal(err)
@@ -1419,8 +1489,13 @@ unpaged_ranked as (
 	return statement
 }
 
-func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string, cutNow func() asof.Cut) asof.Cut {
+func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string, cutNow func() asof.Cut) (asof.Cut, string) {
 	t.Helper()
+	// Twenty windows nearer than the crossing message's belong to a message that no side keeps, since
+	// it does not exist at the cut: an arm that takes its limit before it tests a window's owner
+	// keeps them in place of crossing windows, and so differs from main's.
+	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey("00000000-0000-0000-0000-000000000000"), project,
+		20, angledVector(0.9995, 2), "b1")
 	ctx := t.Context()
 	var issue string
 	if err := database.Pool.QueryRow(ctx, `select key from public.issues where project_key = $1 order by key limit 1`, project).Scan(&issue); err != nil {
@@ -1438,8 +1513,13 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	if len(blocks) < 2 {
 		t.Fatalf("message %s of two paragraphs has %d blocks, want 2: its windows cover real blocks", message.ID, len(blocks))
 	}
+	// The crossing message's windows are written as the corpus's are (buildCutReadsCorpus), past the
+	// triggers that copy each window into meaning_vectors: no statement of these cases reads that
+	// table, and the triggers' copy, one window at a time, was the longest step of the scenario's build.
+	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(message.ID), project,
 		searchWindowCandidates+3, angledVector(0.999, 2), blocks[:2]...)
+	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	var rows, exact int
 	if err := database.Pool.QueryRow(ctx, `select count(*),
 		count(*) filter (where covers = array[case when substring(id from '#c([0-9]+)$')::int % 2 = 0 then $2::text else $3::text end])
@@ -1453,7 +1533,7 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	cut := cutNow()
 	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
 		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
-	return cut
+	return cut, message.ID
 }
 
 func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Each case of the search-at-a-cut test where a message crosses the window limit builds its
+  scenario in a database of its own, and no longer builds a template that it copies once. The
+  crossing message's windows skip the copy into `meaning_vectors`, which no search at a past time
+  reads. The bulk writes of the test corpora run without the role's 30 s statement timeout; each
+  statement under test keeps it. Every check of the case stays as strict as before, and now each
+  crossing case names the message whose windows must cross the limit.
+time: 2026-12-27T21:50:32Z
+custom:
+  Issue: INFRA-9347
