@@ -343,6 +343,24 @@ def complete_target_controls(root):
         raise AssertionError('a timeout lost its classification')
     print('PASS the page shard may start after a part that Bazel killed at its limit after its case started')
 
+    alarm = f'panic: test timed out after 54s\n\trunning tests:\n\t\t{COLLECTION} (52s)\n'
+    killed = 'deadline.sh: with-tools.sh ran past its deadline of 60 s (setup and cleanup included): it was sent TERM at 60 s, and KILL 30 s later if it still ran\n'
+    outcome = f'\x0f    observed_test.go:9: wrong observed count\x0e\n\x16--- FAIL: {COLLECTION}\n'
+    for title, line, milliseconds in (('go-alarm', alarm, '54400'), ('deadline-term', killed, '60300')):
+        overran = root / ('complete-part-ended-by-' + title)
+        shutil.copytree(failed, overran)
+        held = reports(overran, 'case-000')
+        change_text(held / 'test.log', outcome, line)
+        next(held.rglob('casecap/go-*.jsonl')).unlink()
+        (held / 'test.xml').write_text('<testsuites/>\n')
+        change_result(overran / 'runs/case-000', testAttemptDurationMillis=milliseconds)
+        proof, evidence = f.modules(overran)
+        f.settled(proof, evidence, 'case-000')
+        verdict = f.load(overran / 'runs/case-000/focused-result.json')
+        if verdict['classification'] != 'timeout' or verdict['qualified']:
+            raise AssertionError(title + ': ' + json.dumps(verdict))
+    print('PASS the page shard may start after a part that its own alarm or deadline.sh ended, which Bazel reports as FAILED')
+
     def stops(title, base, classification, change, fragment):
         destination = root / ('stops-' + title)
         shutil.copytree(base, destination)
@@ -369,6 +387,11 @@ def complete_target_controls(root):
     stops('timed-out-before-its-case-started', timed_out, 'timeout', unstarted, 'before its case started')
     stops('timed-out-as-a-shard', timed_out, 'timeout', log('\x16=== RUN', page_line + '\x16=== RUN'), 'logged shard mode')
     stops('timed-out-with-an-incomplete-event-record', timed_out, 'timeout', recorded(event_file='incomplete'), 'timeout record is incomplete')
+    stops('overran-before-its-case-started', overran, 'timeout', unstarted, 'before its case started')
+    stops('overran-as-a-shard', overran, 'timeout', log('\x16=== RUN', page_line + '\x16=== RUN'), 'logged shard mode')
+    stops('overran-with-an-incomplete-event-record', overran, 'incomplete', recorded(event_file='incomplete'), 'CI recorder')
+    stops('ended-by-another-panic', failed, 'incomplete', log(outcome, 'panic: runtime error: index out of range [3] with length 3\n'), 'has a panic')
+    stops('quoted-an-alarm', failed, 'incomplete', log(outcome, '    observed_test.go:9: ' + alarm + outcome), 'has a panic')
     stops('timed-out-with-no-attempt', timed_out, 'timeout', lambda run, held: f.save(run / 'attempts.json', []), 'timeout record is incomplete')
 
 

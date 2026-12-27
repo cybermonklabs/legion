@@ -24,6 +24,7 @@ WORKFLOW = '.github/workflows/infra9024-focused-cases.yaml'
 SHARED_HASHES = {'proof.py': 'e58f9e8b0d1d6736817d3968aed76ab5351ce76c28350c1392f2a29d05c245a7',
                  'evidence.py': '0ac5648fcb42c8911b9b5d743c1d18a76c49c05a1adc22f5b568cdd4fb4c1ab4'}
 LIMITS = dict(job_minutes=45, run_minutes=20, bazel_seconds=1190, collection_minutes=4, public_seconds=60)
+OVERRUN = re.compile(r'^(?:panic: test timed out after |deadline\.sh: .* ran past its deadline of )', re.M)
 ERRORS = (ValueError, OSError, KeyError, IndexError, TypeError, RuntimeError, ET.ParseError)
 
 
@@ -189,9 +190,12 @@ def judge(proof, evidence, identifier, name):
         bep_binding(proof, evidence, identifier, label, failed=code == 3)
         attempt = load(directory / 'attempts.json')[0]
         verdict['public_seconds'] = int(attempt['result']['testAttemptDurationMillis']) / 1000
-        require(verdict['public_seconds'] <= LIMITS['public_seconds'], 'target ran past its public limit')
         reports = (directory / attempt['directory']).resolve()
         require(reports.is_relative_to(directory.resolve()), 'report path escapes invocation')
+        if code == 3 and OVERRUN.search((reports / 'test.log').read_text()):
+            verdict['classification'] = 'timeout'
+            raise ValueError('the target ran past its own alarm or deadline, which Bazel reports as FAILED')
+        require(verdict['public_seconds'] <= LIMITS['public_seconds'], 'target ran past its public limit')
         records = list(reports.rglob('casecap/go-*.jsonl'))
         require(len(records) == 1, 'Go ledger is missing or repeated')
         ledger = read_rows(records[0])
@@ -258,15 +262,16 @@ def started(proof, identifier):
 
 
 def timed_out(proof, identifier, name):
-    """Bazel killed the target at its own limit, and every record of that is whole and agrees."""
+    """The target ran past a limit, and every record of that is whole and agrees. Bazel reports TIMEOUT for its own limit, and FAILED for Go's alarm and deadline.sh, which end first."""
     directory = proof.OUT / 'runs' / identifier
     command, label = command_binding(proof, identifier, name), proof.state()['labels'][name]
     recorder, attempts = load(directory / 'ci-failed-targets.json'), load(directory / 'attempts.json')
-    require(command['exit_code'] == 3 and recorder['event_file'] == 'complete' and recorder['termination'] == 'exited'
+    status = attempts[0]['result']['status'] if attempts else None
+    require(status in ('TIMEOUT', 'FAILED') and command['exit_code'] == 3 and recorder['event_file'] == 'complete' and recorder['termination'] == 'exited'
             and recorder['exit_code'] == 3 and recorder['head_sha'] == command['source_sha'] and not recorder['unjudged_targets']
-            and [(row['label'], row['status'], row['cached']) for row in recorder['test_attempts']] == [(label, 'TIMEOUT', False)]
-            and [(row['label'], row['status']) for row in recorder['test_summaries']] == [(label, 'TIMEOUT')]
-            and [(row['identity']['label'], row['result']['status']) for row in attempts] == [(label, 'TIMEOUT')], 'timeout record is incomplete')
+            and [(row['label'], row['status'], row['cached']) for row in recorder['test_attempts']] == [(label, status, False)]
+            and [(row['label'], row['status']) for row in recorder['test_summaries']] == [(label, status)]
+            and [(row['identity']['label'], row['result']['status']) for row in attempts] == [(label, status)], 'timeout record is incomplete')
     ran_as_owned(proof, label, directory / attempts[0]['directory'])
 
 
