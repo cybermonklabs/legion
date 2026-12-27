@@ -53,7 +53,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if boot.ParentPullRequestReadEvery > 0 {
 		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 	}
-	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, cievidence.CopiesStream)
+	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional, cievidence.CopiesStream)
 	if err != nil {
 		slog.Error("dispatch: open the CI repair step", "error", err)
 		state.exitBoot()
@@ -130,12 +130,12 @@ func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
-	counted *githubrate.Counter, rawStream string) (*cievents.RepairStep, error) {
+	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, rawStream string) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)),
-		githubapp.WithRateCounter(counted), githubapp.WithUserAgent(ciRepairUserAgent))
+		githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional), githubapp.WithUserAgent(ciRepairUserAgent))
 	if err != nil || github == nil {
 		return nil, err
 	}

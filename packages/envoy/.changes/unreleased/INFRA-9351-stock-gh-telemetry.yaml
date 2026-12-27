@@ -1,0 +1,5 @@
+kind: Fixed
+body: Disable GitHub CLI usage telemetry in the stock CLI relay test so background reporting cannot count as a forbidden proxy request.
+time: 2026-12-27T10:00:00Z
+custom:
+    Issue: INFRA-9351

@@ -141,6 +141,22 @@ web_test_shard(
     files = [_SIGN_OUT_TEST],
 )
 
+tool_harness_test(
+    name = "preview_wrapper_test",
+    size = "small",
+    src = "e2e/preview/preview_wrapper_test.py",
+    data = [
+        "e2e/preview/build-job.yaml",
+        "e2e/preview/serve.sh",
+        "e2e/preview/serve-job.yaml",
+        "e2e/preview/tailnet-join.sh",
+    ],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
 bun_test(
     name = "stub_recordings_test",
     size = "small",
@@ -527,6 +543,7 @@ _E2E_UNREAD = [
     "e2e/multiprocess-shard-weights.json",
     "e2e/playwright.merge.config.cjs",
     "e2e/planted-faults/**",
+    "e2e/preview/**",
     "e2e/tools/browser-cover/**",
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
@@ -576,6 +593,7 @@ filegroup(
             "e2e/**/*.spec.ts",
             "e2e/playwright.merge.config.cjs",
             "e2e/playwright-report/**",
+            "e2e/preview/**",
             "e2e/shard-weights.json",
             "e2e/verified-github-shard-weights.json",
             "e2e/test-results/**",
@@ -1765,7 +1783,7 @@ filegroup(
             "**/*.test.ts",
             "**/*.test.tsx",
         ],
-    ),
+    ) + ["//packages/design:contrast_inputs"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 

@@ -130,6 +130,30 @@ func candidateBroker(t *testing.T) (binary, revision string) {
 	return binary, revision
 }
 
+func candidateBrokerForHoldWindow(t *testing.T) (binary, revision string) {
+	t.Helper()
+	binary = cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "broker-scalar-compatibility-hold", Flags: []string{"-buildvcs=true", "-tags", "cipher_test_time_unit"},
+		Env: append(os.Environ(), "GOTOOLCHAIN=auto"),
+	})
+	info, err := buildinfo.ReadFile(binary)
+	if err != nil {
+		t.Fatalf("read the serving candidate binary's build information: %v", err)
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" || setting.Key == "vcs.modified" {
+			t.Logf("candidate broker %s=%s", setting.Key, setting.Value)
+			if setting.Key == "vcs.revision" {
+				revision = setting.Value
+			}
+		}
+	}
+	if revision == "" {
+		t.Fatal("the candidate binary has no VCS revision. Build this test from its repository checkout")
+	}
+	return binary, revision
+}
+
 func releasedSession(t *testing.T, addr, apiToken, who, host string) (*ecdsa.PrivateKey, string) {
 	t.Helper()
 	key := proofKey(t)
@@ -244,9 +268,10 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	key := proofKey(t)
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
-	binary, revision := candidateBroker(t)
+	binary, revision := candidateBrokerForHoldWindow(t)
+	giveUp := giveUpLine(t)
 	captures := openScalarCaptures(t, "candidate", "candidate", revision, revision)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	const session, uid = "released-client-session", "released-client-pod"
@@ -279,7 +304,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
 		heldPerson: projectaccess.MemberFull, deadlinePerson: projectaccess.MemberFull, passedPerson: projectaccess.MemberFull,
 	})
-	gateEnv := projectAccessEnv(t, storetest.URL(t), cluster, github, dispatch)
+	gateEnv := append(projectAccessEnv(t, storetest.URL(t), cluster, github, dispatch), giveUp)
 	gate := startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	heldKey, heldToken := releasedSession(t, gate.Addr, apiToken, heldPerson, "released-client-ivy")
@@ -290,6 +315,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	gate = startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	gated := newPlainBroker(gate.Addr)
+	gated.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the hold observation")
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	status, answer, _ = gated.scalarAnswer(t, deadlineToken, apiToken)

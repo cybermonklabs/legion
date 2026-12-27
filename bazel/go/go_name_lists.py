@@ -43,8 +43,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    or a name two lists take, runs once, not twice. A part of another build runs a test again on
    purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
    under its tag), and the race build compiles no test of a `//go:build !race` file. Two parts may
-   both name a test where each starts a server the other does not (other_servers), as one starts
-   PostgreSQL 17 and the other PostgreSQL 18. The skip has no such server exception.
+   both name a test where each starts a server the other does not and the two servers come from one
+   package (other_servers), as PostgreSQL 17 and PostgreSQL 18 do. The skip has no such server
+   exception.
    `TestRegistryMoves` in `//tools/moves/registry` also runs in `registry_test`, `registry_fold_test`
    and `registry_format_test`, dispatching disjoint map partitions via Bazel's `TEST_TARGET`
    (`registryTargetOf`). This exception requires both approved public labels and the effective
@@ -52,7 +53,8 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    What rule 5 does not check: a target with no -test.skip runs every test of its package, its
    parts' too, so a skip deleted whole goes unseen; two targets that both run the package with no
    -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
-   target's attributes and every _test.go file of its directory, not its srcs, env or data.
+   target's attributes and every _test.go file of its directory, not its srcs, env or data. A service
+   group is compared by its own label, so a group and one of its members read as two servers.
 6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
@@ -1247,10 +1249,13 @@ def shared_registry_map_test(package: str, name: str, first: str, second: str) -
 
 
 def other_servers(first: GoTest, second: GoTest) -> bool:
-    """Whether each of two targets starts a server the other does not, so a test both run is run
-    against each on purpose (rule 5). A target that only adds a server to the other's runs the test
-    again on the same one."""
-    return not (first.services <= second.services or second.services <= first.services)
+    """Whether each of two targets starts a server the other does not and the two come from one
+    package, as two versions of PostgreSQL do, so a test both run is run against each on purpose
+    (rule 5). A target that only adds a server to the other's runs the test again on the same one."""
+    def packages(services: frozenset) -> set:
+        return {service.rpartition(":")[0] for service in services}
+
+    return not packages(first.services - second.services).isdisjoint(packages(second.services - first.services))
 
 
 def model_go_tests() -> list:

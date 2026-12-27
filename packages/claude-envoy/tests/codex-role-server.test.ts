@@ -18,6 +18,7 @@ import type { z } from "zod"
 import hookContextWire from "../../contracts/fixtures/codex-phase/hook-context.json"
 import relayConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption.json"
 import observedConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption-zero.json"
+import stalePluginRefusals from "../../contracts/fixtures/daemon-api/stale-plugin-refusals.json"
 import pkg from "../package.json" with { type: "json" }
 import { readRecoverableCodexRelayDeliveries } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
@@ -769,32 +770,39 @@ test("Codex queued outcome retries the same carried refusal before acknowledging
 test("Codex queued outcome exits without acknowledging a carried refusal after three rejected attempts", () =>
   checkQueuedOutcome("permanent"))
 
-// The authenticated daemon route sends a plain error for these two contract refusals.
-const stalePluginOutcome =
-  "pi-legion speaks daemon API contract 426; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
-const missingPluginOutcome =
-  "pi-legion registered no daemon API contract; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
+const stalePluginText = stalePluginRefusals.stale.error
 for (const { name, ...refusal } of [
   {
     name: "a stale plugin",
     status: 409,
-    body: { error: stalePluginOutcome },
+    body: stalePluginRefusals.stale,
     keepsLifecycle: true,
   },
   {
     name: "a missing plugin contract",
     status: 409,
-    body: { error: missingPluginOutcome },
+    body: stalePluginRefusals.unrecorded,
     keepsLifecycle: true,
   },
   { name: "a wrong secret", status: 403, body: { error: "Invalid session secret" } },
   { name: "an absent route", status: 404, body: { error: "not found" } },
   { name: "a stale generation", status: 409, body: { error: "Stale generation" } },
-  { name: "a malformed refusal", status: 409, body: { message: stalePluginOutcome } },
+  { name: "a malformed refusal", status: 409, body: { message: stalePluginText } },
   {
     name: "another conflict",
     status: 409,
-    body: { error: `another conflict: ${stalePluginOutcome}` },
+    body: { error: `another conflict: ${stalePluginText}` },
+  },
+  { name: "stale plugin text with HTTP 403", status: 403, body: stalePluginRefusals.stale },
+  {
+    name: "stale plugin text with a refusal code",
+    status: 409,
+    body: { ...stalePluginRefusals.stale, code: "STALE_PLUGIN_CONTRACT" },
+  },
+  {
+    name: "stale plugin text with a trailing newline",
+    status: 409,
+    body: { error: `${stalePluginText}\n` },
   },
 ] as const) {
   const action = "keepsLifecycle" in refusal ? "continues" : "stops"
