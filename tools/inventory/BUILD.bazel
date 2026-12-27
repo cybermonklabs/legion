@@ -17,6 +17,9 @@ _TEST_MODULES = [
     "compare",
     "evidence",
     "losses",
+    "losses_evidence",
+    "losses_reference",
+    "losses_under",
     "outcomes",
     "plan",
 ]
@@ -25,6 +28,7 @@ _SOURCES = [module + ".py" for module in _MODULES]
 
 _CASECAP = [
     "//bazel:bazel_patterns.py",
+    "//bazel:ratchet_moves.py",
     "//bazel/casecap:bun_timeouts.py",
     "//bazel/casecap:go_census.py",
     "//bazel/casecap:graph.py",
@@ -33,6 +37,7 @@ _CASECAP = [
 
 _DATA = _SOURCES + _CASECAP + [
     "collect.test.sh",
+    "losses.py",
     "testrun.py",
     "//bazel/casecap/census",
     "//packages/envoy/scripts:reads_inventory",
@@ -110,6 +115,7 @@ tool_harness_test(
         "executables.sh",
         "unreported-cases.tsv",
         "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
         "//bazel/casecap:graph.py",
         "//bazel/sh:test-lib.sh",
     ],

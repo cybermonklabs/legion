@@ -21,6 +21,7 @@ mkdir -p "$root/tools/inventory" "$root/bazel/casecap" "$stubs" "$STUB_BIN"
 cp "$script_dir/collect.sh" "$root/tools/inventory/collect.sh"
 cp "$script_dir/executables.sh" "$root/tools/inventory/executables.sh"
 cp "$source_root/bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
+cp "$source_root/bazel/ratchet_moves.py" "$root/bazel/ratchet_moves.py"
 cp "$source_root/bazel/casecap/graph.py" "$root/bazel/casecap/graph.py"
 git -C "$root" init -q
 git -C "$root" -c user.email=inventory@example.invalid -c user.name=inventory \

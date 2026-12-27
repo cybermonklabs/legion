@@ -45,7 +45,7 @@ Two references that failed at one place name the same short list, so neither pro
 A Bun file that the report holds and the plan does not is UNKNOWN as well.
 The run under test is held to the list instead, and a failed test of it ran.
 
-`losses_test.py` makes every single loss of a complete run, one at a time, in each of the three runs of a comparison, and fails if one of them passes or is not named.
+`losses.py` makes every single loss of a complete run, one at a time, in each of the three runs of a comparison. `losses_under_test.py`, `losses_reference_test.py` and `losses_evidence_test.py` each take one of the runs, and fail if one loss passes or is not named.
 A failed test is such a loss of the run of the inventory and of a reference, and none of the run under test.
 
 ## The commands
