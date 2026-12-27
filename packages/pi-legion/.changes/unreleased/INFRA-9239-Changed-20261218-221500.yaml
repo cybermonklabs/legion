@@ -2,9 +2,6 @@ kind: Changed
 body: |-
   The skill scenarios' records, seeds and parser pins take a 64-digit commit id as they take a
   40-digit one.
-  The controller scorer judges run-report summaries, rating reasons, handoff bodies and return
-  reasons, while classifying the routes' UUIDs, task identifiers, verdict and retirement flags as
-  metadata.
 time: 2026-12-18T22:15:00Z
 custom:
   Issue: INFRA-9239

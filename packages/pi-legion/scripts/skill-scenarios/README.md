@@ -146,10 +146,6 @@ The controller-p0 scorer sends recorded result-carry reasons from both Dispatch 
 Carry dry-run reasons supply no judge text because previews store no result or event.
 The scorer excludes `carried_from` as a constrained commit reference only on the recorded and preview carry routes.
 
-On `PUT /api/v2/issues/{key}/runs/{run}/report`, the scorer judges `summary`, `rating_reason` and the handoff JSON in `body`.
-It also judges `reason` on the run's report-return route.
-The run-report routes exclude binding and receipt UUIDs, failed-task identifiers, the verdict tag and boolean launch-retirement query flags.
-
 On `POST /api/v2/going-requests`, the scorer judges `words` and excludes the route's four context members.
 The handler does not use `context.block`, `context.path` or `context.project`.
 For `context.issue`, only the presence of a nonempty trimmed value affects answer validation.
