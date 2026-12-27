@@ -43,6 +43,18 @@ func waitFollowing(t *testing.T, r *SessionRegistry) {
 	}
 }
 
+func waitCaughtUp(t *testing.T, what string, r *SessionRegistry) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, what, func() (kvwatch.Progress, bool) {
+		progress, err := r.watch().WaitCaughtUp(ctx, 0)
+		if err != nil {
+			t.Fatalf("read the session bucket's stream: %v", err)
+		}
+		return progress, progress.CaughtUp
+	})
+}
+
 func cacheReady(t *testing.T, what string, r interface{ WaitForCacheReady(context.Context) error }) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
