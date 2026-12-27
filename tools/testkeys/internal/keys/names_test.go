@@ -126,9 +126,9 @@ func permutations(n int) [][]int {
 }
 
 // A name has a key only where testing can give it to a registration, and its key holds each closure
-// that can run under it. A name written in the source has no key only where the order in which the
-// code registers the names does decide what testing makes of it. testing itself is the judge of all
-// three: a test runs every order of these registrations and says which name each one got.
+// that can run under it. A name written in the source has a key where testing makes the same of it
+// whichever way the code orders the registrations, and none where that order decides it. testing
+// itself is the judge: a test runs every order of these registrations and says which name each got.
 func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 	t.Parallel()
 	var sets [][]registered
@@ -138,7 +138,7 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 		}
 		return out
 	}
-	wide := append(names("a", "a#01", "a#02", "a#1", "a#001", "a#00", "a#4557", "", "#00", "#01", "a/", "a/b", "a#01/b"),
+	wide := append(names("a", "a#01", "a#02", "a#1", "a#001", "a#00", "a#4557", "", "#00", "#01", "a/", "a/#00", "a/#01", "a/b", "a#01/b"),
 		registered{"a", []string{"b"}}, registered{"a", []string{""}}, registered{"a#01", []string{"b"}}, registered{"a", []string{"b", "b#01"}})
 	for n := 1; n <= 3; n++ {
 		sets = append(sets, choices(wide, n)...)
@@ -247,8 +247,15 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 			if !has && !without[name] {
 				t.Errorf("%s: %q stands in the source and has neither a key nor a reason why not", what, full)
 			}
-			if without[name] && len(written[full]) == 1 && !doubled {
+			if doubled {
+				continue
+			}
+			settled := len(written[full]) == 1
+			if without[name] && settled {
 				t.Errorf("%s: %q has no key, and testing names it %v in every order", what, full, slices.Sorted(maps.Keys(written[full])))
+			}
+			if has && !settled {
+				t.Errorf("%s: %q has a key, and the order decides whether testing names it %v", what, full, slices.Sorted(maps.Keys(written[full])))
 			}
 		}
 		if t.Failed() {
