@@ -48,6 +48,7 @@ CODE_RULES = [
     "searchlabel",
     "sessiontopics",
     "specgraphimports",
+    "sqlplace",
     "storereads",
     "storewriters",
     "threadwrites",

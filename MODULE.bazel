@@ -166,6 +166,7 @@ use_repo(
     "com_authelia_provider_oauth2",
     "com_github_1password_onepassword_sdk_go",
     "com_github_anthropics_anthropic_sdk_go",
+    "com_github_ashanbrown_forbidigo_v2",
     "com_github_aws_aws_sdk_go_v2",
     "com_github_aws_aws_sdk_go_v2_config",
     "com_github_aws_aws_sdk_go_v2_credentials",

@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
 	"github.com/sjawhar/envoy/internal/lint/sessiontopics"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
+	"github.com/sjawhar/envoy/internal/lint/sqlplace"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 	"github.com/sjawhar/envoy/internal/lint/threadwrites"
@@ -112,6 +113,7 @@ func Analyzers() []*analysis.Analyzer {
 		searchlabel.Analyzer,
 		sessiontopics.Analyzer,
 		specgraphimports.Analyzer,
+		sqlplace.Analyzer,
 		storereads.Analyzer,
 		storewriters.Analyzer,
 		threadwrites.Analyzer,

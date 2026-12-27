@@ -1,0 +1,14 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func (s *server) plantedStoreFunction(w http.ResponseWriter, r *http.Request) {
+	tx, _, _, ok := s.beginArtifactWrite(w, r)
+	if ok {
+		_ = store.ExecLockWait(r.Context(), tx, "delete from events")
+	}
+}
