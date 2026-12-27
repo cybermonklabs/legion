@@ -48,6 +48,7 @@ type lastingGitHub struct {
 	reads      int
 	freshReads int
 	err        error
+	mintErr    bool
 	null       bool
 	nullReads  int
 	errorType  string
@@ -57,7 +58,11 @@ type lastingGitHub struct {
 func (g *lastingGitHub) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
 	g.reads++
 	if FreshToken(ctx) {
+		if g.mintErr {
+			return nil, errors.New("mint token for the repository: GitHub answered 502")
+		}
 		g.freshReads++
+		FreshTokenMinted(ctx)
 	}
 	if g.first != nil {
 		first := g.first
@@ -184,6 +189,66 @@ func TestReviewInstallationEventListsWithOneFreshTokenForAFailingListing(t *test
 	passesFor(t, listener, reader, &now, 5*time.Minute)
 	if retries := len(catalog.installationsRead) - before; retries < 3 || catalog.freshListings != 1 {
 		t.Fatalf("after the installation event, %d listings that GitHub answered 502 asked for %d fresh tokens, want several listings and 1 fresh token", retries, catalog.freshListings)
+	}
+}
+
+// TestReviewInstallationEventKeepsItsFreshReadWhenTheListingNeverMints: a listing that fails before
+// it mints, as when GitHub answers the installations listing 502, leaves the wake's fresh read for
+// the next try, which mints, and the topic is not parked meanwhile.
+func TestReviewInstallationEventKeepsItsFreshReadWhenTheListingNeverMints(t *testing.T) {
+	ctx := context.Background()
+	subject := PullRequest{Owner: "acme", Repo: "tool", Number: "1", TopicOnly: true}
+	listener, bucket, _ := newTestListener(nil)
+	listener.Subscribers = namespaceSubscribers{subject: subject}
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	catalog := &mergeCatalog{}
+	reader := catalogReader(bucket, &namespaceGitHub{}, listener.Now, catalog)
+	passesFor(t, listener, reader, &now, time.Hour)
+	catalog.err = errors.New("GitHub answered the installations listing 502")
+	if err := listener.Observe(ctx, "installation", installationBody("created", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	passesFor(t, listener, reader, &now, 5*time.Minute)
+	if catalog.freshListings != 0 {
+		t.Fatalf("a listing that never reached the mint asked for %d fresh tokens, want 0", catalog.freshListings)
+	}
+	if record, _ := readRecord(t, bucket, subject); record.AwaitsEvent != "" {
+		t.Fatalf("a topic whose listings answered 502 awaits %q, want it on the retry ladder", record.AwaitsEvent)
+	}
+	catalog.err, catalog.repositories = nil, []string{"acme/tool"}
+	passesFor(t, listener, reader, &now, LadderWait+PassInterval)
+	if catalog.freshListings != 1 {
+		t.Fatalf("the listing after the failures asked for %d fresh tokens, want 1", catalog.freshListings)
+	}
+	if record, _ := readRecord(t, bucket, subject); !record.Resolved {
+		t.Fatal("the topic was not resolved after its listings recovered")
+	}
+}
+
+// TestReviewInstallationEventKeepsItsFreshReadWhenTheReadNeverMints: a canonical read that fails
+// before it mints leaves the wake's fresh read for the next try, which mints.
+func TestReviewInstallationEventKeepsItsFreshReadWhenTheReadNeverMints(t *testing.T) {
+	ctx := context.Background()
+	p := PullRequest{Owner: "acme", Repo: "tool", Number: "1"}
+	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	github := &lastingGitHub{err: errSuspended}
+	reader := catalogReader(bucket, github, listener.Now, &mergeCatalog{})
+	passesFor(t, listener, reader, &now, time.Hour)
+	github.err, github.mintErr = errors.New("GitHub answered the token mint 502"), true
+	if err := listener.Observe(ctx, "installation", installationBody("unsuspend", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	passesFor(t, listener, reader, &now, 5*time.Minute)
+	if github.freshReads != 0 {
+		t.Fatalf("a read that never reached the mint asked for %d fresh tokens, want 0", github.freshReads)
+	}
+	github.err, github.mintErr = nil, false
+	passesFor(t, listener, reader, &now, LadderWait+PassInterval)
+	if github.freshReads != 1 {
+		t.Fatalf("the read after the failed mints asked for %d fresh tokens, want 1", github.freshReads)
 	}
 }
 

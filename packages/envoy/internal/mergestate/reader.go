@@ -42,16 +42,11 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if resolve == nil {
 			resolve = r.NewResolver()
 		}
-		if rec.FreshRead {
-			_, _, _ = update(b, rec.PullRequest, false, func(current *Record) error {
-				if !current.FreshRead {
-					return ErrUnchanged
-				}
-				current.FreshRead = false
-				return nil
-			})
+		resolveCtx, fresh := withFreshToken(ctx, rec.FreshRead)
+		canonicals, err := resolve(resolveCtx, rec.PullRequest)
+		if fresh != nil && fresh.minted {
+			spendFreshRead(b, rec.PullRequest)
 		}
-		canonicals, err := resolve(withFreshToken(ctx, rec.FreshRead), rec.PullRequest)
 		if err == nil && len(canonicals) == 0 {
 			err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
 		}
@@ -81,7 +76,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if err == nil {
 			_, _, err = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq == rec.OwedSeq {
-					current.Resolved, current.InstallationRetries, current.AwaitsEvent = true, 0, ""
+					current.Resolved, current.InstallationRetries, current.AwaitsEvent, current.FreshRead = true, 0, "", false
 				}
 				return nil
 			})
@@ -173,7 +168,13 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	answers, readErr := r.GitHub.MergeStates(withFreshToken(ctx, fresh), owner, repo, numbers)
+	readCtx, minted := withFreshToken(ctx, fresh)
+	answers, readErr := r.GitHub.MergeStates(readCtx, owner, repo, numbers)
+	if minted != nil && minted.minted {
+		for _, n := range numbers {
+			spendFreshRead(b, PullRequest{Owner: owner, Repo: repo, Number: n})
+		}
+	}
 	var errs []error
 	if readErr != nil {
 		errs = append(errs, readErr)
@@ -205,10 +206,23 @@ func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, bool, error) {
 			return ErrUnchanged
 		}
 		claim = r.Take(now)
-		fresh, r.FreshRead = r.FreshRead, false
+		fresh = r.FreshRead
 		return nil
 	})
 	return claim, fresh, taken, err
+}
+
+// spendFreshRead clears the record's one fresh read, once a call for it has minted and cached a
+// token: until then the record keeps it, so the next try mints instead of reading with the token
+// the wake was meant to replace.
+func spendFreshRead(b Bucket, p PullRequest) {
+	_, _, _ = update(b, p, false, func(current *Record) error {
+		if !current.FreshRead {
+			return ErrUnchanged
+		}
+		current.FreshRead = false
+		return nil
+	})
 }
 
 func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {

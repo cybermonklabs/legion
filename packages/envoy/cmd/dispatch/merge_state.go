@@ -71,7 +71,6 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 	name := owner + "/" + repo
 	g.mu.Lock()
 	fresh := mergestate.FreshToken(ctx) || g.stale[name]
-	delete(g.stale, name)
 	g.mu.Unlock()
 	var token string
 	var err error
@@ -87,6 +86,12 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 		return nil, g.recheck(ctx, owner, repo, err, false)
 	case err != nil:
 		return nil, err
+	}
+	if fresh {
+		g.mu.Lock()
+		delete(g.stale, name)
+		g.mu.Unlock()
+		mergestate.FreshTokenMinted(ctx)
 	}
 	body, status, _, err := g.client.GraphQL(ctx, token, mergestate.Query(numbers), map[string]any{"owner": owner, "name": repo})
 	if err != nil {
@@ -166,8 +171,10 @@ func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergesta
 }
 
 func (c appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
-	if mergestate.FreshToken(ctx) {
-		return c.client.ReadInstallationRepositoriesByID(ctx, id, githubapp.FreshToken)
+	if !mergestate.FreshToken(ctx) {
+		return c.client.ReadInstallationRepositoriesByID(ctx, id)
 	}
-	return c.client.ReadInstallationRepositoriesByID(ctx, id)
+	repositories, err := c.client.ReadInstallationRepositoriesByID(ctx, id, githubapp.FreshToken)
+	mergestate.FreshTokenMinted(ctx)
+	return repositories, err
 }
