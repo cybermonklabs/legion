@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -182,7 +183,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
+	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -756,7 +757,7 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
 			pa.project_key, pa.slug, pa.name, pa.is_primary
 		from asks a
-		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
+		left join artifacts aa on aa.id = `+inboxsql.AskAnchorArtifactID+`
 		left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid
 		where a.id::text = any($1)
 	`, askIDs)

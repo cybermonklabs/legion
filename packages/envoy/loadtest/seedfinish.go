@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/dispatchwire/search"
 )
 
 const seedFinishPoll = 2 * time.Second
@@ -30,19 +30,22 @@ const (
 const searchCoveragePath = "/api/v1/search/coverage"
 
 const (
-	sqlUnpublishedEvents = "select count(*) from public.events where published_at is null"
-	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
-	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
-	sqlVacuumAnalyze     = "vacuum analyze"
-	// Dispatch's migration gives the role the server signs in as a default statement_timeout
-	// of 30 s in its database (store.RoleStatementTimeout), and seed-finish signs in as that
-	// role in the load-test stack (stack.sh), where a vacuum of the whole seed can pass it.
-	// The connection is seed-finish's alone and closes when it ends, so the setting goes with it.
+	sqlUnpublishedEvents  = "select count(*) from public.events where published_at is null"
+	sqlBlockIndexTables   = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
+	sqlBlockIndexOwed     = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
+	sqlVacuumAnalyze      = "vacuum analyze"
 	sqlNoStatementTimeout = "set statement_timeout = 0"
 	sqlRequestKeysTable   = "select to_regclass('public.request_keys') is not null"
 	sqlRequestKeysDel     = "delete from public.request_keys"
 	sqlRequestKeysCount   = "select count(*) from public.request_keys"
 )
+
+var seedFills = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
+
+func sqlFillTable(fill string) string { return "select to_regclass('public." + fill + "') is not null" }
+func sqlFillOwed(fill string) string {
+	return "select count(*) from public." + fill + " where not done"
+}
 
 type pgSession interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -50,13 +53,13 @@ type pgSession interface {
 }
 
 type coverageReader interface {
-	readCoverage(ctx context.Context) (model.SearchCoverage, error)
+	readCoverage(ctx context.Context) (search.SearchCoverage, error)
 }
 
 type dispatchCoverage struct{ a *api }
 
-func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverage, error) {
-	var coverage model.SearchCoverage
+func (c dispatchCoverage) readCoverage(ctx context.Context) (search.SearchCoverage, error) {
+	var coverage search.SearchCoverage
 	res := c.a.call(ctx, http.MethodGet, searchCoveragePath, who{}, nil)
 	switch {
 	case res.err != nil:
@@ -186,6 +189,20 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
+	for _, fill := range seedFills {
+		var exists bool
+		if err := db.QueryRow(ctx, sqlFillTable(fill)).Scan(&exists); err != nil {
+			return fmt.Errorf("%s: %w", sqlFillTable(fill), err)
+		}
+		if !exists {
+			f.lg.Printf("no %s table (a build older than its migration): no fill to wait for", fill)
+			continue
+		}
+		f.lg.Printf("waiting for Dispatch's %s to record itself done", fill)
+		if err := f.waitZero(ctx, db, sqlFillOwed(fill), "Dispatch's "+fill+" still holds %d row not done"); err != nil {
+			return err
+		}
+	}
 	var keyed bool
 	if err := db.QueryRow(ctx, sqlRequestKeysTable).Scan(&keyed); err != nil {
 		return fmt.Errorf("%s: %w", sqlRequestKeysTable, err)
@@ -253,9 +270,9 @@ type coverageRecord struct {
 }
 
 type coveragePoll struct {
-	At    time.Time                   `json:"at"`
-	Total *model.SearchCoverageCounts `json:"total"`
-	Error string                      `json:"error,omitempty"`
+	At    time.Time                    `json:"at"`
+	Total *search.SearchCoverageCounts `json:"total"`
+	Error string                       `json:"error,omitempty"`
 }
 
 func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
@@ -326,10 +343,10 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 
 type coverageKind struct {
 	name   string
-	counts model.SearchCoverageCounts
+	counts search.SearchCoverageCounts
 }
 
-func coverageKinds(kinds model.SearchCoverageKinds) []coverageKind {
+func coverageKinds(kinds search.SearchCoverageKinds) []coverageKind {
 	return []coverageKind{
 		{"issue", kinds.Issue}, {"document_block", kinds.DocumentBlock},
 		{"comment_block", kinds.CommentBlock}, {"message_block", kinds.MessageBlock},
@@ -337,7 +354,7 @@ func coverageKinds(kinds model.SearchCoverageKinds) []coverageKind {
 	}
 }
 
-func coverageFailed(kinds model.SearchCoverageKinds) string {
+func coverageFailed(kinds search.SearchCoverageKinds) string {
 	var named []string
 	for _, kind := range coverageKinds(kinds) {
 		if kind.counts.Failed > 0 {
@@ -347,7 +364,7 @@ func coverageFailed(kinds model.SearchCoverageKinds) string {
 	return strings.Join(named, ", ")
 }
 
-func coverageLacking(kinds model.SearchCoverageKinds) string {
+func coverageLacking(kinds search.SearchCoverageKinds) string {
 	var named []string
 	for _, kind := range coverageKinds(kinds) {
 		if kind.counts.Lacking > 0 {
