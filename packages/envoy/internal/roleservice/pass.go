@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 	"golang.org/x/sync/errgroup"
 )
@@ -91,7 +91,7 @@ type mailSight struct {
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
-	boxes, err := twice(func() ([]mailbox.Mailbox, error) { return e.mail.Waiting(ctx) })
+	boxes, err := twice(func() ([]rolemailbox.Mailbox, error) { return e.mail.Waiting(ctx) })
 	if err != nil {
 		return fmt.Errorf("list the waiting mail: %w", err)
 	}
@@ -130,7 +130,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	var expired error
 	var ended, untold int
 	if due {
-		ended, untold, expired = e.mail.Expire(ctx, mailbox.Name(role.Mailbox()), e.ender(role))
+		ended, untold, expired = e.mail.Expire(ctx, rolemailbox.Name(role.Mailbox()), e.ender(role))
 		e.signals.ended.Add(int64(ended), endedByAge)
 	}
 	mail, unreadable, err := e.unread(ctx, role)
@@ -155,7 +155,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 // unread gives the mail of a role in stored order, on which the id of a wake rests.
 func (e *Engine) unread(ctx context.Context, role rolelease.Role) (mail []rolelease.Unread, unreadable int, err error) {
 	sequence := map[string]uint64{}
-	err = e.mail.Each(ctx, mailbox.Name(role.Mailbox()), func(c mailbox.Copy, failed error) {
+	err = e.mail.Each(ctx, rolemailbox.Name(role.Mailbox()), func(c rolemailbox.Copy, failed error) {
 		var record rolelease.CopyRecord
 		if failed == nil {
 			record, failed = copyRecord(c)

@@ -13,26 +13,28 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
-	"github.com/sjawhar/envoy/internal/mailbox/jsstore"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type countedReads struct {
-	mailbox.Store
+	rolemailbox.Store
 	reads atomic.Int64
 }
 
-func (c *countedReads) Read(ctx context.Context, subject string) (mailbox.Copy, error) {
+func (c *countedReads) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
 	c.reads.Add(1)
 	return c.Store.Read(ctx, subject)
 }
 
 type everything struct{}
 
-func (everything) MayAct(context.Context, mailbox.Act) error           { return nil }
-func (everything) MaySee(context.Context, mailbox.Copy) mailbox.Answer { return mailbox.Yes }
+func (everything) MayAct(context.Context, rolemailbox.Act) error { return nil }
+func (everything) MaySee(context.Context, rolemailbox.Copy) rolemailbox.Answer {
+	return rolemailbox.Yes
+}
 
 func TestMeasureOneMailboxAmongMany(t *testing.T) {
 	t.Parallel()
@@ -64,15 +66,15 @@ func TestMeasureOneMailboxAmongMany(t *testing.T) {
 	t.Logf("stored %d other copies in %s", others, time.Since(began))
 
 	store := &countedReads{Store: jsstore.New(connect(t, cluster.URL()), stream)}
-	box := &mailbox.Box{
+	box := &rolemailbox.Box{
 		Store: store, Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: 1 << 20,
-		Fits: func(c mailbox.Copy) int { return len(c.Body) },
+		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
 	}
-	of := mailbox.Name(prefix + "ACME.legion-acme-acme-12-architect")
+	of := rolemailbox.Name(prefix + "ACME.legion-acme-acme-12-architect")
 	record := map[string]string{"Envoy-Role-Copy": strings.Repeat("r", 500)}
 	before := streamState(t, js, stream)
 	for i := range 100 {
-		if _, err := box.Put(t.Context(), of, mailbox.New{ID: mailbox.ID(fmt.Sprintf("%064d", i)), Meta: record, Body: body}); err != nil {
+		if _, err := box.Put(t.Context(), of, rolemailbox.New{ID: rolemailbox.ID(fmt.Sprintf("%064d", i)), Meta: record, Body: body}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -119,7 +121,7 @@ func TestMeasureOneMailboxAmongMany(t *testing.T) {
 	phase("nothing else", 1, func() {
 		testwait.Until(t, "a thousand writes", func() (int, bool) { return len(writes), len(writes) >= 1000 })
 	})
-	var page mailbox.Page
+	var page rolemailbox.Page
 	phase("a page of 100 copies", 50, func() {
 		page, err = box.Page(t.Context(), of, everything{}, 0)
 		if err != nil || len(page.Copies) != 100 {
@@ -127,7 +129,7 @@ func TestMeasureOneMailboxAmongMany(t *testing.T) {
 		}
 	})
 	phase("a receipt", 100, func() {
-		if got, err := box.Confirm(t.Context(), of, everything{}, page.Copies[0].Ref); got != mailbox.Ended || err != nil {
+		if got, err := box.Confirm(t.Context(), of, everything{}, page.Copies[0].Ref); got != rolemailbox.Ended || err != nil {
 			t.Fatalf("%d, %v", got, err)
 		}
 		page.Copies = page.Copies[1:]

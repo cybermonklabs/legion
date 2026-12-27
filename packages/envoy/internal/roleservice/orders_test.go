@@ -15,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -343,7 +343,7 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 		defer r.mu.Unlock()
 		r.waiting = slices.DeleteFunc(r.waiting, func(other *held) bool { return other == h })
 		if strings.HasPrefix(call.Name, "Mail.") {
-			return fmt.Errorf("%w: %w", mailbox.ErrTryAgain, ctx.Err())
+			return fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, ctx.Err())
 		}
 		return ctx.Err()
 	}

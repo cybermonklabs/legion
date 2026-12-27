@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -24,7 +24,7 @@ func (s *scene) losing(name string, times int) {
 	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 		if call.Name == name && times > 0 {
 			times--
-			return mailbox.ErrTryAgain
+			return rolemailbox.ErrTryAgain
 		}
 		return do()
 	}))

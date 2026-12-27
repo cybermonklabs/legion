@@ -1,4 +1,4 @@
-package mailboxtest
+package rolemailboxtest
 
 import (
 	"bytes"
@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,11 +22,11 @@ const Room = 120_000
 
 // Rig is one empty store under test with the faults that the suite makes in it.
 type Rig struct {
-	Store mailbox.Store
+	Store rolemailbox.Store
 	// Prefix is the first four words of each subject of this store, with the last dot.
 	Prefix string
 	// Others are the same store seen through each of its servers.
-	Others []mailbox.Store
+	Others []rolemailbox.Store
 	// Break makes two stored copies unreadable at the leader: the first since its block cannot be
 	// opened, the second since its own bytes are damaged. mend repairs the first.
 	Break func(t *testing.T, unopenable, damaged string) (mend func())
@@ -63,7 +63,7 @@ func (r Rig) subject(owner, id string) string { return r.Prefix + owner + "." + 
 
 func (r Rig) barrier() string { return r.Prefix + "hold.barrier" }
 
-func (r Rig) put(t *testing.T, subject, body string) mailbox.Stored {
+func (r Rig) put(t *testing.T, subject, body string) rolemailbox.Stored {
 	t.Helper()
 	stored, err := r.Store.Put(t.Context(), subject, nil, []byte(body))
 	if err != nil {
@@ -72,7 +72,7 @@ func (r Rig) put(t *testing.T, subject, body string) mailbox.Stored {
 	return stored
 }
 
-func (r Rig) read(t *testing.T, subject string) mailbox.Copy {
+func (r Rig) read(t *testing.T, subject string) rolemailbox.Copy {
 	t.Helper()
 	c, err := r.Store.Read(t.Context(), subject)
 	if err != nil {
@@ -90,10 +90,10 @@ func (r Rig) all(t *testing.T) []string {
 	return subjects
 }
 
-func (r Rig) box(now func() time.Time) *mailbox.Box {
-	return &mailbox.Box{
+func (r Rig) box(now func() time.Time) *rolemailbox.Box {
+	return &rolemailbox.Box{
 		Store: r.Store, Now: now, MaxAge: 72 * time.Hour, PageBytes: Room,
-		Fits: func(c mailbox.Copy) int { return len(c.Body) },
+		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
 	}
 }
 
@@ -104,19 +104,19 @@ func comesBack(t *testing.T, r Rig) {
 	}
 	moved := time.Date(2026, 12, 20, 1, 2, 3, 456789, time.UTC)
 	var last uint64
-	for i, c := range []mailbox.New{
+	for i, c := range []rolemailbox.New{
 		{Body: every, Meta: map[string]string{"Envoy-Projects": `["ACME","ÅNGSTRÖM"]`, "envoy-lower": "a: b", "Envoy-Empty": ""}},
 		{Body: []byte("moved"), First: moved},
 		{},
 	} {
-		header, err := mailbox.Header(c)
+		header, err := rolemailbox.Header(c)
 		if err != nil {
 			t.Fatal(err)
 		}
 		subject := r.subject("a.b", fmt.Sprint(i))
 		before := time.Now().Add(-time.Second)
 		stored, err := r.Store.Put(t.Context(), subject, header, c.Body)
-		if err != nil || stored.Found || stored.ID != mailbox.ID(fmt.Sprint(i)) || stored.Sequence <= last {
+		if err != nil || stored.Found || stored.ID != rolemailbox.ID(fmt.Sprint(i)) || stored.Sequence <= last {
 			t.Fatalf("put %d after sequence %d: %+v, %v", i, last, stored, err)
 		}
 		last = stored.Sequence
@@ -128,7 +128,7 @@ func comesBack(t *testing.T, r Rig) {
 			t.Errorf("message %d has the first time %s", i, got.First)
 		}
 	}
-	if _, err := r.Store.Read(t.Context(), r.subject("a.b", "none")); !errors.Is(err, mailbox.ErrGone) {
+	if _, err := r.Store.Read(t.Context(), r.subject("a.b", "none")); !errors.Is(err, rolemailbox.ErrGone) {
 		t.Errorf("a message that was never stored: %v", err)
 	}
 	identity, err := r.Store.Identity(t.Context())
@@ -157,7 +157,7 @@ func secondCopy(t *testing.T, r Rig) {
 func putsAtOnce(t *testing.T, r Rig) {
 	subject := r.subject("a.b", "1")
 	var mu sync.Mutex
-	var wrote, found []mailbox.Ref
+	var wrote, found []rolemailbox.Ref
 	var group sync.WaitGroup
 	for i := range 40 {
 		group.Go(func() {
@@ -165,7 +165,7 @@ func putsAtOnce(t *testing.T, r Rig) {
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
-			case errors.Is(err, mailbox.ErrTryAgain):
+			case errors.Is(err, rolemailbox.ErrTryAgain):
 			case err != nil:
 				t.Errorf("put %d: %v", i, err)
 			case stored.Found:
@@ -176,7 +176,7 @@ func putsAtOnce(t *testing.T, r Rig) {
 		})
 	}
 	group.Wait()
-	if len(wrote) != 1 || slices.ContainsFunc(found, func(ref mailbox.Ref) bool { return ref != wrote[0] }) {
+	if len(wrote) != 1 || slices.ContainsFunc(found, func(ref rolemailbox.Ref) bool { return ref != wrote[0] }) {
 		t.Fatalf("stored %v, and found %v", wrote, found)
 	}
 	if got := r.read(t, subject); got.Ref != wrote[0] {
@@ -197,9 +197,9 @@ func endTakesOne(t *testing.T, r Rig) {
 		want     error
 		stays    bool
 	}{
-		{"a lower sequence", first.Sequence - 1, mailbox.ErrGone, true},
+		{"a lower sequence", first.Sequence - 1, rolemailbox.ErrGone, true},
 		{"its own", first.Sequence, nil, false},
-		{"the same again", first.Sequence, mailbox.ErrGone, false},
+		{"the same again", first.Sequence, rolemailbox.ErrGone, false},
 	} {
 		if err := r.Store.End(t.Context(), subject, step.sequence); !errors.Is(err, step.want) {
 			t.Errorf("%s: %v, want %v", step.name, err, step.want)
@@ -209,7 +209,7 @@ func endTakesOne(t *testing.T, r Rig) {
 		}
 	}
 	again := r.put(t, subject, "again")
-	if err := r.Store.End(t.Context(), subject, first.Sequence); !errors.Is(err, mailbox.ErrGone) {
+	if err := r.Store.End(t.Context(), subject, first.Sequence); !errors.Is(err, rolemailbox.ErrGone) {
 		t.Errorf("an old end of a copy that was stored again: %v", err)
 	}
 	if after := r.all(t); !slices.Equal(after, before) {
@@ -238,7 +238,7 @@ func endIsExact(t *testing.T, r Rig) {
 		{r.subject("a.b", ">"), last}, {r.subject("*.b", "1"), last}, {r.subject("a.b", ""), last}, {r.barrier(), last},
 		{r.subject("a.b", "1"), 0},
 	} {
-		if err := r.Store.End(t.Context(), request.subject, request.sequence); !errors.Is(err, mailbox.ErrInvalid) {
+		if err := r.Store.End(t.Context(), request.subject, request.sequence); !errors.Is(err, rolemailbox.ErrInvalid) {
 			t.Errorf("an end of %q at %d: %v", request.subject, request.sequence, err)
 		}
 		if left := r.all(t); !slices.Equal(left, copies) {
@@ -251,12 +251,12 @@ func listing(t *testing.T, r Rig) {
 	r.put(t, r.barrier(), "hold")
 	good := r.put(t, r.subject("a.b", "1"), "x")
 	box := r.box(time.Now)
-	want := []mailbox.Mailbox{{Name: mailbox.Name(r.Prefix + "a.b"), First: good.Ref}}
+	want := []rolemailbox.Mailbox{{Name: rolemailbox.Name(r.Prefix + "a.b"), First: good.Ref}}
 	if got, err := box.Waiting(t.Context()); err != nil || !slices.Equal(got, want) {
 		t.Errorf("one copy and the operator's message: %+v, %v", got, err)
 	}
 	for _, name := range []string{"a.b", "hold"} {
-		page, err := box.Page(t.Context(), mailbox.Name(r.Prefix+name), reader{}, 0)
+		page, err := box.Page(t.Context(), rolemailbox.Name(r.Prefix+name), reader{}, 0)
 		if copies := strings.Count(name, "."); err != nil || len(page.Copies) != copies || page.Unreadable != 0 || page.Unsure {
 			t.Errorf("a page of %s: %+v, %v", name, page, err)
 		}
@@ -269,7 +269,7 @@ func listing(t *testing.T, r Rig) {
 		"a.bc": {r.subject("a.bc", "3")},
 		"a.d":  nil,
 	} {
-		if got, err := r.Store.Subjects(t.Context(), mailbox.Name(r.Prefix+name)); err != nil || !slices.Equal(got, want) {
+		if got, err := r.Store.Subjects(t.Context(), rolemailbox.Name(r.Prefix+name)); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s holds %q, %v; want %q", name, got, err, want)
 		}
 	}
@@ -281,7 +281,7 @@ func listing(t *testing.T, r Rig) {
 // RunBehind runs the case of a server that is behind the others: no read through it is old. store
 // and behind are one empty store, seen through a server that goes on and through one that cut takes
 // away from the others. cut returns once that one is alone and still holds the message of a subject.
-func RunBehind(t *testing.T, prefix string, store, behind mailbox.Store, cut func(held string)) {
+func RunBehind(t *testing.T, prefix string, store, behind rolemailbox.Store, cut func(held string)) {
 	r := Rig{Store: store, Prefix: prefix}
 	ended, later := r.subject("a.b", "ended"), r.subject("a.b", "later")
 	old := r.put(t, ended, "x")
@@ -290,19 +290,19 @@ func RunBehind(t *testing.T, prefix string, store, behind mailbox.Store, cut fun
 		t.Fatal(err)
 	}
 	wrote := r.put(t, later, "x")
-	answers := func(through mailbox.Store) (certain int) {
+	answers := func(through rolemailbox.Store) (certain int) {
 		judge := func(what string, right bool, got any, err error) {
 			if right {
 				certain++
-			} else if !errors.Is(err, mailbox.ErrTryAgain) {
+			} else if !errors.Is(err, rolemailbox.ErrTryAgain) {
 				t.Errorf("%s: %+v, %v", what, got, err)
 			}
 		}
 		got, err := through.Read(t.Context(), later)
 		judge("the copy that was stored later", err == nil && got.Ref == wrote.Ref, got, err)
 		got, err = through.Read(t.Context(), ended)
-		judge("the copy that had ended", errors.Is(err, mailbox.ErrGone), got, err)
-		listed, err := through.Subjects(t.Context(), mailbox.Name(prefix+"a.b"))
+		judge("the copy that had ended", errors.Is(err, rolemailbox.ErrGone), got, err)
+		listed, err := through.Subjects(t.Context(), rolemailbox.Name(prefix+"a.b"))
 		judge("the list", err == nil && slices.Equal(listed, []string{later}), listed, err)
 		return certain
 	}
@@ -314,11 +314,11 @@ func RunBehind(t *testing.T, prefix string, store, behind mailbox.Store, cut fun
 
 func large(i int) []byte { return bytes.Repeat(fmt.Append(nil, i%10), 10_000) }
 
-func (r Rig) fill(t *testing.T, from int) (stored []mailbox.Ref) {
+func (r Rig) fill(t *testing.T, from int) (stored []rolemailbox.Ref) {
 	t.Helper()
 	for i := from; ; i++ {
 		got, err := r.Store.Put(t.Context(), r.subject("a.b", fmt.Sprint(i)), nil, large(i))
-		if errors.Is(err, mailbox.ErrFull) {
+		if errors.Is(err, rolemailbox.ErrFull) {
 			return stored
 		}
 		if err != nil || len(stored)*len(large(i)) > Room {
@@ -357,8 +357,8 @@ func expiryMakesRoom(t *testing.T, r Rig) {
 	young := len(r.fill(t, old))
 	box := r.box(nil)
 	box.Now = func() time.Time { return between.Add(box.MaxAge) }
-	of, refused := mailbox.Name(r.Prefix+"a.b"), mailbox.New{ID: mailbox.ID(fmt.Sprint(old + young)), Body: large(0)}
-	if got, err := box.Put(t.Context(), of, refused); !errors.Is(err, mailbox.ErrFull) {
+	of, refused := rolemailbox.Name(r.Prefix+"a.b"), rolemailbox.New{ID: rolemailbox.ID(fmt.Sprint(old + young)), Body: large(0)}
+	if got, err := box.Put(t.Context(), of, refused); !errors.Is(err, rolemailbox.ErrFull) {
 		t.Fatalf("a put into the full store: %+v, %v", got, err)
 	}
 	if ended, broken, err := box.Expire(t.Context(), of, ender{}); ended != old || broken != 0 || err != nil {
@@ -388,20 +388,20 @@ func unreadable(t *testing.T, r Rig) {
 	before := r.all(t)
 	mend := r.Break(t, unopenable, damaged)
 
-	box, of := r.box(time.Now), mailbox.Name(r.Prefix+name)
-	for _, ref := range []mailbox.Ref{closed.Ref, bad.Ref} {
+	box, of := r.box(time.Now), rolemailbox.Name(r.Prefix+name)
+	for _, ref := range []rolemailbox.Ref{closed.Ref, bad.Ref} {
 		subject := r.subject(name, string(ref.ID))
-		if got, err := r.Store.Read(t.Context(), subject); !errors.Is(err, mailbox.ErrUnreadable) {
+		if got, err := r.Store.Read(t.Context(), subject); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("read %s: %+v, %v", ref.ID, got, err)
 		}
-		if got, err := r.Store.Put(t.Context(), subject, nil, []byte("second")); !errors.Is(err, mailbox.ErrUnreadable) {
+		if got, err := r.Store.Put(t.Context(), subject, nil, []byte("second")); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("put %s again: %+v, %v", ref.ID, got, err)
 		}
-		if got, err := box.Confirm(t.Context(), of, reader{}, ref); !errors.Is(err, mailbox.ErrUnreadable) {
+		if got, err := box.Confirm(t.Context(), of, reader{}, ref); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("confirm %s: %d, %v", ref.ID, got, err)
 		}
 	}
-	if err := r.Store.End(t.Context(), damaged, bad.Sequence); !errors.Is(err, mailbox.ErrUnreadable) {
+	if err := r.Store.End(t.Context(), damaged, bad.Sequence); !errors.Is(err, rolemailbox.ErrUnreadable) {
 		t.Errorf("end the damaged copy: %v", err)
 	}
 	page, err := box.Page(t.Context(), of, reader{}, 0)
@@ -409,7 +409,7 @@ func unreadable(t *testing.T, r Rig) {
 		t.Errorf("the page around them: %+v, %v", page, err)
 	}
 	waiting, err := box.Waiting(t.Context())
-	want := mailbox.Mailbox{Name: of, First: good.Ref, Unreadable: 2}
+	want := rolemailbox.Mailbox{Name: of, First: good.Ref, Unreadable: 2}
 	if err != nil || !slices.Contains(waiting, want) {
 		t.Errorf("waiting: %+v, %v; want %+v in it", waiting, err, want)
 	}
@@ -432,8 +432,8 @@ func standsStill(t *testing.T, r Rig) {
 	kept, ends := r.subject("a.b", "kept"), r.subject("a.b", "ends")
 	want := r.put(t, kept, "x")
 	ending := r.put(t, ends, "x")
-	var stored mailbox.Stored
-	var got mailbox.Copy
+	var stored rolemailbox.Stored
+	var got rolemailbox.Copy
 	goOn := r.StandStill(t)
 	began := time.Now()
 	var group sync.WaitGroup
@@ -486,13 +486,13 @@ func noLeader(t *testing.T, r Rig) {
 		}},
 		{"read", func(ctx context.Context) error { _, err := r.Store.Read(ctx, stays); return err }},
 		{"subjects", func(ctx context.Context) error {
-			_, err := r.Store.Subjects(ctx, mailbox.Name(r.Prefix+"a.b"))
+			_, err := r.Store.Subjects(ctx, rolemailbox.Name(r.Prefix+"a.b"))
 			return err
 		}},
 		{"all subjects", func(ctx context.Context) error { _, err := r.Store.Subjects(ctx, ""); return err }},
 		{"end", func(ctx context.Context) error {
 			err := r.Store.End(ctx, ends, ending.Sequence)
-			if errors.Is(err, mailbox.ErrGone) {
+			if errors.Is(err, rolemailbox.ErrGone) {
 				return nil
 			}
 			return err
@@ -505,7 +505,7 @@ func noLeader(t *testing.T, r Rig) {
 		group.Go(func() {
 			began := time.Now()
 			err := c.call(t.Context())
-			if took := time.Since(began); !errors.Is(err, mailbox.ErrTryAgain) || took > limit+busyMachine {
+			if took := time.Since(began); !errors.Is(err, rolemailbox.ErrTryAgain) || took > limit+busyMachine {
 				t.Errorf("%s without a leader: %v after %s", c.name, err, took)
 			}
 		})
@@ -515,7 +515,7 @@ func noLeader(t *testing.T, r Rig) {
 	for _, c := range calls {
 		testwait.Until(t, c.name+" to work again with a leader", func() (error, bool) {
 			err := c.call(t.Context())
-			return err, !errors.Is(err, mailbox.ErrTryAgain)
+			return err, !errors.Is(err, rolemailbox.ErrTryAgain)
 		})
 		if err := c.call(t.Context()); err != nil {
 			t.Errorf("%s with a leader again: %v", c.name, err)
@@ -531,10 +531,10 @@ func noLeader(t *testing.T, r Rig) {
 
 type reader struct{}
 
-func (reader) MayAct(context.Context, mailbox.Act) error           { return nil }
-func (reader) MaySee(context.Context, mailbox.Copy) mailbox.Answer { return mailbox.Yes }
+func (reader) MayAct(context.Context, rolemailbox.Act) error               { return nil }
+func (reader) MaySee(context.Context, rolemailbox.Copy) rolemailbox.Answer { return rolemailbox.Yes }
 
 type ender struct{}
 
-func (ender) Tell(context.Context, mailbox.Copy, mailbox.End) error { return nil }
-func (ender) NoteGap(context.Context, mailbox.Copy) error           { return nil }
+func (ender) Tell(context.Context, rolemailbox.Copy, rolemailbox.End) error { return nil }
+func (ender) NoteGap(context.Context, rolemailbox.Copy) error               { return nil }

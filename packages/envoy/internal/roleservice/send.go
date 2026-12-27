@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -125,8 +125,8 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
-	_, err = e.mail.Put(ctx, mailbox.Name(role.Mailbox()), mailbox.New{ID: mailbox.ID(m.id), Meta: meta, Body: m.body})
-	if errors.Is(err, mailbox.ErrTooLarge) {
+	_, err = e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.New{ID: rolemailbox.ID(m.id), Meta: meta, Body: m.body})
+	if errors.Is(err, rolemailbox.ErrTooLarge) {
 		in.TooLarge = true
 		return e.decide(ctx, in, role, m)
 	}
@@ -141,8 +141,8 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 	if decision.Answer.Result != rolelease.SendRefused || in.Found {
 		return decision, nil
 	}
-	_, err := e.mail.Find(ctx, mailbox.Name(role.Mailbox()), mailbox.ID(m.id))
-	if errors.Is(err, mailbox.ErrGone) {
+	_, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
+	if errors.Is(err, rolemailbox.ErrGone) {
 		return decision, nil
 	}
 	in.Found = err == nil
@@ -152,11 +152,11 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 // tellOf tells of a message that is stored now. Its first time is the store's, so the copy is read. The
 // next pass repeats what fails here.
 func (e *Engine) tellOf(ctx context.Context, f rolelease.Facts, role rolelease.Role, m message) {
-	stored, err := e.mail.Find(ctx, mailbox.Name(role.Mailbox()), mailbox.ID(m.id))
+	stored, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
 	if err == nil {
 		err = e.nudge(ctx, f, []rolelease.Unread{{ID: m.id, First: stored.First, Copy: m.record}})
 	}
-	if err != nil && !errors.Is(err, mailbox.ErrGone) {
+	if err != nil && !errors.Is(err, rolemailbox.ErrGone) {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)
 	}
 }

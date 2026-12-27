@@ -15,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -128,7 +128,7 @@ func (s *passScene) storesAs(subject, record string) string {
 
 func (s *passScene) waiting(role string) int {
 	s.Helper()
-	subjects, err := s.world.Mail.Subjects(s.Context(), mailbox.Name(acme(role).Mailbox()))
+	subjects, err := s.world.Mail.Subjects(s.Context(), rolemailbox.Name(acme(role).Mailbox()))
 	if err != nil {
 		s.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func (l *oneLoss) hook(_ context.Context, call storetest.Call, do func() error) 
 	lost := call == l.call && l.made[call] == l.nth
 	l.mu.Unlock()
 	if lost {
-		return mailbox.ErrTryAgain
+		return rolemailbox.ErrTryAgain
 	}
 	return do()
 }

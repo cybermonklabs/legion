@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -16,7 +16,7 @@ import (
 func refuses(name string) storetest.Hook {
 	return func(_ context.Context, call storetest.Call, do func() error) error {
 		if call.Name == name {
-			return mailbox.ErrTryAgain
+			return rolemailbox.ErrTryAgain
 		}
 		return do()
 	}

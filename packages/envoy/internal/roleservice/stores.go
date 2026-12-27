@@ -7,7 +7,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -25,7 +25,7 @@ type Stores struct {
 	// from it.
 	Held HeldLeases
 	// Mail holds the unread messages of every role, under rolelease.Role.Mailbox.
-	Mail mailbox.Store
+	Mail rolemailbox.Store
 	// MaxAnswer is the most bytes that one answer of the service may have.
 	MaxAnswer int
 	Groups    GroupRecords

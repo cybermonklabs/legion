@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -206,7 +206,7 @@ func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, bad := range map[string]mailbox.Copy{
+	for id, bad := range map[string]rolemailbox.Copy{
 		"1": {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body}, "2": {Body: good.Body}, "3": {Meta: good.Meta, Body: []byte("no JSON")},
 	} {
 		if _, err := s.world.Mail.Put(t.Context(), box+strings.Repeat(id, 64), bad.Meta, bad.Body); err != nil {

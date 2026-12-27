@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -101,12 +101,12 @@ func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, bad := range map[string]mailbox.New{
+	for id, bad := range map[string]rolemailbox.New{
 		strings.Repeat("1", 64): {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body},
 		strings.Repeat("2", 64): {Meta: good.Meta, Body: []byte("{\"topic\":\"\xff\"}")},
 		"short":                 {Meta: good.Meta, Body: good.Body},
 	} {
-		header, err := mailbox.Header(bad)
+		header, err := rolemailbox.Header(bad)
 		if err != nil {
 			t.Fatal(err)
 		}

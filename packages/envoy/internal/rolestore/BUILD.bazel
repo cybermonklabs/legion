@@ -26,7 +26,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/kvwatch",
-        "//packages/envoy/internal/mailbox/jsstore",
+        "//packages/envoy/internal/rolemailbox/jsstore",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/listenerwire/native",

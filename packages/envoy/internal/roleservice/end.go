@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/rolelease"
@@ -23,10 +23,10 @@ type ender struct {
 }
 
 // ender does what has to happen before a copy of role ends without a receipt.
-func (e *Engine) ender(role rolelease.Role) mailbox.Ender { return ender{e, role} }
+func (e *Engine) ender(role rolelease.Role) rolemailbox.Ender { return ender{e, role} }
 
 // Tell stores the notice for the sender, then notes the end in the outcome.
-func (e ender) Tell(ctx context.Context, c mailbox.Copy, how mailbox.End) error {
+func (e ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End) error {
 	record, err := copyRecord(c)
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func (e ender) noteEnd(ctx context.Context, copyID, reason string) error {
 }
 
 // NoteGap puts the time into the lease, where the next page shows it.
-func (e ender) NoteGap(ctx context.Context, _ mailbox.Copy) error {
+func (e ender) NoteGap(ctx context.Context, _ rolemailbox.Copy) error {
 	for range writeTries {
 		lease, revision, err := e.lease(ctx, e.role)
 		if err != nil {
@@ -95,10 +95,10 @@ type dispatchNotice struct {
 	FinalReason   string `json:"final_reason"`
 }
 
-func (e ender) notice(c mailbox.Copy, record rolelease.CopyRecord, n rolelease.Notice) ([]byte, error) {
+func (e ender) notice(c rolemailbox.Copy, record rolelease.CopyRecord, n rolelease.Notice) ([]byte, error) {
 	var item contracts.Envelope
 	if err := json.Unmarshal(c.Body, &item); err != nil {
-		return nil, fmt.Errorf("%w: the text of copy %s: %w", mailbox.ErrUnreadable, c.ID, err)
+		return nil, fmt.Errorf("%w: the text of copy %s: %w", rolemailbox.ErrUnreadable, c.ID, err)
 	}
 	now := e.now()
 	switch n.Reader {
@@ -118,7 +118,7 @@ func (e ender) notice(c mailbox.Copy, record rolelease.CopyRecord, n rolelease.N
 
 // letter is what a session is told. It does not name the holder, since nobody asks here whether the
 // sender may see that session.
-func (e ender) letter(c mailbox.Copy, record rolelease.CopyRecord, item contracts.Envelope, n rolelease.Notice, now time.Time) ([]byte, error) {
+func (e ender) letter(c rolemailbox.Copy, record rolelease.CopyRecord, item contracts.Envelope, n rolelease.Notice, now time.Time) ([]byte, error) {
 	item.SourceSession = record.From.Session
 	reason := rolenotice.Expired
 	if n.Reason == rolelease.EndRefused {

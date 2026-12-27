@@ -1,6 +1,6 @@
-// Package mailboxtest holds a mailbox.Store in memory and the cases that every mailbox.Store
+// Package rolemailboxtest holds a rolemailbox.Store in memory and the cases that every rolemailbox.Store
 // passes.
-package mailboxtest
+package rolemailboxtest
 
 import (
 	"context"
@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 )
 
-// Store is a mailbox.Store in memory. It answers as the one on NATS does.
+// Store is a rolemailbox.Store in memory. It answers as the one on NATS does.
 type Store struct {
 	now  func() time.Time
 	room int
@@ -71,70 +71,70 @@ func (s *Store) Lose() {
 
 func (s *Store) answers(ctx context.Context) error {
 	if s.leaderless || ctx.Err() != nil {
-		return mailbox.ErrTryAgain
+		return rolemailbox.ErrTryAgain
 	}
 	return nil
 }
 
-// Identity implements mailbox.Store.
+// Identity implements rolemailbox.Store.
 func (s *Store) Identity(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return fmt.Sprintf("in-memory-%d", s.losses), s.answers(ctx)
 }
 
-// Put implements mailbox.Store.
-func (s *Store) Put(ctx context.Context, subject string, header map[string]string, body []byte) (mailbox.Stored, error) {
+// Put implements rolemailbox.Store.
+func (s *Store) Put(ctx context.Context, subject string, header map[string]string, body []byte) (rolemailbox.Stored, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.answers(ctx); err != nil {
-		return mailbox.Stored{}, err
+		return rolemailbox.Stored{}, err
 	}
 	if _, there := s.messages[subject]; there {
 		found, err := s.read(subject)
-		return mailbox.Stored{Ref: found.Ref, Found: err == nil}, err
+		return rolemailbox.Stored{Ref: found.Ref, Found: err == nil}, err
 	}
 	used := len(subject) + len(body)
 	for held, m := range s.messages {
 		used += len(held) + len(m.body)
 	}
 	if used > s.room {
-		return mailbox.Stored{}, mailbox.ErrFull
+		return rolemailbox.Stored{}, rolemailbox.ErrFull
 	}
 	s.last++
 	s.messages[subject] = message{s.last, s.now(), maps.Clone(header), slices.Clone(body)}
-	_, id, _ := mailbox.Parse(subject)
-	return mailbox.Stored{Ref: mailbox.Ref{ID: id, Sequence: s.last}}, nil
+	_, id, _ := rolemailbox.Parse(subject)
+	return rolemailbox.Stored{Ref: rolemailbox.Ref{ID: id, Sequence: s.last}}, nil
 }
 
-// Read implements mailbox.Store.
-func (s *Store) Read(ctx context.Context, subject string) (mailbox.Copy, error) {
+// Read implements rolemailbox.Store.
+func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.answers(ctx); err != nil {
-		return mailbox.Copy{}, err
+		return rolemailbox.Copy{}, err
 	}
 	return s.read(subject)
 }
 
-func (s *Store) read(subject string) (mailbox.Copy, error) {
+func (s *Store) read(subject string) (rolemailbox.Copy, error) {
 	m, there := s.messages[subject]
 	if !there {
-		return mailbox.Copy{}, mailbox.ErrGone
+		return rolemailbox.Copy{}, rolemailbox.ErrGone
 	}
 	if s.broken[subject] {
-		return mailbox.Copy{}, mailbox.ErrUnreadable
+		return rolemailbox.Copy{}, rolemailbox.ErrUnreadable
 	}
-	first, meta, err := mailbox.ReadHeader(m.header, m.stored)
+	first, meta, err := rolemailbox.ReadHeader(m.header, m.stored)
 	if err != nil {
-		return mailbox.Copy{}, err
+		return rolemailbox.Copy{}, err
 	}
-	_, id, _ := mailbox.Parse(subject)
-	return mailbox.Copy{Ref: mailbox.Ref{ID: id, Sequence: m.sequence}, First: first, Meta: meta, Body: slices.Clone(m.body)}, nil
+	_, id, _ := rolemailbox.Parse(subject)
+	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: m.sequence}, First: first, Meta: meta, Body: slices.Clone(m.body)}, nil
 }
 
-// Subjects implements mailbox.Store.
-func (s *Store) Subjects(ctx context.Context, of mailbox.Name) ([]string, error) {
+// Subjects implements rolemailbox.Store.
+func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.answers(ctx); err != nil {
@@ -151,10 +151,10 @@ func (s *Store) Subjects(ctx context.Context, of mailbox.Name) ([]string, error)
 	return listed, nil
 }
 
-// End implements mailbox.Store.
+// End implements rolemailbox.Store.
 func (s *Store) End(ctx context.Context, subject string, sequence uint64) error {
-	if _, _, ok := mailbox.Parse(subject); !ok || sequence == 0 {
-		return fmt.Errorf("%w: a delete of %q at %d", mailbox.ErrInvalid, subject, sequence)
+	if _, _, ok := rolemailbox.Parse(subject); !ok || sequence == 0 {
+		return fmt.Errorf("%w: a delete of %q at %d", rolemailbox.ErrInvalid, subject, sequence)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -164,11 +164,11 @@ func (s *Store) End(ctx context.Context, subject string, sequence uint64) error 
 	m, there := s.messages[subject]
 	switch {
 	case !there:
-		return mailbox.ErrGone
+		return rolemailbox.ErrGone
 	case s.broken[subject]:
-		return mailbox.ErrUnreadable
+		return rolemailbox.ErrUnreadable
 	case m.sequence > sequence:
-		return mailbox.ErrGone
+		return rolemailbox.ErrGone
 	}
 	delete(s.messages, subject)
 	return nil

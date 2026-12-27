@@ -12,8 +12,8 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/mailbox/jsstore"
-	"github.com/sjawhar/envoy/internal/mailbox/mailboxtest"
+	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
+	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -129,7 +129,7 @@ func TestStoreContractBehind(t *testing.T) {
 	}
 	cutOff := connect(t, servers[off].Load().ClientURL())
 	store := jsstore.New(connect(t, servers[on].Load().ClientURL()), stream)
-	mailboxtest.RunBehind(t, prefix, store, jsstore.New(cutOff, stream), func(held string) {
+	rolemailboxtest.RunBehind(t, prefix, store, jsstore.New(cutOff, stream), func(held string) {
 		testwait.Until(t, "the server to store the copy that it will hold alone", func() (string, bool) {
 			state, err := servers[off].Load().Jsz(&server.JSzOptions{Account: server.DEFAULT_GLOBAL_ACCOUNT, Streams: true})
 			if err != nil || len(state.AccountDetails) != 1 || len(state.AccountDetails[0].Streams) != 1 {

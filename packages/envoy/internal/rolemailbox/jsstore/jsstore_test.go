@@ -15,9 +15,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/mailbox"
-	"github.com/sjawhar/envoy/internal/mailbox/jsstore"
-	"github.com/sjawhar/envoy/internal/mailbox/mailboxtest"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
+	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,13 +28,13 @@ func TestStoreContract(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	streams := 0
-	mailboxtest.Run(t, func(t *testing.T) mailboxtest.Rig {
+	rolemailboxtest.Run(t, func(t *testing.T) rolemailboxtest.Rig {
 		streams++
 		stream := fmt.Sprintf("MAILBOXES_%d", streams)
 		prefix := fmt.Sprintf("notifications.envoy.mailbox.case%d.", streams)
 		cluster.CreateStream(t, streamConfig(stream, prefix, 3))
 		testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
-		rig := mailboxtest.Rig{Store: jsstore.New(connect(t, cluster.URL()), stream), Prefix: prefix}
+		rig := rolemailboxtest.Rig{Store: jsstore.New(connect(t, cluster.URL()), stream), Prefix: prefix}
 		for _, server := range cluster.Servers {
 			rig.Others = append(rig.Others, jsstore.New(connect(t, server.URL()), stream))
 		}
@@ -78,15 +78,15 @@ func TestStoreContractOnOneServer(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
 	streams := 0
-	mailboxtest.Run(t, func(t *testing.T) mailboxtest.Rig {
+	rolemailboxtest.Run(t, func(t *testing.T) rolemailboxtest.Rig {
 		streams++
 		stream := fmt.Sprintf("MAILBOXES_%d", streams)
 		prefix := fmt.Sprintf("notifications.envoy.mailbox.case%d.", streams)
 		conn := connect(t, url)
 		testnats.CreateStreamOn(t, conn, streamConfig(stream, prefix, 1))
 		store := jsstore.New(conn, stream)
-		return mailboxtest.Rig{
-			Store: store, Prefix: prefix, Others: []mailbox.Store{store},
+		return rolemailboxtest.Rig{
+			Store: store, Prefix: prefix, Others: []rolemailbox.Store{store},
 			Break: func(t *testing.T, unopenable, damaged string) func() {
 				mend := breakCopies(t, server, stream, unopenable, damaged)
 				testwait.Until(t, "the store to answer after the restart", func() (error, bool) {
@@ -116,7 +116,7 @@ func standStill(t *testing.T, servers ...*testnats.Server) (goOn func()) {
 func streamConfig(name, prefix string, replicas int) nats.StreamConfig {
 	return nats.StreamConfig{
 		Name: name, Subjects: []string{prefix + ">"}, Replicas: replicas, Storage: nats.FileStorage,
-		MaxBytes: mailboxtest.Room, Discard: nats.DiscardNew, AllowDirect: true,
+		MaxBytes: rolemailboxtest.Room, Discard: nats.DiscardNew, AllowDirect: true,
 		Metadata: map[string]string{bus.StreamIDMetadataKey: name + "-identity"},
 	}
 }
@@ -197,7 +197,7 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	const second, limit, busyMachine = time.Second, 5 * time.Second, 500 * time.Millisecond
 	withheld := proxy.WithholdPublishAck(stream, 1)
 	began := time.Now()
-	if stored, err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, mailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
+	if stored, err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
 		t.Fatalf("a put whose answer was lost: %+v, %v after %s", stored, err, time.Since(began))
 	}
 	withheld.Release()
@@ -220,9 +220,9 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 		want       error
 	}{
 		{"a read whose first answer is lost", "STREAM.MSG.GET.", read, 1, 2, second, nil},
-		{"a read without an answer", "STREAM.MSG.GET.", read, 100, 5, limit, mailbox.ErrTryAgain},
-		{"a list of the whole stream without an answer", "STREAM.INFO.", list, 100, 5, limit, mailbox.ErrTryAgain},
-		{"an end whose answer is lost", "STREAM.PURGE.", end, 1, 1, limit, mailbox.ErrTryAgain},
+		{"a read without an answer", "STREAM.MSG.GET.", read, 100, 5, limit, rolemailbox.ErrTryAgain},
+		{"a list of the whole stream without an answer", "STREAM.INFO.", list, 100, 5, limit, rolemailbox.ErrTryAgain},
+		{"an end whose answer is lost", "STREAM.PURGE.", end, 1, 1, limit, rolemailbox.ErrTryAgain},
 	} {
 		relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API."+row.api+stream)
 		lossy := jsstore.New(connect(t, relay.URL()), stream)
@@ -261,34 +261,34 @@ func TestWhatTheServerRefuses(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := connect(t, url)
 	store := jsstore.New(conn, stream)
-	if _, err := store.Identity(t.Context()); !errors.Is(err, mailbox.ErrTryAgain) {
+	if _, err := store.Identity(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a stream that is not there: %v", err)
 	}
 	config := streamConfig(stream, prefix, 1)
 	config.MaxBytes, config.MaxMsgSize, config.Metadata = -1, 1000, nil
 	testnats.CreateStreamOn(t, conn, config)
-	if identity, err := store.Identity(t.Context()); !errors.Is(err, mailbox.ErrTryAgain) {
+	if identity, err := store.Identity(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a stream without an identity calls itself %q, %v", identity, err)
 	}
 	for name, body := range map[string]int{"the stream's limit": 2_000, "the server's limit": int(conn.MaxPayload()) + 1} {
-		if _, err := store.Put(t.Context(), subject, nil, make([]byte, body)); !errors.Is(err, mailbox.ErrTooLarge) {
+		if _, err := store.Put(t.Context(), subject, nil, make([]byte, body)); !errors.Is(err, rolemailbox.ErrTooLarge) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	long := map[string]string{"Envoy-Projects": strings.Repeat("x", 70_000)}
 	config.MaxMsgSize = -1
 	testnats.UpdateStream(t, jetStream(t, conn), config)
-	if _, err := store.Put(t.Context(), subject, long, nil); !errors.Is(err, mailbox.ErrTooLarge) {
+	if _, err := store.Put(t.Context(), subject, long, nil); !errors.Is(err, rolemailbox.ErrTooLarge) {
 		t.Errorf("a header above the server's limit: %v", err)
 	}
-	if _, err := jetStream(t, conn).PublishMsg(&nats.Msg{Subject: subject, Header: nats.Header{mailbox.FirstHeader: {"yesterday"}}}); err != nil {
+	if _, err := jetStream(t, conn).PublishMsg(&nats.Msg{Subject: subject, Header: nats.Header{rolemailbox.FirstHeader: {"yesterday"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.Read(t.Context(), subject); !errors.Is(err, mailbox.ErrUnreadable) {
+	if got, err := store.Read(t.Context(), subject); !errors.Is(err, rolemailbox.ErrUnreadable) {
 		t.Errorf("a copy of another form: %+v, %v", got, err)
 	}
 	conn.Close()
-	if _, err := store.Put(t.Context(), subject, nil, nil); !errors.Is(err, mailbox.ErrTryAgain) {
+	if _, err := store.Put(t.Context(), subject, nil, nil); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a closed connection: %v", err)
 	}
 }

@@ -1,7 +1,7 @@
-// Package mailbox keeps messages for an owner until a receipt, a refusal or their age ends them.
+// Package rolemailbox keeps messages for an owner until a receipt, a refusal or their age ends them.
 // A copy that is in the store is unread, so nothing records how far a reader got. The package
 // knows no kind of owner: it asks a Reader and an Ender what only the owner can say.
-package mailbox
+package rolemailbox
 
 import (
 	"cmp"
@@ -21,19 +21,19 @@ import (
 var (
 	// ErrTryAgain says that nobody knows the answer now. A write that ended so may have
 	// happened, and may still happen. The same call again is safe.
-	ErrTryAgain = errors.New("mailbox: no certain answer now, try again")
+	ErrTryAgain = errors.New("role mailbox: no certain answer now, try again")
 	// ErrFull says that the store has no room. Nothing was stored, and nothing was dropped.
-	ErrFull = errors.New("mailbox: the store is full")
+	ErrFull = errors.New("role mailbox: the store is full")
 	// ErrGone says that no copy with this id is stored.
-	ErrGone = errors.New("mailbox: the copy is gone")
+	ErrGone = errors.New("role mailbox: the copy is gone")
 	// ErrTooLarge says that a copy can never be stored, or never be handed out, at its size.
-	ErrTooLarge = errors.New("mailbox: the copy is too large")
+	ErrTooLarge = errors.New("role mailbox: the copy is too large")
 	// ErrUnreadable says that a copy is stored and that the store cannot read it. Only a repair
 	// of the store, or a release that knows its form, brings it back.
-	ErrUnreadable = errors.New("mailbox: the copy is stored but cannot be read")
+	ErrUnreadable = errors.New("role mailbox: the copy is stored but cannot be read")
 	// ErrInvalid says that a request names no single copy, or a record that cannot be stored as
 	// it is. Nothing was sent.
-	ErrInvalid = errors.New("mailbox: the request is not valid")
+	ErrInvalid = errors.New("role mailbox: the request is not valid")
 )
 
 // Name is a mailbox: the subject of its copies without their last word.
@@ -170,7 +170,7 @@ type Ender interface {
 
 // Store is the stream that holds the copies. Every answer comes from its leader, and a call ends
 // within five seconds while there is none. A stream that stands still for three seconds makes a
-// call late and does nothing twice. mailboxtest holds the cases that each Store passes.
+// call late and does nothing twice. rolemailboxtest holds the cases that each Store passes.
 type Store interface {
 	// Identity is the random value that names the stream since it was made or restored.
 	Identity(ctx context.Context) (string, error)
