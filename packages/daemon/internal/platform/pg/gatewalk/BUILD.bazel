@@ -20,6 +20,7 @@ nogo_receipt(
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/app/admincmd",
         "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/pidurabletrial",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
     ],

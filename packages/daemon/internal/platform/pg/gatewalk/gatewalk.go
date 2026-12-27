@@ -48,6 +48,9 @@ var expected = map[string][]string{
 	"internal/agentsession/sessionlog": {
 		"Open calls pg.Open",
 	},
+	"internal/pidurabletrial": {
+		"openStore calls store.Open",
+	},
 }
 
 func RequiredPackages() []string { return slices.Sorted(maps.Keys(expected)) }

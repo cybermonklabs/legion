@@ -1,0 +1,72 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pidurabletrial",
+    srcs = [
+        "daemon.go",
+        "destination.go",
+        "dispatch.go",
+        "gh.go",
+        "main.go",
+        "ports.go",
+        "serve.go",
+        "toolbox.go",
+        "tools.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/pidurabletrial",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/answerloop",
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatchtool",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/websearch",
+        "//packages/envoy/programfile",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_spf13_pflag//:pflag",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "pidurabletrial_test",
+    size = "small",
+    srcs = ["trial_test.go"],
+    embed = [":pidurabletrial"],
+    race = "on",  # keep
+    services = ["postgres_bun"],
+    tags = ["x86_64"],  # keep
+    tools = [
+        "gh",
+        "omp",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/omprpc",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+    ],
+)
