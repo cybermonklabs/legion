@@ -69,23 +69,25 @@ func TestReleaseOneRestatesTheRolePostsPartiesWhenItNamesTheOwner(t *testing.T) 
 
 // heldRolePost writes, as a base process writes it, alice's message of body to directRole with no
 // issue, its attempt 1 pending with no session, and its delivery intent in an hour's back-off, so
-// no relay sends it before the test ends the back-off; the mirror carries it as a comment marked
+// no relay sends it before the test ends the back-off; the bridge makes it a comment marked
 // carried_role that no session owns. It answers the post's id.
 func (rig *directPostRig) heldRolePost(t *testing.T, body string) string {
 	t.Helper()
 	var id string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		with written as (
-			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id
-		), attempt as (
+		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
+		body, "role:"+directRole).Scan(&id); err != nil {
+		t.Fatalf("write a base message to role %s: %v", directRole, err)
+	}
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		with attempt as (
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			select id, 1, 'steer', '', 'pending', '{"kind":"user","id":"alice"}' from written
+			values ($1, 1, 'steer', '', 'pending', '{"kind":"user","id":"alice"}')
 		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id, next_attempt_at)
-		select 'message', id, $2, 1, 'agent:' || $3, $3, 'direct', 'steer', id::text || ':steer', now() + interval '1 hour'
-		from written
-		returning post_id::text`, body, "role:"+directRole, directRole).Scan(&id); err != nil {
-		t.Fatalf("write a base message to role %s with its intent held: %v", directRole, err)
+		values ('message', $1, 'role:' || $2, 1, 'agent:' || $2, $2, 'direct', 'steer', $1::text || ':steer', now() + interval '1 hour')`,
+		id, directRole); err != nil {
+		t.Fatalf("write the attempt of %s with its intent held: %v", id, err)
 	}
 	return id
 }

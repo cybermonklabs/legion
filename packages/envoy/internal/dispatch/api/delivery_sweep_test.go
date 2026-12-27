@@ -485,14 +485,14 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
-		with message as (
-			insert into messages (author, body, target) values ($1, 'Status?', 'session:s1') returning id
-		)
+	if err := database.Pool.QueryRow(context.Background(),
+		`insert into messages (author, body, target) values ($1, 'Status?', 'session:s1') returning id::text`, author).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		select id, 1, 'steer', 's1', 'pending', now() - interval '5 minutes', now() - interval '5 minutes', $1 from message
-		returning message_id::text
-	`, author).Scan(&id); err != nil {
+		values ($1, 1, 'steer', 's1', 'pending', now() - interval '5 minutes', now() - interval '5 minutes', $2)
+	`, id, author); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)

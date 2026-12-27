@@ -684,6 +684,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
+	rowID := commentRowID()
 	joinedThread := ""
 	if _, message := messageRouteOf(r); !message {
 		if joinedThread, err = joinedThreadBy(r.Context(), tx, actor, threadTarget, rowID); err != nil {
@@ -691,7 +692,6 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	rowID := commentRowID()
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
