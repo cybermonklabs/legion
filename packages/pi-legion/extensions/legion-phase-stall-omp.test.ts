@@ -11,6 +11,7 @@ import {
   daemonRoutes,
   expectNothingOwedAfterLastTurn,
   expectOwedAnswers,
+  legionToolDescription,
   NEVER,
   noWakeAfterNewestTurn,
   OWED_ROUTE,
@@ -78,6 +79,8 @@ test.skipIf(skip)(
     const turns = pane.turns();
     expect(turns).toHaveLength(3);
     expect(toolNames(turns[0] as Request)).toContain("legion");
+    const offered = legionToolDescription(turns[0] as Request);
+    expect(offered).toContain("give `verdict` as `pass` or `fail`");
     expect(userText(turns[0] as Request)).not.toContain("handoff_complete");
     expect(userText(turns[1] as Request)).toContain("written as text");
     expect(userText(turns[1] as Request)).toContain(

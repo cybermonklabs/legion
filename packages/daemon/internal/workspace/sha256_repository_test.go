@@ -102,7 +102,7 @@ func sha1DefaultCloneJJ(t *testing.T, jj, git string) string {
 		"\t" + git + " init --quiet --bare --object-format=sha1 \"$sha1\" && " + git + " --git-dir=\"$sha1\" fetch --quiet \"$remote\"\n" +
 		"\tfetched=$?\n" +
 		"\trm -rf \"$sha1\"\n" +
-		"\t[ $fetched -eq 0 ] || exit 1\n" +
+		"\t[ $fetched -eq 0 ] || { echo 'jj 0.44 to 0.47 clone as SHA-1 without --object-hash' >&2; exit 1; }\n" +
 		"\t;;\n" +
 		"esac\n" +
 		"exec " + shellprefix.Literal(jj) + " \"$@\"\n"

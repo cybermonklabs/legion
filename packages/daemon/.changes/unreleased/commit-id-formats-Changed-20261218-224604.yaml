@@ -15,8 +15,6 @@ body: >-
   tmux host's older jj is refused.
   Workflow review-head tests use independent expected classifications for both object formats.
   Defect-report tests reject malformed heads before any request without pinning refusal wording.
-  The claim-store test double preserves independently recorded partial steps through ordinary
-  claim writes.
 time: 2026-12-18T22:46:04Z
 custom:
     Issue: commit-id-formats
