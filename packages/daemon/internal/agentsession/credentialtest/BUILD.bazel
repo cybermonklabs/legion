@@ -61,3 +61,31 @@ go_test(
     tags = ["requires-docker"],
     deps = ["//packages/daemon/internal/testwait"],
 )
+
+# The Stop leg: one container holding a delegated cgroup v2 subtree and a real PostgreSQL 18, so
+# the cases that need both can run. It is manual because it needs a disposable runner's isolated
+# test Docker, like the probe above, and it carries the sim guest, the reaper and the helper.
+# keep
+go_test(
+    name = "stop_test",
+    size = "large",
+    srcs = ["stop_test.go"],
+    data = [
+        "//packages/daemon/cmd/legion-toolreap",
+        "//packages/daemon/cmd/legion-toolwrap",
+        "//packages/daemon/internal/agentsession/sim:stop_guest",
+    ],
+    deadline = 900,
+    embed = [":credentialtest"],
+    env = CREDENTIAL_ENV | {
+        "LEGION_TEST_STOP_GUEST": "$(rlocationpath //packages/daemon/internal/agentsession/sim:stop_guest)",
+        "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
+        "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
+    images = CREDENTIAL_IMAGES,
+    services = ["postgres"],
+    tags = [
+        "manual",
+        "requires-docker",
+    ],
+)

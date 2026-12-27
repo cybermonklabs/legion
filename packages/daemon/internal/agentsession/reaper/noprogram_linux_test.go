@@ -44,14 +44,15 @@ func TestAMissingProgramIsRefusedBeforeAnythingIsCloned(t *testing.T) {
 	}
 }
 
-// The control: a program that exists and opens, but that the kernel refuses to execute. The clone
-// happens, the exec fails inside the child, and the child is reaped by Start. No process survives
-// and the call still did not run — but nothing proves nothing was cloned, so NoFork must say so.
+// The control: a program that exists and that this reaper may execute, but that the kernel
+// cannot run — an executable file that is no executable format. The clone happens, the exec
+// fails inside the child, and the child is reaped by Start. No process survives and the call
+// still did not run, but nothing proves nothing was cloned, so NoFork must say so.
 func TestAProgramThatFailsToExecIsNotProofNothingWasCloned(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	notExecutable := filepath.Join(dir, "not-executable")
-	if err := os.WriteFile(notExecutable, []byte("#!/no/such/interpreter\n"), 0o644); err != nil {
+	notAnExecutable := filepath.Join(dir, "not-an-executable")
+	if err := os.WriteFile(notAnExecutable, []byte("\x7fthis is not an executable format\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	s := listenTest(t, dir, 7)
@@ -60,9 +61,9 @@ func TestAProgramThatFailsToExecIsNotProofNothingWasCloned(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdio := nullStdio(t)
-	_, err := s.startWith(id, []string{notExecutable}, dir, stdio, false)
+	_, err := s.startWith(id, []string{notAnExecutable}, dir, stdio, false)
 	if err == nil {
-		t.Fatal("a file with no execute permission started a process")
+		t.Fatal("a file in no executable format started a process")
 	}
 	if errors.Is(err, ErrNoProgram) {
 		t.Fatalf("the exec failure was reported as a program that could not be opened: %v", err)

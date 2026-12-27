@@ -519,16 +519,21 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 	if len(argv) == 0 {
 		return Child{}, errors.New("reaper: the attempt names no program")
 	}
-	// The program is opened before anything is recorded or cloned, and the fork execs that open
-	// file. A program that cannot be opened is refused here, with nothing cloned and no record
-	// of a fork: Go's Start clones first and execs inside the child, so a failure there is a
-	// process that existed and was reaped, which cannot honestly be called a call that never
-	// started. Execing the descriptor also closes the window between this check and the exec.
+	// The program is opened and tested for execute permission before anything is recorded or
+	// cloned. A program that is missing, or that this reaper may not execute, is refused here,
+	// with nothing cloned and no record of a fork. Go's Start clones first and execs inside the
+	// child, so a failure discovered there is a process that existed and was reaped, which
+	// cannot honestly be called a call that never started: the outcome would be right and the
+	// proof behind it false.
 	program, err := unix.Open(argv[0], unix.O_PATH|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
 	}
-	defer unix.Close(program)
+	err = unix.Faccessat(program, "", unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS)
+	_ = unix.Close(program)
+	if err != nil {
+		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
+	}
 	s.mu.Lock()
 	at, held := s.attempts[id]
 	switch {
@@ -555,11 +560,7 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 		return Child{}, err
 	}
 	s.mu.Unlock()
-	// The child execs the descriptor opened above, not the path, so what runs is the file this
-	// reaper opened and nothing swapped in since. argv[0] stays the name the caller gave, which
-	// is what the tool reads and what the records name.
-	cmd := exec.Command("/proc/self/fd/"+strconv.Itoa(program), argv[1:]...)
-	cmd.Args[0] = argv[0]
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio[0], stdio[1], stdio[2]
 	// The only attributes this reaper applies are its own: a process group of its own always,

@@ -171,7 +171,10 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRig(t)
+	// A session close is now the log's own sequence — a stop requested, the executor's evidence
+	// appended, the driver's completion — and the executor can only give that evidence from a
+	// delegated subtree. So this case needs one, as the hosted Stop leg provides.
+	r := newRigWithCgroup(t, delegatedCgroupRoot(t))
 	write := func(kind event.Kind, author event.Author, body any) {
 		t.Helper()
 		ev, err := event.New(kind, author, body)
@@ -311,15 +314,31 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			CallID: "running", Status: event.StatusMayHaveRun, Result: event.TextResult("executor unavailable", true),
 		})
 		write(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled})
-		write(event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: 1, DeliveryID: "close"})
+		// The driver requests the stop while no executor holds the session. A request needs no
+		// evidence, so this is what a close looks like from the driver's side when the machine
+		// is down; what it cannot do is complete the stop, because the incarnation below still
+		// owes its evidence and the log refuses a completion until it is in.
+		request := r.requestStop(t)
 		if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
 			t.Fatalf("the witness lost a namespace before the closed session was recovered: %v", err)
 		}
 		r.e = r.open()
+		// The restarted executor is what ends them, and it adopts the incarnation that owes the
+		// evidence rather than declaring it lost.
+		outcomes, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request})
+		if err != nil {
+			t.Fatalf("the restarted executor could not end the closed session: %v", err)
+		}
+		if len(outcomes) == 0 {
+			t.Fatal("the restarted executor answered no outcome for a session that owed evidence")
+		}
 		for _, poll := range [][]unix.PollFd{retained, running} {
 			if ready, err := unix.Poll(poll, 2000); err != nil || ready != 1 {
 				t.Fatalf("restart left a closed session's namespace alive: %d, %v", ready, err)
 			}
+		}
+		if err := r.completeStop(t, request); err != nil {
+			t.Fatalf("the stop did not complete on the restarted executor's evidence: %v", err)
 		}
 		return
 	}
@@ -344,12 +363,21 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 	}
 	r.result("running")
 	write(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled})
-	write(event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: 1, DeliveryID: "close"})
+	// The close itself: the owner requests the stop, this executor ends the session's processes
+	// and appends the evidence, and only then may the driver complete it. Writing the completion
+	// directly, as this case used to, says a session closed without anything having ended.
+	request := r.requestStop(t)
+	if _, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request}); err != nil {
+		t.Fatalf("the executor could not end the closed session: %v", err)
+	}
 	drainStops()
 	if ready, err := unix.Poll(retained, 2000); err != nil || ready != 1 {
 		t.Fatalf("session close left the retained server running: %d, %v", ready, err)
 	}
 	if err := replies(retainedAddr); err == nil {
 		t.Fatal("the retained server still answered after session close")
+	}
+	if err := r.completeStop(t, request); err != nil {
+		t.Fatalf("the stop did not complete on the executor's evidence: %v", err)
 	}
 }

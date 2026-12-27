@@ -137,4 +137,3 @@ func nssOutput(ctx context.Context, path string, args ...string) (string, error)
 	out, err := cmd.Output()
 	return string(out), err
 }
-
