@@ -359,6 +359,14 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
+		if err := s.checkGoingReplay(r, caller, id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Do not reveal the stored outcome, sequence, or whether work is still running.
+				_, _ = fmt.Fprint(w, "event: end\ndata: {\"state\":\"failed\",\"reason\":\"CALL_REFUSED\",\"offers\":[]}\n\n")
+				_ = stream.Flush()
+			}
+			return false
+		}
 		for _, frame := range frames {
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
 				return false

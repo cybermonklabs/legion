@@ -9,9 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
@@ -27,6 +30,7 @@ const (
 	goingGrantSignInExpired   = "SIGN_IN_EXPIRED"
 	goingGrantTokenRevoked    = "TOKEN_REVOKED"
 	goingGrantTokenExpired    = "TOKEN_EXPIRED"
+	goingGrantScopeLost       = "TOKEN_SCOPE_LOST"
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
 )
 
@@ -44,6 +48,8 @@ func (e goingGrantEnded) Error() string {
 		return "TOKEN_REVOKED: the agent token this run acts with was revoked"
 	case goingGrantTokenExpired:
 		return "TOKEN_EXPIRED: the agent token this run acts with has expired"
+	case goingGrantScopeLost:
+		return "TOKEN_SCOPE_LOST: the run's token no longer holds the person scope"
 	case goingGrantMembershipEnded:
 		return "MEMBERSHIP_ENDED: the person this run acts for may no longer use Dispatch"
 	}
@@ -56,6 +62,7 @@ type goingGrant struct {
 	generation *int64
 	expires    *time.Time
 	token      *string
+	readOnly   bool
 }
 
 func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (goingGrant, bool) {
@@ -67,7 +74,7 @@ func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (g
 			return goingGrant{}, false
 		}
 		token := actor.Credential.TokenID
-		return goingGrant{kind: goingGrantToken, login: model.CanonicalLogin(*actor.Owner), token: &token}, true
+		return goingGrant{kind: goingGrantToken, login: model.CanonicalLogin(*actor.Owner), token: &token, readOnly: actor.Credential.ReadOnly}, true
 	}
 	login := model.CanonicalLogin(actor.ID)
 	switch people := s.deps.Identity.(type) {
@@ -173,7 +180,59 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run str
 		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
 	}
 	person := model.Actor{Kind: "user", ID: grant.login, Credential: personCredential, Proven: true}
-	return goingBarCaller(person, true, run), nil
+	caller := goingBarCaller(person, true, run)
+	caller.goingGrantKind = grant.kind
+	return caller, nil
+}
+
+func (c resolvedCaller) hasGoingSignIn() bool {
+	return c.goingGrantKind == goingGrantSignIn || c.goingGrantKind == goingGrantIAP
+}
+
+// holdPlannerSignIn serializes storing a typed result with cookie sign-out.
+// Call after checking the grant and visibility in the same transaction, so
+// revocation need not wait for either of those reads.
+func holdPlannerSignIn(ctx context.Context, tx pgx.Tx, run string, caller resolvedCaller) (*time.Time, *agentwire.Error) {
+	if !caller.hasGoingSignIn() {
+		return nil, goingAgentRefusal(agentwire.CodeGrantEnded, "typed planning needs a live sign-in")
+	}
+	return holdGoingCookie(ctx, tx, run)
+}
+
+func holdGoingCookie(ctx context.Context, tx pgx.Tx, run string) (*time.Time, *agentwire.Error) {
+	var matches *bool
+	var expires *time.Time
+	batch := store.NewWriteBatch(ctx)
+	batch.QueueLockWait("hold the command worker's cookie session", `
+		select coalesce(g.generation = (
+			select generation from user_sessions where login = g.login for share
+		), false), g.expires_at
+		from going_run_grants g where g.run_id = $1::uuid and g.kind = 'sign_in'
+	`, run).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&matches, &expires); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	if err := batch.Send(ctx, tx); err != nil {
+		return nil, goingAgentFailed(agentwire.CallCall, err)
+	}
+	if matches == nil {
+		return nil, nil
+	}
+	if !*matches {
+		ended := goingGrantEnded{Reason: goingGrantSessionEnded}
+		return nil, &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
+	}
+	return expires, goingCookieExpiry(expires)
+}
+
+func goingCookieExpiry(expires *time.Time) *agentwire.Error {
+	if expires == nil || !time.Now().Before(*expires) {
+		ended := goingGrantEnded{Reason: goingGrantSignInExpired}
+		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
+	}
+	return nil
 }
 
 func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool, check goingMembershipCheck) error {
@@ -249,18 +308,19 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	var owner, name string
-	var scopes []string
+	var scopes, projects []string
+	var expires time.Time
 	var revokedAt *time.Time
 	var expired bool
 	err := q.QueryRow(ctx, `
 		with current_token as materialized (
-			select owner, name, scopes, revoked_at, expires_at
+			select owner, name, scopes, projects, revoked_at, expires_at
 			from agent_tokens
 			where id = $1::uuid`+lock+`
 		)
-		select owner, name, scopes, revoked_at, expires_at <= clock_timestamp()
+		select owner, name, scopes, projects, revoked_at, expires_at, expires_at <= clock_timestamp()
 		from current_token
-	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
+	`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expires, &expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
@@ -274,10 +334,15 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenExpired}
 	}
 	person := model.Actor{
-		Kind:       "user",
-		ID:         grant.login,
-		Credential: &model.Credential{Scopes: scopes, TokenID: *grant.token, TokenName: name},
-		Proven:     true,
+		Kind: "user",
+		ID:   grant.login,
+		Credential: &model.Credential{
+			Scopes: scopes, Projects: projects, TokenID: *grant.token, TokenName: name, TokenExpiresAt: expires,
+		},
+		Proven: true,
+	}
+	if !person.Credential.Holds(model.ScopePerson) {
+		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantScopeLost}
 	}
 	return goingBarCaller(person, true, run), nil
 }
@@ -287,10 +352,53 @@ func goingBarCaller(actor model.Actor, human bool, run string) resolvedCaller {
 	return resolvedCaller{actor: actor, human: human}
 }
 
+func goingReadCaller(caller resolvedCaller) resolvedCaller {
+	if caller.actor.Credential == personCredential {
+		caller.actor.Act = nil
+	}
+	return caller
+}
+
 func goingBarAct(credential *model.Credential, run string) *model.ActorAct {
 	act := &model.ActorAct{Agent: model.ActAgentCommandBar, Run: run}
 	if credential != nil {
 		act.TokenID, act.TokenName, act.Scopes = credential.TokenID, credential.TokenName, actScopes(credential)
 	}
 	return act
+}
+
+func (a *AgentListener) publicationContext(ctx context.Context, run string) context.Context {
+	ctx = a.storeContext(ctx)
+	if a.private == nil {
+		return ctx
+	}
+	return goingrun.WithPublicationCheck(ctx, func(ctx context.Context, tx pgx.Tx) (func(context.Context, pgx.Tx) error, error) {
+		deadline, err := goingrun.WorkBudgetDeadline(ctx, tx, run)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return a.markDeniedPublication(checkWorkerGrantDeadline(ctx, tx, run, deadline))
+		}, nil
+	})
+}
+
+func checkWorkerGrantDeadline(ctx context.Context, tx pgx.Tx, run string, workDeadline time.Time) error {
+	var reason *string
+	if err := tx.QueryRow(ctx, `
+		select case
+			when g.kind = 'sign_in' and g.expires_at <= clock_timestamp() then $2::text
+			when g.kind = 'iap' and $4::timestamptz <= clock_timestamp() then $2::text
+			when g.kind = 'token' and token.expires_at <= clock_timestamp() then $3::text
+		end
+		from going_run_grants g left join agent_tokens token on token.id = g.token_id
+		where g.run_id = $1::uuid
+	`, run, goingGrantSignInExpired, goingGrantTokenExpired, workDeadline).Scan(&reason); err != nil {
+		return err
+	}
+	if reason == nil {
+		return nil
+	}
+	ended := goingGrantEnded{Reason: *reason}
+	return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
 }

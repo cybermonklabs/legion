@@ -285,5 +285,15 @@ func readCallerAnswers(t *testing.T) callerAnswers {
 	if err := decoder.Decode(&table); err != nil {
 		t.Fatalf("decode %s: %v", callerAnswersPath, err)
 	}
+	const historyPath = "testdata/caller_answers_history_83d94ee9.json"
+	raw, err = os.ReadFile(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history []callerMountAnswers
+	if err := json.Unmarshal(raw, &history); err != nil {
+		t.Fatalf("decode %s: %v", historyPath, err)
+	}
+	table.Mounts = append(table.Mounts, history...)
 	return table
 }

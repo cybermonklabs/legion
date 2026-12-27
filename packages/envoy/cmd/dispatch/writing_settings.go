@@ -215,25 +215,7 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 	if problems.stop() {
 		return cfg
 	}
-	spec = commandBarModelSpec
-	asGroup := maps.Clone(env)
-	for _, field := range []string{"API_VERSION", "SCOPE"} {
-		asGroup[spec.prefix+field] = settingValue{}
-	}
-	kindRefused := false
-	if kind := strings.TrimSpace(env.get(spec.prefix + "KIND")); kind != "" && kind != modelKindAnthropic {
-		problems.invalid(spec.prefix+"KIND", fmt.Errorf("%sKIND=%q (expected anthropic)", spec.prefix, kind))
-		if problems.stop() {
-			return cfg
-		}
-		kindRefused = true
-		asGroup[spec.prefix+"KIND"] = settingValue{value: modelKindAnthropic, set: true}
-	}
-	cfg.CommandBarModel = resolveModelGroup(asGroup, spec.prefix, spec.whose, modelKindAnthropic, standIn, problems)
-	if kindRefused {
-		read := cfg.CommandBarModel
-		cfg.CommandBarModel = modelGroup{Endpoint: read.Endpoint, StandIn: read.StandIn, Deployment: read.Deployment, TokensPerMinute: read.TokensPerMinute}
-	}
+	cfg.CommandBarModel = resolveCommandBarModel(env, standIn, problems)
 	if problems.stop() {
 		return cfg
 	}
@@ -249,6 +231,11 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 		refuseQuotaNoCallFits(cfg, problems)
 	}
 	return cfg
+}
+
+func resolveCommandBarModel(env settingValues, standIn standInModel, problems *settingProblems) modelGroup {
+	spec := commandBarModelSpec
+	return resolveModelGroup(env, spec.prefix, spec.whose, modelKindAnthropic, standIn, problems)
 }
 
 func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
@@ -373,7 +360,13 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		return modelGroup{}
 	}
 	before := len(problems.found)
-	value := func(field string) string { return strings.TrimSpace(env.get(prefix + field)) }
+	commandBar := prefix == commandBarModelSpec.prefix
+	value := func(field string) string {
+		if commandBar && (field == "API_VERSION" || field == "SCOPE") {
+			return ""
+		}
+		return strings.TrimSpace(env.get(prefix + field))
+	}
 	group := modelGroup{Kind: value("KIND"), Deployment: value("DEPLOYMENT"), APIVersion: value("API_VERSION")}
 	refusedGroup := func() modelGroup {
 		refused := func(field string) bool {
@@ -390,6 +383,13 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			read.Deployment = group.Deployment
 		}
 		return read
+	}
+	if soleKind != "" && group.Kind != "" && group.Kind != soleKind {
+		problems.invalid(prefix+"KIND", fmt.Errorf("%sKIND=%q (expected %s)", prefix, group.Kind, soleKind))
+		if problems.stop() {
+			return refusedGroup()
+		}
+		group.Kind = soleKind
 	}
 	kind, known := modelKinds[group.Kind]
 	if group.Kind != "" && !known {

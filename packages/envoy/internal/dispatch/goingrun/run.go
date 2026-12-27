@@ -97,6 +97,24 @@ type Grant struct {
 	Token       *string
 }
 
+func hasQueueSpace(ctx context.Context, tx pgx.Tx, login string) (bool, error) {
+	var queued int
+	if err := tx.QueryRow(ctx, `select count(*) from going_runs where author_login = $1 and state = 'queued'`, login).Scan(&queued); err != nil {
+		return false, fmt.Errorf("count the person's queued runs: %w", err)
+	}
+	return queued < queuedPerPerson, nil
+}
+
+// ReserveResume checks the same admission limit as Create. The plan already
+// holds the run row, so it must not wait for a sweep that took the person first.
+func ReserveResume(ctx context.Context, tx pgx.Tx, login string) (bool, error) {
+	var locked bool
+	if err := tx.QueryRow(ctx, tryPersonLock, login).Scan(&locked); err != nil || !locked {
+		return false, err
+	}
+	return hasQueueSpace(ctx, tx, login)
+}
+
 // Create admits a queued run, records its interaction and grant, and announces it on commit.
 // The caller owns tx and has already resolved the grant and validated the request vocabulary.
 func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error) {
@@ -106,11 +124,11 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err := lockPersonRuns(ctx, tx, run.Login); err != nil {
 		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
-	var queued int
-	if err := tx.QueryRow(ctx, `select count(*) from going_runs where author_login = $1 and state = 'queued'`, run.Login).Scan(&queued); err != nil {
-		return Run{}, fmt.Errorf("count the person's queued runs: %w", err)
+	available, err := hasQueueSpace(ctx, tx, run.Login)
+	if err != nil {
+		return Run{}, err
 	}
-	if queued >= queuedPerPerson {
+	if !available {
 		return Run{}, ErrQueueFull
 	}
 
@@ -170,6 +188,74 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		return Run{}, fmt.Errorf("announce queued run: %w", err)
 	}
 	return written, nil
+}
+
+// HistoryEntry lists a person's question, never the saved answer or a proposed change.
+type HistoryEntry struct {
+	ID           string    `json:"id"`
+	Conversation string    `json:"conversation"`
+	Words        string    `json:"words"`
+	State        string    `json:"state"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// History pages only visible turns. A withdrawn turn must not change the total
+// or displace a readable turn at the requested offset.
+func History(ctx context.Context, tx pgx.Tx, login string, limit, offset int, readable func(string) (bool, error)) ([]HistoryEntry, int, error) {
+	type candidate struct {
+		HistoryEntry
+		sources bool
+	}
+	var after *candidate
+	items := make([]HistoryEntry, 0, limit)
+	total := 0
+	const batch = 128
+	for {
+		var cursorTime, cursorID any
+		if after != nil {
+			cursorTime, cursorID = after.CreatedAt, after.ID
+		}
+		rows, err := tx.Query(ctx, `
+			select r.id::text, coalesce(r.conversation_id, r.id)::text, left(r.words,200), r.state, r.created_at,
+				exists(select from going_run_sources s where s.run_id = r.id)
+			from going_runs r where r.author_login = $1 and r.state is not null
+				and ($3::timestamptz is null or (r.created_at,r.id) < ($3,$4::uuid))
+				and (r.created_at > now() - make_interval(secs => $2)
+					or exists (select from going_runs recent where recent.author_login = $1
+						and recent.conversation_id = r.conversation_id
+						and recent.created_at > now() - make_interval(secs => $2)))
+			order by r.created_at desc, r.id desc limit $5`, login, kept.Seconds(), cursorTime, cursorID, batch)
+		if err != nil {
+			return nil, 0, err
+		}
+		page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+			var c candidate
+			err := row.Scan(&c.ID, &c.Conversation, &c.Words, &c.State, &c.CreatedAt, &c.sources)
+			return c, err
+		})
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, c := range page {
+			if c.sources {
+				ok, err := readable(c.ID)
+				if err != nil {
+					return nil, 0, err
+				}
+				if !ok {
+					continue
+				}
+			}
+			if total >= offset && len(items) < limit {
+				items = append(items, c.HistoryEntry)
+			}
+			total++
+		}
+		if len(page) < batch {
+			return items, total, nil
+		}
+		after = &page[len(page)-1]
+	}
 }
 
 // Read returns a run only to its owner, while its conversation is still in the retention window.

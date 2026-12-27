@@ -272,6 +272,121 @@ func TestCommandDocumentExplicitDirectEditCreatesVersion(t *testing.T) {
 		t.Fatalf("decode the versioned edit response: %v", err)
 	}
 	requireCommandDocumentEditResult(t, result)
+	res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+	requireCommandStatus(t, "undo the unchanged direct edit", res, http.StatusOK)
+	undo := decodeBody[goingplan.Undo](t, res)
+	if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 || !undo.Lines[0].Fields[0].OK {
+		t.Fatalf("missing direct edit reversal: %s", res.Body)
+	}
+	f.requireDocument(t, "after explicit Undo", commandDocumentState{commandDocumentBefore, 3, 3})
+	replay := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+	requireCommandStatus(t, "repeat Undo", replay, http.StatusOK)
+	f.requireDocument(t, "after repeated Undo", commandDocumentState{commandDocumentBefore, 3, 3})
+}
+
+func TestCommandDirectUndoKeepsTheLaterWriter(t *testing.T) {
+	t.Parallel()
+	f := seedCommandDocument(t, newCommandWitness(t))
+	args := f.directEdit()
+	args["artifact"] = f.artifact
+	plan := f.approveDocument(t, "Edit the spec directly. "+commandDocumentWords, agentwire.PlanChange{
+		Tool: commandDocumentEditTool, Arguments: commandJSON(t, args),
+	}, 0)
+	path := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+	other := dispatchRequest(t, f.bob, http.MethodPost, path, map[string]any{
+		"ops":     []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Updated harbour access."}},
+		"summary": "Note the later change",
+	}, "")
+	requireCommandStatus(t, "another person edits the spec", other, http.StatusOK)
+	later := commandDocumentState{strings.Replace(commandDocumentAfter, "Harbour access.", "Updated harbour access.", 1), 3, 3}
+	f.requireDocument(t, "before conflicting Undo", later)
+	res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+	requireCommandStatus(t, "undo after another writer", res, http.StatusOK)
+	undo := decodeBody[goingplan.Undo](t, res)
+	if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 {
+		t.Fatalf("missing conflict report: %s", res.Body)
+	}
+	field := undo.Lines[0].Fields[0]
+	if field.OK || field.Field != "document" || field.By == nil || field.By.ID != commandWitnessBob {
+		t.Fatalf("later writer not identified: %+v", field)
+	}
+	f.requireDocument(t, "after conflicting Undo", later)
+}
+
+func TestCommandDocumentUndoUsesActualEditSource(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"pending", "settled", "equal_text", "ambiguous"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f := seedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testServerOptions{
+				documentSocket: true, settle: pastTheRun,
+			}))
+			args := f.directEdit()
+			args["artifact"] = f.artifact
+			plan := f.approveDocument(t, "Edit the spec directly. "+commandDocumentWords, agentwire.PlanChange{
+				Tool: commandDocumentEditTool, Arguments: commandJSON(t, args),
+			}, 0)
+			documents := f.server.deps.Docs.(contentWriteRecorder).Service
+			edit := func(login, from, to string) {
+				peer := connectPeerAs(t, documents, f.artifact, login)
+				stored := storedUpdateCount(t, f.db, f.artifact)
+				peer.edit(t, replaceFirstParagraph(from, to))
+				peer.barrier(t)
+				awaitStoredUpdates(t, f.db, f.artifact, stored+1)
+				if mode == "equal_text" {
+					peer.closeAndWait(t)
+				}
+			}
+			last, version := "Alice's later text.", 2
+			switch mode {
+			case "pending":
+				edit(commandWitnessAlice, "Harbour access.", last)
+			case "ambiguous":
+				edit(commandWitnessBob, "Harbour access.", "Later text.")
+				edit(commandWitnessAlice, "Later text.", last)
+				version = 3
+				settledVersion(t, f.alice, documents, f.artifact, version)
+			case "settled":
+				// Credit both editors in one version while the ordinary HTTP edit
+				// makes Alice the last writer, not the last name in sorted order.
+				edit(commandWitnessBob, "Harbour access.", "Later text.")
+				path := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+				res := dispatchRequest(t, f.alice, http.MethodPost, path, map[string]any{
+					"ops":     []map[string]string{{"op": "replace", "find": "Later text.", "with": last}},
+					"summary": "Record the joint edit",
+				}, "")
+				requireCommandStatus(t, "save both editors' work", res, http.StatusOK)
+				saved := decodeBody[editArtifactResponse](t, res)
+				if saved.Version == nil || len(saved.Version.Authors) != 2 {
+					t.Fatalf("expected both actual editors: %s", res.Body)
+				}
+				version = 3
+			case "equal_text":
+				edit(commandWitnessBob, "Harbour access.", "Later text.")
+				settledVersion(t, f.bob, documents, f.artifact, 3)
+				last, version = "Harbour access.", 4
+				edit(commandWitnessAlice, "Later text.", last)
+				settledVersion(t, f.alice, documents, f.artifact, version)
+			}
+			want := commandDocumentState{strings.Replace(commandDocumentAfter, "Harbour access.", last, 1), version, version}
+			f.requireDocument(t, "the later author's text", want)
+			res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+			requireCommandStatus(t, "Undo with later text", res, http.StatusOK)
+			undo := decodeBody[goingplan.Undo](t, res)
+			if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].OK {
+				t.Fatalf("Undo overwrote a later edit or omitted its receipt: %s", res.Body)
+			}
+			field := undo.Lines[0].Fields[0]
+			if mode == "ambiguous" {
+				if field.By != nil || !strings.Contains(field.Message, "unknown") {
+					t.Fatalf("two connected peers must not produce a guessed editor: %s", res.Body)
+				}
+			} else if field.By == nil || field.By.ID != commandWitnessAlice {
+				t.Fatalf("Undo did not name the most recent editor: %s", res.Body)
+			}
+			f.requireDocument(t, "after refused reversal", want)
+		})
+	}
 }
 
 func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
@@ -474,6 +589,32 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 	f.requireDocument(t, "accepting the still-usable suggestion preserves Bob's edit", commandDocumentState{
 		strings.Replace(commandDocumentAfter, "Harbour access.", bobText, 1), 3, 3,
 	})
+}
+
+func TestCommandSettlementBeforeApproval(t *testing.T) {
+	t.Parallel()
+	f := seedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testServerOptions{
+		documentSocket: true, settle: pastTheRun,
+	}))
+	documents := f.server.deps.Docs.(contentWriteRecorder).Service
+	peer := connectPeerAs(t, documents, f.artifact, commandWitnessBob)
+	stored := storedUpdateCount(t, f.db, f.artifact)
+	peer.edit(t, replaceFirstParagraph("Harbour access.", "Harbour access notice."))
+	peer.barrier(t)
+	awaitStoredUpdates(t, f.db, f.artifact, stored+1)
+	args := f.directEdit()
+	args["artifact"] = f.artifact
+	path, client := f.propose(t, commandDocumentWords, agentwire.PlanChange{Tool: commandDocumentEditTool, Arguments: commandJSON(t, args)})
+	plan := f.readPlan(t, path)
+	settledVersion(t, f.alice, documents, f.artifact, 2)
+	response := f.review(t, path, plan, commandTick{Row: 0, Tick: true})
+	requireCommandStatus(t, "approve identical text after settlement", response, http.StatusOK)
+	if approved := decodeBody[goingplan.Plan](t, response); approved.State != "approved" {
+		t.Fatalf("unchanged settlement required new approval: %s", response.Body)
+	}
+	applyCommandRows(t, client, plan.Run, []int{0})
+	want := strings.Replace(commandDocumentAfter, "Harbour access.", "Harbour access notice.", 1)
+	f.requireDocument(t, "after approval of settled text", commandDocumentState{want, 3, 3})
 }
 
 func TestCommandDocumentAcceptsSettlementOfTheReviewedText(t *testing.T) {

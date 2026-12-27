@@ -149,10 +149,10 @@ func TestOnlyTheLiveLeaseCanWriteARun(t *testing.T) {
 		if _, err := Step(ctx, pool, run.ID, old.LeaseToken, step); !errors.Is(err, pgx.ErrNoRows) {
 			t.Errorf("save step with stale lease: %v", err)
 		}
-		if _, err := Append(ctx, pool, run.ID, old.LeaseToken, step.Frames); !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := Append(ctx, pool, run.ID, old.LeaseToken, step.Frames, nil); !errors.Is(err, pgx.ErrNoRows) {
 			t.Errorf("append with stale lease: %v", err)
 		}
-		if err := Finish(ctx, pool, run.ID, old.LeaseToken, End{State: "done"}); !errors.Is(err, pgx.ErrNoRows) {
+		if err := Finish(ctx, pool, run.ID, old.LeaseToken, End{State: "done"}, nil); !errors.Is(err, pgx.ErrNoRows) {
 			t.Errorf("finish with stale lease: %v", err)
 		}
 	}
@@ -172,7 +172,7 @@ func TestOnlyTheLiveLeaseCanWriteARun(t *testing.T) {
 	if seq, err := Step(ctx, pool, run.ID, live.LeaseToken, step); err != nil || seq != 1 {
 		t.Fatalf("retry same saved step: sequence=%d, %v", seq, err)
 	}
-	if err := Finish(ctx, pool, run.ID, live.LeaseToken, End{State: "done"}); err != nil {
+	if err := Finish(ctx, pool, run.ID, live.LeaseToken, End{State: "done"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	state, frames, err := Frames(ctx, pool, run.ID, "alice", 1)
@@ -197,7 +197,7 @@ func TestRunRetainsFirstStepAndFirstTextTimes(t *testing.T) {
 	}
 	appendFrame := func(name, data string) {
 		t.Helper()
-		if _, err := Append(ctx, pool, run.ID, claimed.LeaseToken, []Frame{{Name: name, Data: []byte(data)}}); err != nil {
+		if _, err := Append(ctx, pool, run.ID, claimed.LeaseToken, []Frame{{Name: name, Data: []byte(data)}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -252,17 +252,17 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				wantOutcome, wantTokens = "done", 40
 				refused := errors.New("refuse the terminal commit")
 				failCommit := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return refused })
-				if err := Finish(failCommit, pool, run.ID, claimed.LeaseToken, End{State: "done"}); !errors.Is(err, refused) {
+				if err := Finish(failCommit, pool, run.ID, claimed.LeaseToken, End{State: "done"}, nil); !errors.Is(err, refused) {
 					t.Fatalf("injected terminal commit failure: %v", err)
 				}
 				state, frames, err := Frames(ctx, pool, run.ID, "alice", 1)
 				if err != nil || state != "working" || len(frames) != 0 || records.Len() != 0 {
 					t.Fatalf("failed commit escaped: state=%q frames=%+v err=%v records=%s", state, frames, err, &records)
 				}
-				if err := Finish(ctx, pool, run.ID, claimed.LeaseToken, End{State: "done", Used: Used{Calls: 1, Tokens: 40}}); err != nil {
+				if err := Finish(ctx, pool, run.ID, claimed.LeaseToken, End{State: "done", Used: Used{Calls: 1, Tokens: 40}}, nil); err != nil {
 					t.Fatal(err)
 				}
-				if err := Finish(ctx, pool, run.ID, claimed.LeaseToken, End{State: "done"}); !errors.Is(err, pgx.ErrNoRows) {
+				if err := Finish(ctx, pool, run.ID, claimed.LeaseToken, End{State: "done"}, nil); !errors.Is(err, pgx.ErrNoRows) {
 					t.Fatalf("repeated finish: %v", err)
 				}
 			case "stop":

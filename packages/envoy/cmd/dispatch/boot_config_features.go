@@ -209,6 +209,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
 	problems.invalid("DISPATCH_OIDC_ISSUER", err)
 	boot.OIDCAudience = audience
+	if problems.stop() {
+		return boot
+	}
+	boot.WorkerListener = collectWorkerListener(env, audience, problems)
+	if problems.stop() {
+		return boot
+	}
 	// A missing or invalid issuer must not mask a list entry with no subject.
 	issuersJudged := err == nil && !issuerRequired
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
@@ -317,6 +324,49 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.ClickHouse = clickHouseConfig(env, problems)
 	boot.PodView = podViewConfig(env, problems)
 	return boot
+}
+
+// collectWorkerListener keeps the private listener's boot refusal order. Config check and
+// migrate also name independent problems when the listener is only partly configured.
+func collectWorkerListener(env settingValues, publicAudience string, problems *settingProblems) workerListenerSettings {
+	cfg, err := resolveWorkerListener(env, publicAudience)
+	if err == nil {
+		return cfg
+	}
+	if problems.firstOnly {
+		problems.invalid(workerListenAddr, err)
+		return cfg
+	}
+	value := func(name string) string { return strings.TrimSpace(env.get(name)) }
+	address := value(workerListenAddr)
+	for _, name := range [...]string{workerTLSCertFile, workerTLSKeyFile, workerOIDCIssuer,
+		workerOIDCAudience, workerNamespace, workerAccount, workerChatToken} {
+		switch {
+		case address == "" && value(name) != "":
+			problems.add(name, "conflict", fmt.Errorf("%s requires %s", name, workerListenAddr))
+		case address != "" && value(name) == "":
+			problems.add(name, "required", fmt.Errorf("%s requires %s", workerListenAddr, name))
+		}
+	}
+	if address != "" {
+		if _, err := netip.ParseAddrPort(address); err != nil {
+			problems.invalid(workerListenAddr, fmt.Errorf("%s needs a numeric bind address and port", workerListenAddr))
+		}
+	}
+	if issuer := value(workerOIDCIssuer); issuer != "" {
+		err := oidc.IssuerRefusal(workerOIDCIssuer, issuer)
+		if err == nil {
+			parsed, parseErr := url.Parse(issuer)
+			if parseErr != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+				err = fmt.Errorf("%s needs an HTTPS issuer URL", workerOIDCIssuer)
+			}
+		}
+		problems.invalid(workerOIDCIssuer, err)
+	}
+	if publicAudience != "" && value(workerOIDCAudience) == publicAudience {
+		problems.add(workerOIDCAudience, "conflict", fmt.Errorf("%s must differ from DISPATCH_OIDC_AUDIENCE", workerOIDCAudience))
+	}
+	return cfg
 }
 
 var podViewSettings = map[string]string{

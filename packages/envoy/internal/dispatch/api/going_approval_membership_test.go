@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -243,6 +245,72 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 	}
 }
 
+func TestCommandApprovalTransfersOnlyAfterExplicitSignIn(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"before", "scope_removed", "expired_during_approval", "after"} {
+		t.Run(stage, func(t *testing.T) {
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "First")
+			token := mintPersonalToken(t, w.alice, "", "command starter", nil)
+			created := agentRequest(t, w.handler, http.MethodPost, commandBarRuns, goingRunInput{Words: "Rename the chart"}, token.Token)
+			id := s7CreatedRun(t, created)
+			client, request := e4Lease(t, w.server, id)
+			request.Proposal = &agentwire.PlanProposal{Summary: "Rename", Changes: []agentwire.PlanChange{e4Rename(t, issue, "Second")}}
+			if _, err := client.Call(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			path := commandBarRuns + "/" + id
+			plan := w.readPlan(t, path)
+			revoke := func() {
+				tag, err := w.db.Pool.Exec(t.Context(), `update agent_tokens set revoked_at = clock_timestamp() where id=$1`, token.ID)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("revoke the starting token: %s %v", tag, err)
+				}
+			}
+			switch stage {
+			case "before":
+				revoke()
+			case "scope_removed":
+				reduced := dispatchRequest(t, w.alice, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID, map[string]any{"scopes": []string{}}, "")
+				requireCommandStatus(t, "remove the person scope", reduced, http.StatusOK)
+			case "expired_during_approval":
+				ctx := t.Context()
+				s7Exec(t, w.db, `update agent_tokens set expires_at=clock_timestamp()+interval '2 seconds' where id=$1`, token.ID)
+				holder, err := w.db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer holder.Rollback(ctx)
+				if _, err := holder.Exec(ctx, `select generation from user_sessions where login=$1 for update`, commandWitnessAlice); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() { done <- w.review(t, path, plan, commandTick{Row: 0, Tick: true}) }()
+				storetest.WaitForLockWaiters(t, holder, 1)
+				if _, err := holder.Exec(ctx, `select pg_sleep_until(expires_at) from agent_tokens where id=$1`, token.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := holder.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				requireCommandStatus(t, "starting token expired before transfer", awaitResponse(t, done), http.StatusConflict)
+				e4IssueTitle(t, w.alice, issue, "", "First")
+				return
+			}
+			res := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+			if stage != "after" {
+				requireCommandStatus(t, "an invalid token cannot be promoted", res, http.StatusConflict)
+				e4IssueTitle(t, w.alice, issue, "", "First")
+				return
+			}
+			requireCommandStatus(t, "approve the still-valid token's proposal", res, http.StatusOK)
+			revoke()
+			applyCommandRows(t, client, id, []int{0})
+			e4IssueTitle(t, w.alice, issue, "", "Second")
+		})
+	}
+}
+
 func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"claim", "call"} {
@@ -275,17 +343,20 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 
 			requireRun := func(wantState, wantLease string) {
 				t.Helper()
-				var state, lease, kind, login, tokenID string
-				err := w.db.Pool.QueryRow(ctx, `select r.state, coalesce(r.lease_token::text, ''),
-					g.kind, g.login, coalesce(g.token_id::text, '')
-					from going_runs r join going_run_grants g on g.run_id = r.id where r.id = $1`, id).
-					Scan(&state, &lease, &kind, &login, &tokenID)
+				var state, lease, login string
+				var transferred bool
+				err := w.db.Pool.QueryRow(ctx, `select r.state, coalesce(r.lease_token::text, ''), g.login,
+					g.kind='sign_in' and g.token_id is null and g.generation=p.approver_generation
+					and g.expires_at=p.approver_expires_at
+					from going_runs r join going_run_grants g on g.run_id = r.id
+					join going_plans p on p.run_id=r.id and p.plan=$2 where r.id=$1`, id, approved.Number).
+					Scan(&state, &lease, &login, &transferred)
 				if err != nil {
-					t.Fatalf("read run and its original grant: %v", err)
+					t.Fatalf("read the approved run and its current grant: %v", err)
 				}
-				if state != wantState || lease != wantLease || kind != "token" || login != commandWitnessAlice || tokenID != token.ID {
-					t.Fatalf("run state=%q (want %q), lease matches=%t, grant=%q, owner=%q, original token matches=%t",
-						state, wantState, lease == wantLease, kind, login, tokenID == token.ID)
+				if state != wantState || lease != wantLease || login != commandWitnessAlice || !transferred {
+					t.Fatalf("run state=%q (want %q), lease matches=%t, owner=%q, grant matches approval=%t",
+						state, wantState, lease == wantLease, login, transferred)
 				}
 			}
 			claimRow := func() agentwire.CallRequest {

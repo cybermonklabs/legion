@@ -372,12 +372,16 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginGoingWrite(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := goingMutation(r.Context()).prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if input.External != "" {
 		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(externalRepo, externalNumber)}); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -742,7 +746,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
+	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated, event, outageComment)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

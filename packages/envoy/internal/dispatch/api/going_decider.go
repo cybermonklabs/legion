@@ -16,9 +16,10 @@ const goingDecisionTime = time.Second
 var ErrDecisionModelUnreachable = errors.New("the decision model cannot be reached")
 
 type Decider struct {
-	model   agentloop.Model
-	record  going.Record
-	timeout time.Duration
+	model            agentloop.Model
+	record           going.Record
+	timeout          time.Duration
+	ReviewConfidence float64
 }
 
 func NewDecider(model agentloop.Model) (*Decider, bool) {

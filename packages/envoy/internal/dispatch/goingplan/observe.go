@@ -83,6 +83,9 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	case goingtools.CreatePlain:
 		shown.Item = change.project
 		after = pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
+	case goingtools.Message:
+		shown.Item, shown.Issue, shown.Claim = change.issue.Key, change.issue.Key, issueHolder(&change.issue)
+		before, after = change.body["target"], change.body
 	case goingtools.Link:
 		shown.Item = change.ask.ID
 		if change.ask.IssueKey != nil {
@@ -290,6 +293,8 @@ func followingValue(following bool) map[string]bool {
 
 func observedFields(tool string, class goingtools.WriteClass, args map[string]any) []string {
 	switch class {
+	case goingtools.Message:
+		return []string{"body"}
 	case goingtools.CreatePlain:
 		return []string{"issue"}
 	case goingtools.Claim:

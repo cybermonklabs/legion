@@ -88,9 +88,13 @@ func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor m
 }
 
 func (s *server) queueChildStatusEvent(ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueEvent(ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
+	return s.queueEvent(ledger, childStatusEvent(actor, previousStatus, after))
+}
+
+func childStatusEvent(actor model.Actor, previousStatus string, after model.Issue) model.Event {
+	return issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
-	}))
+	})
 }
 
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {

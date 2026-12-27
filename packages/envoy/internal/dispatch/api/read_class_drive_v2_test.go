@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func init() {
@@ -116,12 +118,22 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
-	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
+	readRowDrives["GET /api/v2/going-runs"] = rowDrive{
+		target:        "/api/v2/going-runs",
+		statement:     statementOf(`\bfrom\s+going_runs\s+r\s+where\b`),
+		brokerRefusal: apicode.RunNeedsPersonCredential,
+	}
+	readRowDrives["GET /api/v2/going-runs/{id}"] = rowDrive{
+		target:        "/api/v2/going-runs/$goingRun",
+		statement:     statementOf(`\bfrom\s+going_runs\s+r\s+where\b`),
+		brokerRefusal: apicode.GoingRunNotFound,
+	}
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
 	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{
-		target:    "/api/v2/going-runs/$goingRun/plan",
-		statement: statementOf(`\bfrom\s+going_plans\s+p\b`),
-		status:    http.StatusNotFound,
+		target:        "/api/v2/going-runs/$goingRun/plan",
+		statement:     statementOf(`\bfrom\s+going_plans\s+p\b`),
+		status:        http.StatusNotFound,
+		brokerRefusal: apicode.GoingRunNotFound,
 	}
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{

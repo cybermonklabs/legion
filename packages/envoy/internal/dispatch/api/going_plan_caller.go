@@ -54,18 +54,18 @@ var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]b
 
 func goingWriteTool(name string) bool { return goingWriteTools[name] }
 
-func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCaller, run string) ([]agentwire.PlanRun, error) {
+func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCaller, run string) ([]agentwire.PlanRun, bool, error) {
 	pool := a.s.deps.Store.Pool
 	plan, err := goingplan.PlanOf(ctx, pool, run, model.CanonicalLogin(caller.actor.ID))
 	if err != nil || plan == nil || plan.State != "approved" {
-		return nil, err
+		return nil, plan != nil, err
 	}
 	if err := a.s.renewGoingApproval(ctx, run, plan.Number, caller.actor.ID, nil); err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	reader, err := a.s.goingPlanReader(ctx, pool, caller.actor)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	var rows []agentwire.PlanRun
 	for _, row := range plan.Rows {
@@ -73,11 +73,11 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 			continue
 		}
 		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		rows = append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments})
 	}
-	return rows, nil
+	return rows, true, nil
 }
 
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
@@ -124,6 +124,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	if err := goingplan.CheckVisibility(ctx, backend.lookups, row); err != nil {
 		return denied("the row's target is no longer available")
+	}
+	if err := checkReleasedWorkerSources(ctx, guard, caller, request.Run, "", false); err != nil {
+		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	landings, err := goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
@@ -192,7 +195,13 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if !goingplan.SameBefore(row.Observation, before) {
-		return none, a.refreshGoingRow(ctx, request, *plan, row.Number, before)
+		return none, a.refreshGoingRow(ctx, request, *plan, row.Number)
+	}
+	if row.Automatic {
+		ok, err := a.s.canAutoReview(ctx, guard, caller.actor, resolved)
+		if err != nil || !ok {
+			return none, a.refreshGoingRow(ctx, request, *plan, row.Number)
+		}
 	}
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return denied("the run's person can no longer make this change")
@@ -201,7 +210,48 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if err != nil || len(calls) != 1 {
 		return denied("the approved row no longer translates to one route")
 	}
-	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID}
+	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID, automatic: row.Automatic}
+	var publication *goingrun.Publication
+	abortWrite := func(ctx context.Context, err error) error {
+		if publication == nil {
+			return err
+		}
+		var refusal *agentwire.Error
+		if errors.As(err, &refusal) && refusal.Code == agentwire.CodeStaleLease {
+			err = pgx.ErrNoRows
+		}
+		return publication.Abort(ctx, a.markDeniedPublication(err))
+	}
+	if a.private != nil {
+		mutation.beginPublication = func(ctx context.Context, tx pgx.Tx) (pgx.Tx, error) {
+			var err error
+			publication, err = goingrun.BeginLeasedWrite(a.publicationContext(ctx, request.Run), tx, request.Run, request.LeaseToken, func(ctx context.Context, tx pgx.Tx) error {
+				if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, caller.actor.ID); err != nil {
+					return err
+				}
+				if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
+					return a.markDeniedPublication(err)
+				}
+				return goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken)
+			})
+			if err != nil {
+				return nil, err
+			}
+			if _, refusal := a.authorizeCallOn(ctx, publication, request, true); refusal != nil {
+				return nil, abortWrite(ctx, refusal)
+			}
+			return publication, nil
+		}
+	}
+	mutation.beforeIssue = func(ctx context.Context, tx pgx.Tx) error {
+		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
+			return abortWrite(ctx, err)
+		}
+		if _, refusal := a.authorizeCallOn(ctx, tx, request, true); refusal != nil {
+			return abortWrite(ctx, refusal)
+		}
+		return nil
+	}
 	if row.Class == goingtools.Link {
 		var shown struct{ Following bool }
 		if err := json.Unmarshal(before.Before, &shown); err != nil {
@@ -227,14 +277,26 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
-			return err
+			return abortWrite(ctx, err)
 		}
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
-			return refused
+			return abortWrite(ctx, refused)
+		}
+		if err := confirmReleasedWorkerSources(ctx, tx, current, request.Run); err != nil {
+			return abortWrite(ctx, err)
 		}
 		if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, current.actor.ID); err != nil {
 			return err
+		}
+		if row.Automatic {
+			ok, err := a.s.canAutoReview(ctx, tx, current.actor, resolved)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errIssueChanged()
+			}
 		}
 		reader, err := a.s.goingPlanReader(ctx, tx, current.actor)
 		if err != nil {
@@ -244,7 +306,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return err
 		}
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
-			return err
+			return abortWrite(ctx, err)
 		}
 		landing.Answer = goingLandedAnswer(status, effect)
 		if mutation.answerBody != nil {
@@ -254,6 +316,16 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	if publication != nil && publication.Err() != nil {
+		err := publication.Err()
+		var refused *agentwire.Error
+		if errors.As(err, &refused) {
+			return none, refused
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return none, goingStaleLease(request.Run)
+		}
+	}
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
@@ -275,7 +347,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		var refused goingplan.Refusal
 		switch {
 		case err == nil && (!documentConflict || !goingplan.SameBefore(row.Observation, fresh)):
-			return none, a.refreshGoingRow(ctx, request, *plan, row.Number, fresh)
+			return none, a.refreshGoingRow(ctx, request, *plan, row.Number)
 		case err != nil && (!documentConflict || !errors.As(err, &refused)):
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -309,60 +381,89 @@ func goingLandedAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswe
 }
 
 func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallRequest, landing goingplan.Landing, state string) error {
-	tx, err := a.s.begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
-		return err
-	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
-		return refusal
-	}
-	lease, err := goingrun.ReadLease(ctx, tx, req.Run, req.LeaseToken)
-	if err != nil {
-		return err
-	}
-	if err := a.s.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, lease.Login); err != nil {
-		return err
-	}
-	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return goingrun.WithLeasedPublication(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, func(tx pgx.Tx) error {
+		current, refusal := a.authorizeCallOn(ctx, tx, req, true)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		if err := confirmReleasedWorkerSources(ctx, tx, current, req.Run); err != nil {
+			return a.markDeniedPublication(err)
+		}
+		if err := a.s.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, current.actor.ID); err != nil {
+			return err
+		}
+		if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
+			return err
+		}
+		if a.private != nil {
+			if err := a.s.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, current.actor.ID); err != nil {
+				return err
+			}
+		}
+		return goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken)
+	})
 }
 
-func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, before goingplan.Observation) *agentwire.Error {
-	tx, err := a.s.begin(ctx)
-	if err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
-		return refusal
-	}
-	plan.State = "waiting"
-	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
-	plan.Version, err = goingplan.Version(plan)
-	if err == nil {
-		err = goingplan.UpdateReview(ctx, tx, plan)
-	}
-	if err == nil {
-		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
-	}
-	if err == nil {
-		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
-			return refusal
+func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int) *agentwire.Error {
+	err := goingrun.WithLeasedPublication(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, func(tx pgx.Tx) error {
+		current, refusal := a.authorizeCallOn(ctx, tx, req, true)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
 		}
-		err = goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
-	}
+		reader, err := a.s.goingPlanReader(ctx, tx, current.actor)
+		if err != nil {
+			return err
+		}
+		row := plan.Rows[index]
+		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
+			return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
+		}
+		before, err := reader.Observe(ctx, row.Change())
+		var refused goingplan.Refusal
+		if errors.As(err, &refused) {
+			return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
+		}
+		if err != nil {
+			return err
+		}
+		projected := row
+		projected.Observation = before
+		paths, err := goingPlanSources(&goingplan.Plan{Rows: []goingplan.Row{projected}})
+		if err != nil {
+			return err
+		}
+		if err := checkWorkerSourcePaths(ctx, tx, current, agentwire.KindPlan, paths); err != nil {
+			var denied *agentwire.Error
+			if errors.As(err, &denied) && denied.Code == agentwire.CodeCallRefused {
+				return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
+			}
+			return err
+		}
+		if err := confirmReleasedWorkerSources(ctx, tx, current, req.Run); err != nil {
+			return a.markDeniedPublication(err)
+		}
+		plan.State = "waiting"
+		plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+		for i := range plan.Rows {
+			if plan.Rows[i].Automatic && plan.Rows[i].State == "approved" {
+				plan.Rows[i].State = "waiting"
+			}
+		}
+		plan.Version, err = goingplan.Version(plan)
+		if err != nil {
+			return err
+		}
+		if err := goingplan.UpdateReview(ctx, tx, plan); err != nil {
+			return err
+		}
+		if err := goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State); err != nil {
+			return err
+		}
+		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		return goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
+	})
 	if err != nil {
 		return goingWorkerError(agentwire.CallCall, req.Run, err)
 	}
@@ -434,9 +535,9 @@ func goingWriteRoute(method, pattern string) bool {
 	return goingWriteRoutes[[2]string{method, pattern}]
 }
 
-func (a *AgentListener) savedGoingWrite(ctx context.Context, run string, step int) (bool, error) {
+func savedGoingWrite(ctx context.Context, q queryer, run string, step int) (bool, error) {
 	var found bool
-	err := a.s.deps.Store.Pool.QueryRow(ctx, `select exists(select from going_plan_landings where run_id = $1::uuid and step = $2)`, run, step).Scan(&found)
+	err := q.QueryRow(ctx, `select exists(select from going_plan_landings where run_id = $1::uuid and step = $2)`, run, step).Scan(&found)
 	return found, err
 }
 

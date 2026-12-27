@@ -110,6 +110,12 @@ type configCheckCase struct {
 const configCheckAt = "@"
 
 var configCheckCases = map[string]configCheckCase{
+	"DISPATCH_DEPLOY_RECORDER_ROWS":              {"invalid-secret", nil},
+	migrateTestRetryBudgetSetting:                {"invalid-secret", nil},
+	cursorFillBatchSetting:                       {"invalid-secret", nil},
+	blockIndexWakeSetting:                        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS":     {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD":   {"invalid-secret", nil},
 	"DATABASE_URL":                               {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
 	"DISPATCH_CLICKHOUSE_URL":                    {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
@@ -322,12 +328,56 @@ var configCheckCases = map[string]configCheckCase{
 		"DISPATCH_GITHUB_READ_BROKER_PROFILE": comparisonTestProfile, "DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo,
 		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
 	}},
+
+	workerListenAddr:   {"invalid-worker-address", groupWithout(workerListenerEnv(), workerListenAddr)},
+	workerTLSCertFile:  {"", groupWithout(workerListenerEnv(), workerTLSCertFile)},
+	workerTLSKeyFile:   {"", groupWithout(workerListenerEnv(), workerTLSKeyFile)},
+	workerOIDCIssuer:   {"http://invalid-worker-issuer.example", groupWithout(workerListenerEnv(), workerOIDCIssuer)},
+	workerOIDCAudience: {"", groupWithout(workerListenerEnv(), workerOIDCAudience)},
+	workerNamespace:    {"", groupWithout(workerListenerEnv(), workerNamespace)},
+	workerAccount:      {"", groupWithout(workerListenerEnv(), workerAccount)},
+	workerChatToken:    {"", groupWithout(workerListenerEnv(), workerChatToken)},
 }
 
 func groupWithout(group map[string]string, name string) map[string]string {
 	rest := maps.Clone(group)
 	delete(rest, name)
 	return rest
+}
+
+var configCheckFreeText = strings.Fields(`
+ENVOY_ALLOW_REMOTE_NATS
+DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
+DISPATCH_APP_CLIENT_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
+DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
+DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
+DISPATCH_DECISION_MODEL
+DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
+DISPATCH_CLICKHOUSE_READ_PASSWORD
+DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP
+DISPATCH_AGENT_ENDPOINT DISPATCH_AGENT_TLS_SERVER_NAME DISPATCH_AGENT_TLS_CA_FILE DISPATCH_AGENT_PROJECTED_TOKEN_FILE
+DISPATCH_AGENT_CHAT_ENDPOINT DISPATCH_AGENT_CHAT_ADDRESS DISPATCH_AGENT_CHAT_MODEL DISPATCH_AGENT_CHAT_TOKENS_PER_MINUTE
+DISPATCH_AGENT_PLAN_CONFIDENCE DISPATCH_AGENT_SLOTS DISPATCH_AGENT_SOCKET XDG_RUNTIME_DIR DISPATCH_TEST_AGENT_HOOKS DISPATCH_TEST_AGENT_WATCHDOG
+`)
+
+func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
+	t.Parallel()
+	rows := make(map[string]int)
+	for name := range configCheckCases {
+		rows[name]++
+	}
+	for _, name := range configCheckFreeText {
+		rows[name]++
+	}
+	for _, s := range settings() {
+		if rows[s.Name] != 1 {
+			t.Errorf("%s: %d config check cases or free-text marks, want exactly one", s.Name, rows[s.Name])
+		}
+		delete(rows, s.Name)
+	}
+	for name := range rows {
+		t.Errorf("%s: config check case names no settings row", name)
+	}
 }
 
 func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
@@ -1269,6 +1319,23 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 	if code, out, errOut := runReleaseCommand(t, nil, "config", "typo"); code != 2 || !strings.Contains(out+errOut, "Usage:") {
 		t.Errorf("config typo: %d, %q, %q; want usage, exit 2", code, out, errOut)
 	}
+}
+
+func TestConfigCheckWorkerListener(t *testing.T) {
+	t.Parallel()
+	env := workerListenerEnv()
+	requireConfigCheck(t, env, 0, "OK")
+
+	env["DISPATCH_OIDC_ISSUER"] = "https://public-issuer.example"
+	env["DISPATCH_OIDC_AUDIENCE"] = env[workerOIDCAudience]
+	env[workerTLSCertFile] = ""
+	env[workerOIDCIssuer] = "http://invalid-worker-issuer.example"
+	env["DISPATCH_EXCLUSION_ROSTER_READERS"] = "invalid-reader"
+	requireConfigCheck(t, env, 1, workerTLSCertFile+": required", workerOIDCIssuer+": invalid",
+		workerOIDCAudience+": conflict", "DISPATCH_EXCLUSION_ROSTER_READERS: invalid")
+	refusedWith(t, env, workerListenAddr+" requires "+workerTLSCertFile)
+	env["DISPATCH_OIDC_ISSUER"] = ""
+	refusedWith(t, env, "DISPATCH_OIDC_ISSUER is required")
 }
 
 func TestConfigCheckIgnoresAnEmptyRemovedSetting(t *testing.T) {

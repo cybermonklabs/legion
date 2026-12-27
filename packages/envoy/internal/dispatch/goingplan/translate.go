@@ -207,12 +207,29 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 		if err == nil && change.ask.ID == "" {
 			err = fmt.Errorf("ask lookup %q returned no ID", args["ask"])
 		}
-	case goingtools.Field, goingtools.Claim:
+	case goingtools.Field, goingtools.Claim, goingtools.Message:
 		change.issue, err = readPlanIssue(ctx, lookups, args["issue"].(string))
 		if err != nil {
 			return change, err
 		}
 		switch {
+		case tool.Class == goingtools.Message:
+			var target string
+			if holder := issueHolder(&change.issue); holder != nil && holder.Kind == "session" && holder.ID != "" {
+				target = "session:" + holder.ID
+			} else if change.issue.Route != nil && strings.HasPrefix(*change.issue.Route, "session:") {
+				target = *change.issue.Route
+			}
+			if target == "" {
+				return change, refusal("the issue has no agent holding its claim or named on its route")
+			}
+			if !preview {
+				var reviewed string
+				if json.Unmarshal(row.Before, &reviewed) != nil || reviewed != target {
+					return change, refusal("the message recipient changed; review it again")
+				}
+			}
+			change.body = map[string]any{"target": target, "body": args["body"], "delivery": args["delivery"]}
 		case row.Tool == issueUpdate:
 			change.body = issueUpdateBody(args, &change.issue)
 		case tool.Class == goingtools.Claim:

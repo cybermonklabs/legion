@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "goingjudge",
+    srcs = [
+        "decisions.go",
+        "evidence.go",
+        "fields.go",
+        "occurrences.go",
+        "planner.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/goingjudge",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/goingtools",
+        "//packages/envoy/internal/dispatch/toolspec",
+    ],
+)
+
+go_test(
+    name = "goingjudge_test",
+    size = "small",
+    srcs = [
+        "fields_test.go",
+        "planner_test.go",
+    ],
+    embed = [":goingjudge"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/dispatch/goingtools",
+    ],
+)
