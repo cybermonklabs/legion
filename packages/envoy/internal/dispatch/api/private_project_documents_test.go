@@ -22,6 +22,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -206,6 +208,10 @@ func (rig *privateDocumentRig) answer(caller documentCaller, method, target, bod
 	return rig.answerOn(rig.handler, caller, method, target, body, key)
 }
 
+var line460Force = flag.Bool("line460-force", false, "hold the proof table locked for 2.5 s during the first request that presents a broker token")
+
+var line460Once sync.Once
+
 func (rig *privateDocumentRig) answerOn(handler http.Handler, caller documentCaller, method, target, body, key string) *httptest.ResponseRecorder {
 	if body == "" && method != http.MethodGet {
 		body = caller.body
@@ -222,6 +228,19 @@ func (rig *privateDocumentRig) answerOn(handler http.Handler, caller documentCal
 	caller.present(request)
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	if *line460Force && strings.HasPrefix(request.Header.Get("Authorization"), "DPoP ") {
+		line460Once.Do(func() {
+			holder, err := rig.database.Pool.Begin(context.Background())
+			if err != nil {
+				panic(err)
+			}
+			if _, err := holder.Exec(context.Background(), `lock table dpop_proofs in exclusive mode`); err != nil {
+				panic(err)
+			}
+			time.AfterFunc(2500*time.Millisecond, func() { _ = holder.Rollback(context.Background()) })
+			fmt.Printf("LINE460_FORCING the proof table is locked for 2.5 s during %s %s\n", method, target)
+		})
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
