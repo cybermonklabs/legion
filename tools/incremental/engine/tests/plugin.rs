@@ -7,7 +7,7 @@ use common::*;
 use incremental::drive::{End, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
+    Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{Maker, Withdrawal};
@@ -964,4 +964,54 @@ fn a_record_is_stated_anew_where_only_one_of_its_answers_for_all_changed() {
     assert_eq!(asked_for_an_asker(&plugin), 1, "only the one that changed for all");
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     assert_eq!(asked_for_an_asker(&plugin), 1, "the record has today's answers for all since it was kept");
+}
+
+#[test]
+fn each_asker_gets_its_own_answers_from_one_request() {
+    let scratch = Scratch::new();
+    let asks = [("A", vec!["x"]), ("B", vec!["x", "y", "z"]), ("C", vec!["y", "x"])];
+    for askers in [true, false] {
+        let mut command = program("askers", 1);
+        let greeting = json!({"speaks": 3, "name": "program", "version": "1", "askers": askers});
+        command[2] = greeting.to_string().into();
+        let mut plugin = Program::start(command, scratch.path("")).unwrap();
+        let ask = |(asker, asked): &(&str, Vec<&str>)| {
+            let questions = asked.iter().map(|of| own("q", of)).collect();
+            Asker { asker: (*asker).to_owned(), questions }
+        };
+        let given = plugin.answer_many(asks.iter().map(ask).collect()).unwrap();
+        let how = if askers { "many" } else { "one" };
+        let said = |(asker, asked): &(&str, Vec<&str>)| -> Vec<Given> {
+            asked.iter().map(|of| found(&format!("{how} {asker:?} {of:?}"))).collect()
+        };
+        assert_eq!(given, asks.iter().map(said).collect::<Vec<_>>());
+        plugin.end().unwrap();
+    }
+}
+
+#[test]
+fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_changes_it() {
+    let scratch = Scratch::new();
+    let (all, says) = (Cell::new("x y"), Cell::new(true));
+    let made = |text: &str, by_asker, says| {
+        let full = Full { answer: Some(Answer::Found(text.to_owned())), by_asker, ..full() };
+        let rests_on = vec![Question::Made(())];
+        Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
+    };
+    let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
+        (Question::Own(..), None) => made(all.get(), true, true),
+        (Question::Own(..), Some(_)) => made("x", false, says.get()),
+        _ => yes(question),
+    };
+    let run = |name: &str| done(name, vec![got(own("who gives", "C"), "x")]);
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    all.set("x y z");
+    for (says_it, asked) in [(false, 1), (false, 2), (true, 3), (true, 3)] {
+        says.set(says_it);
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+        assert_eq!(asked_for_an_asker(&plugin), asked, "the two answers belong together only where both say it");
+    }
 }

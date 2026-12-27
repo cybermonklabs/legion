@@ -124,6 +124,18 @@ fn main() {
             serve(&units, beside);
         }
         "long" => serve(&json!([{"unit": "long"}, {"unit": "quick"}]), long),
+        "askers" => stdin().lock().lines().for_each(|request| {
+            let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+            let one = |ask: &Value, how: &str| -> Vec<Value> {
+                let asked = ask["questions"].as_array().unwrap().iter();
+                asked.map(|one| json!(format!("{how} {} {}", ask["asker"], one["own"][1]))).collect()
+            };
+            let answers: Vec<Value> = match request["answer_many"].as_array() {
+                Some(many) => many.iter().flat_map(|ask| one(ask, "many")).collect(),
+                None => one(&request["answer"], "one"),
+            };
+            say(&json!({ "answers": answers }));
+        }),
         "ends" => drop(stdin().lock().lines().next()),
         reply => {
             let reply: Value = serde_json::from_str(reply).unwrap();

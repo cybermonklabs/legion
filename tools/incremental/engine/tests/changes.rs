@@ -8,13 +8,14 @@ use incremental::Result;
 use incremental::drive::{End, drive, rerun};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Part, Question, Unit, Verdict, Why,
+    Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Kept, Part, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{Maker, Withdrawal};
+use incremental::store::{Maker, Record, Withdrawal};
 use incremental::world::{Moment, Since, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -1401,4 +1402,38 @@ fn a_known_question_under_which_another_unit_wrote_the_same() {
     engine.finish_all().unwrap();
     let complete = scratch.store().records("u")[0].complete.clone();
     assert!(matches!(&complete, Complete::No(why) if why.contains("changed while it ran")), "{complete:?}");
+}
+
+#[test]
+fn a_file_without_times_that_changed_while_the_unit_ran() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        later();
+        done(name, vec![Asked::Alone(file("/proc/uptime"))])
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    let complete = scratch.store().records("u")[0].complete.clone();
+    let changed =
+        matches!(&complete, Complete::No(why) if why.ends_with("changed while it ran") && !why.contains("nobody"));
+    assert!(changed, "the second run has what was there before it: {complete:?}");
+}
+
+#[test]
+fn a_record_with_an_output_that_no_engine_can_put_back() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out", "made");
+        with_path(done(name, Vec::new()), "text", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let mut store = scratch.store();
+    let old = store.records("u")[0].clone();
+    let Kept::Path(_, content) = old.outputs["text"].clone() else { panic!("no path") };
+    let outputs = BTreeMap::from([("text".to_owned(), Kept::Path("../elsewhere".to_owned(), content))]);
+    store.write(&old.maker, vec![Record { outputs, of: None, ..(*old).clone() }]).unwrap();
+    assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::OutputLost("text".to_owned()), None));
+    assert!(!scratch.path("../elsewhere").exists());
 }
