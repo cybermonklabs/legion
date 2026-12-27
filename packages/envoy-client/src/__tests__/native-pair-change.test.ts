@@ -74,6 +74,7 @@ import {
   restoreStream,
   streamState,
 } from "../../test/native/notifications-restore";
+import { requestLog } from "../../test/native/request-log";
 import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
@@ -505,6 +506,8 @@ function retryingClock(start: number): DrivenClock {
       );
       events.splice(0);
       const tails = service.requestsOf("tail", CHANGED).length;
+      const regsBefore = registrations(CHANGED).length;
+      const log = await requestLog(cluster, harness, CHANGED);
       const watch = await watchPosition(harness, CHANGED);
       try {
         const moved = await movePair(CHANGED, position.registration_seq);
@@ -533,6 +536,11 @@ function retryingClock(start: number): DrivenClock {
         );
         const checks = service.requestsOf("tail", CHANGED).slice(tails);
         expect(checks).toHaveLength(1);
+        // The marker is answered by the tail check alone: a registration it started would be
+        // answered with the moved pair too, and the write below would look the same.
+        await until("the marker's tail check logged", () => log.verbs().includes("tail"));
+        expect(log.verbs().find((verb) => verb === "tail" || verb === "register")).toBe("tail");
+        expect(registrations(CHANGED, regsBefore)).toEqual([]);
         const answer = decodeCatchup("CatchupTailAnswer", checks[0]?.answer ?? "");
         if (!("result" in answer))
           throw new Error(`the tail check was answered ${checks[0]?.answer}`);
@@ -575,6 +583,7 @@ function retryingClock(start: number): DrivenClock {
           expect(write.repeats).toBeGreaterThanOrEqual(registered.repeats);
         }
       } finally {
+        log.stop();
         watch.stop();
       }
     });
@@ -863,6 +872,7 @@ function retryingClock(start: number): DrivenClock {
         // The marker of a pair the resolver does not give: the stream's last sequence under its
         // identity now.
         const { identity, last } = await streamState(harness, NOTIFICATIONS_STREAM);
+        const log = await requestLog(cluster, harness, user);
         const watch = await watchPosition(harness, user);
         try {
           // The host answers the challenge's first report `wait`: only the report asked again,
@@ -881,6 +891,12 @@ function retryingClock(start: number): DrivenClock {
           }
           await until("registered again", () => commits(user).length === committed + 1);
           const sent = registrations(user, before);
+          // A running context asks catch-up which registration is in force before it registers;
+          // one that starts registers first, as every start does.
+          if (!restart) {
+            await until("the marker's tail check logged", () => log.verbs().includes("tail"));
+            expect(log.verbs().find((verb) => verb === "tail" || verb === "register")).toBe("tail");
+          }
           const acknowledging = sent.at(-1);
           expect(acknowledging?.body).toMatchObject({
             topics: [SEED],
@@ -914,6 +930,7 @@ function retryingClock(start: number): DrivenClock {
           });
           expect(registered.accounted_at).toBe(answer?.accounted_at);
         } finally {
+          log.stop();
           watch.stop();
         }
       });

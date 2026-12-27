@@ -3,6 +3,7 @@ import { agentSubject } from "@legion/contracts";
 import {
   CATCHUP_REPLAY_HEADER,
   ENVOY_MAILBOXES_STREAM,
+  FORGED_SOURCE_REASON,
   parseNatsTimeStamp,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -86,6 +87,7 @@ function contextOf(sid: string): NativeSessionUser {
 const OWN = contextOf("sess-unopened-own");
 const HELD = contextOf("sess-unopened-held");
 const CRASHED = contextOf("sess-unopened-crashed");
+const REFUSED = contextOf("sess-unopened-refused");
 const SUCCESSOR = contextOf("sess-unopened-successor");
 const ENDED = contextOf("sess-unopened-ended");
 const GONE = contextOf("sess-unopened-gone");
@@ -108,6 +110,7 @@ const REPLACED = (["gone from", "kept in"] as const).map((copy) => ({
         OWN,
         HELD,
         CRASHED,
+        REFUSED,
         SUCCESSOR,
         GONE,
         EARLY,
@@ -327,6 +330,42 @@ const REPLACED = (["gone from", "kept in"] as const).map((copy) => ({
         `The agent had your message and did not confirm it. It is not known whether the agent acted on it. By ${time} the agent had not opened it again, and it is not sent again by itself. The agent may still open it. Check what was done before you send it again.`,
       ]);
       expect(await service.count("envoy_messages_refused_total")).toBe(refused);
+      expect(await service.count("envoy_messages_dead_lettered_total")).toBe(stored + 1);
+    });
+
+    test("(c) a message the library refuses for good still moves envoy_messages_refused_total by one, and its sender's notice still says that it was refused", async () => {
+      const { host, session } = await begin(REFUSED, hostDirectory());
+      const refused = await service.count("envoy_messages_refused_total");
+      const stored = await service.count("envoy_messages_dead_lettered_total");
+      const topic = agentSubject(PROJECT, REFUSED.sid);
+      const copy = await storeCopy(cluster, harness, REFUSED, {
+        label: "refused for good",
+        envelope: envelopeBody(topic, `${REFUSED.sid}-sender`, {
+          source: "github",
+          payload_summary: "refused for good",
+        }),
+      });
+      const passed = await positionWhen(
+        harness,
+        REFUSED,
+        "the refused copy passed",
+        (p) => p.mailbox_seq === copy.seq
+      );
+      expect(passed.outcome).toBe("refused");
+      expect(called(host, REFUSED.sid)).toEqual([]);
+      expect(session.counters().forgedSource).toBe(1);
+      const [letter, ...more] = await deadLettersOf(harness, REFUSED);
+      expect(more).toEqual([]);
+      expect(letter?.record).toMatchObject({ mailbox_seq: copy.seq, reason: FORGED_SOURCE_REASON });
+      const notices = (await notificationsOn(harness, letter?.record.notice_subject as string))
+        .map(
+          ({ data }) => JSON.parse(new TextDecoder().decode(data)) as { payload_summary: string }
+        )
+        .map((envelope) => envelope.payload_summary);
+      expect(notices).toEqual([
+        `Session ${REFUSED.sid} refused your message for good: ${FORGED_SOURCE_REASON}.`,
+      ]);
+      expect(await service.count("envoy_messages_refused_total")).toBe(refused + 1);
       expect(await service.count("envoy_messages_dead_lettered_total")).toBe(stored + 1);
     });
 
