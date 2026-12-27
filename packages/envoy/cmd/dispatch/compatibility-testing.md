@@ -11,7 +11,9 @@ Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envo
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 CI runs the small `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` on a pull request.
-It starts the previous release on this tree's schema, creates a project and an issue with a comment and an ask through that release, and reads its main pages.
+It starts the previous release on this tree's schema, creates a project, a priority and an issue with a comment and an ask through that release, and reads its main pages.
+A failure names the route, and prints that release's log with the SQL error code.
+CI's browser targets `//packages/dispatch:e2e_cross_build_previous*` start the previous release on this tree's schema too, but never open its priorities, search or broadcasts.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
 ## Forward repair

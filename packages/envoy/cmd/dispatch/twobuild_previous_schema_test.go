@@ -25,6 +25,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	t.Logf("the build of %s is ready", shortCommit(build.commit))
 	const project = "PREV"
 	previous.createProject(t, project, "Written by the previous release")
+	previous.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"prev","title":"Written by the previous release"}`, http.StatusCreated)
 	issue, document := previous.createIssueIn(t, project, "Written by the previous release", "It writes a document too.")
 	previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		`{"body":"A comment for the pages to show."}`, http.StatusCreated)
