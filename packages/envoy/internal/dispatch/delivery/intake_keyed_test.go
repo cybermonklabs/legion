@@ -804,6 +804,16 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	tries := newHoldTries()
 	replacement := newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	tries.on(replacement)
+	t.Cleanup(func() {
+		finalized := make(chan struct{})
+		go func() {
+			defer close(finalized)
+			replacement.waitFinalizers()
+		}()
+		moveTicks(t, tries.clock, intakeFlushWait, func() bool { return closedChannel(finalized) }, func() string {
+			return fmt.Sprintf("the replacement's finalizer has not returned; its hold clock stands at %s, with %v armed", tries.clock.Now(), tries.clock.Armed())
+		})
+	})
 	runIntake(t, replacement)
 	if !tries.first(t, "the replacement's first try") {
 		tries.untilDelivering(t, "the replacement to take the durable over")
