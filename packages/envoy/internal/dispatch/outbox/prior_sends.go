@@ -43,17 +43,13 @@ func (p *priorSends) sending(chains []*chain) {
 	}
 }
 
-func (p *priorSends) recorded(outcomes []outcome) {
+func (p *priorSends) recorded(event int64) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, result := range outcomes {
-		if result.state == published {
-			delete(p.unmarked, result.id)
-		}
-	}
+	delete(p.unmarked, event)
 }
 
 func (o *Outbox) readPriorSends(ctx context.Context) holdEnd {

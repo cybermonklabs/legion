@@ -480,12 +480,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
-			switch event.outcome.state {
-			case published:
-				done.published++
-			case released:
-				done.released = true
-			}
+			done.released = done.released || event.outcome.state == released
 		}
 		if !stopped {
 			outcomes = append(outcomes, deferPastWindow(owned)...)
@@ -508,10 +503,15 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		}
 		reached := deliveredGraph(settled, inARole, time.Now())
 		holds, err := recordBatch(record, deps, outcomes, holder, reached)
-		if err == nil {
-			deps.prior.recorded(outcomes)
-		}
 		done.holds = holds
+		if err == nil {
+			for _, result := range outcomes {
+				if result.marks(holds) {
+					done.published++
+					deps.prior.recorded(result.id)
+				}
+			}
+		}
 		return done, err
 	}
 	// settleOwner settles, records and releases owner as soon as the last chain of its own has
@@ -751,6 +751,7 @@ type outcome struct {
 	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
 	refused []refusedDestination
+	batched []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -831,6 +832,10 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 	return owed
 }
 
+func (o outcome) marks(holds bool) bool {
+	return o.state == published && (holds || len(o.batched) == 0)
+}
+
 type refusedDestination struct {
 	subject string
 	err     string
@@ -887,6 +892,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
+			if send.batched {
+				result.batched = append(result.batched, send.dest.subject)
+			}
 		case refused:
 			result.refused = append(result.refused, refusedDestination{subject: send.dest.subject, err: send.err.Error()})
 		case failed:
@@ -1071,10 +1079,12 @@ func deferPastWindow(events []*batchEvent) []outcome {
 
 // recordBatch writes what each event of a batch came to, in one statement and so all of it or
 // none, and reports whether holder still held the publisher hold when it did. What is true whoever
-// holds the hold is written regardless: the destinations an event reached are added to its
-// published_destinations, those NATS refused for good are merged into its refused_destinations
+// holds the hold is written regardless: the destinations an event reached by a send of its own are
+// added to its published_destinations, those NATS refused for good are merged into its refused_destinations
 // with their errors and kept out of published_destinations, and an event that reached or was
-// refused at every destination is marked published, its publish_error cleared. A back-off
+// refused at every destination is marked published, its publish_error cleared. A destination a fast
+// batch's answer covered (outcome.batched) is added, and an event that holds one marked, only while
+// the hold is holder's and has not lapsed: the next holder sends it again, alone. A back-off
 // (next_attempt_at on the database's clock, the attempt count and publish_error), a hold-back
 // (next_attempt_at alone, the earlier of its delay out and its until), a release, and what the
 // event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq the
@@ -1112,9 +1122,11 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	until := make([]*time.Time, 0, len(outcomes))
 	failures := make([]*string, 0, len(outcomes))
 	owedKnown := make([]bool, 0, len(outcomes))
+	batched := make([]bool, 0, len(outcomes))
 	owedSeqs := make([]int32, 0, len(outcomes))
 	var reachedIDs []int64
 	var reachedTopics []string
+	var reachedBatched []bool
 	var owedIDs []int64
 	var owed []string
 	var refusedIDs []int64
@@ -1138,8 +1150,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		for _, topic := range result.reached {
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
+			reachedBatched = append(reachedBatched, slices.Contains(result.batched, topic))
 		}
 		owedKnown = append(owedKnown, result.owedKnown)
+		batched = append(batched, len(result.batched) != 0)
 		owedSeqs = append(owedSeqs, int32(result.owedSeq))
 		for _, key := range result.owed {
 			owedIDs = append(owedIDs, result.id)
@@ -1156,7 +1170,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject}
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1174,11 +1188,15 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
 			) as mine
 		), outcome as (
-			select * from unnest($3::bigint[], $4::text[], $5::int[], $6::float8[], $7::timestamptz[], $8::text[], $11::bool[], $14::int[])
-				as o(id, state, attempts, delay, until, failure, owed_known, owed_seq)
+			select o.*, o.state = 'published' and (h.mine or not o.batched) as marked
+			from unnest($3::bigint[], $4::text[], $5::int[], $6::float8[], $7::timestamptz[], $8::text[], $11::bool[], $14::int[], $19::bool[])
+				as o(id, state, attempts, delay, until, failure, owed_known, owed_seq, batched)
+			cross join event_record_hold h
 		), reached as (
 			select id, array_agg(topic order by position) as topics
-			from unnest($9::bigint[], $10::text[]) with ordinality as r(id, topic, position)
+			from unnest($9::bigint[], $10::text[], $20::bool[]) with ordinality as r(id, topic, batched, position)
+			cross join event_record_hold h
+			where h.mine or not batched
 			group by id
 		), owed as (
 			select id, array_agg(key order by position) as keys
@@ -1209,15 +1227,15 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 					when f.id is null then e.refused_destinations
 					else coalesce(e.refused_destinations, '{}'::jsonb) || f.subjects
 				end,
-				published_at = case when o.state = 'published' then now() end,
+				published_at = case when o.marked then now() end,
 				publish_error = case
-					when o.state = 'published' then null
+					when o.marked then null
 					when o.state = 'backed_off' and h.mine then o.failure
 					else e.publish_error
 				end,
 				attempt_count = case when o.state = 'backed_off' and h.mine then o.attempts else e.attempt_count end,
 				next_attempt_at = case
-					when o.state = 'published' then null
+					when o.marked then null
 					when not h.mine then e.next_attempt_at
 					when o.state = 'backed_off' then now() + make_interval(secs => o.delay)
 					when o.state = 'blocked' then least(now() + make_interval(secs => o.delay), o.until)
@@ -1233,7 +1251,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			left join refused f on f.id = o.id
 			left join first_direct_refusal d on d.id = o.id
 			where e.id = o.id and e.published_at is null
-			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
+			  and (o.marked or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 			returning d.id as warning_id
 		)`+arms+`
