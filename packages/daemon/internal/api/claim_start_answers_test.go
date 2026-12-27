@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -470,12 +469,12 @@ func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
 	}
 }
 
-// architectPromptRefusal is a launch failure that still fails an architect's claim. R49 takes an
-// architect out of the launch-failure, death and prompt-retire budgets, so relaunches the runtime
-// refuses now hold its claim instead of failing it; a system prompt its launcher cannot carry fails
-// any claim, the shape internal/daemon/child_architect_revive_test.go uses.
-func architectPromptRefusal() *runtime.PromptTooLarge {
-	return &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}
+func failBySessionConflict(t *testing.T, h *harness, token claim.Token) {
+	t.Helper()
+	m, _ := h.supervisor.Machine(token)
+	if err := m.Handle(h.ctx, supervise.SessionConflict{Claim: token, Reason: "session name not its own: session ses_taken"}); err != nil {
+		t.Fatalf("fail %s over a session name not its own: %v", token, err)
+	}
 }
 
 func failedRoot(t *testing.T, h *harness) claim.Token {
@@ -484,11 +483,7 @@ func failedRoot(t *testing.T, h *harness) claim.Token {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
 	}
 	h.ready(architectToken, "ses_architect", 1)
-	h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
-	m, _ := h.supervisor.Machine(architectToken)
-	if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone}}); err == nil {
-		t.Fatal("the relaunches the runtime refused answered no error")
-	}
+	failBySessionConflict(t, h, architectToken)
 	if got := h.stored(architectToken); got.State != supervise.StateFailed || got.Session != "ses_architect" {
 		t.Fatalf("the root is %s recording session %q, want it failed on ses_architect", got.State, got.Session)
 	}
@@ -731,7 +726,7 @@ func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 	h := newHarness(t)
 	token := failedRoot(t, h)
 	before := h.stored(token).Generation
-	hung := hangStarts(t, h, fmt.Errorf("the runtime refused the start: %w", architectPromptRefusal()))
+	hung := hangStarts(t, h, errors.New("the runtime refused the start"))
 
 	recorder := answerWithin(t, "the retry of the failed architect", func() *httptest.ResponseRecorder {
 		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
@@ -752,8 +747,9 @@ func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 		if c.Token != token {
 			continue
 		}
-		if c.State != string(ClaimFailedToStart) || !strings.Contains(c.LastStartFailure, "the runtime refused the start") || c.Failure == nil {
-			t.Fatalf("the list shows %s with start failure %q and failure %+v, want it failed to start by the start's refusal", c.State, c.LastStartFailure, c.Failure)
+		if c.State != string(ClaimStarting) || !strings.Contains(c.LastStartFailure, "the runtime refused the start") || c.Failure != nil {
+			t.Fatalf("the list shows %s with start failure %q and failure %+v, want it starting again with the start's refusal recorded: "+
+				"R49, an architect's failed start is retried, not failed", c.State, c.LastStartFailure, c.Failure)
 		}
 		return
 	}

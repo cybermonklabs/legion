@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -303,16 +302,10 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
-	h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
-	machine, _ := h.supervisor.Machine(architectToken)
-	gone := runtime.Observation{Locator: *machine.Claim().Locator, Kind: runtime.Gone}
-	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: gone}); err == nil {
-		t.Fatal("the relaunches the runtime refused answered no error")
-	}
+	failBySessionConflict(t, h, architectToken)
 	failed := h.stored(architectToken)
-	if failed.State != supervise.StateFailed || failed.Budgets != (supervise.Budgets{LaunchFailures: 1}) ||
-		failed.SessionFile != "/sessions/ses_architect.jsonl" {
-		t.Fatalf("stored %+v, want the architect failed on the launch failure its death charged, with its session file kept", failed)
+	if failed.State != supervise.StateFailed || failed.SessionFile != "/sessions/ses_architect.jsonl" {
+		t.Fatalf("stored %+v, want the architect failed over a session name not its own, with its session file kept", failed)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil)
@@ -348,13 +341,7 @@ func TestTheOperatorsFreshSessionRetryOfAFailedArchitectSpawnsAFreshSession(t *t
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
-	h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
-	machine, _ := h.supervisor.Machine(architectToken)
-	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *machine.Claim().Locator, Kind: runtime.Gone,
-	}}); err == nil {
-		t.Fatal("the missing-session relaunches answered no error")
-	}
+	failBySessionConflict(t, h, architectToken)
 	if failed := h.stored(architectToken); failed.State != supervise.StateFailed || failed.SessionFile == "" {
 		t.Fatalf("failed claim = %+v, want failed with its session recorded", failed)
 	}
@@ -1264,15 +1251,7 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 
 	failArchitect := func() {
 		t.Helper()
-		h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
-		locator := m.Claim().Locator
-		if locator == nil {
-			t.Fatalf("the architect records no process, and this step fails it through the one it runs")
-		}
-		if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-			Locator: *locator, Kind: runtime.Gone}}); err == nil {
-			t.Fatal("the relaunches the runtime refused were taken, want the refusal")
-		}
+		failBySessionConflict(t, h, architectToken)
 		if failed := h.stored(architectToken); failed.State != supervise.StateFailed {
 			t.Fatalf("the architect is %s, want it failed before its retry", failed.State)
 		}

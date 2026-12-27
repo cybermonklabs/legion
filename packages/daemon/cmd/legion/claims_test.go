@@ -689,9 +689,10 @@ func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
 func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
-	d.runtime.ScriptSpawn(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: legionclaim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}})
-	if code, _, _ := d.claims(d.spawnArgs()...); code != 1 {
-		t.Fatalf("spawn whose launch the runtime refused for its prompt exited %d, want 1", code)
+	d.succeed(d.spawnArgs()...)
+	architect, _ := d.claimSupervisor.Machine(architectClaim)
+	if err := architect.Handle(context.Background(), supervise.SessionConflict{Claim: architectClaim, Reason: "session name not its own: session ses_taken"}); err != nil {
+		t.Fatalf("fail the architect over a session name not its own: %v", err)
 	}
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
 		"--role", "implementer")

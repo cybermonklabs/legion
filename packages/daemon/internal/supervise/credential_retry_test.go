@@ -265,3 +265,32 @@ func TestASpecThatWaitedAnHourStillWaitsAnHourOnItsGitHubToken(t *testing.T) {
 			c.State, c.FailureCause, c.Failure, next.Sub(first))
 	}
 }
+
+func TestAnArchitectWhoseGitHubTokenWaitsPastTheHourIsChargedAFailedLaunchAndLaunchedAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	const limit = "you have exceeded a secondary rate limit"
+	h.specs.err = fmt.Errorf("mint the architect App token for acme: %w", &runtime.CredentialWaits{Err: errors.New(limit), RetryAfter: 10 * time.Minute})
+	_ = h.handle(RequestSpawn{Claim: rootToken})
+	first := h.claim().LastStartFailureAt
+	if first.IsZero() {
+		t.Fatal("premise: the architect's first launch recorded no wait on its GitHub token")
+	}
+	for h.clock.Now().Before(first.Add(time.Hour + 10*time.Minute)) {
+		h.advance(10 * time.Minute)
+	}
+	c := h.claim()
+	if c.State != StateLaunching || c.FailureCause != "" {
+		t.Fatalf("the architect is %s (%s, %q) past an hour of waiting on its GitHub token, want launching: R49, failed wanted attempts "+
+			"retry with increasing delay to the existing cap, and architects do not exhaust while the issue runs", c.State, c.FailureCause, c.Failure)
+	}
+	if c.Budgets.LaunchFailures != 1 || !strings.Contains(c.LastStartFailure, limit) {
+		t.Fatalf("the architect charges %d failed launches after start failure %q, want one failed launch at the end of the hour's wait",
+			c.Budgets.LaunchFailures, c.LastStartFailure)
+	}
+	h.specs.err = nil
+	h.advance(time.Hour)
+	if c := h.claim(); c.State != StateLaunching || c.Locator == nil {
+		t.Fatalf("the architect is %s with locator %v once GitHub minted its token, want launched", c.State, c.Locator)
+	}
+}

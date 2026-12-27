@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -181,39 +184,158 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	}
 }
 
-func TestTheExecutorPublishesEachRolesLastStartFailureAndDeath(t *testing.T) {
+func TestTheExecutorSendsEachFailureItsRowCarriesOnceCutToDispatchsBound(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateReady, time.Minute)
-	implementer := r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateFailed, time.Minute)
-	started := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
-	died := started.Add(time.Hour)
-	if _, err := r.pool.Exec(r.ctx, `update claims set last_start_failure = $2, last_start_failure_at = $3 where token = $1`,
-		string(implementer), "launch: the pod never became ready", started); err != nil {
-		t.Fatalf("record the implementer's start failure: %v", err)
-	}
-	if _, err := r.pool.Exec(r.ctx, `update claims set last_death_cause = $2, last_death_at = $3 where token = $1`,
-		string(tester), strings.Repeat("é", 1500), died); err != nil {
-		t.Fatalf("record the tester's death: %v", err)
-	}
-	want := []dispatch.RoleFailure{
-		{ID: string(implementer) + ":start:2026-12-24T10:00:00.123456Z", Role: "implementer", Session: "ses-2",
-			Cause: "launch: the pod never became ready", At: started},
-		{ID: string(tester) + ":death:2026-12-24T11:00:00.123456Z", Role: "tester", Session: "ses-1",
-			Cause: strings.Repeat("é", 1000), At: died},
-	}
-	for _, publish := range []string{"the first publication", "a later publication"} {
-		r.enqueue(issue)
-		got := r.published()
-		if len(got) != 1 || len(got[0].Failures) != len(want) {
-			t.Fatalf("%s sent %+v, want one write carrying %d failures", publish, got, len(want))
+	died := time.Date(2026, 12, 24, 11, 0, 0, 123456789, time.UTC)
+	failure := supervise.RoleFailure{Claim: tester, Role: claim.RoleTester, Kind: supervise.RoleDied, Cause: strings.Repeat("é", 1500), At: died, Session: "ses-1"}
+	for range 2 {
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, issue, r.clock(), failure)
+			return err
+		}); err != nil {
+			t.Fatalf("queue the publication with the tester's death: %v", err)
 		}
-		for i, failure := range got[0].Failures {
-			if failure.ID != want[i].ID || failure.Role != want[i].Role || failure.Session != want[i].Session ||
-				failure.Cause != want[i].Cause || !failure.At.Equal(want[i].At) {
-				t.Fatalf("%s sent failure %d as %+v, want %+v", publish, i, failure, want[i])
+	}
+	got := r.published()
+	if len(got) != 1 || len(got[0].Failures) != 1 {
+		t.Fatalf("the executor sent %+v, want one write carrying the death once", got)
+	}
+	if f := got[0].Failures[0]; f.ID != string(tester)+":death:2026-12-24T11:00:00.123456789Z" || f.Role != "tester" || f.Session != "ses-1" ||
+		f.Cause != strings.Repeat("é", 1000) || !f.At.Equal(died) {
+		t.Fatalf("the executor sent the death as %+v, want it named by its claim, kind and time, in ses-1, its cause cut to Dispatch's 2000 bytes", f)
+	}
+	r.enqueue(issue)
+	if again := r.published(); len(again) != 1 || len(again[0].Failures) != 0 {
+		t.Fatalf("a later publication sent %+v, want the holders alone: the row that carried the death is gone", again)
+	}
+}
+
+func TestEveryFailureTheClaimsWriteRecordsReachesDispatchPastARefusedSend(t *testing.T) {
+	t.Parallel()
+	refused := fmt.Errorf("publish the role holders of %s: %w", owedIssue, errors.New("Dispatch is down"))
+	lane := func(t *testing.T, rig *owedWriteRig, client *roleHoldersDispatch) func() []roleHoldersPublished {
+		ahead := time.Duration(0)
+		now := func() time.Time { return time.Now().UTC().Add(ahead) }
+		runner := &outbox{pool: rig.pool, records: record.NewStore(), dispatch: client, dispatchProject: gatePublishProject,
+			now: now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
+		return func() []roleHoldersPublished {
+			t.Helper()
+			ahead += time.Hour
+			if drained, _ := runner.drain(rig.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {
+				t.Fatal("the role-holders lane did not drain")
 			}
+			return client.taken()
+		}
+	}
+	sent := func(published []roleHoldersPublished) []dispatch.RoleFailure {
+		var failures []dispatch.RoleFailure
+		for _, p := range published {
+			for _, f := range p.Failures {
+				if !slices.ContainsFunc(failures, func(s dispatch.RoleFailure) bool { return s.ID == f.ID }) {
+					failures = append(failures, f)
+				}
+			}
+		}
+		return failures
+	}
+	t.Run("two deaths before a send Dispatch takes, the first in the session the claim then left", func(t *testing.T) {
+		rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleTester, supervise.StateIdle})
+		rig.st.PublishRoleHolders(nil)
+		client := &roleHoldersDispatch{answers: []error{refused}}
+		drain := lane(t, rig, client)
+		token := rig.token(claim.RoleTester)
+		rig.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+		gone := func() {
+			t.Helper()
+			_ = rig.handle(claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *rig.machine(claim.RoleTester).Claim().Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the process exited"}})
+		}
+		gone()
+		drain()
+		generation := rig.machine(claim.RoleTester).Claim().Generation
+		for _, ev := range []supervise.Event{
+			supervise.StreamHello{Claim: token, Generation: generation},
+			supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-2", SessionFile: "/sessions/ses-2.jsonl"},
+		} {
+			if err := rig.handle(claim.RoleTester, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+		gone()
+		var deaths []dispatch.RoleFailure
+		for _, f := range sent(drain()) {
+			if strings.HasPrefix(f.ID, string(token)+":death:") {
+				deaths = append(deaths, f)
+			}
+		}
+		if len(deaths) != 2 || deaths[0].Session != "ses_tester" || deaths[1].Session != "ses-2" {
+			t.Fatalf("Dispatch took the deaths %+v, want both, the first in ses_tester and the second in ses-2: R50, Dispatch records failed or "+
+				"unproductive exits so the replacement sees prior failures", deaths)
+		}
+	})
+	t.Run("a failed start the claim's ready clears before a send Dispatch takes", func(t *testing.T) {
+		rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleTester, supervise.StateIdle})
+		rig.st.PublishRoleHolders(nil)
+		client := &roleHoldersDispatch{answers: []error{refused}}
+		drain := lane(t, rig, client)
+		token := rig.token(claim.RoleTester)
+		rig.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+		rig.sup.deps.Runtime.(*fake.Runtime).ScriptResume(fake.SpawnResult{Err: errors.New("the pod was never scheduled")})
+		_ = rig.handle(claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *rig.machine(claim.RoleTester).Claim().Locator, Kind: runtime.Gone, At: time.Now(), Detail: "the process exited"}})
+		drain()
+		generation := rig.machine(claim.RoleTester).Claim().Generation
+		for _, ev := range []supervise.Event{
+			supervise.StreamHello{Claim: token, Generation: generation},
+			supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"},
+			supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_tester"},
+		} {
+			if err := rig.handle(claim.RoleTester, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+		if c := rig.machine(claim.RoleTester).Claim(); c.State != supervise.StateReady || c.LastStartFailure != "" {
+			t.Fatalf("premise: the tester is %s with start failure %q, want ready with the start failure cleared", c.State, c.LastStartFailure)
+		}
+		started := slices.ContainsFunc(sent(drain()), func(f dispatch.RoleFailure) bool {
+			return strings.HasPrefix(f.ID, string(token)+":start:") && strings.Contains(f.Cause, "never scheduled")
+		})
+		if !started {
+			t.Fatal("Dispatch took no failed start of the tester, want the one its ready cleared before the send: R50, Dispatch records failed or unproductive exits")
+		}
+	})
+}
+
+func TestAnArchitectsExitLeavesARequestOpenWhileAnotherRolesStepRuns(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), log: quietLogger()}
+	const running, admitted = "CAPTURE-701", "CAPTURE-702"
+	seedSilentPhaseWorker(t, pool, running, time.Now().UTC())
+	putOutboxIssue(t, pool, w.records, record.Issue{Key: admitted, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "CAPTURE", Title: admitted, Tree: admitted, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "B"})
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		issue  string
+		awaits bool
+	}{
+		{running, true},
+		{admitted, false},
+	} {
+		token, err := claim.NewToken(project, tc.issue, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaits, err := w.exitAwaits(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tc.issue, Issue: tc.issue, Role: claim.RoleArchitect})
+		if err != nil || awaits != tc.awaits {
+			t.Fatalf("the exit of %s's architect leaves a request, ask or wait open: %t (%v), want %t: v-engine-derived-architect, "+
+				"an architect's exit is unproductive when it leaves no request, ask or wait", tc.issue, awaits, err, tc.awaits)
 		}
 	}
 }
