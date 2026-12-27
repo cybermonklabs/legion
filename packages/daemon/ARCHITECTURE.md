@@ -265,7 +265,7 @@ A fact passes through one pipeline:
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
 - No pod is released for idle time.
-  [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md) lists each way in which an issue's pod ends.
+  How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
