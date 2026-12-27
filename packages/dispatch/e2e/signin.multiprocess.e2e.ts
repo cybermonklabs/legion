@@ -126,6 +126,7 @@ test("the servers admit the Workspace domain, and a person the issuer refuses is
   await signIn.click();
   expect((await again).status(), "/auth/callback of her sign-in after the refusal").toBe(302);
   await expect(settings).toBeVisible();
+  expect(await whoami(), "GET /auth/whoami once she signed in again").toBe(200);
   await ageConfirmation(oidcSignIn.person, 2 * hourMs);
   await page.goto(next);
   await expect(settings).toBeVisible();
