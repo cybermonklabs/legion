@@ -190,7 +190,6 @@ func TestScopedControllerRefusalPreservesALegacyKeptVolumeCutoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(encoded, "openedAt")
-	// Legion v36.0.2 wrote the same read and act without an openedAt field.
 	changed, err := rig.pool.Exec(rig.ctx, `update pod_replacements set record = record - 'openedAt'
 		where project = $1 and issue = $2 and operation = $3 and record ? 'openedAt'`, podUpdateProject, podUpdateIssue, pending[0].Operation)
 	if err != nil || changed.RowsAffected() != 1 {

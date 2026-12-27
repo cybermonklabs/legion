@@ -144,7 +144,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 }
 
 func refusePodUpdateDisk(issue, pod, reason string) (api.PodUpdateResponse, []claim.Token, error) {
-	return refusePodUpdate(api.PodUpdateDiskIncompatible, "%s keeps pod %s and its retained disk. Restore compatible disk settings before asking again (%s). Nothing was opened",
+	return refusePodUpdate(api.PodUpdateDiskIncompatible, "the configured storage settings cannot reuse the retained disk of %s's pod %s (%s). Ask the operator to restore compatible storage settings before asking again. This request opens no new round, replaces no pod and deletes no disk",
 		issue, pod, reason)
 }
 
