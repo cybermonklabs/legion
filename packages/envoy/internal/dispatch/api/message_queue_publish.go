@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package api
 
 import (
@@ -12,7 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -59,7 +58,7 @@ func (s *server) queueForUnknownSession(
 
 var (
 	errQueuedPublishNotStartedAtExit = errors.New("the exit deadline passed before Dispatch tried to queue the message")
-	errQueuedPublishWaitAtExit       = fmt.Errorf("Dispatch stopped waiting for NATS at the exit deadline: %w", bus.ErrUnacknowledged)
+	errQueuedPublishWaitAtExit       = fmt.Errorf("Dispatch stopped waiting for NATS at the exit deadline: %w", envoybus.ErrUnacknowledged)
 )
 
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
@@ -72,7 +71,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 	}
 	publishing, cancel := context.WithCancel(ctx)
 	var admitted atomic.Bool
-	duplicate, answered, err := bus.Bounded(exit, nil, func() (bool, error) {
+	duplicate, answered, err := envoybus.AwaitPublication(exit, func() (bool, error) {
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}

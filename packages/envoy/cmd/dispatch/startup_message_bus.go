@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -8,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -87,17 +85,6 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
-}
-
-func (boot bootConfig) serverBus() []bus.DialOption {
-	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithInboxPrefix(boot.NATSInboxPrefix)}
-}
-
-func (boot bootConfig) serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
-	for _, option := range boot.serverBus() {
-		extra = append(extra, option)
-	}
-	return extra
 }
 
 func (state *startupState) connectRelay() (*envoybus.SessionReplies, error) {

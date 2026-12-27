@@ -123,6 +123,12 @@ func (p *Publisher) PublishWithin(ctx context.Context, item listenerwire.Envelop
 	return err
 }
 
+// AwaitPublication runs one publication and waits for it until ctx ends. answered is false when
+// ctx ended first, and the publication can then still store its copy.
+func AwaitPublication(ctx context.Context, publish func() (duplicate bool, err error)) (duplicate, answered bool, err error) {
+	return bus.Bounded(ctx, nil, publish)
+}
+
 // Publish stores item within the transport's ordinary publication bound.
 func (p *Publisher) Publish(item listenerwire.Envelope) error {
 	if bus.StoredMsgID(item) == "" {

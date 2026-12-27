@@ -43,6 +43,10 @@ func (s *startupState) connectLegacyCI() (*bus.Client, error) {
 	return bus.Connect(s.envoyConfig.Envoy.NatsURLs, s.boot.serverClient(bus.WithEnvironment(s.env.lookup), bus.WithName("dispatch-legacy-ci"))...)
 }
 
+func (boot bootConfig) serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
+	return append(extra, bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithInboxPrefix(boot.NATSInboxPrefix))
+}
+
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch,
 	recordClock clock.Clock) (*cireconcile.Reconciler, error) {

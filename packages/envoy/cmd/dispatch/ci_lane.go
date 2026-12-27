@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -14,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -266,7 +265,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 		fmt.Fprintf(errOut, "ci-lane %s: load NATS configuration: %v\n", op, err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-lane"), bus.WithInboxPrefix(inboxPrefix))
+	natsClient, err := envoybus.ConnectCommand("dispatch-ci-lane", envoyConfig.Envoy.NatsURLs, env.lookup, inboxPrefix)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-lane %s: connect NATS: %v\n", op, err)
 		return 1

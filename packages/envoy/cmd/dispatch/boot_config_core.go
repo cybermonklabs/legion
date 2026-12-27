@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7180
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
@@ -15,7 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -104,8 +103,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
 	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
-	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
-	problems.invalid(bus.ReplicasEnvVar, err)
+	boot.NATSReplicas, err = envoybus.ParseNATSReplicas(env.get(envoybus.ReplicasEnvVar))
+	problems.invalid(envoybus.ReplicasEnvVar, err)
 	boot.NATSInboxPrefix, err = dispatchInboxPrefix(env)
 	problems.group("conflict", err, "DISPATCH_INBOX_PREFIX", "ENVOY_MACHINE_ID")
 	if problems.stop() {
@@ -406,7 +405,7 @@ func dispatchInboxPrefix(env settingValues) (string, error) {
 		return "", nil
 	}
 	machine := strings.TrimSpace(env.get("ENVOY_MACHINE_ID"))
-	if machine == "" || prefix != natsgrant.ReplyRoot+".dispatch."+bus.ListenerSpelling(machine) {
+	if machine == "" || prefix != natsgrant.ReplyRoot+".dispatch."+envoybus.ListenerSpelling(machine) {
 		return "", fmt.Errorf("DISPATCH_INBOX_PREFIX must equal _INBOX_envoy.dispatch.<ENVOY_MACHINE_ID in listener spelling>; ENVOY_MACHINE_ID must be set")
 	}
 	return prefix, nil
