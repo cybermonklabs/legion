@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Shutdown tests wait for the machines' cancellation and the successful commit of
+  the held hello's own token lookup instead of fixed delays, preserving their
+  drain and connection-close assertions.
+time: 2026-12-25T19:04:00Z
+custom:
+    Issue: inflight-stop-observations
