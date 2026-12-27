@@ -104,6 +104,18 @@ func TestTheMergeRuleKeepsTheDecisionsRunningWorkAlreadyTook(t *testing.T) {
 		{"a waiting producer takes the merge its checker never started",
 			[]PlanTask{{Task: "a", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
 				{Task: "c", State: TaskWaiting}}, []string{"a"}},
+		{"a producer whose steps passed hands its merge to the checker still testing",
+			[]PlanTask{{Task: "a", State: TaskPassed, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
+				{Task: "c", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}}}, []string{"c"}},
+		{"a producer whose steps passed hands its merge to the checker still waiting",
+			[]PlanTask{{Task: "a", State: TaskPassed, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
+				{Task: "c", State: TaskWaiting}}, []string{"c"}},
+		{"a producer done at its last step hands its merge to the checker still testing",
+			[]PlanTask{{Task: "a", State: TaskDone, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
+				{Task: "c", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}}}, []string{"c"}},
+		{"a checker that says it does not merge takes no merge its producer handed on",
+			[]PlanTask{{Task: "a", State: TaskPassed, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
+				{Task: "c", DoesNotMerge: true, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -116,5 +128,18 @@ func TestTheMergeRuleKeepsTheDecisionsRunningWorkAlreadyTook(t *testing.T) {
 				t.Fatalf("MergingTasks = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAMergeAPassedProducerHandsOnTravelsToTheLastDependentStillRunning(t *testing.T) {
+	t.Parallel()
+	passed := TaskPlace{Kind: PlaceStep, Position: 1}
+	stored := mergeRulePlan([]PlanTask{
+		{Task: "a", State: TaskPassed, Place: passed},
+		{Task: "c", Needs: []string{"a"}, State: TaskPassed, Place: passed},
+		{Task: "r", Needs: []string{"c"}, State: TaskRunning, Place: passed},
+	}, map[string][]string{"a": {"implementer"}, "c": {"tester"}, "r": {"reviewer"}})
+	if got := stored.MergingTasks(); !slices.Equal(got, []string{"r"}) {
+		t.Fatalf("MergingTasks = %v, want [r]: the implementer's and the tester's steps passed, so the reviewer still running carries the merge", got)
 	}
 }

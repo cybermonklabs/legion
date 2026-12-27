@@ -355,11 +355,29 @@ func (p *StoredPlan) taskMerges(task *PlanTask) bool {
 	if holdsItsMerge(*task) {
 		return true
 	}
-	works := p.ProducesWork(task.Task) || !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return p.ProducesWork(other.Task) })
-	if !plan.TaskMerges(task.Block(), works, p.neededByProducer(task.Task)) {
+	if !p.ownsMerge(*task) {
 		return false
 	}
 	return task.Merges || !p.carriedByADependent(*task)
+}
+
+// ownsMerge reports whether a task merges unless a dependent carries its work on: by the one merge
+// rule for its own work, or because a task it needs passed its steps and handed its merge on to the
+// tasks that need it (carriedByADependent), so that the merge of work a passed task produced is never
+// left with no task to take it.
+func (p *StoredPlan) ownsMerge(task PlanTask) bool {
+	block := task.Block()
+	works := p.ProducesWork(task.Task) || !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return p.ProducesWork(other.Task) })
+	if plan.TaskMerges(block, works, p.neededByProducer(task.Task)) {
+		return true
+	}
+	if block.DoesNotMerge || block.PartOf != "" {
+		return false
+	}
+	return slices.ContainsFunc(task.Needs, func(id string) bool {
+		need, ok := p.TaskOf(id)
+		return ok && !need.Merges && p.ownsMerge(need) && p.carriedByADependent(need)
+	})
 }
 
 // ProducesWork reports whether a task has work of its own to merge: a step of an
