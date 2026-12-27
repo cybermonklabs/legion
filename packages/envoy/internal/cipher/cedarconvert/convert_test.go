@@ -731,23 +731,34 @@ func TestFieldOwnerPermitOnlyForPersonOwner(t *testing.T) {
 	}
 }
 
-func TestNoFieldPermitForAnAppHeldToTheProxy(t *testing.T) {
+func TestFieldPermitsOnlyForAnAppTheFieldRouteTakes(t *testing.T) {
+	both := []string{"converted/EXAMPLE_APP/app-field/owner", "converted/EXAMPLE_APP/app-field/requester/1"}
+	profile := func(change func(*policy.Secret)) func(Inputs) {
+		return func(in Inputs) {
+			served := in.Set.Secrets["EXAMPLE_READ"]
+			change(&served)
+			in.Set.Secrets["EXAMPLE_READ"] = served
+		}
+	}
 	for _, tc := range []struct {
-		name string
-		hold func(*policy.Secret)
-		want []string
+		name   string
+		change func(Inputs)
+		want   []string
 	}{
-		{"an App with neither tag", func(*policy.Secret) {}, []string{"converted/EXAMPLE_APP/app-field/owner", "converted/EXAMPLE_APP/app-field/requester/1"}},
-		{"proxy-narrowed", func(s *policy.Secret) { s.ProxyNarrowed = true }, nil},
-		{"project-channels", func(s *policy.Secret) { s.ProjectChannels = policy.ProjectChannelsSlack }, nil},
+		{"untagged", func(Inputs) {}, both},
+		{"proxy tag alone", profile(func(s *policy.Secret) { s.Proxy = "github" }), both},
+		{"proxy-narrowed", profile(func(s *policy.Secret) { s.ProxyNarrowed = true }), nil},
+		{"project-channels", profile(func(s *policy.Secret) { s.ProjectChannels = policy.ProjectChannelsSlack }), nil},
+		{"served by its own name", func(in Inputs) {
+			delete(in.Set.Secrets, "EXAMPLE_READ")
+			in.Set.Secrets[testApp] = in.Sources[testApp]
+		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := fixture("ada@example.com")
 			in.Legacy.FieldSecrets = []string{testApp}
 			in.Legacy.FieldRequesters = []string{"allowed-service"}
-			app := in.Sources[testApp]
-			tc.hold(&app)
-			in.Sources[testApp] = app
+			tc.change(in)
 			var permits []string
 			for _, p := range converted(t, in).Policies {
 				if strings.Contains(p.ID, "/app-field/") {

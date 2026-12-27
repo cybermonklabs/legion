@@ -115,8 +115,9 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 }
 
 // TestConvertedFieldAgreesWithTheRequestMachine asks the broker's own request route, with the github_app
-// field, for an App that no tag holds to the proxy and for one that each of the two tags does. The
-// converted policy must answer each as that route does.
+// field, for one App the route serves untagged, one it serves with the proxy tag alone, and the three
+// kinds it refuses: tagged proxy-narrowed, tagged project-channels, and served by its own name with no
+// profile. The converted policy must answer each as that route does.
 func TestConvertedFieldAgreesWithTheRequestMachine(t *testing.T) {
 	const owner = "ada@example.com"
 	const audience = "https://broker.example.com"
@@ -125,12 +126,15 @@ func TestConvertedFieldAgreesWithTheRequestMachine(t *testing.T) {
 	for _, tc := range []struct {
 		name, profile string
 		tags          map[string]string
+		ownName       bool
 		served        bool
 	}{
-		{"an App with neither tag", profile + `}`, nil, true},
-		{"proxy-narrowed", profile + `, "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/acme/"}]}`,
-			map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, false},
-		{"project-channels", profile + `}`, map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, false},
+		{name: "untagged", profile: profile + `}`, served: true},
+		{name: "proxy tag alone", profile: profile + `}`, tags: map[string]string{policy.TagProxy: "github"}, served: true},
+		{name: "proxy-narrowed", profile: profile + `, "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/acme/"}]}`,
+			tags: map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}},
+		{name: "project-channels", profile: profile + `}`, tags: map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}},
+		{name: "served by its own name", profile: `{"name": "EXAMPLE_LOGIN", "source": "EXAMPLE_APP", "loginAlias": true}`, ownName: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := storetest.Open(t)
@@ -149,8 +153,13 @@ func TestConvertedFieldAgreesWithTheRequestMachine(t *testing.T) {
 				t.Fatal(err)
 			}
 			sources, unserved := listed.GitHubAppConversionSources(policytest.Prefix, current.Get())
-			if _, known := sources[testApp]; !known || unserved[testApp] != "" || current.Get().Secrets["EXAMPLE_READ"].Profile == nil {
-				t.Fatalf("the policy does not serve the App through its profile: %q, refused %+v", unserved[testApp], current.Get().Refused)
+			name := "EXAMPLE_READ"
+			if tc.ownName {
+				name = testApp
+			}
+			entry, listedByName := current.Get().Secrets[name]
+			if _, known := sources[testApp]; !known || unserved[testApp] != "" || !listedByName || (entry.Profile == nil) != tc.ownName {
+				t.Fatalf("the policy does not serve the App as %s: %q, refused %+v", name, unserved[testApp], current.Get().Refused)
 			}
 			enr := &enroll.Service{Store: db}
 			machine := &requests.Machine{Store: db, Policy: current, Secrets: local, Persons: enr, Replay: enr.Replay, Audience: audience, Skew: time.Minute, PendingTTL: time.Hour, GitHubAppFieldSecrets: []string{testApp}}

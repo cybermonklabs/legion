@@ -397,28 +397,33 @@ func TestDecisionGateCatchesAppFieldAndByNameScopeChanges(t *testing.T) {
 	}
 }
 
-// An App that a tag holds to the proxy is refused by the github_app field today, so the comparison must
-// name a permit for it as a difference. cedarconvert's TestConvertedFieldAgreesWithTheRequestMachine holds
-// the converted rows of the same three Apps to the broker's own answer.
-func TestDecisionGateCatchesAFieldPermitForAnAppHeldToTheProxy(t *testing.T) {
-	narrowed := policytest.KindsFileOf(declaredKinds,
-		`{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",`+scopedGitHub+`,"proxy":"github","allow":[{"method":"GET","pathPrefix":"/repos/acme/widgets"}]}`)
+// The comparison takes today's answer to the github_app field from the broker's own gate. So the
+// converted rows of an App the field serves and of one it refuses must both agree with it, and a permit
+// planted for a refused App must be named as a difference.
+func TestDecisionGateHoldsTheAppFieldToTheBrokersAnswer(t *testing.T) {
+	plain := policytest.ProfilesFile(decisionProfile)
+	const proxied = `{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",` + scopedGitHub
 	for _, tc := range []struct {
 		name, file string
 		tags       map[string]string
 		want       int
 	}{
-		{"an App with neither tag", policytest.ProfilesFile(decisionProfile), nil, 0},
-		{"proxy-narrowed", narrowed, map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, 1},
-		{"project-channels", policytest.ProfilesFile(decisionProfile), map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, 1},
+		{"untagged", plain, nil, 0},
+		{"proxy tag alone", policytest.KindsFileOf(declaredKinds, proxied+`}`), map[string]string{policy.TagProxy: "github"}, 0},
+		{"proxy-narrowed", policytest.KindsFileOf(declaredKinds, proxied+`,"proxy":"github","allow":[{"method":"GET","pathPrefix":"/repos/acme/widgets"}]}`),
+			map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, 1},
+		{"project-channels", plain, map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, 1},
+		{"served by its own name", policytest.ProfilesFile(`{"name":"EXAMPLE_LOGIN","source":"EXAMPLE_APP","loginAlias":true}`), nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := decisionFixture(t, decisionOwner, policy.TierAgent, tc.tags, tc.file)
 			in.Legacy.FieldSecrets = []string{decisionApp}
+			in.Legacy.FieldRequesters = []string{decisionService}
+			principals := []policy.Requester{{Person: true, Operator: decisionOwner}, {Holder: "listed-service", Service: decisionService}}
 			fieldDifferences := func(rows policyrev.Rows) (found []Difference) {
 				t.Helper()
 				var report Report
-				if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), []policy.Requester{{Person: true, Operator: decisionOwner}}, &report); err != nil {
+				if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), principals, &report); err != nil {
 					t.Fatal(err)
 				}
 				for _, d := range report.Differences {

@@ -204,6 +204,19 @@ func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester po
 	return candidates, nil
 }
 
+// AnswersGitHubAppField reports whether the github_app field is answered at all for requester and
+// the stored secret name under set: the field is on, and checkGitHubAppField admits both. Which
+// profile is then chosen, and whether the policy grants it at once, is the decision to use that
+// profile and no part of this answer. The policy gate (policygate) compares the converted
+// app-field permits with it, so a condition added to the route reaches that comparison too.
+func (m *Machine) AnswersGitHubAppField(set *policy.Set, name string, requester policy.Requester) bool {
+	if m.GitHubAppFieldOff {
+		return false
+	}
+	_, err := m.checkGitHubAppField(set, name, requester)
+	return err == nil
+}
+
 // gitHubAppProfile selects the highest-permission profile granted for the requested target.
 func (m *Machine) gitHubAppProfile(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
 	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {

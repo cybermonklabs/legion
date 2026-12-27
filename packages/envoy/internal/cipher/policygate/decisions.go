@@ -413,10 +413,13 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 		}
 	}
 	compiled := snapshot.Compiled()
+	// Today's answer to the github_app field comes from the broker's own gate for it, under the
+	// deployment's settings. A copy of that rule here could miss a condition the converter misses too.
+	field := &requests.Machine{GitHubAppFieldOff: in.GitHubAppFieldOff, GitHubAppFieldRequesters: in.Legacy.FieldRequesters, GitHubAppFieldSecrets: in.Legacy.FieldSecrets}
 	for _, name := range slices.Sorted(maps.Keys(credentials)) {
 		served := in.Served(name)
 		_, unserved := in.Unserved[name]
-		legacy, hadSource := in.Sources[name]
+		_, hadSource := in.Sources[name]
 		tableOwner := policy.CanonicalConversionOwner(in.Owners[name])
 		if hadSource && tableOwner != credentials[name].Owner {
 			addDecisionDifference(report, Case{Credential: name, Variant: "owner"}, tableOwner, credentials[name].Owner)
@@ -429,7 +432,8 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 				action policy.Action
 				before bool
 			}{
-				{policy.ActionAppField, served && !unserved && hadSource && legacyAppField(in, name, legacy, r)},
+				// A restricted member is denied every profile, so the route has none to answer them from.
+				{policy.ActionAppField, !r.Restricted && field.AnswersGitHubAppField(in.Set, name, r)},
 				{"administer", hadSource && administers(in.Groups, tableOwner, r)},
 			} {
 				var after bool
@@ -468,26 +472,6 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 		}
 	}
 	return nil
-}
-
-// legacyAppField is today's answer to a request with the github_app field. That field hands an App's
-// token past the proxy, so the broker refuses it for an App that a tag holds to the proxy
-// (requests.gitHubAppServable), whatever the setting names.
-func legacyAppField(in Inputs, name string, app policy.Secret, r policy.Requester) bool {
-	if in.GitHubAppFieldOff || r.Restricted || !slices.Contains(in.Legacy.FieldSecrets, name) ||
-		app.ProxyNarrowed || app.ProjectChannels != "" {
-		return false
-	}
-	login := record.CanonicalLogin(r.Operator)
-	if login != "" && login == app.Owner {
-		return true
-	}
-	for _, entry := range in.Legacy.FieldRequesters {
-		if (r.Service != "" && entry == r.Service) || (login != "" && record.CanonicalLogin(entry) == login) {
-			return true
-		}
-	}
-	return false
 }
 
 func administers(groups record.Groups, owner string, r policy.Requester) bool {
