@@ -134,7 +134,7 @@ func TestClusteredNatsHubRunsItsOwnListenerWithoutTailnet(t *testing.T) {
 
 	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, clusteredListenerName), "listener"))
 	require.Equal(t, "envoy-hub", env["ENVOY_MACHINE_ID"])
-	require.Equal(t, "nats://envoy-nats.envoy.svc.cluster.local:4222", env["NATS_URLS"])
+	require.Equal(t, "nats://example-nats.envoy.svc.cluster.local:4222", env["NATS_URLS"])
 	require.Empty(t, listenerCredentialProblem(env, clusteredListenerAccount+",system:serviceaccount:agents:envoy-client"))
 
 	hubRules := m.Named(t, networkPolicyType, "envoy-nats").Inputs.Mappable()["spec"].(map[string]any)["ingress"].([]any)
