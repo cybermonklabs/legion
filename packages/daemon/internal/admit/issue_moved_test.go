@@ -57,6 +57,8 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		Status: "in_progress", Title: "a person renamed it", Rank: "U", HandedOver: true, ResolvedRepo: "acme/widgets"}, engine)
 	assertMoved("a Dispatch event of the issue", at(1))
 
+	seedPullRequest(t, pool, movedIssue, 7, record.PullRequestOpen)
+
 	now = at(3)
 	applyMovement(t, pool, admission, engine, "api", "tester-handoff", intake.HandoffComplete{Issue: movedIssue,
 		Role: claim.RoleTester, Claim: roleToken(t, movedIssue, claim.RoleTester), Generation: 1, HandoffRecord: "handoff-test"})

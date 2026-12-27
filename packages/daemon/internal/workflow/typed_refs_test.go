@@ -42,8 +42,8 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting, doesNotMerge: true},
+		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting, doesNotMerge: true},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 	runs := func() map[string]string {
 		t.Helper()

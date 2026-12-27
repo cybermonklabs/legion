@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -188,6 +190,130 @@ func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 		rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
 	if replayed.ID != accepted.ID || replayed.HandoffID != accepted.HandoffID {
 		t.Fatalf("the original launch returned another receipt after import: %+v", replayed)
+	}
+}
+
+func TestTaskCutoverImportedPassFinishesOnceOnItsOwnPullAtItsHead(t *testing.T) {
+	t.Parallel()
+	const base, changed, merge = "a4ba76b44b4d357cb77483639d9f411355408968", "89abcdef0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210fedcba98"
+	for _, tc := range []struct {
+		name          string
+		landed        string
+		wantDelivered bool
+	}{
+		{name: "its own pull merged at the passed head", landed: taskWorkflowHead, wantDelivered: true},
+		{name: "its own pull merged at a changed head", landed: changed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newTaskSettlementFixture(t)
+			issue := f.issue.Key
+			setDefaultRepository(t, f.handler, legionProjectOf(issue), settlementRepo)
+			seedExec(t, f.database, "record the protected branch", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, settlementRepo, base)
+			seedExec(t, f.database, "attribute the open pull to this issue", `
+				update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+				settlementRepo, settlementPull, issue)
+			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+
+			work, review, other := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			own := map[string]any{"repository": settlementRepo, "number": settlementPull}
+			retired := func(session, revision string) []map[string]any {
+				return []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
+					"placement": map[string]any{"workspace": "issue", "place_key": issue, "repository": settlementRepo,
+						"revision": revision, "pull_request": settlementPull}}}
+			}
+			passed := func(run, session string) map[string]any {
+				return map[string]any{"id": uuid.NewString(), "issue": issue, "run": run, "launch": 1, "session": session,
+					"status": "applied", "summary": "", "body": "", "verdict": "pass", "commit": taskWorkflowHead, "pull_request": own}
+			}
+			importID, planID := uuid.NewString(), uuid.NewString()
+			body := map[string]any{
+				"import_id": importID,
+				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "production_check_role": "",
+					"tasks": []map[string]any{
+						{"id": "work", "role": "implementer", "type": "implementation", "needs": []string{}, "merges": true},
+						{"id": "converted-review", "role": "reviewer", "type": "review", "needs": []string{"work"}, "attests": []string{"work"}, "merges": false},
+						{"id": "next", "role": "implementer", "type": "implementation", "needs": []string{"work"}, "merges": true},
+						{"id": "other", "role": "implementer", "type": "implementation", "needs": []string{}, "merges": true},
+					}},
+				"attempts": []map[string]any{
+					{"id": work, "task": "work", "team_run": f.team, "current": true, "role": "implementer", "legacy_task": "work", "legacy_place": 1,
+						"launches": retired("session-work", base), "report": passed(work, "session-work"), "decision": "pass"},
+					{"id": review, "task": "converted-review", "team_run": f.team, "current": true, "role": "reviewer", "legacy_task": "work", "legacy_place": 2,
+						"inputs":   []map[string]any{{"attempt": work, "attests": true}},
+						"launches": retired("session-review", taskWorkflowHead), "report": passed(review, "session-review"), "decision": "pass"},
+					{"id": other, "task": "other", "team_run": f.team, "current": true, "role": "implementer", "legacy_task": "other", "legacy_place": 1,
+						"launches": []map[string]any{{"number": 3, "session": "session-other", "retired": false, "binding_id": uuid.NewString(),
+							"placement": map[string]any{"workspace": "worktree", "place_key": issue + "/other", "repository": settlementRepo, "revision": base}}}},
+				},
+			}
+			checkImportReceipt(t, f.call(t, http.MethodPut, "/workflow/import", f.daemon, body), importID, planID, 1)
+
+			heldOpen := func(snapshot workflowstore.TaskWorkflow, when string) {
+				t.Helper()
+				running := taskAttemptIn(t, snapshot, other)
+				if !snapshot.Open || !running.Current || running.Report != nil {
+					t.Fatalf("%s: the unrelated running work no longer holds the issue open: open %t, attempt %+v", when, snapshot.Open, running)
+				}
+			}
+			joined := f.workflow(t)
+			heldOpen(joined, "on the joined pass")
+			if got := taskAttemptIn(t, joined, work); !got.Current || !got.PassStands || got.Delivered || taskSlotIn(t, joined, "next").Ready {
+				t.Fatalf("the imported pass on its open pull is current %t, passed %t, delivered %t, dependent ready %t; want passed only",
+					got.Current, got.PassStands, got.Delivered, taskSlotIn(t, joined, "next").Ready)
+			}
+
+			when := time.Now()
+			landing := delivery.PullRequestHead{
+				Repo: settlementRepo, Number: settlementPull, HeadSHA: tc.landed, HeadRef: "legion/" + issue, BaseRef: "main",
+				IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true, State: "merged", MergeCommitSHA: merge,
+				MergedAt: &when, EventAt: &when, CheckedAt: &when, VerifiedHeadRepository: settlementRepo,
+			}
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, landing); err != nil {
+				t.Fatal(err)
+			}
+			landed := f.workflow(t)
+			heldOpen(landed, "after the merge")
+			if i := slices.IndexFunc(landed.PullRequests, func(p workflowstore.TaskPull) bool {
+				return p.Number == settlementPull && p.Head == tc.landed && p.Merge == merge && p.State == "merged" && p.Protected
+			}); i < 0 {
+				t.Fatalf("the snapshot did not read the protected merge at %s: %+v", tc.landed, landed.PullRequests)
+			}
+			finished := taskAttemptIn(t, landed, work)
+			if !finished.Current || !finished.PassStands || finished.Delivered != tc.wantDelivered ||
+				taskSlotIn(t, landed, "next").Ready != tc.wantDelivered {
+				t.Fatalf("after its pull merged at %s the imported pass is current %t, passed %t, delivered %t, dependent ready %t; want delivered and ready %t",
+					tc.landed, finished.Current, finished.PassStands, finished.Delivered, taskSlotIn(t, landed, "next").Ready, tc.wantDelivered)
+			}
+			takeNext := func() *httptest.ResponseRecorder {
+				return f.call(t, http.MethodPost, "/tasks/next/take", f.daemon,
+					takeTaskBody(f.team, uuid.NewString(), taskSlotIn(t, f.workflow(t), "next").ReadinessRevision))
+			}
+			if !tc.wantDelivered {
+				wantStatus(t, "a dependent of work merged at another head cannot start", takeNext(), http.StatusConflict)
+				return
+			}
+			dependent := decodeBody[taskTakeResult](t, wantStatus(t, "start the dependent of the delivered work", takeNext(), http.StatusOK)).Attempt
+			satisfied := f.workflow(t)
+			if got := taskAttemptIn(t, satisfied, dependent).Inputs; !slices.Equal(got, []workflowstore.AttemptInput{{Attempt: work}}) {
+				t.Fatalf("the dependent started on inputs %+v, want only the delivered attempt %s", got, work)
+			}
+
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, landing); err != nil {
+				t.Fatal(err)
+			}
+			replayed := f.workflow(t)
+			heldOpen(replayed, "after the merge was written again")
+			slot := taskSlotIn(t, replayed, "next")
+			if !taskAttemptIn(t, replayed, work).Delivered || slot.Attempt != dependent || slot.Ready ||
+				len(replayed.Attempts) != len(satisfied.Attempts) || replayed.Revision != satisfied.Revision {
+				t.Fatalf("the same merge written again changed the finished work: delivered %t, dependent slot %+v, %d attempts at revision %d, want %s held and %d attempts at revision %d",
+					taskAttemptIn(t, replayed, work).Delivered, slot, len(replayed.Attempts), replayed.Revision, dependent, len(satisfied.Attempts), satisfied.Revision)
+			}
+			wantStatus(t, "the dependent of work already delivered cannot start twice", takeNext(), http.StatusConflict)
+		})
 	}
 }
 

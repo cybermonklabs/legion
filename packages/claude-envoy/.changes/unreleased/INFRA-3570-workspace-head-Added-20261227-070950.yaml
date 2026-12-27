@@ -1,0 +1,5 @@
+kind: Added
+body: 'A Claude worker reads the HEAD of its workspace once before its first task action and sends it with its registration; a retry sends the same value.'
+time: 2026-12-27T07:09:50Z
+custom:
+    Issue: INFRA-3570

@@ -1,14 +1,20 @@
 package daemon
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"reflect"
+	"strconv"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const (
@@ -69,6 +75,63 @@ func TestAPlanRecordIsWrittenUnderItsIssueAndItsID(t *testing.T) {
 			want := planPut{Issue: stepIssue, ID: planRecordID, Plan: tc.want}
 			if len(plans) != 1 || len(steps) != 0 || !reflect.DeepEqual(plans[0], want) {
 				t.Fatalf("Dispatch received the plans %+v and the step writes %+v, want the one plan %+v", plans, steps, want)
+			}
+		})
+	}
+}
+
+func TestAPlanRecordCarriesTheMergeDecisionsOfItsStoredVersion(t *testing.T) {
+	t.Parallel()
+	const artifact = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+	tasks := []record.PlanRecordTask{{ID: "input", Steps: []string{"implementer"}, Needs: &[]string{}},
+		{ID: "joins", Steps: []string{"implementer"}, Needs: &[]string{"input"}}}
+	for _, tc := range []struct {
+		name                string
+		plan                record.PlanRecord
+		storedVersion       int
+		storedSource        string
+		wantInput, wantJoin *bool
+	}{
+		{name: "the stored version", storedVersion: 2, storedSource: record.PlanSourceOwner, wantInput: new(false), wantJoin: new(true),
+			plan: record.PlanRecord{ID: planRecordID, Generation: 1, Source: record.PlanSourceOwner,
+				PlanDocument: &record.PlanDocument{ArtifactID: artifact, Version: 2}, Tasks: tasks}},
+		{name: "an earlier version", storedVersion: 2, storedSource: record.PlanSourceOwner,
+			plan: record.PlanRecord{ID: planRecordID, Generation: 1, Source: record.PlanSourceOwner,
+				PlanDocument: &record.PlanDocument{ArtifactID: artifact, Version: 1}, Tasks: tasks}},
+		{name: "a default record over an owner's plan", storedVersion: 2, storedSource: record.PlanSourceOwner,
+			plan: record.PlanRecord{ID: planRecordID, Generation: 1, Source: record.PlanSourceDefault, Tasks: tasks}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStepRecordRigOf(t, tc.plan, nil)
+			version := record.PlanVersion{Issue: stepIssue, Generation: 1, Version: tc.storedVersion, ArtifactID: artifact,
+				Source: tc.storedSource, GivenBy: "owner", GivenAt: time.Now().UTC().Truncate(time.Microsecond)}
+			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutPlan(ctx, tx, version, []record.PlanTask{
+					{Issue: stepIssue, Generation: 1, Task: "input", PlanVersion: tc.storedVersion, BlockText: "Make the input.", State: record.TaskWaiting},
+					{Issue: stepIssue, Generation: 1, Task: "joins", PlanVersion: tc.storedVersion, BlockText: "Build on it.", Needs: []string{"input"}, State: record.TaskWaiting},
+				}, []record.PlanStep{
+					{Issue: stepIssue, Generation: 1, Task: "input", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+					{Issue: stepIssue, Generation: 1, Task: "joins", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+				})
+			}); err != nil {
+				t.Fatalf("store the plan %s publishes from: %v", stepIssue, err)
+			}
+			rig.run()
+			plans := rig.client.receivedPlans()
+			if len(plans) != 1 || len(plans[0].Plan.Tasks) != 2 {
+				t.Fatalf("Dispatch received the plans %+v, want one plan of two tasks", plans)
+			}
+			got := plans[0].Plan.Tasks
+			if !reflect.DeepEqual(got[0].MergesSeparately, tc.wantInput) || !reflect.DeepEqual(got[1].MergesSeparately, tc.wantJoin) {
+				decision := func(merges *bool) string {
+					if merges == nil {
+						return "none"
+					}
+					return strconv.FormatBool(*merges)
+				}
+				t.Fatalf("the plan's tasks carry the merge decisions %s and %s, want %s and %s",
+					decision(got[0].MergesSeparately), decision(got[1].MergesSeparately), decision(tc.wantInput), decision(tc.wantJoin))
 			}
 		})
 	}

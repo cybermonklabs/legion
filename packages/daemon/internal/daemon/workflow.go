@@ -435,6 +435,10 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			scope = append(scope, summary)
 		}
 	}
+	decides, err := w.personsMoveDecide(ctx, records, scope)
+	if err != nil {
+		return nil, nil, err
+	}
 	listed := make([]intake.DispatchIssue, 0, len(scope))
 	leftOut := map[string]listedWriteOwed{}
 	reconcile := watch != nil
@@ -456,7 +460,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
 			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact)
+				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
 				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue

@@ -75,7 +75,7 @@ var census = []string{
 	"internal/daemon/workflow.go workflowRuntime.reconcileListing store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/workflow_root_tasks.go workflowRuntime.rootTask store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/workspace_check.go outbox.checkLeftPodWorkspace store.TransactScoped(treelock.Exclusive())",
-	"internal/intake/facts.go ApplyFact store.TransactScoped(treelock.Exclusive())",
+	"internal/intake/facts.go applyFact store.TransactScoped(treelock.Exclusive())",
 	"internal/intake/facts.go recordDuplicate store.TransactScoped(treelock.Exclusive())",
 	"internal/pause/pause.go Service.Pause store.TransactScoped(treelock.Exclusive())",
 	"internal/pause/pause.go Service.Resume store.TransactScoped(treelock.Exclusive())",

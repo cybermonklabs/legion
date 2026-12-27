@@ -66,7 +66,7 @@ func TestTheFirstStepAddsTheImplementerToTheOwnersPlanItCarries(t *testing.T) {
 	engine := returnEngine()
 	unprepared := []planTask{
 		{id: "in", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		{id: "check", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"}, needs: []string{"in"}, state: record.TaskWaiting},
+		{id: "check", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"}, needs: []string{"in"}, state: record.TaskWaiting, merges: true},
 	}
 	recordedAt(t, pool, child, "LEGION-208")
 	seedOwnerPlan(t, pool, child, 1, 1, claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), unprepared...)
@@ -98,7 +98,7 @@ func TestAPlanGivenBeforeItsIssueIsRecordedTellsTheArchitectOnceTheIssueRuns(t *
 	engine := returnEngine()
 	seedOwnerPlan(t, pool, key, 0, 1, claim.Token(treeRoleToken(t, key, claim.RoleArchitect)),
 		planTask{id: "in", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "check", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"}, needs: []string{"in"}, state: record.TaskWaiting})
+		planTask{id: "check", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"}, needs: []string{"in"}, state: record.TaskWaiting, merges: true})
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
@@ -230,7 +230,7 @@ func seedOwnerPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: version, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, State: task.state, Place: task.place, Merges: task.merges, DoesNotMerge: task.doesNotMerge})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,

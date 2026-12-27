@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -61,6 +62,140 @@ func TestTaskWorkflowImportCarriesCompletionWithoutAnEarlierRun(t *testing.T) {
 	}
 	if !slices.Equal(outcome.Completed, []string{"a"}) {
 		t.Fatalf("completed without a commit = %v, want just a", outcome.Completed)
+	}
+}
+
+func TestTaskWorkflowImportCarriesARetainedPassWithItsOwnPullAndHead(t *testing.T) {
+	t.Parallel()
+	const (
+		issue   = "LEGION-209"
+		stageID = "7a8f2d4e-1c6b-4e9a-8d3f-5b2c7e1a9f04"
+		team    = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		work    = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		review  = "b9e7392a-2425-44a6-b64a-172f8e2ad45d"
+		other   = "651c1741-84e5-4161-bdd2-e1b40c4835ef"
+		repo    = "acme/widgets"
+		pull    = 70
+		base    = "a4ba76b44b4d357cb77483639d9f411355408968"
+		head    = "0123456789abcdef0123456789abcdef01234567"
+	)
+	stage := store.TaskWorkflowImportStage{ID: stageID, Generation: 1, Tasks: json.RawMessage(`[
+		{"id":"work","role":"implementer","type":"implementation","generation":1,"legacy_task":"work","legacy_place":1,"needs":[],"merges":true},
+		{"id":"converted-review","role":"reviewer","type":"review","generation":1,"legacy_task":"work","legacy_place":2,"needs":["work"],"attests":["work"],"merges":false},
+		{"id":"next","role":"implementer","type":"implementation","generation":1,"legacy_task":"next","legacy_place":1,"needs":["work"],"merges":true},
+		{"id":"other","role":"implementer","type":"implementation","generation":1,"legacy_task":"other","legacy_place":1,"needs":[],"merges":true}
+	]`)}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal(fmt.Appendf(nil, `{
+		"issue":{"repo":%[1]q,"github_repo":%[1]q},
+		"tasks":[
+			{"task":"work","generation":1,"state":"passed","passed_head":%[3]q,"joined_head":%[3]q},
+			{"task":"next","generation":1,"state":"waiting"},
+			{"task":"other","generation":1,"state":"running"}
+		],
+		"claims":[{"token":"legion-legion-legion-209-other","role":"implementer","session":"session-other","generation":3,
+			"serving_generation":1,"served_entry":6}],
+		"runs":[
+			{"task":"work","kind":"step","place":1,"starts":1,"generation":1,"entry":4,"run":"ended","role":"implementer",
+			 "claim":"legion-legion-legion-209-implementer","branch":"legion/LEGION-209","started_at":"2026-12-01T10:00:00Z",
+			 "start_commit":%[4]q,"end_commit":%[3]q,"pr_repo":%[1]q,"pr_number":%[2]d,
+			 "record":{"id":%[5]q,"result":"passed","session":"session-work","endCommit":%[3]q}},
+			{"task":"work","kind":"step","place":2,"starts":1,"generation":1,"entry":5,"run":"ended","role":"reviewer",
+			 "claim":"legion-legion-legion-209-reviewer","branch":"legion/LEGION-209","started_at":"2026-12-01T11:00:00Z",
+			 "start_commit":%[3]q,"end_commit":%[3]q,"pr_repo":%[1]q,"pr_number":%[2]d,
+			 "record":{"id":%[6]q,"result":"passed","session":"session-review","endCommit":%[3]q}},
+			{"task":"other","kind":"step","place":1,"starts":1,"generation":1,"entry":6,"run":"open","role":"implementer",
+			 "claim":"legion-legion-legion-209-other","branch":"legion/LEGION-209-other","started_at":"2026-12-01T12:00:00Z",
+			 "start_commit":%[4]q,"record":{"id":%[7]q}}
+		],
+		"attestations":[{"generation":1,"task":"work","attester":"work","position":2,"entry":5,"source_head":%[3]q}]
+	}`, repo, pull, head, base, work, review, other), &source); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(imported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type pullRef struct {
+		Repository string `json:"repository"`
+		Number     int    `json:"number"`
+	}
+	type placement struct {
+		Repository  string `json:"repository"`
+		Revision    string `json:"revision"`
+		PullRequest int    `json:"pull_request"`
+	}
+	type launch struct {
+		Number    int       `json:"number"`
+		Session   string    `json:"session"`
+		Retired   bool      `json:"retired"`
+		Placement placement `json:"placement"`
+	}
+	type receipt struct {
+		Run         string   `json:"run"`
+		Launch      int      `json:"launch"`
+		Session     string   `json:"session"`
+		Status      string   `json:"status"`
+		Verdict     string   `json:"verdict"`
+		Commit      string   `json:"commit"`
+		PullRequest *pullRef `json:"pull_request"`
+	}
+	type input struct {
+		Attempt string `json:"attempt"`
+		Attests bool   `json:"attests"`
+	}
+	type attempt struct {
+		ID       string   `json:"id"`
+		Task     string   `json:"task"`
+		Current  bool     `json:"current"`
+		Decision string   `json:"decision"`
+		Inputs   []input  `json:"inputs"`
+		Launches []launch `json:"launches"`
+		Report   *receipt `json:"report"`
+	}
+	var sent struct {
+		Plan struct {
+			Tasks []struct {
+				ID     string   `json:"id"`
+				Needs  []string `json:"needs"`
+				Merges *bool    `json:"merges"`
+			} `json:"tasks"`
+		} `json:"plan"`
+		Attempts  []attempt `json:"attempts"`
+		Completed []string  `json:"completed_without_commit"`
+		Stopped   []string  `json:"stopped_tasks"`
+	}
+	if err := json.Unmarshal(payload, &sent); err != nil {
+		t.Fatal(err)
+	}
+	own := &pullRef{Repository: repo, Number: pull}
+	want := []attempt{
+		{ID: work, Task: "work", Current: true, Decision: "pass",
+			Launches: []launch{{Number: 1, Session: "session-work", Retired: true, Placement: placement{Repository: repo, Revision: base, PullRequest: pull}}},
+			Report:   &receipt{Run: work, Launch: 1, Session: "session-work", Status: "applied", Verdict: "pass", Commit: head, PullRequest: own}},
+		{ID: review, Task: "converted-review", Current: true, Decision: "pass", Inputs: []input{{Attempt: work, Attests: true}},
+			Launches: []launch{{Number: 1, Session: "session-review", Retired: true, Placement: placement{Repository: repo, Revision: head, PullRequest: pull}}},
+			Report:   &receipt{Run: review, Launch: 1, Session: "session-review", Status: "applied", Verdict: "pass", Commit: head, PullRequest: own}},
+		{ID: other, Task: "other", Current: true,
+			Launches: []launch{{Number: 3, Session: "session-other", Placement: placement{Repository: repo, Revision: base}}}},
+	}
+	if !reflect.DeepEqual(sent.Attempts, want) {
+		got, _ := json.Marshal(sent.Attempts)
+		wanted, _ := json.Marshal(want)
+		t.Fatalf("the import hands Dispatch attempts\n%s\nwant the passed work's own pull and head, its review, and the unrelated running work:\n%s", got, wanted)
+	}
+	merges := map[string]bool{}
+	needs := map[string][]string{}
+	for _, task := range sent.Plan.Tasks {
+		merges[task.ID] = task.Merges != nil && *task.Merges
+		needs[task.ID] = task.Needs
+	}
+	if !merges["work"] || !slices.Equal(needs["next"], []string{"work"}) || len(sent.Completed) != 0 || len(sent.Stopped) != 0 {
+		t.Fatalf("the passed work lost its separate merge or its dependent, or the import finished or stopped a task: %s", payload)
 	}
 }
 

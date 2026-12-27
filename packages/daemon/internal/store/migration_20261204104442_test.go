@@ -76,7 +76,6 @@ func TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds(t *testing.T) {
 	queueHistoricalTaskAndWaitKinds(t, st)
 }
 
-// other row whole, run twice, and permit the historical schema to reapply.
 func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRows(t *testing.T) {
 	t.Parallel()
 	for _, historicalCatalog := range []bool{false, true} {
@@ -97,7 +96,15 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 				values ('issue_branch', 'LEGION-208', '{"generation":1}', 3, now(), 'a retained failure')`)
 			pending := rowsAsText(t, st, taskPullRequestRows)
 			queueHistoricalTaskAndWaitKinds(t, st)
+			fenceWaysBack := []string{
+				wayBackOf(t, 20261223063823, "the flow runs"),
+				wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
+				wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
+				wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports"),
+				wayBackOf(t, treeFenceVersion, "the tree write fence"),
+			}
 			for run := 1; run <= 2; run++ {
+				execAll(t, st, fenceWaysBack...)
 				execAll(t, st, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 					wayBackOf(t, 20261208231848, "declared waits"), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 				if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {

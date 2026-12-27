@@ -124,7 +124,7 @@ func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
 }
 
 func (p *StoredPlan) attestsOtherInputs(task string) bool {
-	return p.TaskAttestations && !p.Implements(task) && slices.ContainsFunc(p.Steps[task], AttestingStep)
+	return !p.Implements(task) && slices.ContainsFunc(p.Steps[task], AttestingStep)
 }
 
 func (p *StoredPlan) TaskDelivered(task PlanTask) bool {
