@@ -146,6 +146,11 @@ The three share one module, which pins their dependency versions, and one image;
   When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
   A CI record that is missing or overflowed is an answer, and its `unknown` is published.
 
+- The check states settler commits a settle in transactions of at most 50 events, since every live reader of the event log waits for the oldest open event write.
+  Each transaction takes the issue's owner lock before it reads the settler's lease and the serial, so a settler that takes the lease later waits for that commit before it reads what is published.
+  A transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
+  Only the last transaction deletes the rows of what left the issue and clears what says that a settle is owed, since a settle that starts again reads from them what is still to do and whether a removal made a head ready.
+
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.

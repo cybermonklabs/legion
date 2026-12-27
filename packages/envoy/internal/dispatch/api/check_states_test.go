@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -400,6 +401,14 @@ func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.issue, ran, failed, owed)
 	}
 	return checkStateEventsAfter(t, rig.database, after)
+}
+
+func (r *checkStatesRig) underLease(t *testing.T, settler *checkStatesSettler, pass func(ctx context.Context)) {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	if !duty.Exclusive(ctx, nil, settler.leases, checkStatesLeasePrefix+r.issue, time.Time{}, 0, pass) {
+		t.Fatalf("the settler took no lease of %s", r.issue)
+	}
 }
 
 type stateWant struct {

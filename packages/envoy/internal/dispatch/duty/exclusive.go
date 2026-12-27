@@ -26,25 +26,45 @@ type trackedLeases interface {
 const leaseNamespace int32 = 0x4C4F4F50
 
 const (
-	takeLease = `select pg_try_advisory_lock($1, hashtext($2))`
-	freeLease = `select pg_advisory_unlock($1, hashtext($2))`
+	takeLease        = `select pg_try_advisory_lock($1, hashtext($2))`
+	takeLeaseBackend = takeLease + `, pg_backend_pid()`
+	freeLease        = `select pg_advisory_unlock($1, hashtext($2))`
 )
 
 type LeaseReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-const leaseHeld = `
-	select exists (
+const (
+	leaseLock = `
 		select 1 from pg_locks
 		where locktype = 'advisory' and granted and objsubid = 2
 		  and database = (select oid from pg_database where datname = current_database())
-		  and classid = $1::oid and objid = hashtext($2)::oid)`
+		  and classid = $1::oid and objid = hashtext($2)::oid`
+	leaseHeld   = `select exists (` + leaseLock + `)`
+	leaseHeldBy = `select exists (` + leaseLock + ` and pid = $3)`
+)
 
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
 	if err := db.QueryRow(ctx, leaseHeld, leaseNamespace, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
+	}
+	return held, nil
+}
+
+type leaseBackend struct{}
+
+// StillLeased answers whether the session on which Exclusive took the lease of ctx's pass still holds
+// the lease name. A ctx that belongs to no such pass is an error, never an answer.
+func StillLeased(ctx context.Context, db LeaseReader, name string) (bool, error) {
+	backend, leased := ctx.Value(leaseBackend{}).(int32)
+	if !leased {
+		return false, fmt.Errorf("read whether the lease %s is still held: the caller runs in no leased pass", name)
+	}
+	var held bool
+	if err := db.QueryRow(ctx, leaseHeldBy, leaseNamespace, name, backend).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the lease %s is still held: %w", name, err)
 	}
 	return held, nil
 }
@@ -97,8 +117,9 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		return false
 	}
 	var held bool
+	var backend int32
 	takeCtx, cancelTake := LeaseCallOn(c)
-	err = conn.QueryRow(takeCtx, takeLease, leaseNamespace, name).Scan(&held)
+	err = conn.QueryRow(takeCtx, takeLeaseBackend, leaseNamespace, name).Scan(&held, &backend)
 	cancelTake()
 	if err != nil {
 		conn.Release()
@@ -145,10 +166,10 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		}
 		func() {
 			defer func() { detached = tracked.FinishLeasePass(conn) }()
-			pass(ctx)
+			pass(context.WithValue(ctx, leaseBackend{}, backend))
 		}()
 	} else {
-		pass(ctx)
+		pass(context.WithValue(ctx, leaseBackend{}, backend))
 	}
 	if detached != nil || ctx.Err() != nil {
 		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)

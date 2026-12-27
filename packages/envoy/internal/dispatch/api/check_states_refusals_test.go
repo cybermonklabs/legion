@@ -90,7 +90,9 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 			rig.owe(t, issue)
 		}
 	}
-	more, err := rig.settler.settleRound(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	var more bool
+	var err error
+	rig.underLease(t, rig.settler, func(ctx context.Context) { more, err = rig.settler.settleRound(ctx, rig.issue) })
 	rig.settler.hooks.afterMarks = nil
 	if err != nil || !more {
 		t.Fatalf("the refused round answered more=%v, %v; want the mark written after its read left due", more, err)
