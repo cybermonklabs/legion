@@ -43,9 +43,19 @@ export function useGrowingBox(
       box.style.removeProperty("transition");
     };
     if (!growing) {
-      if (box.style.height === "") return undefined;
+      if (box.style.height === "") {
+        if (floorSource !== null) {
+          const say = requestAnimationFrame(() => reached.current?.());
+          return () => cancelAnimationFrame(say);
+        }
+        return undefined;
+      }
       if (innerHeight() === 0) {
         free();
+        if (floorSource !== null) {
+          const say = requestAnimationFrame(() => reached.current?.());
+          return () => cancelAnimationFrame(say);
+        }
         return undefined;
       }
       if (floorSource !== null) {
