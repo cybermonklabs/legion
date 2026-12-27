@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch configuration and delivery-rank tests run the production command entry in the test process against their HTTP servers. Binary-entry tests still run separate processes and exercise pipes.
+  Dispatch IO tests run across three Bazel targets: separate configuration CLI and configuration shape targets, plus the remaining IO target. The tests retain their subprocess, environment, cleanup and pipe behavior.
 time: 2026-12-27T05:16:00Z
 custom:
     Issue: dispatch-io-entry

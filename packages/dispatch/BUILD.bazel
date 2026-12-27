@@ -1193,7 +1193,7 @@ _BUILT_RUNFILES = {
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 12
+_MULTIPROCESS_DASHBOARD_SHARDS = 21
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1203,6 +1203,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/read-marker-disk-stall.multiprocess.e2e.ts",
         "e2e/signin.multiprocess.e2e.ts",
         "e2e/two-builds.multiprocess.e2e.ts",
         "e2e/verification-ci.multiprocess.e2e.ts",
@@ -1245,6 +1246,7 @@ _MULTIPROCESS_PHASES = [
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
         _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
+        [],
     )
     for shard in range(
         1,
@@ -1255,30 +1257,40 @@ _MULTIPROCESS_PHASES = [
         "define_recovery",
         ["define-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+        [],
     ),
     (
         "define_repeated_recovery",
         ["define-repeated-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+        [],
+    ),
+    (
+        "disk_stall",
+        ["disk-stall"],
+        ["e2e/read-marker-disk-stall.multiprocess.e2e.ts"],
+        ["cc"],
     ),
     (
         "sign_in",
         ["sign-in"],
         ["e2e/signin.multiprocess.e2e.ts"],
+        [],
     ),
 ] + [
     (
         "two_builds_%d" % shard,
         [
             "two-builds",
-            "--shard=%d/3" % shard,
+            "--shard=%d/4" % shard,
         ],
         [
             "e2e/two-builds.multiprocess.e2e.ts",
             _MULTIPROCESS_RELEASE,
         ],
+        [],
     )
-    for shard in range(1, 4)
+    for shard in range(1, 5)
 ]
 
 # If this test fails because it is brittle, delete it.
@@ -1287,9 +1299,14 @@ _MULTIPROCESS_PHASES = [
         name = "e2e_multiprocess_" + phase,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
-        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
+        data = _MULTIPROCESS_DATA + [
+            "e2e/multiprocess-run.sh",
+            ":cross-build-chromium-netlink.so",
+        ] + inputs,
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | ({
+        env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+        } | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         } if phase.startswith("two_builds_") else {}),
         env_inherit = _SEALED_BROWSER_ENV,
@@ -1298,14 +1315,14 @@ _MULTIPROCESS_PHASES = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS + tools,
     )
-    for phase, args, inputs in _MULTIPROCESS_PHASES
+    for phase, args, inputs, tools in _MULTIPROCESS_PHASES
 ]
 
 test_suite(
     name = "e2e_multiprocess",
-    tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
+    tests = [":e2e_multiprocess_" + phase for phase, _, _, _ in _MULTIPROCESS_PHASES],
 )
 
 bun_script_test(

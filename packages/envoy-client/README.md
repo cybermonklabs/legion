@@ -61,15 +61,16 @@ Bun reads the guard from the command line alone.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
 For the whole local suite, run `bun run test`.
 
-In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch API over HTTP.
-Its configuration, delivery-rank and next-issue cases call the production `runDispatchCli` in-process against real loopback HTTP servers.
-Their shared helper captures output, reads files and supplied stdin, and starts each invocation with fresh advice and picture memory before loading session state.
-`dispatch-bin.test.ts` runs the real `bin/dispatch.ts` entry in subprocesses and checks that pipes receive complete text and unchanged stored bytes.
-`:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads and historical reads.
+In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
+API over HTTP and the command's subprocess cases outside config.
+`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
+config subprocess file, so their combined process starts share no target deadline.
+`:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
+and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.
 `:bun_test_dispatch_cli` and `:bun_test_dispatch_proxy_process` each run part of
-one test file, `dispatch-cli.test.ts` and `dispatch-proxy-process.test.ts`. The
-targets that `envoy_bun_test_parts` names after them in `BUILD.bazel` run the
+one test file, `dispatch-cli.test.ts` and `dispatch-proxy-process.test.ts`.
+The targets that `envoy_bun_test_parts` names after them in `BUILD.bazel` run the
 file's other rows, so running a whole file takes them all.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:

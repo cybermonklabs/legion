@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { dispatch } from "./dispatch-in-process";
 
+const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
 const makeDirectory = temporaryDirectories("dispatch-config-cli");
 const session = "config-cli-session";
 let home: string;
@@ -105,10 +105,10 @@ beforeEach(() => {
 });
 afterEach(() => server?.stop(true));
 
-function run(...args: string[]) {
-  return dispatch(
-    args,
-    {
+async function run(...args: string[]) {
+  const child = Bun.spawn([process.execPath, entry, ...args], {
+    cwd: home,
+    env: {
       ...bunCacheOff,
       HOME: home,
       XDG_CONFIG_HOME: join(home, "config"),
@@ -120,9 +120,15 @@ function run(...args: string[]) {
       DISPATCH_SESSION_ID: session,
       ...(legionIssue === undefined ? {} : { LEGION_ISSUE: legionIssue }),
     },
-    "",
-    home
-  );
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
 }
 
 describe("dispatch config through the CLI", () => {
