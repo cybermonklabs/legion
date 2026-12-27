@@ -1,0 +1,355 @@
+//! A question about the machine, and how it is answered.
+//!
+//! The recorder asks while the work runs and the engine asks again later, so the two must give the same text for the same
+//! thing. The forms here are the engine's (`tools/incremental/engine/src/world.rs`): the content of a file is the digest of
+//! its bytes with ` x` where it may be run, the content of a directory is the digest of a list of its names and kinds, and a
+//! path that cannot be read is `not readable`.
+
+use crate::{Ask, Got};
+use libc::*;
+use sha2::{Digest, Sha256};
+use std::ffi::{CStr, CString, OsStr};
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+/// What a path that exists and cannot be read comes to. A path that is not there is [`Got::Absent`], and one that cannot be
+/// read for any other reason is [`Got::Unknown`], which never equals anything.
+pub const REFUSED: &str = "not readable";
+
+/// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
+/// is what makes it one; free space and the clock do not and are gaps.
+pub const HOST: &[&str] = &["uname", "cpus", "memory", "identity", "limits", "interfaces"];
+
+/// The identity of a file's content for as long as nothing writes to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Stamp {
+    /// Its device.
+    pub dev: u64,
+    /// Its inode.
+    pub ino: u64,
+    /// Its size.
+    pub size: i64,
+    /// When its content changed last.
+    pub mtime: (i64, i64),
+    /// When anything of it changed last.
+    pub ctime: (i64, i64),
+}
+
+/// The errno of the last call.
+pub fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// A path as the standard library has it.
+pub fn path(path: &[u8]) -> std::path::PathBuf {
+    OsStr::from_bytes(path).into()
+}
+
+/// A path as a C string, or `None` where it holds a zero byte.
+pub fn cstr(path: &[u8]) -> Option<CString> {
+    CString::new(path).ok()
+}
+
+/// A path as text, with anything that is not UTF-8 written as the replacement character.
+pub fn text(path: &[u8]) -> String {
+    String::from_utf8_lossy(path).into_owned()
+}
+
+/// What is at a path.
+pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
+    let Some(path) = cstr(path) else {
+        return Err(EINVAL);
+    };
+    let mut there: stat64 = unsafe { std::mem::zeroed() };
+    let flags = if follow { 0 } else { AT_SYMLINK_NOFOLLOW };
+    match unsafe { fstatat64(AT_FDCWD, path.as_ptr(), &mut there, flags) } {
+        0 => Ok(there),
+        _ => Err(errno()),
+    }
+}
+
+/// The stamp of what a look found.
+pub fn stamp(there: &stat64) -> Stamp {
+    Stamp {
+        dev: there.st_dev,
+        ino: there.st_ino,
+        size: there.st_size,
+        mtime: (there.st_mtime, there.st_mtime_nsec),
+        ctime: (there.st_ctime, there.st_ctime_nsec),
+    }
+}
+
+/// What a path is, in the one word that the engine uses.
+pub fn kind(mode: u32) -> &'static str {
+    match mode & S_IFMT {
+        S_IFREG => "file",
+        S_IFDIR => "directory",
+        S_IFLNK => "link",
+        S_IFCHR => "character device",
+        S_IFBLK => "block device",
+        S_IFIFO => "pipe",
+        _ => "socket",
+    }
+}
+
+/// Whether a file may be run.
+pub fn runs(mode: u32) -> bool {
+    mode & 0o111 != 0
+}
+
+/// What an error at a look or a read comes to.
+pub fn from(error: i32) -> Got {
+    match error {
+        ENOENT | ENOTDIR => Got::Absent,
+        EACCES | EPERM => Got::Found(REFUSED.to_owned()),
+        _ => Got::Unknown,
+    }
+}
+
+/// Whether a file has any extended attribute that this process may know of.
+pub fn has_attributes(path: &[u8]) -> bool {
+    cstr(path).is_some_and(|path| unsafe { listxattr(path.as_ptr(), std::ptr::null_mut(), 0) } != 0)
+}
+
+/// A file whose content the kernel makes at each read, so that its stamp says nothing about it.
+pub fn is_made_up(path: &[u8]) -> bool {
+    path.starts_with(b"/proc/") || path.starts_with(b"/sys/") || path == b"/proc" || path == b"/sys"
+}
+
+/// The digest of these bytes, as the engine writes it.
+pub fn digest(bytes: &[u8]) -> String {
+    hex(Sha256::new_with_prefix(bytes))
+}
+
+fn hex(hash: Sha256) -> String {
+    use std::fmt::Write as _;
+    hash.finalize().iter().fold(String::with_capacity(64), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+/// The digest of a file's bytes.
+pub fn hash(path: &[u8]) -> Result<String, i32> {
+    let mut file =
+        std::fs::File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    let mut hash = Sha256::new();
+    let mut part = vec![0u8; 1 << 17];
+    loop {
+        match file.read(&mut part) {
+            Ok(0) => return Ok(hex(hash)),
+            Ok(size) => hash.update(&part[..size]),
+            Err(error) => return Err(error.raw_os_error().unwrap_or(EIO)),
+        }
+    }
+}
+
+/// The content of a file, as the answer to [`Ask::File`]: the digest of its bytes with ` x` where it may be run, or the one
+/// word that says what it is where it is no file.
+pub fn file(path: &[u8], there: &Result<stat64, i32>) -> Got {
+    let there = match there {
+        Ok(there) => there,
+        Err(error) => return from(*error),
+    };
+    if there.st_mode & S_IFMT != S_IFREG {
+        return Got::Found(kind(there.st_mode).to_owned());
+    }
+    match hash(path) {
+        Ok(sum) if runs(there.st_mode) => Got::Found(sum + " x"),
+        Ok(sum) => Got::Found(sum),
+        Err(error) => from(error),
+    }
+}
+
+/// The answer to [`Ask::Link`]: where a link points, or the one word that says what is at the path.
+pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
+    let there = match there {
+        Ok(there) => there,
+        Err(error) => return from(*error),
+    };
+    if there.st_mode & S_IFMT != S_IFLNK {
+        return Got::Found(kind(there.st_mode).to_owned());
+    }
+    match std::fs::read_link(Path::new(OsStr::from_bytes(path))) {
+        Ok(to) => match to.into_os_string().into_string() {
+            Ok(to) => Got::Found(format!("link {to}")),
+            Err(_) => Got::Unknown,
+        },
+        Err(error) => from(error.raw_os_error().unwrap_or(EIO)),
+    }
+}
+
+/// The names in a directory with what each is, without `without`: the answer to [`Ask::Dir`].
+pub fn dir(path: &[u8], without: &[Vec<u8>]) -> Got {
+    let mut names = match names(path) {
+        Ok(names) => names,
+        Err(error) => return from(error),
+    };
+    names.sort_unstable();
+    names.retain(|(name, _)| !without.contains(name));
+    Got::Found(list(&names))
+}
+
+/// The digest of a sorted list of names with what each one is.
+pub fn list(names: &[(Vec<u8>, u32)]) -> String {
+    let mut bytes = Vec::new();
+    for (name, mode) in names {
+        add(&mut bytes, name);
+        add(&mut bytes, kind(*mode).as_bytes());
+    }
+    digest(&bytes)
+}
+
+fn add(list: &mut Vec<u8>, part: &[u8]) {
+    list.extend_from_slice(&(part.len() as u64).to_le_bytes());
+    list.extend_from_slice(part);
+}
+
+/// The name of each entry of a directory with what it is. The kind comes from a look at the entry, because a file system
+/// may say `unknown` in the listing itself.
+pub fn names(path: &[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32> {
+    let mut found = Vec::new();
+    let read = std::fs::read_dir(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    for entry in read {
+        let entry = entry.map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+        let name = entry.file_name().into_encoded_bytes();
+        let kind = entry.file_type().map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+        let mode = if kind.is_dir() {
+            S_IFDIR
+        } else if kind.is_file() {
+            S_IFREG
+        } else if kind.is_symlink() {
+            S_IFLNK
+        } else {
+            let whole = [path, b"/", &name].concat();
+            stat(&whole, false).map_or(0, |there| there.st_mode & S_IFMT)
+        };
+        found.push((name, mode));
+    }
+    Ok(found)
+}
+
+/// The value of a variable.
+pub fn variable(name: &str) -> Got {
+    match std::env::var_os(name) {
+        None => Got::Absent,
+        Some(value) => value.into_string().map_or(Got::Unknown, Got::Found),
+    }
+}
+
+/// The network interfaces: the name of each, its kind, whether it is up, and its addresses.
+fn interfaces() -> Option<String> {
+    let mut first: *mut ifaddrs = std::ptr::null_mut();
+    if unsafe { getifaddrs(&raw mut first) } != 0 {
+        return None;
+    }
+    let mut found = std::collections::BTreeSet::new();
+    let mut at = first;
+    while !at.is_null() {
+        // SAFETY: the list is whole until it is freed below, and each address is as long as its family says.
+        let one = unsafe { &*at };
+        let name = text(unsafe { CStr::from_ptr(one.ifa_name) }.to_bytes());
+        let flags = one.ifa_flags as c_int;
+        let kind = match flags {
+            _ if flags & IFF_LOOPBACK != 0 => "loopback",
+            _ if flags & IFF_POINTOPOINT != 0 => "point to point",
+            _ => "broadcast",
+        };
+        let is_up = if flags & IFF_UP != 0 { "up" } else { "down" };
+        let family = if one.ifa_addr.is_null() { 0 } else { i32::from(unsafe { (*one.ifa_addr).sa_family }) };
+        let address = match family {
+            AF_INET => {
+                let address = unsafe { &*one.ifa_addr.cast::<sockaddr_in>() };
+                std::net::Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)).to_string()
+            }
+            AF_INET6 => {
+                let address = unsafe { &*one.ifa_addr.cast::<sockaddr_in6>() };
+                std::net::Ipv6Addr::from(address.sin6_addr.s6_addr).to_string()
+            }
+            _ => String::new(),
+        };
+        found.insert(format!("{name} {kind} {is_up} {address}").trim_end().to_owned());
+        at = one.ifa_next;
+    }
+    unsafe { freeifaddrs(first) };
+    Some(found.into_iter().collect::<Vec<_>>().join(", "))
+}
+
+/// A fact of the machine. Each name in [`HOST`] has the same answer while the machine and the process are the same.
+pub fn host(what: &str) -> Got {
+    let found = unsafe {
+        match what {
+            "uname" => {
+                let mut said: utsname = std::mem::zeroed();
+                if uname(&mut said) != 0 {
+                    return Got::Unknown;
+                }
+                let word = |field: &[c_char]| {
+                    field.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8 as char).collect::<String>()
+                };
+                format!("{} {} {}", word(&said.sysname), word(&said.release), word(&said.machine))
+            }
+            // How many processors the work may use, not which: the kernel may move it between them at any moment.
+            "cpus" => {
+                let mut may: cpu_set_t = std::mem::zeroed();
+                if sched_getaffinity(0, size_of::<cpu_set_t>(), &mut may) != 0 {
+                    return Got::Unknown;
+                }
+                CPU_COUNT(&may).to_string()
+            }
+            // What the work is given, which in a container is the smaller of the machine's and the group's limit.
+            "memory" => {
+                let mut all: sysinfo = std::mem::zeroed();
+                if libc::sysinfo(&mut all) != 0 {
+                    return Got::Unknown;
+                }
+                let machine = all.totalram * all.mem_unit as u64;
+                let group = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok();
+                let group = group.and_then(|text| text.trim().parse::<u64>().ok());
+                machine.min(group.unwrap_or(u64::MAX)).to_string()
+            }
+            // Who the work runs as and what it makes files as. Its groups are here too: a call asks for them, and they are
+            // the same while the work runs.
+            "identity" => {
+                let mut groups = [0 as gid_t; 256];
+                let count = getgroups(groups.len() as c_int, groups.as_mut_ptr()).max(0) as usize;
+                let mask = umask(0o77);
+                umask(mask);
+                let mut groups = groups[..count].to_vec();
+                groups.sort_unstable();
+                format!("uid {} gid {} groups {groups:?} umask {mask:o}", getuid(), getgid())
+            }
+            "limits" => (0..16)
+                .map(|which| {
+                    let mut limit: rlimit = std::mem::zeroed();
+                    getrlimit(which, &mut limit);
+                    format!("{} {}", limit.rlim_cur as i64, limit.rlim_max as i64)
+                })
+                .collect::<Vec<String>>()
+                .join(", "),
+            "interfaces" => return interfaces().map_or(Got::Unknown, Got::Found),
+            _ => return Got::Unknown,
+        }
+    };
+    Got::Found(found)
+}
+
+/// Today's answer to a question that the engine owns. The engine answers the same questions in the same way; the tests of
+/// the engine hold the two against each other.
+pub fn now(ask: &Ask) -> Got {
+    match ask {
+        Ask::File(path) => file(path.as_bytes(), &stat(path.as_bytes(), true)),
+        Ask::Link(path) => link(path.as_bytes(), &stat(path.as_bytes(), false)),
+        Ask::Dir(path, without) => {
+            dir(path.as_bytes(), &without.iter().map(|name| name.as_bytes().to_vec()).collect::<Vec<_>>())
+        }
+        Ask::Variable(name) => variable(name),
+        Ask::Host(what) => host(what),
+    }
+}
+
+/// The path of a C string.
+pub fn bytes(path: &CStr) -> &[u8] {
+    path.to_bytes()
+}

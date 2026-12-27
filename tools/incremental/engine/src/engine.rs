@@ -52,12 +52,14 @@ pub struct Engine<'a> {
     next: u64,
     facts: Vec<Told>,
     shared: HashMap<String, Vec<Told>>,
-    ran: HashMap<String, (Ran, BTreeMap<String, Kept>)>,
+    /// The units that ended and have no record yet.
+    ran: HashMap<String, Over>,
     pending: Vec<Record>,
     pending_since: Instant,
     /// When the first of the units that wait to be written was decided.
     pending_at: Option<Moment>,
     states: Vec<State>,
+    part: usize,
 }
 
 /// A unit about which a decision was made.
@@ -106,6 +108,68 @@ enum Told {
 /// A shared list by its name and the files that a unit used only in part: its notes without those files, and the questions
 /// in it that the engine answered itself.
 type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<NoteNo>)>;
+
+/// A unit that ended: how, its outputs, and what the engine itself saw of it.
+type Over = (Ran, BTreeMap<String, Kept>, Vec<Asked>);
+
+/// How many questions of an asker are asked before anybody looks at the answers. Each later part is so many times as large as
+/// the one before.
+const PART: usize = 64;
+
+/// What has to be asked for the asker of one unit, in the order in which its records are compared.
+struct Walk {
+    asker: AskerNo,
+    /// The record that is looked at, and those behind it.
+    now: Compared,
+    later: std::vec::IntoIter<Compared>,
+}
+
+/// The notes of a record that its asker has to answer.
+struct Compared {
+    notes: Vec<NoteNo>,
+    /// How many of them were found to hold.
+    held: usize,
+    /// Behind them is one that does not hold for anybody.
+    fails: bool,
+}
+
+impl Walk {
+    /// `None` where nothing has to be asked.
+    fn new(asker: AskerNo, records: Vec<Compared>) -> Option<Self> {
+        let mut later = records.into_iter();
+        let now = later.next()?;
+        Self { asker, now, later }.go_on()
+    }
+
+    /// The notes that are asked next.
+    fn part(&self, size: usize) -> &[NoteNo] {
+        let notes = &self.now.notes[self.now.held..];
+        &notes[..size.min(notes.len())]
+    }
+
+    /// Goes behind that part where it holds, and else to the next record.
+    fn behind(mut self, size: usize, holds: impl FnMut(&NoteNo) -> bool) -> Option<Self> {
+        let part = self.part(size);
+        let count = part.len();
+        if part.iter().all(holds) {
+            self.now.held += count;
+        } else {
+            self.now = self.later.next()?;
+        }
+        self.go_on()
+    }
+
+    /// Goes to the record that has something left to ask. `None` where one before it holds, or where there is none.
+    fn go_on(mut self) -> Option<Self> {
+        while self.now.held == self.now.notes.len() {
+            if !self.now.fails {
+                return None;
+            }
+            self.now = self.later.next()?;
+        }
+        Some(self)
+    }
+}
 
 /// What the engine heard of the units that run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +259,7 @@ impl<'a> Engine<'a> {
             pending_since: Instant::now(),
             pending_at: None,
             states: Vec::new(),
+            part: PART,
         })
     }
 
@@ -208,6 +273,11 @@ impl<'a> Engine<'a> {
         self.today.counts
     }
 
+    /// Asks each asker for so many answers before it looks at them, and for more only while none of them differs.
+    pub fn ask_first(&mut self, count: usize) {
+        self.part = count.max(1);
+    }
+
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
         self.flush()?;
@@ -218,6 +288,8 @@ impl<'a> Engine<'a> {
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
     pub fn check(&mut self) -> Result<(usize, Vec<Difference>)> {
+        // As in each other command, a plug-in is first asked for its units. It may learn there what it needs for the rest.
+        self.units(None)?;
         let (now, ended) = (self.now()?, self.ended());
         let (today, mut from) = self.sources();
         today.check(&mut from, now, ended)
@@ -273,6 +345,22 @@ impl<'a> Engine<'a> {
             made
         };
         self.store.reads(units, made, |path| self.world.place(path))
+    }
+
+    /// Whether some path is another one now than when this unit asked for it, by the record that it was kept for or that its
+    /// run made.
+    pub fn sees_another(&self, unit: &str) -> bool {
+        let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
+        let Some(record) = record else { return true };
+        let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
+        notes.into_iter().any(|note| match self.store.facts.questions.get(note.question) {
+            question @ (Question::File(_)
+            | Question::Link(_)
+            | Question::Dir(_)
+            | Question::DirWithout(..)
+            | Question::Tree(_)) => self.world.answer(question).as_ref() != Some(&note.answer),
+            _ => false,
+        })
     }
 
     /// Whether the plug-in can be asked something now.
@@ -477,9 +565,7 @@ impl<'a> Engine<'a> {
             of_asker.entry(None).or_default().extend(standpoint);
             candidates.push((unit, asker, asks, questions, standpoint));
         }
-        for (asker, questions) in of_asker {
-            self.find(asker, &questions)?;
-        }
+        self.find_all(&of_asker)?;
         let candidates = candidates.into_iter().map(|(unit, asker, asks, questions, standpoint)| {
             let mut note = |asker, question| {
                 let answer = self.answer(asker, question).clone();
@@ -495,6 +581,13 @@ impl<'a> Engine<'a> {
             Candidate { unit: &unit.unit, asker, asks, before, standpoint, records }
         });
         Ok(candidates.collect())
+    }
+
+    /// Finds the answers for each of these askers. The plug-in is asked in one request what is the same for all.
+    fn find_all(&mut self, of_asker: &BTreeMap<Option<AskerNo>, Vec<QuestionNo>>) -> Result<()> {
+        let all: Vec<QuestionNo> = of_asker.values().flatten().copied().collect();
+        self.find(None, &all)?;
+        of_asker.iter().try_for_each(|(asker, questions)| self.find(*asker, questions))
     }
 
     /// Finds all that has to be known to decide about these units, and looks at each list of notes once.
@@ -528,24 +621,58 @@ impl<'a> Engine<'a> {
             states[note as usize] = State::NotAsked;
         }
         self.states = states;
-        let mut of_asker: BTreeMap<AskerNo, Set<QuestionNo>> = BTreeMap::new();
-        for candidate in candidates {
-            let Some(asker) = candidate.asker else { continue };
-            for (record, _) in candidate.records.iter().filter(|(_, excluded)| excluded.is_none()) {
-                let same = candidate.sees_the_same(record);
-                for list in &record.notes {
-                    let depends = looks[&list.as_ptr()].depends.iter().filter(|(_, for_all)| !(same && *for_all));
-                    let question = |place: usize| self.store.facts.notes.get(list[place]).question;
-                    of_asker.entry(asker).or_default().extend(depends.map(|(place, _)| question(*place)));
-                }
-            }
-        }
-        for (asker, questions) in of_asker {
-            let mut questions: Vec<QuestionNo> = questions.into_iter().collect();
-            questions.sort_unstable();
-            self.find(Some(asker), &questions)?;
-        }
+        self.ask_askers(candidates, &looks)?;
         Ok(looks)
+    }
+
+    /// Asks what the records of these units need for one asker. A unit runs at the first answer that differs, so it is asked
+    /// in parts, in the order of the record: for all units their first part, and then a larger one for those that are open.
+    fn ask_askers(&mut self, candidates: &[Candidate], looks: &Map<*const NoteNo, Look>) -> Result<()> {
+        let walk = |candidate: &Candidate| {
+            let compared = |record: &Record| {
+                let same = candidate.sees_the_same(record);
+                let (mut notes, mut fails) = (Vec::new(), false);
+                for list in record.notes.iter() {
+                    let look = &looks[&list.as_ptr()];
+                    let depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
+                    notes.extend(depends.map(|(place, _)| list[*place]));
+                    fails = look.fails.is_some();
+                    if fails {
+                        break;
+                    }
+                }
+                Compared { notes, held: 0, fails }
+            };
+            let records = candidate.records.iter().filter(|(_, excluded)| excluded.is_none());
+            Walk::new(candidate.asker?, records.map(|(record, _)| compared(record)).collect())
+        };
+        let mut walks: Vec<Walk> = candidates.iter().filter_map(walk).collect();
+        let mut size = self.part;
+        while !walks.is_empty() {
+            let mut of_asker: BTreeMap<AskerNo, Set<QuestionNo>> = BTreeMap::new();
+            for walk in &walks {
+                let questions = walk.part(size).iter().map(|note| self.store.facts.notes.get(*note).question);
+                of_asker.entry(walk.asker).or_default().extend(questions);
+            }
+            let sorted = |questions: Set<QuestionNo>| {
+                let mut questions: Vec<QuestionNo> = questions.into_iter().collect();
+                questions.sort_unstable();
+                questions
+            };
+            let asks: Vec<_> = of_asker.into_iter().map(|(asker, questions)| (asker, sorted(questions))).collect();
+            let (today, mut from) = self.sources();
+            today.find_many(&mut from, &asks)?;
+            let behind = |walk: Walk| {
+                let asker = Some(walk.asker);
+                walk.behind(size, |note| {
+                    let note = self.store.facts.notes.get(*note);
+                    holds(&note.answer, self.answer(asker, note.question))
+                })
+            };
+            walks = walks.into_iter().filter_map(behind).collect();
+            size = size.saturating_mul(PART);
+        }
+        Ok(())
     }
 
     /// What a note comes to today, for every asker.
@@ -573,20 +700,26 @@ impl<'a> Engine<'a> {
     ) -> Option<Record> {
         candidate.standpoint.and(candidate.asker)?;
         let same = candidate.sees_the_same(record);
-        let spared = |list: &Notes| looks[&list.as_ptr()].depends.iter().all(|(_, for_all)| same && *for_all);
+        let is_spared = |for_all: bool| same && for_all;
+        let spared = |list: &Notes| looks[&list.as_ptr()].depends.iter().all(|(_, for_all)| is_spared(*for_all));
         if record.notes.iter().all(spared) {
             return None;
         }
         let depends = record.notes.iter().flat_map(|list| {
-            looks[&list.as_ptr()].depends.iter().map(|(place, _)| self.store.facts.notes.get(list[*place]).question)
+            let question = |place: usize| self.store.facts.notes.get(list[place]).question;
+            looks[&list.as_ptr()].depends.iter().map(move |(place, for_all)| (question(*place), is_spared(*for_all)))
         });
-        let depends: Set<QuestionNo> = depends.collect();
+        let depends: Set<(QuestionNo, bool)> = depends.collect();
         let mut seen = Map::default();
         let (today, from) = self.sources();
         let made = today.made(&from);
         let mut is_same = |key| today.since(&from, key, at, made, &mut seen) == Since::Same;
         // The two answers to a question were found one after the other. They belong together only if nothing changed.
-        if !depends.iter().all(|question| is_same((None, *question)) && is_same((candidate.asker, *question))) {
+        // Where the asker was spared, both are as the record has them already.
+        let belong = |(question, is_spared): &(QuestionNo, bool)| {
+            *is_spared || is_same((None, *question)) && is_same((candidate.asker, *question))
+        };
+        if !depends.iter().all(belong) {
             return None;
         }
         let notes = record.notes.iter().map(|list| {
@@ -798,9 +931,9 @@ impl<'a> Engine<'a> {
     /// Writes the records of the units that ended, though their request did not. The plug-in cannot be asked again whether
     /// its own known questions have the same answers, so a record with one of them is not complete.
     pub fn rescue(&mut self) -> Result<()> {
-        for (_, (ran, outputs)) in std::mem::take(&mut self.ran) {
+        for (_, (ran, outputs, used)) in std::mem::take(&mut self.ran) {
             if ran.ended != Ended::NotRun
-                && let Ok(record) = self.record(ran, outputs, &mut SharedLists::new(), None)
+                && let Ok(record) = self.record(ran, outputs, used, &mut SharedLists::new(), None)
             {
                 self.keep_later(record);
             }
@@ -830,45 +963,22 @@ impl<'a> Engine<'a> {
                     self.facts.push(told);
                 }
             }
+            Event::Stamps(stamps) => self.world.remember(stamps),
             Event::Shared(name, asked) => {
                 let asked = asked.into_iter().map(|one| self.told(one)).collect::<Result<_>>()?;
                 if self.shared.insert(name.clone(), asked).is_some() {
                     return Err(Error::new(format!("two shared lists have the name {name}")));
                 }
             }
-            Event::Ran(mut ran) => {
-                let unit = ran.unit.clone();
-                if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
-                    return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
-                }
-                if ran.observed_by == Some(Observer::Engine) {
-                    return Err(Error::new(format!(
-                        "of {unit} it says that the engine saw it, which only the engine can say"
-                    )));
-                }
-                let mut outputs = BTreeMap::new();
-                if ran.ended == Ended::Done {
-                    for (name, output) in &ran.outputs {
-                        match self.keep(output)? {
-                            Ok(kept) => drop(outputs.insert(name.clone(), kept)),
-                            Err(why) => {
-                                ran.ended = Ended::Failed;
-                                ran.word = Some(why);
-                            }
-                        }
-                    }
-                    if let Some(why) = self.other_maker(&unit, &outputs) {
-                        ran.ended = Ended::Failed;
-                        ran.word = Some(why);
-                    }
-                }
-                if ran.ended == Ended::Done {
-                    self.out.remove(&unit);
-                    self.settle_with(&unit, outputs.clone());
-                }
-                let (ended, word) = (ran.ended, ran.word.clone());
-                self.ran.insert(unit.clone(), (ran, outputs));
-                return Ok(Heard::Ended { unit, ended, word });
+            Event::Ran(ran) if ran.observed_by == Some(Observer::Engine) => {
+                return Err(Error::new(format!(
+                    "of {} it says that the engine saw it, which only the engine can say",
+                    ran.unit
+                )));
+            }
+            Event::Ran(ran) => return self.hear_end(ran, Vec::new()),
+            Event::Watched(ran, used) => {
+                return self.hear_end(Ran { observed_by: Some(Observer::Engine), ..ran }, used);
             }
             Event::Done(id) => {
                 let units = self.open.remove(&id);
@@ -877,6 +987,37 @@ impl<'a> Engine<'a> {
             }
         }
         Ok(Heard::More)
+    }
+
+    /// Takes that a unit ended.
+    fn hear_end(&mut self, mut ran: Ran, used: Vec<Asked>) -> Result<Heard> {
+        let unit = ran.unit.clone();
+        if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
+            return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
+        }
+        let mut outputs = BTreeMap::new();
+        if ran.ended == Ended::Done {
+            for (name, output) in &ran.outputs {
+                match self.keep(output)? {
+                    Ok(kept) => drop(outputs.insert(name.clone(), kept)),
+                    Err(why) => {
+                        ran.ended = Ended::Failed;
+                        ran.word = Some(why);
+                    }
+                }
+            }
+            if let Some(why) = self.other_maker(&unit, &outputs) {
+                ran.ended = Ended::Failed;
+                ran.word = Some(why);
+            }
+        }
+        if ran.ended == Ended::Done {
+            self.out.remove(&unit);
+            self.settle_with(&unit, outputs.clone());
+        }
+        let (ended, word) = (ran.ended, ran.word.clone());
+        self.ran.insert(unit.clone(), (ran, outputs, used));
+        Ok(Heard::Ended { unit, ended, word })
     }
 
     fn told(&mut self, asked: Asked) -> Result<Told> {
@@ -935,18 +1076,18 @@ impl<'a> Engine<'a> {
                 ran.push(one);
             }
         }
-        self.ask_again(ran.iter().map(|(ran, _)| ran.unit.as_str()))?;
+        self.ask_again(ran.iter().map(|(ran, ..)| ran.unit.as_str()))?;
         let mut seen = HashMap::new();
-        for (ran, outputs) in ran {
+        for (ran, outputs, used) in ran {
             let changed = self.changed(&ran.unit, &mut seen);
             let mut short = is_cut.then(|| (ran.clone(), outputs.clone()));
-            let record = match (self.record(ran, outputs, &mut lists, Some(&changed)), short.take()) {
+            let record = match (self.record(ran, outputs, used, &mut lists, Some(&changed)), short.take()) {
                 (Err(_), Some((mut ran, outputs))) => {
                     ran.asked.clear();
                     ran.parts.clear();
                     ran.shared.clear();
                     ran.complete = Complete::No("the plug-in was ended before it had said all of it".to_owned());
-                    self.record(ran, outputs, &mut lists, Some(&changed))?
+                    self.record(ran, outputs, Vec::new(), &mut lists, Some(&changed))?
                 }
                 (record, _) => record?,
             };
@@ -971,19 +1112,16 @@ impl<'a> Engine<'a> {
     /// Asks the plug-in again what was known of these units before they ran. A host has no plug-in to ask, and has to see to
     /// this itself.
     fn ask_again<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<()> {
-        let mut of_asker: BTreeMap<Option<AskerNo>, BTreeSet<QuestionNo>> = BTreeMap::new();
+        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
         for (asker, question) in units.flat_map(|unit| self.known_of_plugin(unit)).map(|(key, _)| key) {
-            of_asker.entry(asker).or_default().insert(question);
+            of_asker.entry(asker).or_default().push(question);
         }
         if of_asker.is_empty() {
             return Ok(());
         }
         let now = self.now()?;
         self.today.begin(now, self.ended());
-        for (asker, questions) in of_asker {
-            self.find(asker, &questions.into_iter().collect::<Vec<_>>())?;
-        }
-        Ok(())
+        self.find_all(&of_asker)
     }
 
     /// The questions among those of [`Engine::ask_again`] that changed since this unit was decided. What another unit of
@@ -1039,6 +1177,7 @@ impl<'a> Engine<'a> {
         &mut self,
         ran: Ran,
         outputs: BTreeMap<String, Kept>,
+        used: Vec<Asked>,
         lists: &mut SharedLists,
         changed: Option<&Set<Key>>,
     ) -> Result<Record> {
@@ -1051,7 +1190,9 @@ impl<'a> Engine<'a> {
         let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
         let asked = asked.map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
         let (own, mut alone) = self.notes(&asked, &[])?;
-        let mut notes: Vec<Notes> = vec![before.iter().copied().chain(own).collect()];
+        let used = used.into_iter().map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
+        let (used, _) = self.notes(&used, &parts)?;
+        let mut notes: Vec<Notes> = vec![before.iter().copied().chain(own).chain(used).collect()];
         for name in ran.shared {
             let key = (name, parts.clone());
             if !lists.contains_key(&key) {
@@ -1174,8 +1315,7 @@ impl<'a> Engine<'a> {
                     (self.store.facts.notes.number(Note { question: *question, answer, for_all: None }), true)
                 }
             };
-            let in_part = |path: &String| parts.binary_search(path).is_ok();
-            if matches!(self.store.facts.question(note), Question::File(path) if in_part(path)) {
+            if is_in_part(self.store.facts.question(note), parts) {
                 continue;
             }
             if is_alone {
@@ -1277,4 +1417,17 @@ fn with_for_all(today: &Today, facts: &mut Facts, list: &Notes, belongs: impl Fn
 
 fn text(question: &Question) -> String {
     serde_json::to_string(question).unwrap_or_default()
+}
+
+/// Whether a question is about the content of one of these paths, or about something below one that is a directory.
+fn is_in_part(question: &Question, parts: &[String]) -> bool {
+    let is_part = |path: &str| parts.binary_search_by(|part| part.as_str().cmp(path)).is_ok();
+    let is_below = |path: &str| path.match_indices('/').any(|(end, _)| end > 0 && is_part(&path[..end]));
+    match question {
+        Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
+            is_part(path) || is_below(path)
+        }
+        Question::Link(path) => is_below(path),
+        _ => false,
+    }
 }

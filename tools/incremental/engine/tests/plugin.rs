@@ -7,7 +7,7 @@ use common::*;
 use incremental::drive::{End, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
+    Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{Maker, Withdrawal};
@@ -908,4 +908,183 @@ fn the_answers_for_all_are_asked_once_for_many_records() {
     scratch.drive(&mut plugin);
     assert_eq!(plugin.times(&question), 1);
     assert_eq!(names(&scratch.store_dir().join("records")).len(), 1);
+}
+
+#[test]
+fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
+    let scratch = Scratch::new();
+    let view = Cell::new("old");
+    // `A` gets another third answer and nothing it knows behind that, `B` another 101st, and `C` the same as before.
+    let sees = |asker: &str, place: usize| match (asker, place) {
+        ("A", 2) | ("B", 100) => Answer::Found(view.get().to_owned()),
+        ("A", 3..) if view.get() == "new" => Answer::Unknown,
+        _ => Answer::Found("same".to_owned()),
+    };
+    let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => found(view.get()),
+        (Question::Own(..), None) => by_asker(),
+        (Question::Own(_, place), Some(asker)) => Given::Answer(sees(asker, place.parse().unwrap())),
+        _ => yes(question),
+    };
+    let run = |name: &str| {
+        let asked = (0..200).map(|place| Asked::Got(own("q", &place.to_string()), sees(name, place)));
+        done(name, asked.collect())
+    };
+    let one = |name: &str| Unit { standpoint: Some(own("view", name)), ..asker(name, name) };
+    let mut plugin = Closures::new(["A", "B", "C"].map(one).into(), answer, run);
+    scratch.drive(&mut plugin);
+    view.set("new");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["A"], &own("q", "2")), "{ends:?}");
+    assert!(ran_for(&ends["B"], &own("q", "100")), "{ends:?}");
+    assert_eq!(ends["C"], KEPT);
+    let round = |askers: &[&str], size| askers.iter().map(|asker| ((*asker).to_owned(), size)).collect::<Vec<_>>();
+    assert_eq!(*plugin.many.borrow(), [round(&["A", "B", "C"], 64), round(&["B", "C"], 136)]);
+}
+
+#[test]
+fn a_record_is_stated_anew_where_only_one_of_its_answers_for_all_changed() {
+    let scratch = Scratch::new();
+    let all = Cell::new("x y");
+    let answer = |asker: Option<&str>, question: &Question| match question {
+        Question::Own(kind, _) if kind == "view" => found("the same"),
+        Question::Own(_, of) => {
+            let text = if of == "moves" && asker.is_none() { all.get() } else { "x" };
+            let (answer, rests_on) = (Some(Answer::Found(text.to_owned())), vec![Question::Made(())]);
+            Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
+        }
+        _ => yes(question),
+    };
+    let run = |name: &str| done(name, ["moves", "stays"].map(|of| got(own("q", of), "x")).into());
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    all.set("x y z");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    assert_eq!(asked_for_an_asker(&plugin), 1, "only the one that changed for all");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    assert_eq!(asked_for_an_asker(&plugin), 1, "the record has today's answers for all since it was kept");
+}
+
+#[test]
+fn each_asker_gets_its_own_answers_from_one_request() {
+    let scratch = Scratch::new();
+    let asks = [("A", vec!["x"]), ("B", vec!["x", "y", "z"]), ("C", vec!["y", "x"])];
+    for askers in [true, false] {
+        let mut command = program("askers", 1);
+        let greeting = json!({"speaks": 3, "name": "program", "version": "1", "askers": askers});
+        command[2] = greeting.to_string().into();
+        let mut plugin = Program::start(command, scratch.path("")).unwrap();
+        let ask = |(asker, asked): &(&str, Vec<&str>)| {
+            let questions = asked.iter().map(|of| own("q", of)).collect();
+            Asker { asker: (*asker).to_owned(), questions }
+        };
+        let given = plugin.answer_many(asks.iter().map(ask).collect()).unwrap();
+        let how = if askers { "many" } else { "one" };
+        let said = |(asker, asked): &(&str, Vec<&str>)| -> Vec<Given> {
+            asked.iter().map(|of| found(&format!("{how} {asker:?} {of:?}"))).collect()
+        };
+        assert_eq!(given, asks.iter().map(said).collect::<Vec<_>>());
+        plugin.end().unwrap();
+    }
+}
+
+#[test]
+fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_changes_it() {
+    let scratch = Scratch::new();
+    let (all, says) = (Cell::new("x y"), Cell::new(true));
+    let made = |text: &str, by_asker, says| {
+        let full = Full { answer: Some(Answer::Found(text.to_owned())), by_asker, ..full() };
+        let rests_on = vec![Question::Made(())];
+        Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
+    };
+    let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
+        (Question::Own(..), None) => made(all.get(), true, true),
+        (Question::Own(..), Some(_)) => made("x", false, says.get()),
+        _ => yes(question),
+    };
+    let run = |name: &str| done(name, vec![got(own("who gives", "C"), "x")]);
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    all.set("x y z");
+    for (says_it, asked) in [(false, 1), (false, 2), (true, 3), (true, 3)] {
+        says.set(says_it);
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+        assert_eq!(asked_for_an_asker(&plugin), asked, "the two answers belong together only where both say it");
+    }
+}
+
+#[test]
+fn an_older_record_whose_questions_no_newer_one_has_is_found_for_an_asker() {
+    let scratch = Scratch::new();
+    let way = Cell::new("left");
+    let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
+        (Question::Own(..), None) => by_asker(),
+        (Question::Own(_, of), Some(_)) => found(if of == "way" { way.get() } else { "x" }),
+        _ => yes(question),
+    };
+    let run = |name: &str| done(name, vec![got(own("q", "way"), way.get()), got(own("q", way.get()), "x")]);
+    let mut plugin = Closures::new(vec![asker("u", "A")], answer, run);
+    scratch.drive(&mut plugin);
+    way.set("right");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &own("q", "way")));
+    way.set("left");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "only the older record asks what is on the left");
+}
+
+#[test]
+fn units_whose_records_no_one_can_use_do_not_run_once_for_each_level() {
+    for (makes_a_name, most) in [(false, 1), (true, 2)] {
+        let scratch = Scratch::new();
+        scratch.write("data/first", "");
+        let names: Vec<String> = (0..8).map(|level| format!("s{level}")).collect();
+        let units = names.iter().enumerate().map(|(level, name)| match level {
+            0 => unit(name),
+            _ => needs(name, &[&names[level - 1]]),
+        });
+        let run = |name: &str| {
+            let path = format!("data/{name}");
+            scratch.write(&path, name);
+            let mut ran = with_path(done(name, vec![Asked::Alone(Question::Dir(String::new()))]), "text", &path);
+            // The listing of the root is another one for all that ran before this.
+            if makes_a_name && name == "s7" {
+                scratch.write("new", "");
+            }
+            ran.complete = Complete::No("a reason".to_owned());
+            ran
+        };
+        let mut plugin = Closures::new(units.collect(), |_, asked| yes(asked), run);
+        for _ in 0..2 {
+            plugin.started.borrow_mut().clear();
+            assert!(scratch.drive(&mut plugin).values().all(End::is_good));
+            let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|unit| unit.unit.clone()).collect();
+            for name in &names {
+                let count = started.iter().filter(|one| *one == name).count();
+                assert!((1..=most).contains(&count), "{name} ran {count} times: {started:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_check_asks_for_the_units_before_anything_else() {
+    let scratch = Scratch::new();
+    let question = own("text", "in");
+    let listed = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| {
+        listed.set(listed.get() || matches!(asked, Question::Units(None)));
+        match asked {
+            _ if *asked != question => yes(asked),
+            // It learns from its units what this is.
+            _ if listed.get() => layer("1", &[]),
+            _ => Given::Answer(Answer::Unknown),
+        }
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "1")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    listed.set(false);
+    assert_eq!(scratch.engine(&mut plugin).check().unwrap(), (1, Vec::new()));
 }

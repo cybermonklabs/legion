@@ -146,7 +146,7 @@ pub struct Store {
 impl Store {
     /// Opens the directory, and makes it if it is not there.
     pub fn open(dir: &Path) -> Result<Self> {
-        for part in ["records", "objects", "withdrawals", "scratch", "halves"] {
+        for part in ["records", "objects", "withdrawals", "scratch", "halves", "originals"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
         let layers = dir.join("layers");
@@ -499,6 +499,35 @@ impl Store {
         let restored = self.restore_beside(content, path, &beside);
         remove(&note)?;
         restored
+    }
+
+    /// Keeps the content of a file of the project that is changed for a check. Gives where, to be removed once the file is as
+    /// it was.
+    pub fn keep_original(&self, path: &Path, content: &[u8]) -> Result<PathBuf> {
+        let name = path.as_os_str().as_bytes();
+        let note = self.dir.join("originals").join(world::digest(name));
+        self.replace(&note, &[&(name.len() as u64).to_le_bytes()[..], name, content].concat())?;
+        Ok(note)
+    }
+
+    /// Puts the files of this project back that a check changed and that it could not put back, because it was killed.
+    pub fn put_back(&self, root: &Path) -> Result<()> {
+        let dir = self.dir.join("originals");
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let note = entry.on(dir.display())?.path();
+            let bytes = fs::read(&note).on(note.display())?;
+            let read = || {
+                let (size, rest) = bytes.split_first_chunk::<8>()?;
+                rest.split_at_checked(usize::try_from(u64::from_le_bytes(*size)).ok()?)
+            };
+            let (name, content) = read().ok_or_else(|| Error::new(format!("{} is cut short", note.display())))?;
+            let path = Path::new(OsStr::from_bytes(name));
+            if path.starts_with(root) {
+                fs::write(path, content).on(path.display())?;
+                remove(&note)?;
+            }
+        }
+        Ok(())
     }
 
     /// Removes what engines left in this project that were killed while they put an output back.

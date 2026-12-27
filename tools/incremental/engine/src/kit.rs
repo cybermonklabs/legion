@@ -1,0 +1,172 @@
+//! Finds a value that a plug-in read itself and handed to a unit with no question for it.
+//!
+//! Where the client accepts `plug-in`, what the plug-in's own processes used outside the units counts for no unit, and the
+//! record says so. The recorder still has the list. Each file of it is changed in turn; what the engine keeps then has to be
+//! what a new run gives.
+
+use crate::drive::{Rerun, drive, rerun};
+use crate::engine::Engine;
+use crate::message::{Answer, Question};
+use crate::plugin::Program;
+use crate::store::{Maker, Store};
+use crate::world::World;
+use crate::{On, Result};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A way to change a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The last digit is another one, so that a value changes and the form stays.
+    Digit,
+    /// It has one more line.
+    Line,
+    /// It is empty.
+    Empty,
+}
+
+impl Change {
+    const ALL: [Self; 3] = [Self::Digit, Self::Line, Self::Empty];
+
+    /// What it does, for a reader.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Digit => "its last digit is another one",
+            Self::Line => "it has one more line",
+            Self::Empty => "it is empty",
+        }
+    }
+
+    /// The changed content, or `None` where this changes nothing.
+    fn of(self, content: &[u8]) -> Option<Vec<u8>> {
+        let mut changed = content.to_vec();
+        match self {
+            Self::Digit => {
+                let at = changed.iter().rposition(u8::is_ascii_digit)?;
+                changed[at] = if changed[at] == b'9' { b'8' } else { changed[at] + 1 };
+            }
+            Self::Line => changed.extend_from_slice(b"\nincremental-check\n"),
+            Self::Empty => changed.clear(),
+        }
+        (changed != content).then_some(changed)
+    }
+}
+
+/// A unit that was kept although a file changed that it depends on.
+#[derive(Debug)]
+pub struct Missed {
+    /// The file, which only the plug-in's own processes read.
+    pub file: String,
+    /// How it was changed.
+    pub change: Change,
+    /// The unit, with what was kept and what it gives.
+    pub unit: Rerun,
+}
+
+/// What the kit did.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// The files that it changed.
+    pub files: BTreeSet<String>,
+    /// How many units it ran again that the engine had kept.
+    pub units: usize,
+    /// Each unit that was kept wrongly.
+    pub missed: Vec<Missed>,
+    /// The changes with which the plug-in did not run to its end, each with why. It saw them, so none is a wrong keep.
+    pub stopped: Vec<(String, Change, String)>,
+}
+
+/// Puts a file back when it goes away. The last is where the store has the file, for an engine that is killed before that.
+struct Put<'a>(&'a Path, Vec<u8>, fs::Metadata, PathBuf);
+
+impl Drop for Put<'_> {
+    fn drop(&mut self) {
+        // The same bytes under the old time: nothing of the project is another one afterwards.
+        if fs::write(self.0, &self.1).is_ok() {
+            let _ = fs::remove_file(&self.3);
+        }
+        if let (Ok(time), Ok(file)) = (self.2.modified(), fs::File::options().write(true).open(self.0)) {
+            let _ = file.set_modified(time);
+        }
+    }
+}
+
+/// Changes up to `count` files that only the plug-in's own processes used, one at a time, and looks if each unit that the
+/// engine keeps then is what a new run gives. `open` gives the store and the world anew, and `start` a watched plug-in.
+///
+/// It writes to the files of the project and puts them back, and it withdraws the records that it finds wrong. Give it a
+/// copy of the project and a store of its own. Where it is killed, [`Store::put_back`] puts the file back.
+pub fn change_what_the_plug_in_read(
+    open: &mut dyn FnMut() -> Result<(World, Store)>,
+    start: &mut dyn FnMut(&World, &mut Store) -> Result<Program>,
+    maker: &Maker,
+    count: usize,
+    jobs: usize,
+) -> Result<Report> {
+    let mut report = Report::default();
+    let used = {
+        let (world, mut store) = open()?;
+        let mut plugin = start(&world, &mut store)?;
+        let mut engine = Engine::new(world, store, Some(&mut plugin), maker.clone())?;
+        drive(&mut engine, &[], jobs)?;
+        drop(engine);
+        let used = plugin.beside();
+        plugin.end()?;
+        used
+    };
+    let files = used.into_iter().filter_map(|(question, answer)| match (question, answer) {
+        // A path that is not below the root is no file of the project.
+        (Question::File(path), Answer::Found(_)) if !path.starts_with('/') => Some(path),
+        _ => None,
+    });
+    let files: BTreeSet<String> = files.collect();
+    for file in files.into_iter().take(count) {
+        for change in Change::ALL {
+            let (world, mut store) = open()?;
+            let at: PathBuf = world.place(&file);
+            let Ok(there) = fs::metadata(&at) else { continue };
+            if !there.is_file() {
+                continue;
+            }
+            let content = fs::read(&at).on(at.display())?;
+            let Some(changed) = change.of(&content) else { continue };
+            let original = store.keep_original(&at, &content)?;
+            let _put = Put(&at, content, there, original);
+            fs::write(&at, changed).on(at.display())?;
+            report.files.insert(file.clone());
+            // The plug-in starts anew each time, since it can have read the file only once.
+            let done = start(&world, &mut store).and_then(|mut plugin| {
+                let mut engine = Engine::new(world, store, Some(&mut plugin), maker.clone())?;
+                drive(&mut engine, &[], jobs)?;
+                let done = rerun(&mut engine, &[], usize::MAX, jobs)?;
+                drop(engine);
+                plugin.end()?;
+                Ok(done)
+            });
+            match done {
+                Ok((units, differ)) => {
+                    report.units += units;
+                    let missed = differ.into_iter().map(|unit| Missed { file: file.clone(), change, unit });
+                    report.missed.extend(missed);
+                }
+                Err(error) => report.stopped.push((file.clone(), change, error.to_string())),
+            }
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Change;
+
+    #[test]
+    fn each_change_changes_something() {
+        assert_eq!(Change::Digit.of(b"a: 19\n"), Some(b"a: 18\n".to_vec()));
+        assert_eq!(Change::Digit.of(b"a: 11\n"), Some(b"a: 12\n".to_vec()));
+        assert_eq!(Change::Digit.of(b"a\n"), None);
+        assert_eq!(Change::Empty.of(b""), None);
+        assert!(Change::ALL.iter().all(|change| change.of(b"1").is_some_and(|changed| changed != b"1")));
+    }
+}

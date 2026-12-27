@@ -1,12 +1,16 @@
 //! A plug-in, and the program that is one.
 
-use crate::message::{Asked, Do, Full, Given, Handed, Named, Part, Question, Ran, Reply, Request, SPEAKS};
+use crate::message::{
+    Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply,
+    Request, SPEAKS,
+};
+use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
+use crate::world::Stamps;
 use crate::{Error, On, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Instant;
 
@@ -23,6 +27,10 @@ pub trait Plugin {
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
     /// rested on before.
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>>;
+    /// Today's answers for several askers, for each in the order of its questions.
+    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
+        asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
+    }
     /// Asks it to run these units.
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
     /// The next thing that it says of the units that run. `None` where it says nothing until then.
@@ -40,6 +48,10 @@ pub enum Event {
     Shared(String, Vec<Asked>),
     /// A unit ended.
     Ran(Ran),
+    /// A unit ended, and the engine itself saw what it used, which comes beside it.
+    Watched(Ran, Vec<Asked>),
+    /// Digests of files that the engine did not have.
+    Stamps(Stamps),
     /// Nothing more comes for this request.
     Done(u64),
 }
@@ -113,8 +125,9 @@ impl Names {
 pub struct Program {
     command: Vec<OsString>,
     root: PathBuf,
-    process: Child,
-    to: Option<BufWriter<ChildStdin>>,
+    starter: Box<dyn Start>,
+    process: Box<dyn Started>,
+    to: Option<BufWriter<Box<dyn Write>>>,
     from: Receiver<Result<Reply>>,
     events: VecDeque<Event>,
     open: HashMap<u64, HashSet<String>>,
@@ -123,17 +136,24 @@ pub struct Program {
     name: String,
     version: String,
     takes: usize,
+    askers: bool,
     ended: u64,
 }
 
 impl Program {
-    /// Starts the program in `root` and waits for its first line.
+    /// Starts the program in `root` and waits for its first line. Nobody watches what it does.
     pub fn start(command: Vec<OsString>, root: PathBuf) -> Result<Self> {
-        let (process, to, from) = spawn(&command, &root)?;
+        Self::start_with(Box::new(Plain), command, root)
+    }
+
+    /// The same, started in this way.
+    pub fn start_with(mut starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
+        let (process, to, from) = spawn(&mut *starter, &command, &root)?;
         let name = command[0].display().to_string();
         let mut plugin = Self {
             command,
             root,
+            starter,
             process,
             to: Some(to),
             from,
@@ -144,6 +164,7 @@ impl Program {
             name,
             version: String::new(),
             takes: 1,
+            askers: false,
             ended: 0,
         };
         plugin.greet()?;
@@ -152,8 +173,8 @@ impl Program {
 
     fn greet(&mut self) -> Result<()> {
         match self.next(None)? {
-            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers }) => {
-                (self.name, self.version, self.takes) = (name, version, takes.max(1));
+            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers }) => {
+                (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
                 self.sent = numbers.then(HashMap::new);
                 Ok(())
             }
@@ -164,11 +185,18 @@ impl Program {
         }
     }
 
+    /// What the program itself used, and counts for no unit ([`Started::beside`]).
+    pub fn beside(&mut self) -> Vec<(Question, Answer)> {
+        self.process.beside()
+    }
+
     /// Lets the program end, and says if it failed.
     pub fn end(mut self) -> Result<()> {
         self.to = None;
-        let status = self.process.wait().on(format_args!("plug-in {}", self.name))?;
-        if status.success() { Ok(()) } else { Err(self.wrong(&format!("it ended with {status}"))) }
+        match self.process.wait()? {
+            None => Ok(()),
+            Some(how) => Err(self.wrong(&format!("it ended with {how}"))),
+        }
     }
 
     fn wrong(&self, what: &str) -> Error {
@@ -203,7 +231,8 @@ impl Program {
                     return Err(self.wrong(&format!("it says that {} ended, which does not run", ran.unit)));
                 }
                 self.ended += 1;
-                Event::Ran(self.said.ran(ran)?)
+                let ran = self.said.ran(ran)?;
+                self.watched(ran)
             }
             Reply::Done(id) => match self.open.remove(&id) {
                 None => return Err(self.wrong(&format!("no request that is open has the number {id}"))),
@@ -219,11 +248,82 @@ impl Program {
         Ok(None)
     }
 
+    /// Adds what the engine saw of a unit that ended, if it watched.
+    fn watched(&mut self, mut ran: Ran) -> Event {
+        // A unit for which no process did anything, such as one that only says which units there are. Its record says that
+        // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.
+        if ran.observed_by == Some(Observer::PlugIn) && !self.process.is_marked(&ran.unit) {
+            return Event::Ran(ran);
+        }
+        let made = |output: &Output| match output {
+            Output::Path(path) => Some(self.root.join(path)),
+            Output::Text(_) => None,
+        };
+        let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
+        let parts: Vec<PathBuf> =
+            ran.parts.iter().flat_map(|part| &part.files).map(|path| self.root.join(path)).collect();
+        let Some(seen) = self.process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
+        let asked =
+            |used: Vec<(Question, Answer)>| used.into_iter().map(|(question, answer)| Asked::Got(question, answer));
+        self.events.push_back(Event::Stamps(seen.stamps));
+        for (name, used) in seen.lists {
+            self.events.push_back(Event::Shared(name, asked(used).collect()));
+        }
+        let mut own: Vec<Asked> = asked(seen.own).collect();
+        ran.shared.extend(seen.names);
+        // The recorder names a file by its path from the root.
+        for file in ran.parts.iter_mut().flat_map(|part| &mut part.files) {
+            if let Some(below) = Path::new(&*file).strip_prefix(&self.root).ok().and_then(Path::to_str) {
+                *file = below.to_owned();
+            }
+        }
+        // For a file the questions beside it stand. For all below a directory only the word of the plug-in does, so the
+        // client has to accept that, and the record says it. What is gone by now can have been a directory.
+        for path in ran.parts.iter().flat_map(|part| &part.files).filter(|path| !self.root.join(path).is_file()) {
+            let what = Question::Accepted(format!("{PLUG_IN}: it answers for all below {path}"));
+            own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
+        }
+        ran.complete = match (ran.complete, seen.missing) {
+            // The plug-in knows of something that nobody can see.
+            (Complete::No(why), _) => Complete::No(why),
+            (_, Some(why)) => Complete::No(why),
+            (_, None) => Complete::Yes,
+        };
+        if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran, own) }
+    }
+
     fn ask(&mut self, request: &Request) -> Result<()> {
         let name = &self.name;
         let to = self.to.as_mut().ok_or_else(|| Error::new(format!("plug-in {name}: it was told to end")))?;
         serde_json::to_writer(&mut *to, request).on(format_args!("plug-in {name}"))?;
         to.write_all(b"\n").and_then(|()| to.flush()).on(format_args!("plug-in {name}"))
+    }
+
+    /// Asks this, which has so many questions. `new` holds those of them that get their numbers now.
+    fn answers(&mut self, new: Vec<Question>, request: &Request, count: usize) -> Result<Vec<Given>> {
+        if !new.is_empty() {
+            self.ask(&Request::Names(new))?;
+        }
+        while let Ok(said) = self.from.try_recv() {
+            let said = said.map_err(|error| self.wrong(&error.to_string()))?;
+            if self.take(said)?.is_some() {
+                return Err(self.wrong("it said something that nobody asked"));
+            }
+        }
+        self.ask(request)?;
+        loop {
+            let Some(reply) = self.next(None)? else { continue };
+            match self.take(reply)? {
+                None => {}
+                Some(Reply::Answers(answers)) if answers.len() == count => {
+                    return answers.into_iter().map(|given| self.said.given(given)).collect();
+                }
+                Some(Reply::Answers(answers)) => {
+                    return Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())));
+                }
+                Some(_) => return Err(self.wrong("it did not answer `answer` with `answers`")),
+            }
+        }
     }
 
     fn named(sent: &mut Option<HashMap<Question, usize>>, new: &mut Vec<Question>, question: Question) -> Named {
@@ -265,29 +365,23 @@ impl Plugin for Program {
             Handed { question, value: one.value, file: one.file }
         });
         let values = values.collect();
-        if !new.is_empty() {
-            self.ask(&Request::Names(new))?;
+        self.answers(new, &Request::Answer { asker: asker.map(str::to_owned), questions, values }, count)
+    }
+
+    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
+        if !self.askers {
+            return asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect();
         }
-        while let Ok(said) = self.from.try_recv() {
-            let said = said.map_err(|error| self.wrong(&error.to_string()))?;
-            if self.take(said)?.is_some() {
-                return Err(self.wrong("it said something that nobody asked"));
-            }
-        }
-        self.ask(&Request::Answer { asker: asker.map(str::to_owned), questions, values })?;
-        loop {
-            let Some(reply) = self.next(None)? else { continue };
-            match self.take(reply)? {
-                None => {}
-                Some(Reply::Answers(answers)) if answers.len() == count => {
-                    return answers.into_iter().map(|given| self.said.given(given)).collect();
-                }
-                Some(Reply::Answers(answers)) => {
-                    return Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())));
-                }
-                Some(_) => return Err(self.wrong("it did not answer `answer` with `answers`")),
-            }
-        }
+        let counts: Vec<usize> = asks.iter().map(|one| one.questions.len()).collect();
+        let mut new = Vec::new();
+        let mut named = |question| Self::named(&mut self.sent, &mut new, question);
+        let asks = asks.into_iter().map(|one| {
+            let questions = one.questions.into_iter().map(&mut named).collect();
+            Asker { asker: one.asker, questions }
+        });
+        let asks = asks.collect();
+        let mut given = self.answers(new, &Request::AnswerMany(asks), counts.iter().sum())?.into_iter();
+        Ok(counts.into_iter().map(|count| given.by_ref().take(count).collect()).collect())
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
@@ -308,9 +402,8 @@ impl Plugin for Program {
     }
 
     fn restart(&mut self) -> Result<()> {
-        let _ = self.process.kill();
-        self.process.wait().on(format_args!("plug-in {}", self.name))?;
-        let (process, to, from) = spawn(&self.command, &self.root)?;
+        self.process.kill();
+        let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
         (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
         let before = (self.name.clone(), self.version.clone());
@@ -323,19 +416,15 @@ impl Plugin for Program {
     }
 }
 
-fn spawn(command: &[OsString], root: &Path) -> Result<(Child, BufWriter<ChildStdin>, Receiver<Result<Reply>>)> {
-    let [program, arguments @ ..] = command else {
+/// A program that runs, what goes to it, and what it says.
+type Running = (Box<dyn Started>, BufWriter<Box<dyn Write>>, Receiver<Result<Reply>>);
+
+fn spawn(starter: &mut dyn Start, command: &[OsString], root: &Path) -> Result<Running> {
+    let [program, ..] = command else {
         return Err(Error::new("no plug-in is given: put its command after --"));
     };
-    let mut process = Command::new(program)
-        .args(arguments)
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .on(format_args!("the plug-in {}", program.display()))?;
-    let pipes = process.stdin.take().zip(process.stdout.take());
-    let (to, from) = pipes.ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
+    let mut process = starter.start(command, root).on(format_args!("the plug-in {}", program.display()))?;
+    let (to, from) = process.pipes().ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
     let (say, said) = channel();
     std::thread::spawn(move || {
         for reply in replies(from) {
@@ -347,7 +436,7 @@ fn spawn(command: &[OsString], root: &Path) -> Result<(Child, BufWriter<ChildStd
     Ok((process, BufWriter::new(to), said))
 }
 
-fn replies(from: ChildStdout) -> impl Iterator<Item = Result<Reply>> {
+fn replies(from: impl Read) -> impl Iterator<Item = Result<Reply>> {
     BufReader::new(from).split(b'\n').map(|line| {
         let line = line.on("its output")?;
         serde_json::from_slice(&line).map_err(|error| {
@@ -360,8 +449,7 @@ fn replies(from: ChildStdout) -> impl Iterator<Item = Result<Reply>> {
 impl Drop for Program {
     fn drop(&mut self) {
         if self.to.is_some() {
-            let _ = self.process.kill();
-            let _ = self.process.wait();
+            self.process.kill();
         }
     }
 }

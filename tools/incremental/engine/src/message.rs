@@ -126,6 +126,13 @@ pub enum Question {
     Tree(String),
     /// `{"variable": "NAME"}`: an environment variable. The engine answers it.
     Variable(String),
+    /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
+    /// (the kernel), `cpus` (how many the process may use), `memory` (how much it is given), `identity` (its user, its groups
+    /// and its umask), `limits`, and `interfaces` (of the network). The engine answers it.
+    Host(String),
+    /// `{"accepted": "host: cpus"}`: something that a run used, and that the engine could not see or does not compare,
+    /// because the client accepts that. The engine answers it, with a text for as long as the client still accepts it.
+    Accepted(String),
     /// `{"program": "name"}`: the file that `PATH` gives for this name, and its content. The engine answers it.
     Program(String),
     /// `{"output": ["unit", "name"]}`: an output of a unit. The engine answers it.
@@ -220,6 +227,9 @@ pub enum Request {
         /// rested on before, and of what the plug-in asked for with [`Given::First`].
         values: Vec<Handed<Named>>,
     },
+    /// The same for several askers at once, without values. The reply is one [`Reply::Answers`], with the answers for the
+    /// first asker, then those for the second. Only a plug-in that says `askers` gets such a request.
+    AnswerMany(Vec<Asker<Named>>),
     /// Do the work of these units. The reply is any number of [`Reply::Facts`], [`Reply::Shared`] and [`Reply::Ran`]
     /// lines, with one `ran` for each unit as soon as it ends, and then [`Reply::Done`]. Several such requests can be open.
     Run {
@@ -228,6 +238,16 @@ pub enum Request {
         /// Any units that are ready. None of them needs another one of them.
         units: Vec<Do>,
     },
+}
+
+/// `{"asker": …, "questions": […]}`: what is asked for one asker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asker<Q = Question> {
+    /// Who asks: [`Unit::asker`].
+    pub asker: String,
+    /// What is asked.
+    pub questions: Vec<Q>,
 }
 
 /// A value that the engine hands back: `{"question": …, "value": …}` or `{"question": …, "file": "…"}`.
@@ -287,6 +307,9 @@ pub enum Reply {
         /// Whether the engine says questions by their numbers.
         #[serde(default)]
         numbers: bool,
+        /// Whether one request may hold the questions of several askers ([`Request::AnswerMany`]).
+        #[serde(default)]
+        askers: bool,
     },
     /// The next questions of the plug-in that have numbers.
     Names(Vec<Question>),
@@ -377,11 +400,12 @@ pub enum Asked<Q = Question> {
     Alone(Question),
 }
 
-/// Files that a process opened and used only in part.
+/// Files that a process opened and used only in part, or directories whose files the plug-in answers for, such as its own
+/// memory of earlier runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part<Q = Question> {
-    /// Their paths.
+    /// Their paths. That of a directory stands for all that is below it.
     pub files: Vec<String>,
     /// The questions that stand for them all. They count for the unit, and the content of a file as a whole does not.
     pub asked: Vec<Asked<Q>>,
