@@ -5,7 +5,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"log"
 	"maps"
@@ -55,7 +54,7 @@ const (
 )
 
 func runReplaySeed(args []string) error {
-	fs := flag.NewFlagSet("replay-seed", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-seed", "-bundle <dir> -db <name> [flags]", "Recreates a replay bundle's initial state through the Dispatch API. Resumes using public.loadtest_replay_ids.\nThe stack defaults to $LOADTEST_ROOT/stack.json. Use -ops-log for a CSV of writes.")
 	var df dbFlags
 	df.register(fs)
 	bundleDir := fs.String("bundle", "", "replay bundle directory")
@@ -63,7 +62,7 @@ func runReplaySeed(args []string) error {
 	workers := fs.Int("workers", 3, "issues seeded in parallel")
 	opsLog := fs.String("ops-log", "", "CSV file with one row per write")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the fallback-anchor and file-byte generators")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -105,7 +104,7 @@ func runReplaySeed(args []string) error {
 	s := &replaySeeder{
 		b: b, api: newAPI(ep.dispatch, ep.token, *workers*2+2), pool: pool, rngSeed: *rngSeed,
 		dispatchPID: ep.pids["dispatch"], workers: *workers,
-		lg: log.New(os.Stderr, "replay-seed ", log.LstdFlags), start: time.Now(),
+		lg: newLogger("replay-seed"), start: time.Now(),
 		marks: map[string]int{}, counts: map[string]int{}, rules: map[string]int{}, skipped: map[string]int{},
 	}
 	if *opsLog != "" {
@@ -275,7 +274,7 @@ func jsonBody(v any) rawBody {
 	return rawBody{"application/json", b}
 }
 
-func actorOf(a *replayActor) (who, map[string]any, error) {
+func actorOf(a *servedActor) (who, map[string]any, error) {
 	if a == nil {
 		return who{}, sessionActor(replaySeedActorID), nil
 	}
@@ -381,15 +380,14 @@ func (s *replaySeeder) addMark(docID string, n int) {
 	s.mu.Unlock()
 }
 
+type createdAnswer struct {
+	ID       string          `json:"id"`
+	Artifact *servedArtifact `json:"artifact"`
+	Ask      *servedAsk      `json:"ask"`
+}
+
 func idOf(body []byte) string {
-	type withID struct {
-		ID string `json:"id"`
-	}
-	var r struct {
-		ID       string  `json:"id"`
-		Artifact *withID `json:"artifact"`
-		Ask      *withID `json:"ask"`
-	}
+	var r createdAnswer
 	_ = json.Unmarshal(body, &r)
 	switch {
 	case r.ID != "":
@@ -424,10 +422,7 @@ func (s *replaySeeder) createIssue(ctx context.Context, p seedIssuePlan) error {
 	if err != nil {
 		return err
 	}
-	var created struct {
-		Key               string `json:"key"`
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
+	var created servedIssue
 	if err := json.Unmarshal(res, &created); err != nil || created.Key == "" {
 		return fmt.Errorf("issue-create %s: undecodable response (%d bytes)", p.Key, len(res))
 	}
@@ -509,7 +504,7 @@ type issueDoc struct {
 
 func blockSteps(is *replayIssue, a *replayArtifact) (steps []askStep, versions []int) {
 	for i, ask := range is.Asks {
-		if ask.BlockID == nil || ask.BlockArtifactID == nil || *ask.BlockArtifactID != a.ID {
+		if doc := ask.blockDocument(); ask.BlockID == nil || doc == nil || *doc != a.ID {
 			continue
 		}
 		if ask.State == "answered" || (ask.State == "resolved" && ask.Answer != nil) {
@@ -868,10 +863,7 @@ func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pa
 	if !res.ok() {
 		return nil, &seedError{step: "blocks-read", logged: d.a.ID, status: res.status, code: errorCode(res.body)}
 	}
-	var blocks []struct {
-		ID   string `json:"id"`
-		From int    `json:"from"`
-	}
+	var blocks []servedArtifactBlock
 	if err := json.Unmarshal(res.body, &blocks); err != nil {
 		return nil, fmt.Errorf("blocks-read %s: undecodable response", d.a.ID)
 	}
@@ -1113,7 +1105,7 @@ func (s *replaySeeder) mapCreated(ctx context.Context, kind, logged string, res 
 	return s.ids.put(ctx, kind, logged, local)
 }
 
-func (s *replaySeeder) choose(d *issueDoc, logged string, a *replayAnchor, skipLogged bool) anchorChoice {
+func (s *replaySeeder) choose(d *issueDoc, logged string, a *servedAnchor, skipLogged bool) anchorChoice {
 	blockID := ""
 	if a.BlockID != nil {
 		blockID = *a.BlockID
@@ -1136,7 +1128,7 @@ func (s *replaySeeder) recordAnchor(ctx context.Context, kind, logged, local str
 	return nil
 }
 
-func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueDoc, logged string, a *replayAnchor, w who, path string, body map[string]any) (string, error) {
+func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueDoc, logged string, a *servedAnchor, w who, path string, body map[string]any) (string, error) {
 	rowKind, fallbackKind := idComment, idFallbackComment
 	if kind == "ask" {
 		rowKind, fallbackKind = idAsk, idFallbackAsk

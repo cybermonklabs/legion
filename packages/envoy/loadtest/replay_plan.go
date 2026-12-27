@@ -67,6 +67,16 @@ const (
 
 var replayReadKinds = []string{rkRead, rkDocRead, rkCommentRef, rkSearch}
 
+const (
+	replayReadEventLimit = 10
+	replaySearchLimit    = 20
+)
+
+var (
+	replayReadEventPath = fmt.Sprintf("/api/v1/issues/{key}/events?after={after}&limit=%d", replayReadEventLimit)
+	replaySearchPath    = fmt.Sprintf("/api/v1/search?q={q}&project={project}&limit=%d&offset=0", replaySearchLimit)
+)
+
 var replayDerived = map[string]bool{
 	evChildStatus: true, evCommentAnchorRefreshed: true, evCommentReopened: true,
 	evMessageDelivery: true, evMessageAccepted: true, evMessageWithdrawn: true,
@@ -350,7 +360,7 @@ type replayPlanner struct {
 	issueComments map[string][]string
 	snap          map[string]map[string]json.RawMessage
 	stateIssue    map[string]*replayIssue
-	claim         map[string]*replayActor
+	claim         map[string]*servedActor
 	firstSize     map[string]int
 	bornAt        map[string]time.Duration
 	specDefault   int
@@ -368,7 +378,7 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		}},
 		artifacts: map[string]*replayArtifact{}, docs: map[string]*rpDoc{}, issueDocs: map[string][]string{},
 		issueComments: map[string][]string{}, snap: map[string]map[string]json.RawMessage{}, stateIssue: map[string]*replayIssue{},
-		claim: map[string]*replayActor{}, firstSize: map[string]int{}, bornAt: map[string]time.Duration{},
+		claim: map[string]*servedActor{}, firstSize: map[string]int{}, bornAt: map[string]time.Duration{},
 		threadDoc: map[string]string{}, askDoc: map[string]string{}, messages: map[string]bool{},
 	}
 	pl.key = func(k string) bool { return keepIssue(o.rngSeed, k, o.rate) && (o.keys == nil || o.keys[k]) }
@@ -396,8 +406,8 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			}
 		}
 		for _, a := range is.Asks {
-			if a.BlockID != nil && a.BlockArtifactID != nil {
-				pl.askDoc[a.ID] = *a.BlockArtifactID
+			if doc := a.blockDocument(); a.BlockID != nil && doc != nil {
+				pl.askDoc[a.ID] = *doc
 			}
 		}
 		if pl.key(is.Key) {
@@ -429,15 +439,15 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 	for _, ev := range events {
 		switch ev.Type {
 		case evArtifactVersion:
-			var v rpVersion
-			if json.Unmarshal(ev.Payload, &v) == nil && v.Version.Size != nil {
+			var v artifactVersionPayload
+			if decodePayload(ev, &v) == nil && v.Version.Size != nil {
 				if _, ok := pl.firstSize[v.ArtifactID]; !ok {
 					pl.firstSize[v.ArtifactID] = *v.Version.Size
 				}
 			}
 		case evArtifactCreated:
-			var c rpArtifactCreated
-			if json.Unmarshal(ev.Payload, &c) == nil && c.Artifact.Kind == "doc" && len(c.Artifact.Versions) > 0 && c.Artifact.Versions[0].Size != nil {
+			var c artifactCreatedPayload
+			if decodePayload(ev, &c) == nil && c.Artifact.Kind == "doc" && len(c.Artifact.Versions) > 0 && c.Artifact.Versions[0].Size != nil {
 				createdSizes = append(createdSizes, *c.Artifact.Versions[0].Size)
 			}
 		}
@@ -508,8 +518,8 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			readsOn := *ev.IssueKey
 			if ev.Type == evIssueCreated {
 				readsOn = ""
-				var is rpIssueCreated
-				if json.Unmarshal(ev.Payload, &is) == nil && is.Parent != nil {
+				var is servedIssueEventPayload
+				if decodePayload(ev, &is) == nil && is.Parent != nil {
 					readsOn = *is.Parent
 				}
 			}
@@ -639,93 +649,21 @@ func (pl *replayPlanner) doc(id string) (*rpDoc, error) {
 	return d, nil
 }
 
-type rpAnchor struct {
-	ArtifactID string  `json:"artifact_id"`
-	Quote      string  `json:"quote"`
-	BlockID    *string `json:"block_id"`
-}
-
-type rpComment struct {
-	ID        string     `json:"id"`
-	Body      string     `json:"body"`
-	ReplyTo   *string    `json:"reply_to"`
-	AskID     *string    `json:"ask_id"`
-	Anchor    *rpAnchor  `json:"anchor"`
-	DeletedAt *time.Time `json:"deleted_at"`
-}
-
-type rpVersion struct {
-	ArtifactID string  `json:"artifact_id"`
-	Name       string  `json:"name"`
-	Diff       *string `json:"diff"`
-	Version    struct {
-		Named   bool    `json:"named"`
-		Size    *int    `json:"size"`
-		MIME    *string `json:"mime"`
-		Summary *string `json:"summary"`
-	} `json:"version"`
-}
-
-type rpArtifactCreated struct {
-	Artifact struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		Kind     string `json:"kind"`
-		Versions []struct {
-			Size    *int    `json:"size"`
-			MIME    *string `json:"mime"`
-			Summary *string `json:"summary"`
-		} `json:"versions"`
-	} `json:"artifact"`
-}
-
-type rpIssueCreated struct {
-	Title             string       `json:"title"`
-	Parent            *string      `json:"parent"`
-	PrimaryArtifactID string       `json:"primary_artifact_id"`
-	Claim             *replayClaim `json:"claim"`
-}
-
-type rpMessage struct {
-	ID        string     `json:"id"`
-	Body      string     `json:"body"`
-	DeletedAt *time.Time `json:"deleted_at"`
-}
-
-type rpClaimed struct {
-	Claim *replayClaim `json:"claim"`
-}
-
-type rpAsk struct {
-	ID            string            `json:"id"`
-	Question      string            `json:"question"`
-	Kind          string            `json:"kind"`
-	Options       []replayAskOption `json:"options"`
-	Multiple      bool              `json:"multiple"`
-	Urgency       string            `json:"urgency"`
-	Anchor        *rpAnchor         `json:"anchor"`
-	BlockID       *string           `json:"block_id"`
-	BlockArtifact *struct {
-		ID string `json:"id"`
-	} `json:"block_artifact"`
-	Answer     *replayAskAnswer `json:"answer"`
-	Resolution *struct {
-		Kind   string `json:"kind"`
-		Reason string `json:"reason"`
-	} `json:"resolution"`
-}
-
 var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "due_date", "external_links"}
 
-func actorFor(a replayActor) (person string, actor map[string]any) {
+func actorFor(a servedActor) (person string, actor map[string]any) {
 	if a.Kind == "user" {
 		return a.ID, nil
 	}
 	actor = map[string]any{"kind": "session", "id": a.ID}
 	if a.Origin != nil {
-		actor["origin"] = a.Origin
+		actor["origin"] = sentOrigin(*a.Origin)
 	}
 	return "", actor
+}
+
+func sentOrigin(o servedActorOrigin) *servedActorOrigin {
+	return &servedActorOrigin{SessionTitle: o.SessionTitle, Machine: o.Machine, Cwd: o.Cwd}
 }
 
 func issueRef(key string) replayRef { return replayRef{Kind: idIssue, Logged: key} }
@@ -747,8 +685,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 	eid := strconv.FormatInt(ev.ID, 10)
 	switch ev.Type {
 	case evCommentCreated:
-		c, err := decodePayload[rpComment](ev)
-		if err != nil {
+		var c servedCommentEventPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		if c.DeletedAt != nil {
@@ -797,8 +735,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		pl.issueComments[key] = append(pl.issueComments[key], c.ID)
 		pl.bornAt[c.ID] = offset
 	case evArtifactVersion:
-		v, err := decodePayload[rpVersion](ev)
-		if err != nil {
+		var v artifactVersionPayload
+		if err := decodePayload(ev, &v); err != nil {
 			return nil, "", err
 		}
 		if ev.Actor.Kind == "user" {
@@ -866,10 +804,12 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		d.text, d.size = next, size
 	case evIssueUpdated, evIssueClosed:
-		cur, err := decodePayload[map[string]json.RawMessage](ev)
-		if err != nil {
+		var cur map[string]json.RawMessage
+		if err := decodePayload(ev, &cur); err != nil {
 			return nil, "", err
 		}
+		var is servedIssueEventPayload
+		typed := decodePayload(ev, &is) == nil
 		prev := pl.snap[key]
 		if prev == nil {
 			prev = stateSnapshot(pl.stateIssue[key])
@@ -885,13 +825,9 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			if sameJSON(was, now) {
 				continue
 			}
-			if f == "parent" {
-				var p *string
-				_ = json.Unmarshal(now, &p)
-				if p != nil {
-					body[f] = issueRef(*p)
-					continue
-				}
+			if f == "parent" && typed && is.Parent != nil {
+				body[f] = issueRef(*is.Parent)
+				continue
 			}
 			body[f] = nullIfEmpty(now)
 			if f == "blocked_by" {
@@ -914,16 +850,15 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		act.Stages = [][]*replayReq{{getIssue(key)}, {{Method: "PATCH", Path: "/api/v1/issues/{key}", Params: keyParams(key), Person: person, Body: body}}}
 		pl.snap[key] = cur
-		var c rpClaimed
-		if json.Unmarshal(ev.Payload, &c) == nil {
+		if typed {
 			pl.claim[key] = nil
-			if c.Claim != nil {
-				pl.claim[key] = &c.Claim.Actor
+			if is.Claim != nil {
+				pl.claim[key] = &is.Claim.Actor
 			}
 		}
 	case evIssueCreated:
-		is, err := decodePayload[rpIssueCreated](ev)
-		if err != nil {
+		var is servedIssueEventPayload
+		if err := decodePayload(ev, &is); err != nil {
 			return nil, "", err
 		}
 		act.Kind = rkIssueCreate
@@ -966,14 +901,14 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		pl.issueDocs[key] = append(pl.issueDocs[key], docID)
 		pl.bornAt[docID] = offset
 		var snap map[string]json.RawMessage
-		_ = json.Unmarshal(ev.Payload, &snap)
+		_ = decodePayload(ev, &snap)
 		pl.snap[key] = snap
 		if is.Claim != nil {
 			pl.claim[key] = &is.Claim.Actor
 		}
 	case evArtifactCreated:
-		c, err := decodePayload[rpArtifactCreated](ev)
-		if err != nil {
+		var c artifactCreatedPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		a := c.Artifact
@@ -1015,8 +950,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		pl.issueDocs[key] = append(pl.issueDocs[key], a.ID)
 		pl.bornAt[a.ID] = offset
 	case evCommentResolved:
-		c, err := decodePayload[rpComment](ev)
-		if err != nil {
+		var c servedCommentEventPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		act.Kind = rkResolve
@@ -1027,8 +962,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		act.Stages = [][]*replayReq{{r}}
 		act.Doc = pl.threadDoc[c.ID]
 	case evCommentDeleted:
-		c, err := decodePayload[rpComment](ev)
-		if err != nil {
+		var c servedCommentEventPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		act.Kind = rkCommentDelete
@@ -1039,8 +974,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		act.Stages = [][]*replayReq{{r}}
 		act.Doc = pl.threadDoc[c.ID]
 	case evMessageCreated:
-		m, err := decodePayload[rpMessage](ev)
-		if err != nil {
+		var m model.MessageEventPayload
+		if err := decodePayload(ev, &m); err != nil {
 			return nil, "", err
 		}
 		post := &replayReq{Method: "POST", Path: "/api/v1/issues/{key}/messages", Params: keyParams(key), Person: person,
@@ -1058,8 +993,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			act.Stages = [][]*replayReq{{post}}
 		}
 	case evMessageDeleted:
-		m, err := decodePayload[rpMessage](ev)
-		if err != nil {
+		var m model.MessageEventPayload
+		if err := decodePayload(ev, &m); err != nil {
 			return nil, "", err
 		}
 		if !pl.messages[m.ID] {
@@ -1072,8 +1007,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		act.Stages = [][]*replayReq{{r}}
 	case evAskOpened, evAskAnswered, evAskResolved:
-		a, err := decodePayload[rpAsk](ev)
-		if err != nil {
+		var a servedAskEventPayload
+		if err := decodePayload(ev, &a); err != nil {
 			return nil, "", err
 		}
 		askParams := map[string]replayArg{"id": refArg(replayRef{idAsk, a.ID})}
@@ -1122,8 +1057,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			act.Doc = pl.askDoc[a.ID]
 		}
 	case evIssueClaimed:
-		c, err := decodePayload[rpClaimed](ev)
-		if err != nil {
+		var c servedIssueClaimEventPayload
+		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
 		act.Kind = rkClaim
@@ -1293,7 +1228,7 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 	case rkSearch:
 		h := replayHash(pl.o.rngSeed, "search", eid, strconv.Itoa(j))
 		q := words[h%uint64(len(words))] + "+" + words[(h>>20)%uint64(len(words))]
-		act.Stages = [][]*replayReq{{{Method: "GET", Path: "/api/v1/search?q={q}&project={project}&limit=20&offset=0",
+		act.Stages = [][]*replayReq{{{Method: "GET", Path: replaySearchPath,
 			Params: map[string]replayArg{"q": {Lit: q}, "project": {Lit: url.QueryEscape(pl.p.Project)}}}}}
 		return act
 	}
@@ -1304,7 +1239,7 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 	}
 	act.Stages = [][]*replayReq{
 		{getIssue(key), {Method: "GET", Path: "/api/v1/issues/{key}/references", Params: params}},
-		{{Method: "GET", Path: "/api/v1/issues/{key}/events?after={after}&limit=10", Params: map[string]replayArg{"key": params["key"], "after": {After: true}}}},
+		{{Method: "GET", Path: replayReadEventPath, Params: map[string]replayArg{"key": params["key"], "after": {After: true}}}},
 		last,
 	}
 	return act
@@ -1316,10 +1251,17 @@ type replayPlanOutput struct {
 }
 
 func runReplayPlan(args []string) error {
-	fs := flag.NewFlagSet("replay-plan", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-plan", `-replay-inputs <bundle dir> [flags]
+       loadgen replay-plan -source mix -mix <file> -copy <file> [flags]`, `Prints JSON counts of the actions and requests a replay would send without
+connecting to a stack or downloading a bundle. Use the same -replay-* flags
+and -rng-seed as loadgen run.
+
+With -source mix it counts requests, sessions, polls and live sockets over
+-duration, using the run's saved-mix flags. See replay-plan -source mix -h.
+`)
 	rf := registerReplayFlags(fs)
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the issue sampling, the reads and the upload split")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

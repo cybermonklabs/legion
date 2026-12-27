@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -68,6 +69,7 @@ type liveSocket struct {
 	subs         map[string]*liveSub
 	ending       sync.WaitGroup
 	beforePick   func(socket *liveSocket, takesStream bool)
+	delivery     *events.LiveDelivery
 }
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
@@ -373,11 +375,16 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 	case queuedLiveEvent:
 		select {
 		case <-frame.epoch:
+			frame.live = false
 			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
 			return true
 		default:
 		}
-		if !socket.writeFrame(ctx, frame.wire) {
+		var wire any = frame.wire
+		if frame.live {
+			wire = liveDeliveredFrame{frame: frame.wire, event: frame.position, created: frame.createdAt}
+		}
+		if !socket.writeFrame(ctx, wire) {
 			return false
 		}
 		queued.from.progress.written = frame.position
@@ -400,6 +407,11 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 		socket.closeForCaller(ctx)
 		return false
 	}
+	var delivered int64
+	var created time.Time
+	if fresh, ok := frame.(liveDeliveredFrame); ok {
+		frame, delivered, created = fresh.frame, fresh.event, fresh.created
+	}
 	var relayMillis int64
 	var measured bool
 	if agent, ok := frame.(LiveAgentFrame); ok && agent.timing.closing != 0 {
@@ -416,6 +428,9 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 	if err := socket.conn.WriteMessage(gws.TextMessage, data); err != nil {
 		socket.endReads(0)
 		return false
+	}
+	if delivered != 0 {
+		socket.delivery.Delivered(events.DeliveredSocket, delivered, created, socket.delivery.Now())
 	}
 	if measured && socket.relayLatency != nil {
 		socket.relayLatency.Observe(float64(relayMillis) / 1000)
@@ -455,6 +470,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.caller = actor
 	socket.read, _ = r.Context().Value(liveSocketReadKey{}).(liveSocketRead)
 	socket.beforePick = s.liveWriterBeforePick
+	socket.delivery = s.deps.Events.Delivery()
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
 		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))

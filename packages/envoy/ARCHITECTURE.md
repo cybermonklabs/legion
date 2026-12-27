@@ -27,6 +27,7 @@ The three share one module, which pins their dependency versions, and one image;
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
+  Its HTTP response header `X-Dispatch-Process` identifies the responding process for probes through a load balancer; it proves neither commit nor asynchronous downstream receipt.
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
@@ -128,6 +129,8 @@ The three share one module, which pins their dependency versions, and one image;
   While NATS is up, a rollout whose grant does not admit the inbox keeps the earlier release where the deployment starts the new one first; during an outage a replica that cannot reach NATS has sent no subscription and serves, so the deploy order is the only guard then.
   Health's body reports the current life's state beside whether the connection is up, and neither decides a status.
   The one probe that restarts a process and reads the settled outcome is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
+
+- Every event append is stamped at its commit: `events.Broker.QueueAppend` adds the event to a `store.CommitHook`, which the store's connection tracer runs once Postgres answers the transaction's `COMMIT`, so live delivery's series times an event that no writer hands to `Publish`.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
@@ -282,6 +285,9 @@ The three share one module, which pins their dependency versions, and one image;
 ## Build and deploy
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+
+- The load-test runner uses `docker/loadtest.Dockerfile`, independently of the Envoy server image: a listener candidate tag implies no runner tag.
+  `loadtest/cluster/cluster.sh run-job` requires the runner image by digest.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

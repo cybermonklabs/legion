@@ -1,0 +1,25 @@
+# stub-identity.yaml: the Service the copy's Dispatch signs people in at, loadgen stub-identity,
+# which cluster.sh up starts in the runner pod on every run, with the run's client secret and the
+# answer time up recorded (a sample of production's sign-ins, or the fallback), since production's
+# people sign in with Google, whom no copy may call. Dispatch pods and the runner resolve
+# accounts.google.com to this Service, so both use the configured issuer without changing it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: stub-identity
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: runner
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8445
+    - name: stand-in
+      port: 8445
+      targetPort: 8445

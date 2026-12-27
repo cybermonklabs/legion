@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +39,14 @@ const (
 
 const editorReconnectDelay = time.Second
 
+func hocuspocusFrame(document string, tag uint64, payload []byte) []byte {
+	return encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString(document)
+		e.WriteVarUint(tag)
+		e.WriteRaw(payload)
+	})
+}
+
 type editorConfig struct {
 	editors int
 	rate    float64
@@ -70,6 +77,7 @@ type editorStats struct {
 	relayMs         []float64
 	markers         int
 	markerRelayMs   map[int64][]float64
+	receipts        *phaseReceiptCollector
 }
 
 func newEditorStats() *editorStats {
@@ -114,6 +122,7 @@ type editorConn struct {
 	ydoc    *crdt.Doc
 	client  crdt.ClientID
 	process string
+	writer  string
 	ended   chan struct{}
 
 	writes sync.Mutex
@@ -132,6 +141,7 @@ type editorConn struct {
 type ackWait struct {
 	update   bool
 	inWindow bool
+	receipt  uint64
 }
 
 type sentUpdate struct {
@@ -150,8 +160,12 @@ type connectError struct {
 func (e *connectError) Error() string { return e.reason + ": " + e.err.Error() }
 
 func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st *editorStats) (*editorConn, error) {
+	header, err := personHeader(ctx, url, login)
+	if err != nil {
+		return nil, &connectError{reason: "sign-in", err: err}
+	}
 	dialer := gws.Dialer{HandshakeTimeout: 10 * time.Second}
-	ws, resp, err := dialer.DialContext(ctx, url, http.Header{"X-Dispatch-User": []string{login}})
+	ws, resp, err := dialer.DialContext(ctx, url, header)
 	if err != nil {
 		reason := "dial"
 		if resp != nil {
@@ -160,7 +174,11 @@ func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st 
 		return nil, &connectError{reason: reason, err: err}
 	}
 	ydoc := crdt.New()
-	c := &editorConn{doc: d, stats: st, ws: ws, ydoc: ydoc, client: ydoc.ClientID(), process: resp.Header.Get("X-Dispatch-Process"), ended: make(chan struct{}), cursors: map[*editorConn]int{}}
+	c := &editorConn{doc: d, stats: st, ws: ws, ydoc: ydoc, client: ydoc.ClientID(), process: resp.Header.Get("X-Dispatch-Process"),
+		ended: make(chan struct{}), cursors: map[*editorConn]int{}}
+	if st.receipts != nil {
+		c.writer = "editor:" + login + ":" + d.artifactID
+	}
 	go c.read()
 	auth := encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarUint(hocuspocusAuthToken)
@@ -178,20 +196,23 @@ func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st 
 }
 
 func (c *editorConn) write(tag uint64, payload []byte, ack *ackWait) error {
-	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
-		e.WriteVarString(c.doc.artifactID)
-		e.WriteVarUint(tag)
-		e.WriteRaw(payload)
-	})
+	frame := hocuspocusFrame(c.doc.artifactID, tag, payload)
 	c.writes.Lock()
 	defer c.writes.Unlock()
+	_ = c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if ack != nil {
+		if c.stats.receipts != nil {
+			ack.receipt = c.stats.receipts.begin(c.writer, "websocket", c.process, c.doc.artifactID, time.Now())
+		}
 		c.ackMu.Lock()
 		c.acks = append(c.acks, *ack)
 		c.ackMu.Unlock()
 	}
-	_ = c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return c.ws.WriteMessage(gws.BinaryMessage, frame)
+	err := c.ws.WriteMessage(gws.BinaryMessage, frame)
+	if ack != nil && ack.receipt != 0 {
+		c.stats.receipts.finish(ack.receipt, time.Now(), err)
+	}
+	return err
 }
 
 func (c *editorConn) close() {
@@ -281,12 +302,18 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		if err != nil {
 			return err
 		}
+		if applied > 1 {
+			return fmt.Errorf("invalid sync status %d", applied)
+		}
 		c.ackMu.Lock()
 		var w ackWait
 		if len(c.acks) > 0 {
 			w, c.acks = c.acks[0], c.acks[1:]
 		}
 		c.ackMu.Unlock()
+		if w.receipt != 0 {
+			c.stats.receipts.received(w.receipt, at)
+		}
 		if w.update && w.inWindow {
 			c.stats.add(func(s *editorStats) {
 				if applied == 1 {
@@ -539,17 +566,18 @@ func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 		w.schedules.Add(1)
 		w.all.Go(func() {
 			defer w.schedules.Done()
-			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, 1<<32+uint64(i)))
+			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, instanceStream(editorPositionStreams, i)))
 			updates := 0
-			typing := []rateSegment{{from: st.start, rate: w.cfg.rate}}
-			openLoop(ctx, st.cfg.rngSeed, 3+uint64(i), typing, st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) {
-				word := words[r.IntN(len(words))]
+			st.planEditor(i, func(next time.Time, in bool, word string) bool {
+				if !sleepUntil(ctx, next) {
+					return false
+				}
 				c := current.Load()
 				if c == nil || !c.synced.Load() {
 					if in {
 						w.stats.add(func(s *editorStats) { s.notSent["disconnected"]++ })
 					}
-					return
+					return true
 				}
 				updates++
 				text, marker, number := " "+word, "", int64(0)
@@ -566,39 +594,48 @@ func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 				if in {
 					w.stats.recordSend(err, marker != "")
 				}
+				return true
 			})
 		})
 	}
 }
 
+func (st *step) planEditor(i int, fn func(at time.Time, in bool, word string) bool) {
+	typing := []rateSegment{{from: st.start, rate: st.cfg.editors.rate}}
+	openLoopPlan(st.cfg.rngSeed, instanceStream(editorUpdateStreams, i), typing, st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) bool {
+		return fn(at, in, words[r.IntN(len(words))])
+	})
+}
+
 type editorsSummary struct {
-	Editors                          int              `json:"editors"`
-	RatePerEditor                    float64          `json:"rate_per_editor"`
-	Docs                             int              `json:"docs"`
-	SingleEditorDocs                 []string         `json:"single_editor_docs"`
-	TargetPerS                       float64          `json:"target_per_s"`
-	Sent                             int              `json:"sent"`
-	SentPerS                         float64          `json:"sent_per_s"`
-	Acknowledged                     int              `json:"acknowledged"`
-	Refused                          int              `json:"refused"`
-	NotSent                          map[string]int   `json:"not_sent"`
-	Connects                         int              `json:"connects"`
-	ConnectFailures                  map[string]int   `json:"connect_failures"`
-	ReadOnlyConnections              int              `json:"readonly_connections"`
-	AuthDenied                       int              `json:"auth_denied"`
-	Closes                           map[string]int   `json:"closes"`
-	RelayMs                          stat             `json:"relay_ms"`
-	Markers                          int              `json:"markers"`
-	MarkersFound                     int              `json:"markers_found"`
-	DurableMs                        stat             `json:"durable_ms"`
-	DurableNote                      string           `json:"durable_note,omitempty"`
-	PairedMarkers                    int              `json:"paired_markers"`
-	DeliveryOverStoreMs              stat             `json:"delivery_over_store_ms"`
-	MarkerPairs                      []markerPair     `json:"marker_pairs,omitempty"`
-	MarkerDeliveries                 []markerDelivery `json:"marker_deliveries,omitempty"`
-	MarkersDeliveredNotFound         int              `json:"markers_delivered_not_found"`
-	MarkersDeliveryUnknownNotFound   int              `json:"markers_delivery_unknown_not_found"`
-	MarkersNeitherStoredNorDelivered int              `json:"markers_neither_stored_nor_delivered"`
+	Editors                          int                 `json:"editors"`
+	RatePerEditor                    float64             `json:"rate_per_editor"`
+	Docs                             int                 `json:"docs"`
+	SingleEditorDocs                 []string            `json:"single_editor_docs"`
+	TargetPerS                       float64             `json:"target_per_s"`
+	Sent                             int                 `json:"sent"`
+	SentPerS                         float64             `json:"sent_per_s"`
+	Acknowledged                     int                 `json:"acknowledged"`
+	Refused                          int                 `json:"refused"`
+	NotSent                          map[string]int      `json:"not_sent"`
+	Connects                         int                 `json:"connects"`
+	ConnectFailures                  map[string]int      `json:"connect_failures"`
+	ReadOnlyConnections              int                 `json:"readonly_connections"`
+	AuthDenied                       int                 `json:"auth_denied"`
+	Closes                           map[string]int      `json:"closes"`
+	RelayMs                          stat                `json:"relay_ms"`
+	Markers                          int                 `json:"markers"`
+	MarkersFound                     int                 `json:"markers_found"`
+	DurableMs                        stat                `json:"durable_ms"`
+	DurableNote                      string              `json:"durable_note,omitempty"`
+	PairedMarkers                    int                 `json:"paired_markers"`
+	DeliveryOverStoreMs              stat                `json:"delivery_over_store_ms"`
+	MarkerPairs                      []markerPair        `json:"marker_pairs,omitempty"`
+	MarkerDeliveries                 []markerDelivery    `json:"marker_deliveries,omitempty"`
+	MarkersDeliveredNotFound         int                 `json:"markers_delivered_not_found"`
+	MarkersDeliveryUnknownNotFound   int                 `json:"markers_delivery_unknown_not_found"`
+	MarkersNeitherStoredNorDelivered int                 `json:"markers_neither_stored_nor_delivered"`
+	PhaseReceipts                    *phaseReceiptLedger `json:"phase_receipts,omitempty"`
 }
 
 type markerPair struct {
@@ -670,6 +707,10 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 		TargetPerS: float64(w.cfg.editors) * w.cfg.rate, Sent: s.sent, Acknowledged: s.acked, Refused: s.refused,
 		NotSent: s.notSent, Connects: s.connects, ConnectFailures: s.connectFailures, ReadOnlyConnections: s.readOnly,
 		AuthDenied: s.denied, Closes: s.closes, RelayMs: mkStat(s.relayMs), Markers: s.markers,
+	}
+	if s.receipts != nil {
+		receipts := s.receipts.snapshot()
+		out.PhaseReceipts = &receipts
 	}
 	if durationS > 0 {
 		out.SentPerS = float64(s.sent) / durationS

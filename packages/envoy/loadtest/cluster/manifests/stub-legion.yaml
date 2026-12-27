@@ -1,0 +1,25 @@
+# stub-legion.yaml: the Service the copy's Dispatch reads each project's Legion daemon at (the
+# state_url cluster.sh replay-mix writes into each project's Legion setting, and the URL
+# DISPATCH_LEGION_STATE_TOKEN_URLS binds each project's bearer to, http://stub-legion.<namespace>.svc:8782):
+# loadgen stub-legion, which replay-mix starts in the runner pod with the run's bearers and up's
+# --legion-sample, since Dispatch's whole reads and its Legion state intake are in production's day
+# and production's daemons are not the copy's to call. The phase holds publishing before the worker
+# stops, publishes its multiple-1 messages M times during step 3, then holds until step 7; otherwise
+# the intake's starting debt would depend on how long the worker was stopped.
+apiVersion: v1
+kind: Service
+metadata:
+  name: stub-legion
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: runner
+  ports:
+    - name: http
+      port: 8782
+      targetPort: 8782

@@ -117,7 +117,7 @@ func questionBody(a *replayAsk) (who, map[string]any, error) {
 	}
 	options := a.Options
 	if options == nil {
-		options = []replayAskOption{}
+		options = []servedAskOption{}
 	}
 	body := withActor(map[string]any{"question": a.Question, "kind": "question", "options": options, "multiple": a.Multiple}, actor)
 	if a.Urgency != "" {
@@ -135,7 +135,7 @@ func answerBody(a *replayAsk, editedAt json.RawMessage) map[string]any {
 }
 
 func askResolveBody(a *replayAsk) (who, map[string]any, error) {
-	w, actor, err := actorOf(&a.Resolution.By)
+	w, actor, err := actorOf(&a.Resolution.Actor)
 	if err != nil {
 		return w, nil, fmt.Errorf("ask-resolve %s: %w", a.ID, err)
 	}
@@ -169,10 +169,11 @@ func (s *replaySeeder) answer(ctx context.Context, key string, docs map[string]*
 		}
 		var block *issueDoc
 		if a.BlockID != nil {
-			if a.BlockArtifactID == nil || docs[*a.BlockArtifactID] == nil {
+			doc := a.blockDocument()
+			if doc == nil || docs[*doc] == nil {
 				return fmt.Errorf("ask %s: an answered typed ask block names no seeded document", a.ID)
 			}
-			block = docs[*a.BlockArtifactID]
+			block = docs[*doc]
 		}
 		editedAt, err := s.askEditedAt(ctx, a.ID, local)
 		if err != nil {
@@ -198,10 +199,11 @@ func (s *replaySeeder) resolveAsk(ctx context.Context, key string, docs map[stri
 	if a.Resolution == nil {
 		return fmt.Errorf("ask %s is resolved with no resolution in the bundle", a.ID)
 	}
-	if a.BlockArtifactID == nil || docs[*a.BlockArtifactID] == nil {
+	doc := a.blockDocument()
+	if doc == nil || docs[*doc] == nil {
 		return fmt.Errorf("ask %s: a resolved typed ask block names no seeded document", a.ID)
 	}
-	block := docs[*a.BlockArtifactID]
+	block := docs[*doc]
 	var state string
 	if err := s.pool.QueryRow(ctx, `select state from public.asks where id = $1`, local).Scan(&state); err != nil {
 		return err
@@ -244,27 +246,29 @@ func (s *replaySeeder) waitVersion(ctx context.Context, d *issueDoc, want int) e
 	}
 }
 
+type askReadAnswer struct {
+	Ask *servedAsk `json:"ask"`
+}
+
 func (s *replaySeeder) askEditedAt(ctx context.Context, logged, local string) (json.RawMessage, error) {
 	res := s.api.call(ctx, "GET", "/api/v1/asks/"+local, who{}, nil)
 	if !res.ok() {
 		return nil, &seedError{step: "ask-read", logged: logged, status: res.status, code: errorCode(res.body)}
 	}
-	var r struct {
-		EditedAt json.RawMessage `json:"edited_at"`
-		Ask      *struct {
-			EditedAt json.RawMessage `json:"edited_at"`
-		} `json:"ask"`
-	}
+	var r askReadAnswer
 	if err := json.Unmarshal(res.body, &r); err != nil {
 		return nil, fmt.Errorf("ask-read %s: undecodable response", logged)
 	}
-	if r.Ask != nil && len(r.Ask.EditedAt) > 0 {
-		return r.Ask.EditedAt, nil
+	if r.Ask == nil {
+		r.Ask = &servedAsk{}
+		if err := json.Unmarshal(res.body, r.Ask); err != nil {
+			return nil, fmt.Errorf("ask-read %s: undecodable response", logged)
+		}
 	}
-	if len(r.EditedAt) > 0 {
-		return r.EditedAt, nil
+	if r.Ask.EditedAt == nil {
+		return json.RawMessage("null"), nil
 	}
-	return json.RawMessage("null"), nil
+	return json.Marshal(*r.Ask.EditedAt)
 }
 
 func (s *replaySeeder) finishIssue(ctx context.Context, p seedIssuePlan) error {
@@ -272,7 +276,7 @@ func (s *replaySeeder) finishIssue(ctx context.Context, p seedIssuePlan) error {
 	if !res.ok() {
 		return &seedError{step: "issue-read", logged: p.Key, status: res.status, code: errorCode(res.body)}
 	}
-	var cur liveIssue
+	var cur servedIssue
 	if err := json.Unmarshal(res.body, &cur); err != nil {
 		return fmt.Errorf("issue-read %s: undecodable response", p.Key)
 	}

@@ -1,0 +1,124 @@
+package main
+
+import (
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+func noWindowStart() (time.Time, bool) { return time.Time{}, false }
+
+// TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart: of an address's scrapes over the
+// warm-up and the window, the scraper keeps whole the newest at or before the window's start, the
+// count the window starts from, and the newest of all; it cuts the warm-up's earlier scrapes and the
+// window's interior ones to what every scrape needs, dropping their buckets.
+func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart(t *testing.T) {
+	t.Parallel()
+	s := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
+	const addr = "10.0.0.1:8080"
+	for i := range 5 {
+		series := map[string]float64{}
+		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 10*(i+1))...)
+		s.record(addr, processScrape{At: winStart.Add(time.Duration(i-2) * judgeScrapeInterval), Series: series})
+	}
+	bucket := metricKey(httpDurationMetric+"_bucket", map[string]string{"method": "GET", "route": "/api/v1/issues/{key}", "code": "2xx", "le": "+Inf"})
+	for i, s := range s.scrapes[addr] {
+		_, whole := s.Series[bucket]
+		if want := i == 2 || i == 4; whole != want {
+			t.Errorf("scrape %d (%s from the window's start) kept whole %t, want %t", i, s.At.Sub(winStart), whole, want)
+		}
+	}
+}
+
+// TestTheWindowCountsFromTheLastScrapeAtOrBeforeItsStart: a process up before the window counts
+// from its newest scrape at or before the window's start, not its first, so the warm-up's requests
+// count for nothing; one whose newest such scrape is three intervals old, or that has none, leaves
+// the window unmeasured.
+func TestTheWindowCountsFromTheLastScrapeAtOrBeforeItsStart(t *testing.T) {
+	t.Parallel()
+	scrape := func(offset time.Duration, n int) processScrape {
+		series := map[string]float64{}
+		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, n)...)
+		return processScrape{At: winStart.Add(offset), Series: series}
+	}
+	w := sampleWindow(winStart, []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: []processScrape{
+		scrape(-2*judgeScrapeInterval, 50), scrape(0, 100), scrape(judgeScrapeInterval, 150)}}}, judgeScrapeInterval)
+	if h := aggregateHistogram(w.Delta, httpDurationMetric, keepRoute("GET", "/api/v1/issues/{key}")); w.Unmeasured || h.Count != 50 {
+		t.Errorf("the window holds %g requests (unmeasured %t: %s), want the 50 after its start", h.Count, w.Unmeasured, w.Reason)
+	}
+	for name, scrapes := range map[string][]processScrape{
+		"three intervals before": {scrape(-3*judgeScrapeInterval, 50), scrape(judgeScrapeInterval, 150)},
+		"none before the start":  {scrape(judgeScrapeInterval, 150), scrape(2*judgeScrapeInterval, 160)},
+	} {
+		if w := sampleWindow(winStart, []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: scrapes}}, judgeScrapeInterval); !w.Unmeasured {
+			t.Errorf("a process whose newest scrape at or before the window's start is %s: the window is measured", name)
+		}
+	}
+}
+
+// TestTheScraperWritesEachPodByNameAndAPodItNeverScraped: each record carries the pod its -pods
+// record names at its address, and a pod the scraper never reached (gone between two scrapes, at
+// the address recorded when its log was first followed) still gets a record, which judge-input reads
+// as one process of that pod.
+func TestTheScraperWritesEachPodByNameAndAPodItNeverScraped(t *testing.T) {
+	t.Parallel()
+	const addr, gone = "10.0.0.1:8080", "10.0.0.9:8080"
+	s := newProcessScraper(nil, nil, noWindowStart)
+	s.seen[addr], s.order = true, []string{addr}
+	series := map[string]float64{}
+	httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", 0.1)
+	s.record(addr, processScrape{At: winStart, Series: series})
+	dir := t.TempDir()
+	out := filepath.Join(dir, judgeProcessesFile)
+	if err := s.writeRecords(out, []podEntry{{Pod: "api-a", Address: addr}, {Pod: "api-gone", Address: gone, Ended: true}}); err != nil {
+		t.Fatal(err)
+	}
+	recs := readProcessRecords(t, out)
+	if len(recs) != 2 || recs[0].Pod != "api-a" || recs[1].Pod != "api-gone" || recs[1].Address != gone || !recs[1].Ended || len(recs[1].Scrapes) != 0 {
+		t.Fatalf("records %+v, want api-a scraped and api-gone with no scrape", recs)
+	}
+	procs, err := readEnvoyProcesses(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(procs) != 2 || procs[1].Pod != "api-gone" || !procs[1].Ended {
+		t.Errorf("processes %+v, want api-gone as one ended process", procs)
+	}
+}
+
+// TestAnAddressTwoPodsHeldInTurnGivesEachPodItsScrapes: a pod gone in the window and a later pod
+// given its address are two records, each with its own scrapes, split at the later pod's start,
+// and its own final log and edges, so neither pod's final log is lost.
+func TestAnAddressTwoPodsHeldInTurnGivesEachPodItsScrapes(t *testing.T) {
+	t.Parallel()
+	const addr = "10.0.0.1:8080"
+	s := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
+	s.seen[addr], s.order = true, []string{addr}
+	for i, n := range []int{10, 20, 30, 5, 15} {
+		series := map[string]float64{}
+		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, n)...)
+		s.record(addr, processScrape{At: winStart.Add(time.Duration(i) * judgeScrapeInterval), Series: series})
+	}
+	later := winStart.Add(3*judgeScrapeInterval - time.Second)
+	dir := t.TempDir()
+	out := filepath.Join(dir, judgeProcessesFile)
+	pods := []podEntry{
+		{Pod: "api-b", Address: addr, StartTime: later, FinalLog: "final-metrics-api-b.log", Unstamped: 2},
+		{Pod: "api-a", Address: addr, Ended: true, FinalLog: "final-metrics-api-a.log", Unstamped: 1},
+	}
+	if err := s.writeRecords(out, pods); err != nil {
+		t.Fatal(err)
+	}
+	recs := readProcessRecords(t, out)
+	if len(recs) != 2 {
+		t.Fatalf("records %+v, want one for each pod that held %s", recs, addr)
+	}
+	a, b := recs[0], recs[1]
+	if a.Pod != "api-a" || !a.Ended || a.FinalLog != "final-metrics-api-a.log" || a.Unstamped != 1 || len(a.Scrapes) != 3 || a.Scrapes[2].At.After(later) {
+		t.Errorf("the first record is %+v, want api-a ended with its final log and the three scrapes before api-b started", a)
+	}
+	if b.Pod != "api-b" || !b.StartTime.Equal(later) || b.FinalLog != "final-metrics-api-b.log" || len(b.Scrapes) != 2 || b.Scrapes[0].At.Before(later) {
+		t.Errorf("the second record is %+v, want api-b from its start with its final log and its two scrapes", b)
+	}
+}

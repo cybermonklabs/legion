@@ -34,7 +34,7 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 		if c.Sleep(ctx, retry) != nil {
 			return
 		}
-		ready, err := database.SearchIndexesReady(ctx)
+		ready, err := store.SearchIndexesReady(ctx, database.Pool)
 		switch {
 		case ctx.Err() != nil:
 			return

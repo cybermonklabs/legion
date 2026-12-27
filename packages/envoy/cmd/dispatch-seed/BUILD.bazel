@@ -72,6 +72,7 @@ go_test(
         "decision_step_tick_test.go",
         "expert_press_test.go",
         "inbox_reader_test.go",
+        "issue_created_test.go",
         "keyword_fill_test.go",
         "lock_waits_test.go",
         "meaning_copies_test.go",

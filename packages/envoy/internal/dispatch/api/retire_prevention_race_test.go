@@ -35,7 +35,7 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := docs.RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"},
+	if _, err := docs.RetireDocument(ctx, tx, testRetirements, document, model.Actor{Kind: "user", ID: "alice"},
 		"The test retires the document that holds the check."); err != nil {
 		t.Fatalf("retire %s: %v", document, err)
 	}

@@ -3,11 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -148,5 +157,356 @@ func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	want := []string{"-loop-listeners=http://127.0.0.1:1,http://127.0.0.1:2"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("recorded %q, want %q", got, want)
+	}
+}
+
+const specLoopRouteMixName = "routes-spec-loop-2026-11-03.txt"
+
+func planFixtureSeed(n int) seedFile {
+	sf := seedFile{Projects: []string{"LGA"}}
+	for i := range n {
+		sf.Issues = append(sf.Issues, seedIssue{
+			Key:                fmt.Sprintf("LGA-%03d", i+1),
+			Project:            "LGA",
+			ArtifactID:         fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1),
+			SpecName:           specName,
+			SpecBytes:          4000,
+			Quotes:             []string{fmt.Sprintf("Requirement LGA-%03d-R1 holds", i+1)},
+			AnchoredCommentIDs: []string{fmt.Sprintf("30000000-0000-4000-8000-%012d", i+1)},
+			PlainCommentIDs:    []string{fmt.Sprintf("40000000-0000-4000-8000-%012d", i+1)},
+			Route:              "session:" + sessionID(i),
+		})
+	}
+	return sf
+}
+
+func loopTestSeedProposals() []loopSeedProposal {
+	return []loopSeedProposal{
+		{
+			Index: 0, Name: "alpha", Key: "LOOP-1", LiveInDriver: true, IDs: 300,
+			Parts: []loopSeedPart{
+				{Index: 0, ArtifactID: "part-a0", Slug: "part-001.md"},
+				{Index: 1, ArtifactID: "part-a1", Slug: "part-002.md"},
+			},
+			LastPart:    1,
+			SpareQuotes: []string{loopSpareRow(0, 0), loopSpareRow(0, 1), loopSpareRow(0, 2)},
+			ReviewPages: []loopSeedPage{
+				{Index: 0, ArtifactID: "page-a0", Bytes: loopPageMedian},
+				{Index: 1, ArtifactID: "page-a1", Bytes: loopPageMean},
+			},
+			ReviewIndex:     "index-a",
+			OpenThreads:     []string{"open-a0", "open-a1"},
+			ResolvedThreads: []string{"done-a0", "done-a1"},
+		},
+		{
+			Index: 1, Name: "beta", Key: "LOOP-2", IDs: 100,
+			Parts:           []loopSeedPart{{Index: 0, ArtifactID: "part-b0", Slug: "part-001.md"}},
+			LastPart:        0,
+			SpareQuotes:     []string{loopSpareRow(1, 0)},
+			OpenThreads:     []string{"open-b0"},
+			ResolvedThreads: []string{"done-b0"},
+		},
+		{Index: 2, Name: "gamma", Key: "LOOP-3", LastPart: -1},
+	}
+}
+
+func loopTestSeed(t *testing.T) *loopSeed {
+	t.Helper()
+	ls := &loopSeed{
+		Plan: "loopseed.plan.json", PlanID: strings.Repeat("ab", 32) + ".7", Project: "LOOP",
+		ThreadsPerProposal: loopThreadSample,
+		SearchTerms:        []string{"alpha", "beta", "gamma"},
+		StatusTerms:        loopStatusNames[:],
+		Proposals:          loopTestSeedProposals(),
+	}
+	if dropped := ls.prepare(); dropped != 0 {
+		t.Fatalf("prepare dropped %d proposals of a seed whose proposals all have a key", dropped)
+	}
+	return ls
+}
+
+func twoPopulationStep(t *testing.T, sf seedFile, ls *loopSeed) (*step, runConfig) {
+	t.Helper()
+	mix, err := parseEventMix(defaultEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopMix, err := parseEventMix(loopEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopRoutes, err := loadRouteMix(specLoopRouteMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baselineRoutes, err := loadRouteMix("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{
+		bothSeeds: true, seedPath: "/loadtest/seed.json", loopSeedPath: "/loadtest/loopseed.seed.json", loop: ls,
+		sessions: 4, events: 40, requests: 100, baselineEvents: 4, baselineRequests: 60,
+		warmup: 10 * time.Second, duration: 30 * time.Second,
+		mix: mix, loopMix: loopMix, routes: loopRoutes, baselineRoutes: baselineRoutes,
+		human: 0.1, rngSeed: 5,
+	}
+	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
+	st.openWindow(time.Time{})
+	return st, cfg
+}
+
+// TestLoopOnlyStepDrawsLoopEventMix: a step whose only population is the loop's, and which names
+// -loop-event-mix, sends the writes of that mix, the one runLoad checked against the loop seed,
+// and none of -event-mix's: every write it plans is a kind -loop-event-mix draws, and it plans
+// each of them.
+func TestLoopOnlyStepDrawsLoopEventMix(t *testing.T) {
+	t.Parallel()
+	ls := loopTestSeed(t)
+	mix, err := parseEventMix(defaultEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopMix, err := parseEventMix(loopEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteMix(specLoopRouteMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 30 * time.Second,
+		mix: mix, loopMix: loopMix, routes: routes, human: 0.1, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}
+	st := newStep(cfg, ls.seedFile(), log.New(io.Discard, "", 0), 0)
+	st.openWindow(time.Time{})
+	if len(st.pops) != 1 || st.pops[0].loop == nil {
+		t.Fatalf("the step drives %d populations, want the loop's alone", len(st.pops))
+	}
+	kinds := map[string]int{}
+	st.planWrites(st.pops[0], func(p eventPlan, in bool) {
+		if in {
+			kinds[p.kind]++
+		}
+	})
+	for kind, n := range kinds {
+		if loopMix.Weights[kind] <= 0 {
+			t.Fatalf("the loop-only step planned %d %s writes: it drew -event-mix %s, not -loop-event-mix %s (planned %v)",
+				n, kind, mix.Name, loopMix.Name, kinds)
+		}
+	}
+	for kind, w := range loopMix.Weights {
+		if w > 0 && kinds[kind] == 0 {
+			t.Fatalf("the loop-only step planned no %s write of -loop-event-mix %s (planned %v)", kind, loopMix.Name, kinds)
+		}
+	}
+}
+
+// TestSummaryConfigRecordsTheMixTheStepDrew: summary.json's config.event_mix is the mix the step's
+// writes were drawn with. A step whose only population is the loop's, and which names
+// -loop-event-mix, records that mix, not -event-mix; a step of seed.json alone records
+// -event-mix; and a step that drives both records the baseline's, -event-mix, each population's
+// own being under populations.
+func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
+	t.Parallel()
+	sf, ls := planFixtureSeed(8), loopTestSeed(t)
+	mix, err := parseEventMix(defaultEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopMix, err := parseEventMix(loopEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteMix(specLoopRouteMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, _ := twoPopulationStep(t, sf, ls)
+	for _, c := range []struct {
+		name string
+		st   *step
+		want string
+	}{
+		{name: "the loop seed alone, naming -loop-event-mix", want: loopEventMix,
+			st: newStep(runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
+				mix: mix, loopMix: loopMix, routes: routes, human: 0.1, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"},
+				ls.seedFile(), log.New(io.Discard, "", 0), 0)},
+		{name: "seed.json alone", want: defaultEventMix,
+			st: newStep(runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
+				mix: mix, loopMix: mix, routes: routes, human: 0.1, rngSeed: 1, seedPath: "/loadtest/seed.json"},
+				sf, log.New(io.Discard, "", 0), 0)},
+		{name: "both seeds", want: defaultEventMix, st: both},
+	} {
+		b, err := json.Marshal(c.st.summaryConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded := `"event_mix":{"name":"` + c.want + `"`
+		if drew := c.st.pops[0].mix.Name; drew != c.want || !strings.Contains(string(b), recorded) {
+			t.Errorf("%s: the step's first population drew %q and its config is %s; want both to name %q", c.name, drew, b, c.want)
+		}
+	}
+}
+
+// TestStartAccessProbeGivesTheProbeATimeout: the access probe is built with a nil client, so it has
+// newProbe's own timeout rather than a client that never times out and could hold the step open on
+// one unanswered read. Seen failing first: the hook passed &http.Client{}, with no timeout.
+func TestStartAccessProbeGivesTheProbeATimeout(t *testing.T) {
+	t.Parallel()
+	st := &step{
+		cfg: runConfig{probe: string(probeModeOne), ep: endpoints{dispatch: "http://127.0.0.1:0"}, out: t.TempDir()},
+		lg:  newLogger("test"),
+		mix: &mixRun{setup: &mixSetup{}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := st.startAccessProbe(ctx)
+	if p == nil {
+		t.Fatal("startAccessProbe returned no probe for a -probe run")
+	}
+	if p.client.Timeout != 30*time.Second {
+		t.Errorf("the probe's client timeout is %s, want newProbe's 30s default (a nil client)", p.client.Timeout)
+	}
+}
+
+// TestMinuteFailuresCountsEachRequestInTheMinuteItBegan: over a window of two and a half minutes,
+// each request and in-window event write counts in the minute it began in, a 5xx answer as a 5xx, a
+// reset connection as a reset, a refused connect as aborted, and an answer of any other status as
+// neither; a write outside the window counts nowhere, and a request begun a moment after the
+// window's end counts in its last, shorter minute.
+func TestMinuteFailuresCountsEachRequestInTheMinuteItBegan(t *testing.T) {
+	t.Parallel()
+	ws := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	we := ws.Add(150 * time.Second)
+	at := func(d time.Duration) int64 { return ws.Add(d).UnixNano() }
+	reqs := []reqRec{
+		{at: at(5 * time.Second), status: 200},
+		{at: at(10 * time.Second), status: 429},
+		{at: at(70 * time.Second), status: 503},
+		{at: at(71 * time.Second), transport: true, connFailure: connReset},
+		{at: at(130 * time.Second), transport: true, connFailure: connectRefused},
+		{at: at(151 * time.Second), status: 500},
+	}
+	writes := []writeRec{
+		{Sent: at(20 * time.Second), Status: 502, InWindow: true},
+		{Sent: at(80 * time.Second), TransportErr: "EOF", ConnFailure: connReset, InWindow: true},
+		{Sent: at(90 * time.Second), Status: 500},
+	}
+	got := minuteFailuresOf(ws, we, reqs, writes)
+	want := []minuteFailures{
+		{Minute: ws, Requests: 3, FiveXX: 1},
+		{Minute: ws.Add(time.Minute), Requests: 3, FiveXX: 1, Resets: 2},
+		{Minute: ws.Add(2 * time.Minute), Requests: 2, FiveXX: 1, Aborted: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("minutes:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now().UTC()
+		mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+		entry := &mixEntry{Name: "POST /api/v1/issues", Method: http.MethodPost, Route: "/api/v1/issues", Kind: kindWrite}
+		sendWith := func(recs *collector[reqRec], rt apiTestTransport) {
+			a := &api{base: "http://dispatch.example", token: "tok", client: &http.Client{Transport: rt}}
+			mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, recs)
+		}
+		lastSentOf := func(t *testing.T, recs []reqRec) (*time.Time, string) {
+			t.Helper()
+			b, err := json.Marshal(summarizeRequests(recs, 0, nil, 1, 120))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				LastSent *time.Time `json:"last_sent"`
+			}
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatal(err)
+			}
+			return got.LastSent, string(b)
+		}
+
+		recs := newCollector[reqRec](8)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			time.Sleep(2 * time.Second)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
+		})
+		first := recs.snapshot()
+		if len(first) != 1 || first[0].at != t0.UnixNano() {
+			t.Fatalf("first record start = %v, want %d", first, t0.UnixNano())
+		}
+		if got, _ := lastSentOf(t, first); got == nil || !got.Equal(t0.Add(2*time.Second)) {
+			t.Errorf("after answered write at +2s (started at +0s), requests.last_sent = %v, want %s", got, t0.Add(2*time.Second).Format(time.RFC3339Nano))
+		}
+
+		time.Sleep(3 * time.Second)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			time.Sleep(time.Second)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return nil, io.ErrUnexpectedEOF
+		})
+		time.Sleep(4 * time.Second)
+		sendWith(recs, func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
+			}
+			return nil, errors.New("broken pipe")
+		})
+		time.Sleep(time.Second)
+		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, recs)
+
+		recs.add(reqRec{route: "GET /ws/live", status: http.StatusSwitchingProtocols, at: t0.Add(20 * time.Second).UnixNano()})
+		want := t0.Add(6 * time.Second)
+		if got, _ := lastSentOf(t, recs.snapshot()); got == nil || !got.Equal(want) {
+			t.Errorf("after written-but-unanswered at +6s, unsent at +10s/+11s, and websocket open at +20s, requests.last_sent = %v, want %s", got, want.Format(time.RFC3339Nano))
+		}
+
+		unsent := newCollector[reqRec](4)
+		sendWith(unsent, func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
+			}
+			return nil, errors.New("broken pipe")
+		})
+		mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues"}, true, unsent)
+		if _, raw := lastSentOf(t, unsent.snapshot()); strings.Contains(raw, `"last_sent"`) {
+			t.Errorf("a run that wrote no request gives a last send: %s", raw)
+		}
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/reset" {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	entry := &mixEntry{Name: "POST /api/v1/issues", Method: http.MethodPost, Route: "/api/v1/issues", Kind: kindWrite}
+	a := newAPI(srv.URL, "tok", 4)
+	recs := newCollector[reqRec](4)
+	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/ok"}, true, recs)
+	beforeReset := time.Unix(0, time.Now().UnixNano()).UTC()
+	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodPost, path: "/reset"}, true, recs)
+	afterReset := time.Unix(0, time.Now().UnixNano()).UTC()
+	mr.send(t.Context(), refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/refused"}, true, recs)
+	snap := recs.snapshot()
+	if len(snap) != 3 || snap[1].status != 0 || snap[1].wrote == 0 || snap[2].wrote != 0 {
+		t.Fatalf("real transport records = %+v, want answered, written-but-reset (status 0, wrote > 0), and refused (wrote 0)", snap)
+	}
+	sum := summarizeRequests(snap, 0, nil, 1, 120)
+	wantReset := time.Unix(0, snap[1].wrote).UTC()
+	if sum.LastSent == nil || !sum.LastSent.Equal(wantReset) || sum.LastSent.Before(beforeReset) || sum.LastSent.After(afterReset) {
+		t.Errorf("real transport requests.last_sent = %v, want %s in [%s, %s]", sum.LastSent, wantReset.Format(time.RFC3339Nano), beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
 	}
 }

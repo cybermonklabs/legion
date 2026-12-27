@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  Load-test copies preserve typed frames, role identities, proved holders and
+  resumable private-key renames while removing private prose.
+  Replica comment lists keep local scope-invalidation histories and validators.
+  Replay targets retain eligible source and replica identities, caller kinds,
+  outcome shares, document types and aggregate tail weights.
+  Deploy writes use copied live-check repositories and programs.
+  Document edits retain source-history boundaries across runs and apply captured
+  changes to the actual blocks without setup requests or wrapper padding.
+  Replay entries, minute totals and load gates count transport-confirmed sends;
+  daily-qualified routes remain named when the selected hour has no traffic.
+  Result markers take precedence over marker-shaped structural identifiers.
+  Pre-window reports distinguish offers from sends, require declared evidence
+  and affirmative drive status, and retain independent room and stop gates.
+  Both old-pod stop clocks use per-UID receipts and causal send bounds;
+  ambiguous receivers and undominated retries cannot pass.
+  HTTP answers expose the existing server-derived process identity header;
+  keyed replays keep the current responder rather than a cached process.
+  Copy reuse passes opaque IDs as shell arguments rather than executable text.
+  In-cluster commands read embedded trigger, document and replay inputs.
+time: 2026-12-25T16:59:00Z
+custom:
+  Issue: pr6800

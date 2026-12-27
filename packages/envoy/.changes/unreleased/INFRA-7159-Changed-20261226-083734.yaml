@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Use `docker/loadtest.Dockerfile` as the sole Dispatch load-test runner image.
+  Update its shell consumers and Bazel data exports without changing the Envoy server image.
+  Preserve typed pull-request commit keys and cached head/base joins in copied data and seeded
+  replicas. Invalidate input digests only when copy writers change their inputs, preserve NULL
+  reconciliation debt, and mark synthetic clone heads with the defined no-input sentinel.
+  Keep NULL arrays distinct from empty arrays when renaming copied identifiers.
+  Keep standalone copy rules aligned with the server's migrated schema.
+  Answer the merge window's nullable pull-request edit timestamp in the GitHub fake.
+  Preserve the server's attribution words when scrubbing private identifiers.
+  Keep the CI backfill test-hook setting visible to the component settings inventory.
+  Remove retired Delivery reads and session-group writes from the replay route inventory.
+time: 2026-12-26T08:37:34Z
+custom:
+  Issue: INFRA-7159

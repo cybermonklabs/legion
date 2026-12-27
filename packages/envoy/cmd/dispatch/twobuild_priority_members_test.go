@@ -253,7 +253,7 @@ func member(priority, issue string, own, inherited bool) string {
 
 func priorityMembersFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	done, err := builds.database.PriorityMembersFillDone(context.Background())
+	done, err := store.PriorityMembersFill.Done(context.Background(), builds.database.Pool)
 	if err != nil {
 		t.Fatalf("read the fill of priority_members: %v", err)
 	}
@@ -262,7 +262,7 @@ func priorityMembersFillDone(t *testing.T, builds *twoBuilds) bool {
 
 func priorityMembersFieldsFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	done, err := builds.database.PriorityMembersFieldsFillDone(context.Background())
+	done, err := store.PriorityMembersFieldsFill.Done(context.Background(), builds.database.Pool)
 	if err != nil {
 		t.Fatalf("read the fill of the fields of priority_members: %v", err)
 	}
@@ -271,7 +271,7 @@ func priorityMembersFieldsFillDone(t *testing.T, builds *twoBuilds) bool {
 
 func priorityMembersOrderFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
-	done, err := builds.database.PriorityMembersOrderFillDone(context.Background())
+	done, err := store.PriorityMembersOrderFill.Done(context.Background(), builds.database.Pool)
 	if err != nil {
 		t.Fatalf("read the fill of the order of priority_members: %v", err)
 	}

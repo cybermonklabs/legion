@@ -645,3 +645,14 @@ category and the build commit. Anything the server answers that is none of these
 a URL, the token, a response body, an exception's text, an issue title, or the output of the
 `dispatch` command it runs, of which only the exit status and whether the line appeared leave the
 run. This repository is public, and such a line carries private hosts and names.
+
+## Answers check
+
+`answers-check.sh` checks an issue's implement-handoff answer table against its findings and proposals documents and against the specs its answers name, reading Dispatch only through the `dispatch` command.
+
+```bash
+scripts/dispatch/answers-check.sh --issue <KEY>
+bash scripts/dispatch/answers-check.test.sh
+```
+
+`scripts/dispatch/answers-check.sh --help` gives its flags, what each row must hold and its exit statuses; its test runs it against a fake `dispatch` on `PATH`.

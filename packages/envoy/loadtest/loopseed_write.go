@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"log"
 	"maps"
@@ -759,14 +758,14 @@ func workerPool(ctx context.Context, pgURL string, workers int) (*pgxpool.Pool, 
 }
 
 func runLoopSeedWrite(args []string) error {
-	fs := flag.NewFlagSet("loop-seed-write", flag.ExitOnError)
+	fs := newCommandFlagSet("loop-seed-write", "-plan <file> [flags]", "Writes a spec loop seed through the Dispatch API and resumes from public.loadtest_loop_ids.\nWrites loopseed.meta.json. The stack and output defaults are under $LOADTEST_ROOT.")
 	var ef endpointFlags
 	ef.register(fs)
 	plan := fs.String("plan", "", "the plan loop-seed-plan wrote (loopseed.plan.json)")
 	out := fs.String("out", "", "the run's record (default $LOADTEST_ROOT/loopseed.meta.json)")
 	project := fs.String("project", "LOOP", "the project key every proposal's issue is created in")
 	workers := fs.Int("workers", 8, "proposals written in parallel")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -814,7 +813,7 @@ func runLoopSeedWrite(args []string) error {
 	if err != nil {
 		return err
 	}
-	lg := log.New(os.Stderr, "loadgen loop-seed-write: ", log.LstdFlags)
+	lg := newLogger("loop-seed-write")
 	w := newLoopWriter(p, newAPI(ep.dispatch, ep.token, *workers*2+2), ids, *project, lg)
 	held := ids.held()
 	resumed := 0

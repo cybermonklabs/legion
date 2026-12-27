@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  The load test's replay writes what production's writes write. A replayed artifact edit replays a
+  change between consecutive versions of a copied document onto its replica, walking its newest
+  versions down and back up; a replayed issue create carries the spec a copied closed issue's create
+  wrote; the comment edit, retraction, thread read, ask answer, claim, plan review, approval
+  request, document read, inbox dismissal, plan record, step record and rating draw a target the
+  write lands on from the copy and go as that item's writer, at the day's share of refusals; and a
+  session's write names the session as its actor. `summary.json`'s `mix.edits` counts the edits.
+  The pre-window phase holds the copy's documents open in step 3, at the named day's sockets and
+  typing times M, through step 4's stop of the pods, so their rooms settle as a rollout settles
+  them: `loadgen open-docs-lists` lists the copy's documents of the reading's sizes, and those that
+  hold a mention or an ask block where too few match, and the report names how many rooms each pick
+  gave. `--background-multiple` needs `--github-fake`. The block index reconciliation's count adds
+  the events past the live build's cursor, each loop's count requires every consumer the server
+  binds for it, the merge-group cancel's count takes the delivery intake's own rule
+  (`delivery.MergeGroupCancelEvents`, `cancel.ParseEntries`), and delivery reconcile is raised part
+  by part, its stale attribution inputs among them. The CI lane's backfill commit is checked against
+  the `main` parent of the head's last merge; in-cluster, run-job's check must be of the image's own
+  commit (`LOADTEST_CLUSTER_COMMIT`, the image's `LEGION_COMMIT`); the switch checks the Dispatch
+  pod's `/healthz` commit and waits for `listener-ci-repairs`, and a later replay switches again a
+  copy a failed switch left. The loadtest image's build keeps the NATS grant fixtures
+  `internal/testnats` embeds, so its `fixturebuckets` builds.
+time: 2026-12-24T19:00:00Z
+custom:
+  Issue: pr6800

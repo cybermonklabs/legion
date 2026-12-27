@@ -84,6 +84,7 @@ go_test(
         "census_states_test.go",
         "census_tuples_test.go",
         "census_visibility_state_test.go",
+        "copy_drive_test.go",
         "dangling_citations_test.go",
         "delegation_test.go",
         "imported_ask_drives_test.go",
@@ -118,19 +119,32 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test.tsv",
     data = [
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/loadtest",  # keep
     ],
     embed = [":graphcensus"],
-    # store_drives_test.go runs the seed (cmd/dispatch-seed) that Bazel built, not a host go build
-    # of it (cmdtest's ENVOY_TEST_BINARIES).
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "dispatch-seed",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
-        }],
-    })},  # keep
+    env = {
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
+            {
+                "command": "loadgen",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/loadtest)",
+                }],
+            },
+        ]),
+    },  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
     # Each shard starts its own PostgreSQL server and CI can place the shards in separate jobs.

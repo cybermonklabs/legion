@@ -616,7 +616,7 @@ func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
 		marked <- marking{owed: owed, err: err}
 	}()
 	waitForHeldOwnerLock(t, writer, store.IssueOwner(*owner.IssueKey), marked)
-	if _, err := RetireDocument(ctx, hold, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, hold, testRetirements, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := hold.Commit(ctx); err != nil {

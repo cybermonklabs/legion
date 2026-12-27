@@ -43,6 +43,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	deps.LaneWindow = startup.boot.OutboxLaneWindow
 	if replyPath != nil {
+		deps.UnsentReads = database.Pool
 		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes = replyPath, replyPath
 		deps.RoleClaims, deps.Sessions = holders, holders

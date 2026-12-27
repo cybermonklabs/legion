@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,7 +19,7 @@ type docVersions struct {
 }
 
 func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
-	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
+	st := newStep(cfg, sf, newLogger("plan-docs", io.Discard), 0)
 	st.openWindow(time.Time{})
 	byDoc := map[string]*docVersions{}
 	st.planWrites(st.pops[0], func(p eventPlan, in bool) {
@@ -54,7 +53,7 @@ func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
 }
 
 func runPlanDocs(args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("plan-docs", flag.ExitOnError)
+	fs := newCommandFlagSet("plan-docs", "-events <rate> -sessions <n> [flags]", "Plans a step's in-window edits and uploads without connecting to a stack.\nPrints the busiest documents by version count, or JSON with -json.\nThe seed defaults to $LOADTEST_ROOT/seed.json.")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	events := fs.Float64("events", -1, "the step's events per second (required)")
 	sessions := fs.Int("sessions", -1, "the step's sessions (required)")
@@ -65,7 +64,9 @@ func runPlanDocs(args []string, out io.Writer) error {
 	rngSeed := fs.Uint64("rng-seed", 1, "the step's seed of the event schedule")
 	top := fs.Int("top", 20, "documents to print, the most written first")
 	asJSON := fs.Bool("json", false, "print a JSON array: each document's artifact id and its planned edits, uploads and versions")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

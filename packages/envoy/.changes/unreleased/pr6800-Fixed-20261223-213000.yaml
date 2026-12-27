@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The load test's Go tests run in small Bazel targets as main's test-size rule requires,
+  and the Postgres-backed ones in targets that start Postgres, so CI runs them instead of
+  skipping them. The load test's tests hold no real-clock sleep, `dispatch-seed`'s sleep
+  list no longer counts sleeps its tests dropped, and each part of the cluster test runs as a
+  small Bazel target of its own, `cluster_<part>_test`, in one shard inside its 60-second
+  deadline.
+time: 2026-12-23T21:30:00Z
+custom:
+  Issue: pr6800

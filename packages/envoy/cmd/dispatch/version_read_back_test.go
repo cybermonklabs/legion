@@ -60,6 +60,7 @@ var unreadHeaders = []struct {
 	presence     bool
 }{
 	{"Date", "the moment the process wrote the answer, which each answer takes from its process's own clock", false},
+	{"X-Dispatch-Process", "the receiving process's hostname, which varies by pod and is absent in builds before process receipts", false},
 	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
 }
 
@@ -538,6 +539,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 	later := readEvery(reads, func(r versionRead) versionAnswer {
 		answer := recorded[r.key()]
 		answer.header = answer.header.Clone()
+		answer.header.Set("X-Dispatch-Process", "the-receiving-process")
 		answer.header.Set("Date", "Fri, 04 Dec 2026 05:00:09 GMT")
 		switch r {
 		case reads[0]:

@@ -101,7 +101,7 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	frames := make(chan liveFrame, 16)
 	sockets := &liveSockets{
-		url: address, dialer: &websocket.Dialer{EnableCompression: true}, nonce: nonce,
+		url: address, dialer: websocket.Dialer{EnableCompression: true}, nonce: nonce,
 		frame: func(frame liveFrame) {
 			select {
 			case frames <- frame:
@@ -298,7 +298,7 @@ func TestSummarizeLive(t *testing.T) {
 		{at: 2700 * ms, id: 31},
 		{at: 9000 * ms, id: 10, marker: 1, created: 1040 * ms, replay: true},
 	}
-	got := summarizeLive(frames, writes, commits)
+	got := summarizeLive(frames, 10_000*ms, writes, commits)
 	if got.Frames != 6 || got.OrderViolations != 1 {
 		t.Fatalf("frames %d order violations %d, want 6 and 1", got.Frames, got.OrderViolations)
 	}
@@ -311,7 +311,7 @@ func TestSummarizeLive(t *testing.T) {
 }
 
 func TestNewSummaryNamesNoLiveTransport(t *testing.T) {
-	doc, err := json.Marshal(summarizeLive(nil, nil, nil))
+	doc, err := json.Marshal(summarizeLive(nil, 0, nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

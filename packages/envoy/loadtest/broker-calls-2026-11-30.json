@@ -1,0 +1,24 @@
+{
+  "day": "2026-11-30",
+  "from": "2026-11-30T04:00:00Z",
+  "to": "2026-12-01T04:00:00Z",
+  "source": "Cloud Logging: production Dispatch's request lines (namespace dispatch, container envoy-dispatch, msg=\"dispatch: request\") of the named day, counted by method, route and status as they were read; no line is kept",
+  "commands": [
+    "gcloud logging read 'resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"dispatch\" AND resource.labels.container_name=\"envoy-dispatch\" AND textPayload:\"msg=\\\"dispatch: request\\\"\" AND timestamp>=\"2026-11-30T04:00:00Z\" AND timestamp<\"2026-12-01T04:00:00Z\" AND (textPayload:\"route=/api/v1/credential-requests\" OR textPayload:\"route=/api/v2/credential-requests\" OR textPayload:\"route=/api/v1/credential-grants\" OR textPayload:\"route=/api/v2/credential-grants\" OR textPayload:\"route=/api/v1/machine-logins\" OR textPayload:\"route=/api/v2/machine-logins\" OR textPayload:\"route=/api/v1/signins\" OR textPayload:\"route=/api/v2/me/signins\" OR textPayload:\"route=/api/v1/credentials/capabilities\" OR textPayload:\"route=/api/v2/settings/credential-broker\")' --project <production project> --format='value(textPayload)' | awk '{m=\"\";r=\"\";s=\"\"; for(i=1;i<=NF;i++){ if($i ~ /^method=/) m=substr($i,8); else if($i ~ /^route=/) r=substr($i,7); else if($i ~ /^status=/) s=substr($i,8)} print m\" \"r\" \"s}' | sort | uniq -c",
+    "gcloud logging read 'resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"dispatch\" AND resource.labels.container_name=\"envoy-dispatch\" AND textPayload:\"msg=\\\"dispatch: request\\\"\" AND timestamp>=\"2026-11-30T04:00:00Z\" AND timestamp<\"2026-12-01T04:00:00Z\" AND textPayload:\"caller_kind=broker-token\"' --project <production project> --format='value(textPayload)' | wc -l"
+  ],
+  "routes": {
+    "GET /api/v1/credential-requests": {
+      "200": 34061,
+      "400": 3,
+      "401": 7,
+      "403": 541,
+      "499": 7,
+      "503": 10
+    },
+    "GET /api/v1/credentials/capabilities": { "200": 2055 },
+    "GET /api/v1/credential-grants": { "200": 14, "503": 1 },
+    "GET /api/v1/signins": { "200": 12 }
+  },
+  "broker_token_requests": 229
+}

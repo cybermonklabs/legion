@@ -2,6 +2,7 @@
 # render-nats.sh: regenerates manifests/nats.yaml, the cluster copy's three-pod NATS JetStream hub,
 # so that a run needs no helm and no chart download.
 #
+#   render-nats.sh -h | --help
 #   render-nats.sh [--out FILE] [--pin-from FILE]
 #
 # It renders chart nats/nats 2.15.1 from nats-2.15.1.tgz, the chart's archive vendored beside it,
@@ -11,7 +12,7 @@
 # the helm version HELM names below and nats-values.yaml, with each image pinned to the digest a
 # registry manifest read gives its tag, and refuses a render that holds a kind the load-test Role
 # cannot write or an image not pinned by digest. The output keeps the placeholders __NAMESPACE__,
-# __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
+# __STORAGE_CLASS__, __RUN_ID__, __NATS_CLAIM__ and __OMP_SESSION__, which cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm. Otherwise, after the chart check,
@@ -23,11 +24,16 @@
 # from FILE (an earlier render) instead of the registry, and then needs no curl and no jq.
 # cluster.test.sh re-renders that way and compares, so a tag that moved since the committed render
 # does not fail the comparison.
+#
+# TMPDIR selects where the render's temporary directory is made (default /tmp).
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
 source "$here/cluster.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 
 CHART_REPO=https://nats-io.github.io/k8s/helm/charts
 CHART_VERSION=2.15.1
@@ -114,7 +120,7 @@ fi
   printf '# helm template --skip-tests at helm %s with nats-values.yaml, each image pinned to\n' "$helm_version"
   printf '# its digest:\n'
   printf '#   %s\n' "${pins[@]}"
-  printf '# cluster.sh fills the namespace, storage class and run id placeholders.\n'
+  printf '# cluster.sh fills the namespace, storage class, run id and claim placeholders.\n'
   cat -- "$tmp/rendered.yaml"
 } >"$out.tmp"
 mv -- "$out.tmp" "$out"

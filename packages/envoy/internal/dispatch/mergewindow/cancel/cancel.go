@@ -3,11 +3,16 @@ package cancel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 const Channel = "dispatch_merge_group_cancel"
@@ -18,6 +23,42 @@ const QueueRefPrefix = "refs/heads/gh-readonly-queue/"
 
 type Entry struct {
 	Repo, Workflow string
+}
+
+var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
+
+// ParseEntries reads a DISPATCH_MERGE_GROUP_CANCELS value: owner/name/workflow file entries split
+// by commas, each repository a GitHub owner/name (conflicts.CheckRepo) kept without case, each
+// workflow a file name ending .yaml or .yml with no directory, kept as written, and each entry once,
+// where it first stands. A blank value is no entry. Its error names the entry, repository or
+// workflow it refuses, and the caller names the setting.
+func ParseEntries(raw string) ([]Entry, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var entries []Entry
+	seen := map[Entry]bool{}
+	for _, value := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(value)
+		owner, rest, _ := strings.Cut(entry, "/")
+		name, workflow, ok := strings.Cut(rest, "/")
+		if !ok {
+			return nil, fmt.Errorf("entry %q: must be owner/name/workflow file, such as acme/widgets/ci.yaml", entry)
+		}
+		repo := strings.ToLower(owner + "/" + name)
+		if err := conflicts.CheckRepo(repo); err != nil {
+			return nil, fmt.Errorf("repository %q: %w", owner+"/"+name, err)
+		}
+		if !workflowFile.MatchString(workflow) {
+			return nil, fmt.Errorf("workflow %q of entry %q: must be a workflow's file name ending .yaml or .yml, with no directory", workflow, entry)
+		}
+		parsed := Entry{Repo: repo, Workflow: workflow}
+		if !seen[parsed] {
+			entries = append(entries, parsed)
+			seen[parsed] = true
+		}
+	}
+	return entries, nil
 }
 
 type Action string

@@ -32,7 +32,7 @@ func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -71,7 +71,7 @@ func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -103,7 +103,7 @@ func TestASocketWhoseDocumentIsRetiredAsItTakesItsRoomIsRefused(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(ctx)
-		if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+		if _, err := RetireDocument(ctx, tx, testRetirements, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 			t.Errorf("retire the document: %v", err)
 			return
 		}

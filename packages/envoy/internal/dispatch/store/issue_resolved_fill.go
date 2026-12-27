@@ -30,10 +30,6 @@ var IssueResolvedFill = CursorFill{
 	progressEvery: cursorFillProgressEvery,
 }
 
-func (s *Store) IssueResolvedFillDone(ctx context.Context) (bool, error) {
-	return IssueResolvedFill.Done(ctx, s)
-}
-
 func (s *Store) FillIssueResolved(ctx context.Context) (int64, error) {
 	return IssueResolvedFill.Run(ctx, s)
 }

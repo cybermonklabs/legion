@@ -93,30 +93,30 @@ func TestWholeReplayBundleRequestBodies(t *testing.T) {
 	}
 	b.Window[12].Actor.ID = daemon
 	b.Window[15].Actor.ID = daemon
-	b.Window[17].Actor = replayActor{Kind: "user", ID: "person-a"}
+	b.Window[17].Actor = servedActor{Kind: "user", ID: "person-a"}
 	b.Window[20].IssueKey = new(created)
 
 	issue := &b.State.Issues[0]
 	actor := b.Window[0].Actor
-	issue.Claim = &replayClaim{Actor: actor}
+	issue.Claim = &servedIssueClaim{Actor: actor}
 	secondary := issue.Artifacts[0]
 	secondary.ID, secondary.Name, secondary.Primary = "D-secondary", "notes", false
 	issue.Artifacts = append(issue.Artifacts, secondary, replayArtifact{
 		ID: "seed-file", Kind: "file", Name: "seed.md", MIME: new("text/markdown"), Size: new(300),
 	})
-	anchor := &replayAnchor{ArtifactID: "D1", Quote: phrase}
+	anchor := &servedAnchor{ArtifactID: "D1", Quote: phrase}
 	issue.Comments = []replayComment{
 		{ID: "seed-plain", Actor: actor, Body: "seed root", WindowRefs: true, ResolvedBy: &actor},
 		{ID: "seed-anchored", Actor: actor, Open: true, Body: "seed anchor", Anchor: anchor},
 		{ID: "seed-reply", Actor: actor, Body: "seed reply", ReplyTo: new("seed-plain")},
 	}
 	issue.Asks = []replayAsk{
-		{ID: "seed-question", Author: actor, State: "answered", Question: "Seed question?", Answer: &replayAskAnswer{User: "person-a", Selected: []string{"yes"}}},
+		{ID: "seed-question", Author: actor, State: "answered", Question: "Seed question?", Answer: &servedAskAnswer{User: "person-a", Selected: []string{"yes"}}},
 		{ID: "seed-anchor", Author: actor, State: "open", Question: "About this sentence?", Anchor: anchor},
-		{ID: "seed-review", Author: actor, State: "answered", Question: "Approve the draft?", Approval: &replayAskApproval{ArtifactID: "D1"},
-			Answer: &replayAskAnswer{User: "person-a", Selected: []string{"Approve"}}},
-		{ID: "seed-resolved", Author: actor, State: "resolved", BlockID: new("typed-block"), BlockArtifactID: new("D1"), ResolveVersion: 4,
-			Resolution: &replayAskResolution{Kind: "resolved", Reason: "decoded", By: actor}},
+		{ID: "seed-review", Author: actor, State: "answered", Question: "Approve the draft?", Approval: &servedAskApproval{ArtifactID: "D1"},
+			Answer: &servedAskAnswer{User: "person-a", Selected: []string{"Approve"}}},
+		{ID: "seed-resolved", Author: actor, State: "resolved", BlockID: new("typed-block"), BlockArtifact: &servedAskBlockArtifact{ID: "D1"}, ResolveVersion: 4,
+			Resolution: &servedAskResolution{Kind: "resolved", Reason: "decoded", Actor: actor}},
 	}
 	seed := bodySizes{t: t, measured: make(map[string]int)}
 	plans, err := planIssues(b.State, nil)
@@ -296,7 +296,7 @@ func seedBodies(t *testing.T, s *replaySeeder, p seedIssuePlan, sizes *bodySizes
 			askBodies(t, s, *a, docs, sizes, false)
 		}
 	}
-	if patch := issuePatch(liveIssue{}, is); patch != nil {
+	if patch := issuePatch(servedIssue{}, is); patch != nil {
 		patch["actor"] = sessionActor(replaySeedActorID)
 		sizes.body("seed patch", p.Key, patch)
 	}
@@ -331,7 +331,7 @@ func askBodies(t *testing.T, s *replaySeeder, a replayAsk, docs map[string]*issu
 	}
 }
 
-func anchoredBodies(s *replaySeeder, d *issueDoc, kind, where, logged string, a *replayAnchor, body map[string]any, sizes *bodySizes) {
+func anchoredBodies(s *replaySeeder, d *issueDoc, kind, where, logged string, a *servedAnchor, body map[string]any, sizes *bodySizes) {
 	if d == nil {
 		sizes.body(kind, where, body)
 		return

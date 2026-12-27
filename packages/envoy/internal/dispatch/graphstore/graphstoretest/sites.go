@@ -311,7 +311,8 @@ func StoreWriteCallSites() map[string]string {
 		// settlement that run it. Above the deferral bound the typed-node pass runs on its own
 		// (refs.DecisionIndexing.Queue), under the document's owner lock its caller holds, its tuples
 		// and cause waiting for the same event.
-		"refs/blocks.go#Queue":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
-		"refs/decision_nodes.go#Queue": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"refs/blocks.go#Queue":                     "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+		"refs/decision_nodes.go#Queue":             "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"loadtest/copy_scrub.go#finishPrivateData": "graphstore#TestCopiedRunFramesTakeOnlyTheirFrameRows",
 	}
 }

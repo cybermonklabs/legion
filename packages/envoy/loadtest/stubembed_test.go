@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -19,11 +20,14 @@ import (
 
 func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Client) {
 	t.Helper()
+	return startStubEmbedWith(t, stubEmbedOptions{key: key})
+}
+
+func startStubEmbedWith(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client) {
+	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
-	stub, err := newStubEmbed(stubEmbedOptions{
-		listen: "127.0.0.1:0", certOut: certOut, key: key,
-		lg: log.New(io.Discard, "", 0),
-	})
+	opts.listen, opts.certOut, opts.lg = "127.0.0.1:0", certOut, log.New(io.Discard, "", 0)
+	stub, err := newStubEmbed(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +71,53 @@ func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *em
 	return azure
 }
 
+//nolint:paralleltest // its 400 ms bound on the call that waits no stated time is time the load of tests running beside it could use up.
+func TestStubEmbedAnswersEachKindOfCallAtItsOwnTime(t *testing.T) {
+	const latency = 400 * time.Millisecond
+	took := func(opts stubEmbedOptions) (query, document time.Duration, served map[string]standInServed) {
+		opts.key = "stub-key"
+		endpoint, client := startStubEmbedWith(t, opts)
+		azure := azureClientFor(t, endpoint, "stub-key", client)
+		call := func(input embed.InputType) time.Duration {
+			started := time.Now()
+			if _, err := azure.Embed(context.Background(), []string{"a text"}, input); err != nil {
+				t.Fatal(err)
+			}
+			return time.Since(started)
+		}
+		query, document = call(embed.InputQuery), call(embed.InputDocument)
+		response, err := client.Get(endpoint + standInServedRoute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		if err := json.NewDecoder(response.Body).Decode(&served); err != nil {
+			t.Fatal(err)
+		}
+		return query, document, served
+	}
+	query, document, served := took(stubEmbedOptions{latency: latency})
+	if query < latency || document >= latency {
+		t.Errorf("a stub whose queries wait %s answered a query in %s and a document batch in %s, want the query alone to wait", latency, query, document)
+	}
+	if want := (standInServed{Alive: true, Answered: 1}); served[stubEmbedKey] != want || served[stubEmbedDocumentsKey] != want {
+		t.Errorf("the stub served %+v, want one answer under %q and one under %q", served, stubEmbedKey, stubEmbedDocumentsKey)
+	}
+	query, document, _ = took(stubEmbedOptions{documentsLatency: latency})
+	if document < latency || query >= latency {
+		t.Errorf("a stub whose document batches wait %s answered a document batch in %s and a query in %s, want the batch alone to wait", latency, document, query)
+	}
+	opts, err := stubEmbedArgs([]string{"-describe", "-latency", "300ms", "-no-record", "no meaning search of the day", "-documents-latency", "2s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	described, _ := json.Marshal(stubEmbedDescription{Embed: opts.answerTime, Documents: opts.documentsAnswerTime})
+	if want := `{"embed":{"answer_time":"fallback","latency":"300ms","why":"no meaning search of the day"},"embed_documents":{"answer_time":"fallback","latency":"2s","why":"` +
+		stubEmbedDocumentsWhy + `"}}`; string(described) != want {
+		t.Errorf("-describe prints %s, want %s", described, want)
+	}
+}
+
 func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 	endpoint, client := startStubEmbed(t, "stub-key")
 	azure := azureClientFor(t, endpoint, "another-key", client)
@@ -79,7 +130,7 @@ func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 
 func TestStubEmbedCertificateCoversItsHostsAndIsItsOwnRoot(t *testing.T) {
 	hosts := []string{"dispatch-loadtest.internal", "127.0.0.1", "10.4.1.7"}
-	certificate, certPEM, err := stubEmbedCertificate(hosts, time.Now())
+	certificate, certPEM, err := standInCertificate(hosts, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
