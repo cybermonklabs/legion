@@ -198,7 +198,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 			waits.Issues = append(waits.Issues, child.Key)
 		}
 	}
-	if issue.WaitsOnChildren() {
+	if issue.Phase == phase.AwaitingChildren {
 		for _, child := range facts.StartedParentWaits[issue.Key].Open {
 			if !slices.Contains(waits.Issues, child.Key) {
 				waits.Issues = append(waits.Issues, child.Key)
