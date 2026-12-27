@@ -18,18 +18,14 @@ import (
 
 func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(time.Minute)}, options...)...)
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	r := givenUpRegistry(t, client, options...)
+	waitFollowing(t, r)
 	return r
 }
 
 func awaitApplied(t *testing.T, r *SessionRegistry, key string, revision uint64) {
 	t.Helper()
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, "the registry's copy to apply "+key+"'s record at revision "+strconv.FormatUint(revision, 10), func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		_, epoch := r.watcher.Handle()
@@ -52,7 +48,7 @@ func untilGiveUp(t testing.TB) time.Duration {
 
 func storedValue(t *testing.T, conn *natsgo.Conn, key string) []byte {
 	t.Helper()
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	js, err := jetStreamUntilGiveUp(t, conn)
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -78,7 +74,7 @@ func requireAbsent(t *testing.T, r *SessionRegistry, key, what string) {
 
 func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	if err := r.Put("ses_priv", SessionEntry{MachineID: "edge-a", Title: "priv", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register ses_priv: %v", err)
@@ -110,7 +106,7 @@ func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 
 func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	if err := r.Put("ses_priv", SessionEntry{MachineID: "edge-a", Title: "priv", ClientInstanceID: "instance-priv", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register ses_priv: %v", err)
@@ -151,7 +147,7 @@ func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 
 func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -178,14 +174,12 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	unknownAfter := func(t *testing.T, sessionID, key string) string {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
+		if _, _, err := r.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 		var stored map[string]json.RawMessage
@@ -215,7 +209,11 @@ func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.
 	}
 	t.Run("a writer's record bound to the key", func(t *testing.T) {
 		const sessionID = "ses_unknown_bound"
-		kv, err := client.JS().KeyValue(bus.SessionBucket)
+		js, err := jetStreamUntilGiveUp(t, client.Conn)
+		if err != nil {
+			t.Fatalf("JetStream: %v", err)
+		}
+		kv, err := js.KeyValue(bus.SessionBucket)
 		if err != nil {
 			t.Fatalf("open %s: %v", bus.SessionBucket, err)
 		}

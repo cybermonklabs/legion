@@ -146,7 +146,7 @@ type Service struct {
 	step         DispatchStep
 	ownership    PartitionOwnership
 	startWaiting atomic.Int64
-	// servingMu guards gate, the replica's serving gate (setServing), and is taken before mu.
+	// Stops and registrations must not overlap. Take servingMu before gate.mu and mu.
 	servingMu sync.Mutex
 	gate      servingGate
 	// hubGate makes the gate of the hub check (Config.HubGate), and hub is that check (checkHub).
@@ -445,7 +445,7 @@ func New(cfg Config) (*Service, error) {
 	s.transferKeyLatchPlace = s.registry.NewCounter(TransferKeyLatchPlaceSeries, "Confirmed missing-key sightings of the holding-latch case: a moved session's transfer key activated, naming its newest move's transfer, at another place than that move under a latch at or above its place.")
 	s.transferKeyLatchPlace.Declare()
 	s.registry.NewGaugeFunc(TransferKeyMissingHeldSeries, "Sessions for which the replica holds a counted missing-key sighting of a refused case or that sighting's uncounted replacement.", s.keys.shares)
-	s.transferLatchWrittenBack = s.registry.NewCounter(TransferLatchWrittenBackSeries, "Activation latches that a committing registration of a moved session wrote back from its activated transfer key, where its slot record held none or one below the move's place in the chain: each a latch that a restore of envoy_context_records that envoy_transfers did not share, a restore of envoy_transfers to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, or an operator's write or a fault left missing or low.")
+	s.transferLatchWrittenBack = s.registry.NewCounter(TransferLatchWrittenBackSeries, "Activation latches that a committing registration of a moved session wrote back from its activated transfer key, where its slot record held none or one below the move's place in the chain: each a latch that a restore of envoy_context_records that envoy_transfers did not share, or an operator's write or a fault left missing or low.")
 	s.transferLatchWrittenBack.Declare()
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
@@ -950,16 +950,23 @@ func (s *Service) serveEndpoints(ctx context.Context, answer *bus.Client) error 
 		Version:     serviceVersion,
 		Description: "Envoy's catch-up service: a session context's catch-up verbs, a Legion daemon's trusted read and the operator's replay",
 		QueueGroup:  queueGroup,
-		ReplyGate:   s.replyPermission,
+		ReplyGate:   s.storePermission,
 	})
 	if err != nil {
 		return fmt.Errorf("add the NATS Services service %s: %w", ServiceName, err)
 	}
 	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return errors.Join(errors.New("the catch-up service is stopping"), service.Stop())
+	}
 	s.service = service
 	s.mu.Unlock()
 	served := s.endpoints()
 	for _, e := range served {
+		if s.stopped() {
+			return errors.New("the catch-up service is stopping")
+		}
 		if err := service.AddEndpoint(e.name, e.subject, s.serve(e)); err != nil {
 			return fmt.Errorf("add the endpoint %s on %s: %w", e.name, e.subject, err)
 		}

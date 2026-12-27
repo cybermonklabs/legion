@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// WithDialGate asks permission immediately before every socket dial, including each configured
-// server in an initial connection attempt and every reconnect. permission must not wait or read
-// a connection. Its error refuses the dial without opening a socket.
+// WithDialGate asks permission before dialing each configured server in an initial connection
+// attempt and every reconnect. The network dialer may try several addresses of one hostname under
+// that check. permission must not wait or read a connection. Its error refuses the dial.
 func WithDialGate(permission func() error) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.dialGate = permission })
 }

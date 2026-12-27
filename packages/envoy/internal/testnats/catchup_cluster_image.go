@@ -19,6 +19,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -42,7 +43,8 @@ func startCatchupImageMembers(t testing.TB, image, authorization string) []catch
 
 func startCatchupImageContainers(t testing.TB, image, authorization string) []*tcnats.NATSContainer {
 	t.Helper()
-	image = declaredImage(t, image)
+	testbridge.RequireReaperOff(t)
+	image = DeclaredImage(t, image)
 	publishOn, err := imagePublishing(context.Background())
 	if err != nil {
 		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
@@ -85,9 +87,6 @@ cluster {
 `, memberName(i), imageMonitorPort.Int(), strings.Join(routes, ", ")) + authorization
 }
 
-// imagePublishing is how an image member publishes its ports: on loopback ports of the test's host
-// where the Docker daemon is local, and on the address the test reaches a remote daemon at, each
-// port of Docker's choosing (publishingFor).
 func imagePublishing(ctx context.Context) (func(n int) (string, []int, error), error) {
 	provider, err := testcontainers.NewDockerProvider()
 	if err != nil {
@@ -121,10 +120,14 @@ func publishingFor(daemonHost string) (func(n int) (string, []int, error), error
 		return nil, fmt.Errorf("the Docker daemon's host %s names every interface, not one address to publish on", daemonHost)
 	}
 	address := ip.String()
-	return func(n int) (string, []int, error) { return address, make([]int, n), nil }, nil
+	return func(n int) (string, []int, error) {
+		_, ports, err := testport.LoopbackPorts(n)
+		return address, ports, err
+	}, nil
 }
 
-func declaredImage(t testing.TB, image string) string {
+// DeclaredImage selects the target's loaded tag so a test never pulls its image by digest.
+func DeclaredImage(t testing.TB, image string) string {
 	t.Helper()
 	if image != HubImage || os.Getenv("LEGION_TEST_IMAGES") == "" {
 		return image
@@ -161,11 +164,7 @@ func startCatchupImageMember(t testing.TB, image, config string, nw *testcontain
 				hostConfig.Memory = 512 << 20
 				hostConfig.PortBindings = nat.PortMap{}
 				for j, port := range catchupImagePorts {
-					hostPort := ""
-					if ports[j] != 0 {
-						hostPort = strconv.Itoa(ports[j])
-					}
-					hostConfig.PortBindings[port] = []nat.PortBinding{{HostIP: host, HostPort: hostPort}}
+					hostConfig.PortBindings[port] = []nat.PortBinding{{HostIP: host, HostPort: strconv.Itoa(ports[j])}}
 				}
 			}),
 			testcontainers.WithWaitStrategyAndDeadline(ready, wait.ForLog("Server is ready").WithStartupTimeout(ready)),

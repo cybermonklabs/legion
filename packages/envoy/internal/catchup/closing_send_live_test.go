@@ -115,6 +115,7 @@ func TestClosingWithholdsEveryPathOfAPrivateProject(t *testing.T) {
 	for _, path := range closingPaths {
 		t.Run(path.name, func(t *testing.T) {
 			c := newClosingSendCase(t, path, nil)
+			c.requireOpen(path.start(c, c.n))
 			c.pass(native.ProjectVisibilityPrivate, 11)
 			c.requireClosed(path.start(c, c.n))
 			c.requireOpen(path.start(c, c.m))

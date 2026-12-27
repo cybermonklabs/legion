@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -299,11 +300,6 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 		case replaced:
 			result.Gap = &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: cmp.Or(sent.first, taken.tail+1)}
 		case (f.retentionAbove != nil && sent.retentionFirst == 0 || len(sent.owed) > 0) && !result.BoundEnded:
-			// The read reached its tail and returned no copy above accounted_seq, or none after a
-			// record whose missing predecessor it told as gone, whose frame would carry the gap, so
-			// its answer does. A read that ended at its bound, or on its page's byte budget, first
-			// reports nothing here: the read the library asks for next carries the gap on its own
-			// first such copy, or in its answer.
 			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: taken.tail + 1}
 			for range sent.owed {
 				s.countReadMiss(ReadMissMailbox, ReadMissTold)
@@ -670,7 +666,14 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	}
 	headers, err := native.BuildServiceFrame(built)
 	if err != nil {
-		if f.view != nil && msg.Subject != f.view.mailbox || seq <= f.handled {
+		unread := seq > f.handled
+		if f.view != nil && msg.Subject != f.view.mailbox {
+			var floorErr error
+			if unread, floorErr = s.unreadSibling(ctx, f.view, msg); floorErr != nil {
+				return floorErr
+			}
+		}
+		if !unread {
 			out.pageEnded = carry
 			return nil
 		}
@@ -701,7 +704,8 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	}
 	var size int64
 	var gap, stopped bool
-	verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: f.live, Header: headers.Map(), Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+	data := frameBody(msg)
+	verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: f.live, Header: headers.Map(), Data: data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
 		stopped = false
 		withheld := false
 		if f.view != nil {
@@ -737,7 +741,7 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		if err != nil {
 			return bus.SubjectWrite{}, copyWait, err
 		}
-		write := bus.SubjectWrite{Subject: f.live, Header: prepared.Map(), Data: msg.Data}
+		write := bus.SubjectWrite{Subject: f.live, Header: prepared.Map(), Data: data}
 		if withheld {
 			write.Data = nil
 		}
@@ -799,10 +803,24 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	return nil
 }
 
-// refusedItem ends a read before msg, an item in the range the read serves of the context's own
-// mailbox, or of a predecessor's in an inherited read, that the contracts' frame builder refuses,
-// which no frame can carry: the frames before it go out, the read answers unavailable with its
-// retry interval, and no frame or answer passes the item, which a later build that frames its kind
+func (s *Service) unreadSibling(ctx context.Context, v *mergedView, msg bus.SubjectMessage) (bool, error) {
+	if markers := msg.Header[native.HeaderMarker]; len(markers) > 0 && !slices.Contains(markers, native.MarkerGap) {
+		return false, nil
+	}
+	owner, ok := strings.CutPrefix(msg.Subject, native.SessionMailboxPrefix+v.sid+".")
+	if !ok {
+		return false, fmt.Errorf("a merged read of session %s read %s, which is no mailbox of the session", v.sid, msg.Subject)
+	}
+	if _, err := native.NativePositionKey(v.sid, owner); err != nil {
+		return true, nil
+	}
+	floor, err := s.floor(ctx, v, owner)
+	return err == nil && msg.Sequence > floor, err
+}
+
+// refusedItem ends a read before msg, an item that the contracts' frame builder refuses, which no
+// frame can carry: the frames before it go out, the read answers unavailable with its retry
+// interval, and no frame or answer passes the item, which a later build that frames its kind
 // delivers. The item counts mailbox persisting, so the alert on the first persisting miss fires,
 // and the log names its sequence, its stream and the headers that make the builder refuse it, so
 // the runbook tells a kind this build does not frame from a damaged record.
@@ -843,7 +861,14 @@ func pageSize(f framing, msg bus.SubjectMessage) int64 {
 	if err != nil {
 		return 0
 	}
-	return frameBytes(headers, msg.Data)
+	return frameBytes(headers, frameBody(msg))
+}
+
+func frameBody(msg bus.SubjectMessage) []byte {
+	if headerValue(msg.Header, native.HeaderMarker) == native.MarkerGap {
+		return nil
+	}
+	return msg.Data
 }
 
 // storedFrame is msg, an item ENVOY_MAILBOXES holds as a leader-routed read answered it, as a

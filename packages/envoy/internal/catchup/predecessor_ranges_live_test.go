@@ -120,9 +120,10 @@ func TestAFirstCopyInsideAFullRecordsRangeGoesOut(t *testing.T) {
 
 func TestAMergeWarningSurvivesAnUnknownWriteOutcome(t *testing.T) {
 	c := newUnsentCase(t, "ses_ranges_unknown_write", catchup.Hooks{})
-	inside, _, sent := c.fullRecord()
+	inside, skipped, sent := c.fullRecord()
 	c.read(0, sent...)
 	full := c.r.predecessorProgress(rigSession, c.n.ctx, c.pred)
+	otherSkipped, otherSent := c.copyOf(closingQ), c.copyOf(closingListed)
 	c.visibility(native.ProjectVisibilityPublic)
 	pinned := must(catchup.PinnedForTest(c.a.service))
 	for _, schedule := range []struct {
@@ -137,12 +138,23 @@ func TestAMergeWarningSurvivesAnUnknownWriteOutcome(t *testing.T) {
 		{name: "concurrent_report", attempts: 1, warnings: 1, unknown: 1},
 		{name: "context_end", attempts: 1, warnings: 1, unknown: 1, failed: true},
 		{name: "refused", attempts: 1, failed: true},
+		{name: "same_revision_ack", attempts: 2, warnings: 1},
+		{name: "acknowledged_second", attempts: 2, warnings: 2, unknown: 1},
+		{name: "unknown_second", attempts: 2, warnings: 2, unknown: 2},
 	} {
 		c.r.putPredecessorProgress(rigSession, c.n.ctx, c.pred, full)
 		older := progressKey(t, c.r, rigSession, c.n.ctx, c.pred)
 		before, uncertain := c.logs.count(mergedRanges), c.logs.count("may have merged")
 		ctx, cancel := context.WithCancel(testnats.Context(t))
-		attempts := 0
+		attempts, lost := 0, 1
+		if schedule.name == "unknown_second" {
+			lost = 2
+		}
+		otherRun := func(change func(*listenerwire.CatchupPredecessorProgress)) {
+			current := c.r.predecessorProgress(rigSession, c.n.ctx, c.pred)
+			change(&current)
+			c.r.putPredecessorProgress(rigSession, c.n.ctx, c.pred, current)
+		}
 		replayOld, replayed := false, false
 		restoreReads := pinned.AnswerStreamReadsForTest(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 			if replayOld && read.Subject == c.progressSubject() {
@@ -156,20 +168,32 @@ func TestAMergeWarningSurvivesAnUnknownWriteOutcome(t *testing.T) {
 				return real()
 			}
 			attempts++
+			if schedule.name == "same_revision_ack" && !slices.Equal(write.Header[native.HeaderNatsExpectedLastSubjectSequence], []string{native.FormatSequence(older.Sequence)}) {
+				t.Errorf("the retry expected revision %v, want the unchanged revision %d", write.Header, older.Sequence)
+			}
 			if schedule.name == "refused" {
 				return bus.StoredAck{}, bus.ErrBucketFull
 			}
+			if attempts == 1 && schedule.name == "same_revision_ack" {
+				return bus.StoredAck{}, bus.ErrUnacknowledged
+			}
 			ack, err := real()
-			if err != nil || attempts != 1 {
+			if err != nil || attempts > lost {
 				return ack, err
 			}
 			replayOld = schedule.name == "older_read"
-			if schedule.name == "concurrent_report" {
-				current := c.r.predecessorProgress(rigSession, c.n.ctx, c.pred)
-				current.Progress, current.Unsent = inside, current.Unsent[1:]
-				c.r.putPredecessorProgress(rigSession, c.n.ctx, c.pred, current)
-			}
-			if schedule.name == "context_end" {
+			switch {
+			case schedule.name == "concurrent_report" || attempts == 2:
+				otherRun(func(current *listenerwire.CatchupPredecessorProgress) {
+					current.Progress, current.Unsent = inside, current.Unsent[1:]
+				})
+			case schedule.name == "acknowledged_second" || schedule.name == "unknown_second":
+				otherRun(func(current *listenerwire.CatchupPredecessorProgress) {
+					current.Unsent[1].First = current.Unsent[0].First
+					current.SentThrough = otherSent
+					current.Unsent = append(current.Unsent[1:], one(otherSkipped))
+				})
+			case schedule.name == "context_end":
 				cancel()
 			}
 			return ack, bus.ErrUnacknowledged
@@ -196,11 +220,20 @@ func TestAMergeWarningSurvivesAnUnknownWriteOutcome(t *testing.T) {
 				t.Fatalf("the refused merge changed progress to %+v, want %+v", got, full)
 			}
 		}
+		switch schedule.name {
+		case "acknowledged_second", "unknown_second":
+			progress := uint64(0)
+			ranges := append([]listenerwire.CatchupUnsentRange{one(skipped[0]), {First: skipped[1], Last: skipped[3]}}, ones(skipped[4:])...)
+			if schedule.name == "unknown_second" {
+				progress, ranges = inside, ranges[1:]
+			}
+			c.requireProgress(progress, otherSent, append(ranges, one(otherSkipped))...)
+		}
 		if got := c.logs.count(mergedRanges) - before; got != schedule.warnings {
-			t.Fatalf("%s merge logged %d warnings, want %d", schedule.name, got, schedule.warnings)
+			t.Errorf("%s merge logged %d warnings, want %d", schedule.name, got, schedule.warnings)
 		}
 		if got := c.logs.count("may have merged") - uncertain; got != schedule.unknown {
-			t.Fatalf("%s merge logged %d uncertain warnings, want %d", schedule.name, got, schedule.unknown)
+			t.Errorf("%s merge logged %d uncertain warnings, want %d", schedule.name, got, schedule.unknown)
 		}
 	}
 }
@@ -274,15 +307,13 @@ func TestARunWhoseSendsDoNotFitTheRecordAnswersUnavailable(t *testing.T) {
 	c.read(inside, sent...)
 }
 
-// Two runs of one request overlap: the first finds nothing it may send at or below sent_through,
-// closingP private, and the second sends the closingP copy there again. N's refusal of that copy is
-// recorded, however the first run's raise lands after the second's.
 func TestARunLeavesACopyAnotherRunSentOutOfTheRanges(t *testing.T) {
 	hold := newRunHold()
 	c := newUnsentCase(t, "ses_ranges_two_runs", catchup.Hooks{Framed: hold.framed})
 	c.visibility(native.ProjectVisibilityPublic)
-	skipped, resent := c.copyOf(closingQ), c.copyOf(closingP)
-	c.read(0, resent)
+	low, resent, high, shown := c.copyOf(closingQ), c.copyOf(closingP), c.copyOf(closingQ), c.copyOf(closingP)
+	c.read(0, resent, shown)
+	c.requireProgress(0, shown, one(low), one(high))
 	c.visibility(native.ProjectVisibilityPrivate)
 	last := c.copyOf(closingListed)
 	got := c.heldRun(hold, last, func() { c.visibility(native.ProjectVisibilityPublic) })
@@ -290,7 +321,7 @@ func TestARunLeavesACopyAnotherRunSentOutOfTheRanges(t *testing.T) {
 		t.Fatalf("the first run was refused %+v", got.inherited.Refusal)
 	}
 	c.requireRefused(resent, "")
-	c.requireProgress(0, last, one(skipped))
+	c.requireProgress(0, last, one(low), one(high))
 }
 
 // Topic copies in P's mailbox, which N never inherits, open no range between the direct copies N

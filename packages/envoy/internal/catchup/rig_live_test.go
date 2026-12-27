@@ -346,7 +346,8 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	return p
 }
 
-// proxies is every proxy of every replica the rig started.
+// proxies is every proxy of every replica the rig started. It fails the test where one is direct,
+// since a cut of the rest would leave that one connected.
 func (r *rig) proxies() []*testnats.Proxy {
 	r.t.Helper()
 	r.replicas.mu.Lock()
