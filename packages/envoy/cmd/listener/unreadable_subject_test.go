@@ -677,6 +677,11 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 
 func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, from, newest uint64) {
 	t.Helper()
+	requireUnreadableReadLine(t, output, subject, kind, ownerKey, owner, writer, "next", from, newest)
+}
+
+func requireUnreadableReadLine(t *testing.T, output, subject, kind, ownerKey, owner, writer, read string, from, newest uint64) {
+	t.Helper()
 	const line = "envoy nats the stream's leader lists a message on the subject but cannot read it"
 	lines := linesIn(output, line, nil)
 	if len(lines) != 1 {
@@ -685,7 +690,7 @@ func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, o
 	}
 	for key, want := range map[string]any{
 		"level": "ERROR", "stream": "ENVOY_NOTIFICATIONS", "subject": subject,
-		"kind": kind, ownerKey: owner, "writer": writer, "read": "next",
+		"kind": kind, ownerKey: owner, "writer": writer, "read": read,
 		"from_sequence": float64(from), "newest_sequence": float64(newest),
 	} {
 		if got := lines[0][key]; got != want {
@@ -723,21 +728,21 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	if err != nil || kept.sequence == 0 || kept.repeat || kept.until == 0 {
 		t.Fatalf("the first keep whose store-time read fails = %+v, %v; want its acknowledged copy and existing keep-window fallback", kept, err)
 	}
-	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 1)
 
 	before = logs.Len()
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("duplicate keep = %v; want the stored-copy validation to remain unfinished", err)
 	}
-	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 2)
 
 	before = logs.Len()
 	if _, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the late-forward withdrawal mark read = %v; want bus.ErrUnreadableSubject", err)
 	}
-	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
+	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 3)
 
 	reads.Heal()
