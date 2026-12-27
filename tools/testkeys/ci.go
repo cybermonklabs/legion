@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -38,35 +39,54 @@ type passRecord struct {
 	Commit  string    `json:"commit"`
 	Run     string    `json:"run"`
 	Event   string    `json:"event"`
+	Ref     string    `json:"ref"`
+	Tree    string    `json:"tree"`
 	Shard   int       `json:"shard"`
 	Attempt int       `json:"attempt"`
 	Inputs  any       `json:"inputs"`
 	At      time.Time `json:"at"`
 }
 
-// rank says how far a pass written by a run of this GitHub event can be taken. A run on a branch
-// of this repository is pushed by its own automation, so it ranks above a pull request's job,
-// which anyone who opens a pull request can start; a record written before this field existed
-// carries no event and ranks below both, so the next run writes over it. A fork's run gets no
-// cache credential (.github/actions/setup-bazel/remote-cache.sh) and writes nothing at all.
-func rank(event string) int {
-	switch event {
-	case "":
-		return 0
-	case "pull_request":
-		return 1
+// runOf names the run a record comes from, as the runner states it and with nothing read into it:
+// GITHUB_EVENT_NAME and GITHUB_REF. What may be taken from a pass turns on who could have written
+// it, so the record carries that and every later rule reads it from there.
+type runOf struct {
+	event string
+	ref   string
+}
+
+// refKind is the kind of ref a run tested, so that two runs of one kind are equal while the
+// number of the pull request or of the merge bot's staging group is not. A ref of no kind this
+// names is its own kind.
+func refKind(ref string) string {
+	switch {
+	case strings.HasPrefix(ref, "refs/pull/"):
+		return "refs/pull/*"
+	case strings.HasPrefix(ref, "refs/heads/automation/merge-bot/"):
+		return "refs/heads/automation/merge-bot/*"
 	default:
-		return 2
+		return ref
 	}
 }
 
-// stands reports whether the pass the store already holds stands for the one this run would
-// write, so that the run leaves the write out: the stored record must come from a run whose
-// passes this run could itself take. A run on a branch writes over a pull request's record; a
-// pull request's job leaves a branch run's record as it is, since overwriting it would throw away
-// the only kind of pass a run on a branch may take.
-func stands(stored, mine string) bool {
-	return rank(stored) > 0 && rank(stored) >= rank(mine)
+// sameKind reports whether the run that wrote the stored pass and this run are of one kind: the
+// same event, on the same kind of ref. A record that names no run is unknown — every record
+// stored before this field is — and is of no kind, so the next run writes over it once.
+func sameKind(stored, mine runOf) bool {
+	return stored.event != "" && stored.ref != "" && stored.event == mine.event && refKind(stored.ref) == refKind(mine.ref)
+}
+
+// treeOf is the tree of the commit the job tested, as git writes it: the content the tests ran
+// on. The merge bot squashes a staging group again when it lands it, so the commit on main is
+// never the commit a job tested, while the tree can be the same tree; a later rule compares
+// trees to say which passes it may take. The record keeps it as git gives it, and an empty one,
+// where the checkout is no repository or git cannot be run, is unknown.
+func treeOf(ctx context.Context, root string) string {
+	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "HEAD^{tree}").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func passKey(target, test, key string) string {
@@ -185,6 +205,7 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root, bazel
 	if err := r.outcomes(b.run.attempts, reports, r.target); err != nil {
 		return err
 	}
+	r.tree = treeOf(ctx, root)
 	r.compare(ctx, st, r.target, commit)
 	return nil
 }
@@ -207,6 +228,7 @@ func labelPackage(label string) (string, error) {
 
 type report struct {
 	target   string
+	tree     string
 	store    string
 	keys     *keys.Result
 	differ   map[string]string
@@ -468,7 +490,7 @@ func readJUnit(path string) (map[string]string, error) {
 // and 2.3 s with twenty-four. Twelve takes the gain that counts for a step whose limit is five
 // minutes, and six jobs sharing one bucket then ask it for 72 requests at once rather than 144.
 // Where that one store served two requests at a time, more workers bought nothing (157 s against
-// the 163 s of one at a time) and only the writes left out did (83 s).
+// the 163 s of one at a time) and only the writes left out did (71 s).
 const storeWorkers = 12
 
 // compared is what the store said about one test, as the table counts it. Each worker fills its
@@ -487,7 +509,7 @@ func (r *report) compare(ctx context.Context, st store.Store, target, commit str
 		return
 	}
 	run := strings.Join([]string{os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT")}, "/")
-	event := os.Getenv("GITHUB_EVENT_NAME")
+	mine := runOf{event: os.Getenv("GITHUB_EVENT_NAME"), ref: os.Getenv("GITHUB_REF")}
 	said := make([]compared, len(r.keys.Tests))
 	sem := make(chan struct{}, storeWorkers)
 	var wg sync.WaitGroup
@@ -498,7 +520,7 @@ func (r *report) compare(ctx context.Context, st store.Store, target, commit str
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			said[i] = r.pass(ctx, st, target, commit, run, event, t)
+			said[i] = r.pass(ctx, st, target, commit, run, mine, t)
 		})
 	}
 	wg.Wait()
@@ -520,9 +542,9 @@ func (r *report) compare(ctx context.Context, st store.Store, target, commit str
 	}
 }
 
-// pass reads the store's pass for one test and writes this job's where the store holds none that
-// stands. It only reads r, so the workers of compare share nothing they write.
-func (r *report) pass(ctx context.Context, st store.Store, target, commit, run, event string, t keys.TestKey) compared {
+// pass reads the store's pass for one test and writes this job's where the store holds none from
+// a run of this kind. It only reads r, so the workers of compare share nothing they write.
+func (r *report) pass(ctx context.Context, st store.Store, target, commit, run string, mine runOf, t keys.TestKey) compared {
 	var c compared
 	o, ran := r.outcome[t.Name]
 	key := passKey(target, t.Name, t.Key)
@@ -539,12 +561,12 @@ func (r *report) pass(ctx context.Context, st store.Store, target, commit, run, 
 	if !ran || !o.fresh || !o.whole || o.result != "passed" {
 		return c
 	}
-	if held && stands(prev.Event, event) {
+	if held && sameKind(runOf{event: prev.Event, ref: prev.Ref}, mine) {
 		c.kept = true
 		return c
 	}
 	rec := passRecord{Format: passFormat, State: "candidate", Target: target, Test: t.Name, Key: t.Key, Binary: r.keys.Binary, Commit: commit,
-		Run: run, Event: event, Shard: o.shard, Attempt: o.attempt, At: time.Now().UTC()}
+		Run: run, Event: mine.event, Ref: mine.ref, Tree: r.tree, Shard: o.shard, Attempt: o.attempt, At: time.Now().UTC()}
 	value, _ := json.Marshal(rec)
 	if err := st.Put(ctx, key, value); err != nil {
 		c.failures++

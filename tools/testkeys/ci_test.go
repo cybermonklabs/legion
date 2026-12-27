@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -914,46 +917,206 @@ func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
 	}
 }
 
-// A pass the store already holds is written again only by a run whose own passes rank above it: a
-// run on a branch of the repository writes over a pull request's record, and no run writes over
-// one that stands. The two table rows together count every pass the run would have written before.
-func TestARunOnABranchWritesOverAPullRequestsPass(t *testing.T) {
+// A pass the store already holds is written again unless the run that wrote it is of this run's
+// own kind: the same event, on the same kind of ref. The two table rows together count every
+// pass the run would have written before.
+func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 	tests, out := manyTests(1)
 	st := store.NewMemory()
-	before, _ := json.Marshal(passRecord{Format: passFormat, State: "candidate", Target: target,
+	unknown, _ := json.Marshal(passRecord{Format: passFormat, State: "candidate", Target: target,
 		Test: tests[0].Name, Key: tests[0].Key, Commit: "older"})
-	if err := st.Put(context.Background(), passKey(target, tests[0].Name, tests[0].Key), before); err != nil {
+	if err := st.Put(context.Background(), passKey(target, tests[0].Name, tests[0].Key), unknown); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
-	if r := compareOver(tests, out, st, "commit-pr"); r.written != 1 || r.kept != 0 {
-		t.Fatalf("a pull request's job wrote %d passes and kept %d over a record that names no event, want it written again", r.written, r.kept)
+	ran := func(event, ref, commit string) *report {
+		t.Helper()
+		t.Setenv("GITHUB_EVENT_NAME", event)
+		t.Setenv("GITHUB_REF", ref)
+		return compareOver(tests, out, st, commit)
 	}
-	if got := storedPass(t, st, tests[0]); got.Event != "pull_request" || got.Commit != "commit-pr" {
-		t.Fatalf("the stored pass is %+v, want the pull request's own", got)
+	if r := ran("", "", "no-runner"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a run that names no event wrote %d passes and kept %d over a record that names none, want it written over: unknown is no kind", r.written, r.kept)
 	}
-	t.Setenv("GITHUB_EVENT_NAME", "push")
-	if r := compareOver(tests, out, st, "commit-main"); r.written != 1 || r.kept != 0 {
-		t.Fatalf("a run on a branch wrote %d passes and kept %d over a pull request's record, want it written over", r.written, r.kept)
+	if r := ran("pull_request", "refs/pull/14500/merge", "commit-pr"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a pull request's job wrote %d passes and kept %d over a record that names no run, want it written over", r.written, r.kept)
 	}
-	if got := storedPass(t, st, tests[0]); got.Event != "push" || got.Commit != "commit-main" {
-		t.Fatalf("the stored pass is %+v, want the run on the branch to have written its own", got)
+	if got := storedPass(t, st, tests[0]); got.Event != "pull_request" || got.Ref != "refs/pull/14500/merge" || got.Commit != "commit-pr" {
+		t.Fatalf("the stored pass is %+v, want the pull request's own run on it", got)
 	}
-	if r := compareOver(tests, out, st, "commit-main-again"); r.written != 0 || r.kept != 1 {
-		t.Fatalf("a second run on the branch wrote %d passes and kept %d, want its own record left as it is", r.written, r.kept)
+	if r := ran("pull_request", "refs/pull/14501/merge", "another-pr"); r.written != 0 || r.kept != 1 {
+		t.Fatalf("another pull request's job wrote %d passes and kept %d, want the record of a run of its own kind left as it is", r.written, r.kept)
 	}
-	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
-	last := compareOver(tests, out, st, "commit-pr-again")
-	if last.written != 0 || last.kept != 1 {
-		t.Fatalf("a pull request's job wrote %d passes and kept %d over a branch run's record, want the record left as it is", last.written, last.kept)
+	if got := storedPass(t, st, tests[0]); got.Commit != "commit-pr" {
+		t.Fatalf("the stored pass is %+v, want the first pull request's, untouched", got)
 	}
-	if got := storedPass(t, st, tests[0]); got.Event != "push" || got.Commit != "commit-main" {
-		t.Fatalf("the stored pass is %+v, want the run on the branch's own, which a pull request's job may take", got)
+	staging := "refs/heads/automation/merge-bot/staging/7"
+	if r := ran("push", staging, "commit-staging"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a merge bot's staging push wrote %d passes and kept %d over a pull request's record, want it written over", r.written, r.kept)
 	}
-	text := last.markdown()
+	if got := storedPass(t, st, tests[0]); got.Event != "push" || got.Ref != staging || got.Commit != "commit-staging" {
+		t.Fatalf("the stored pass is %+v, want the staging push's own", got)
+	}
+	if r := ran("push", "refs/heads/automation/merge-bot/staging/8", "another-group"); r.written != 0 || r.kept != 1 {
+		t.Fatalf("the next staging push wrote %d passes and kept %d, want the record of a run of its own kind left as it is", r.written, r.kept)
+	}
+	last := ran("pull_request", "refs/pull/14502/merge", "commit-pr-again")
+	if last.written != 1 || last.kept != 0 {
+		t.Fatalf("a pull request's job wrote %d passes and kept %d over a staging push's record, want it written over: the kinds differ", last.written, last.kept)
+	}
+	kept := ran("pull_request", "refs/pull/14503/merge", "and-again")
+	text := kept.markdown()
 	for _, want := range []string{"| Candidate passes written | 0 |", "| Already stored, not written again | 1 |", "| An unchanged key would have covered | 1 |"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the table lacks %q:\n%s", want, text)
 		}
+	}
+}
+
+// remoteCache is an HTTP cache as bazel-remote serves one. A PUT whose body is cut short stores
+// nothing. With corrupt set, each blob comes back with a space more, which JSON allows, so that only
+// the check of its hash can refuse it.
+type remoteCache struct {
+	mu      sync.Mutex
+	entries map[string][]byte
+	corrupt bool
+	onPut   func(path string)
+}
+
+func (c *remoteCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r.Method == http.MethodPut {
+		c.entries[r.URL.Path] = body
+		if c.onPut != nil {
+			c.onPut(r.URL.Path)
+		}
+		return
+	}
+	body, ok := c.entries[r.URL.Path]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if c.corrupt && strings.HasPrefix(r.URL.Path, "/cas/") {
+		body = append(bytes.Clone(body), ' ')
+	}
+	_, _ = w.Write(body)
+}
+
+func TestABlobThatFailsItsHashIsCountedAndNeverTakenUnderManyWorkers(t *testing.T) {
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	t.Setenv("GITHUB_REF", "refs/pull/1/merge")
+	tests, out := manyTests(60)
+	cache := &remoteCache{entries: map[string][]byte{}}
+	server := httptest.NewServer(cache)
+	defer server.Close()
+	st := store.NewRemote(server.URL)
+	if r := compareOver(tests, out, st, "first"); r.written != 60 || r.failures != 0 {
+		t.Fatalf("the first run wrote %d passes with %d failed calls, want 60 and none", r.written, r.failures)
+	}
+	if r := compareOver(tests, out, st, "second"); r.kept != 60 || len(r.covered) != 60 {
+		t.Fatalf("over whole blobs the run kept %d passes and found %d covered, want 60 of each", r.kept, len(r.covered))
+	}
+	cache.corrupt = true
+	if r := compareOver(tests, out, st, "third"); len(r.covered) != 0 || r.kept != 0 || r.failures != 60 || r.written != 60 {
+		t.Fatalf("over corrupt blobs the run found %d covered, kept %d, counted %d failed calls and wrote %d, want 0, 0, 60 and 60",
+			len(r.covered), r.kept, r.failures, r.written)
+	}
+}
+
+// A run cancelled while its workers write leaves each pass whole or absent: no action cache entry
+// names a blob that is not there.
+func TestACancelledRunLeavesNoHalfWrittenPass(t *testing.T) {
+	tests, out := manyTests(200)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entries := 0
+	cache := &remoteCache{entries: map[string][]byte{}, onPut: func(path string) {
+		if strings.HasPrefix(path, "/ac/") {
+			if entries++; entries == 20 {
+				cancel()
+			}
+		}
+	}}
+	server := httptest.NewServer(cache)
+	defer server.Close()
+	st := store.NewRemote(server.URL)
+	r := &report{target: target, keys: &keys.Result{Tests: tests}, outcome: out}
+	r.compare(ctx, st, target, "abc123")
+	server.CloseClientConnections()
+	if r.failures == 0 || r.written >= len(tests) {
+		t.Fatalf("the cancelled run wrote %d passes with %d failed calls, want it cut short", r.written, r.failures)
+	}
+	stored := 0
+	for _, k := range tests {
+		key := passKey(target, k.Name, k.Key)
+		cache.mu.Lock()
+		_, named := cache.entries["/ac/"+key]
+		cache.mu.Unlock()
+		if !named {
+			continue
+		}
+		stored++
+		if _, ok, err := st.Get(context.Background(), key); !ok || err != nil {
+			t.Errorf("the entry of %s names a pass that cannot be read: %t, %v", k.Name, ok, err)
+		}
+	}
+	if stored < 20 {
+		t.Fatalf("the store holds %d entries, want the 20 written before the run was cancelled", stored)
+	}
+}
+
+// A pass names the tree of the commit the job tested, which git gives and testkeys does not read
+// into: a staging group's commit is squashed again when it lands, and only the tree can be equal.
+func TestAPassNamesTheTreeOfTheCommitTheJobTested(t *testing.T) {
+	t.Setenv("GITHUB_EVENT_NAME", "push")
+	t.Setenv("GITHUB_REF", "refs/heads/automation/merge-bot/staging/3")
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "a.txt")
+	git("commit", "-qm", "one")
+	tree := treeOf(context.Background(), dir)
+	if want := git("rev-parse", "HEAD^{tree}"); tree != want {
+		t.Fatalf("the tree is %q, want %q", tree, want)
+	}
+	tests, out := manyTests(1)
+	st := store.NewMemory()
+	r := &report{target: target, tree: tree, keys: &keys.Result{Tests: tests}, outcome: out}
+	r.compare(context.Background(), st, target, "abc123")
+	if got := storedPass(t, st, tests[0]); got.Tree != tree {
+		t.Fatalf("the stored pass names the tree %q, want %q", got.Tree, tree)
+	}
+	git("commit", "-qm", "two", "--allow-empty")
+	if again := treeOf(context.Background(), dir); again != tree {
+		t.Fatalf("a commit that changes no file has the tree %q, want the same %q", again, tree)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("commit", "-qam", "three")
+	if edited := treeOf(context.Background(), dir); edited == tree {
+		t.Fatalf("an edited file left the tree at %q", edited)
+	}
+	if none := treeOf(context.Background(), t.TempDir()); none != "" {
+		t.Fatalf("a directory that is no repository has the tree %q, want none", none)
 	}
 }
