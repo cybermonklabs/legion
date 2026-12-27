@@ -2992,17 +2992,21 @@ func TestMemoryGuardMeasuresEveryProcessFromTheBandsLastReadingWhereTheReadingAt
 	command := func(pid int, anon uint64) fakeProcess {
 		return fakeProcess{pid: pid, ppid: 100, args: []string{"command", strconv.Itoa(pid)}, anon: anon * mib}
 	}
-	builds := [][]fakeProcess{{build(600)}, {build(602)}, {build(604)}}
-	for _, tc := range []struct {
-		name        string
-		bandGap     time.Duration
-		band        [][]fakeProcess
-		mark        []fakeProcess
-		reading     uint64
-		want        []int
-		rule, sizes string
-		lessParent  uint64
-	}{
+	builds := [][]fakeProcess{{build(600), command(303, 700)}, {build(602)}, {build(604)}}
+	unread := command(303, 900)
+	unread.unreadableSmaps = true
+	type lateCase struct {
+		name             string
+		bandGap          time.Duration
+		band             [][]fakeProcess
+		mark             []fakeProcess
+		meminfo, perRead time.Duration
+		reading          uint64
+		want             []int
+		rule, sizes      string
+		lessParent       uint64
+	}
+	cases := []lateCase{
 		{name: "a command started since beside a build that grew 2 MiB", bandGap: late, band: builds,
 			mark: []fakeProcess{build(606), command(900, 500)}, want: []int{900}, rule: ruleGrew, sizes: sizesSearch},
 		{name: "a command started since beside a build that grew 2 MiB in the band's last window", bandGap: 100 * time.Millisecond, band: builds,
@@ -3013,22 +3017,43 @@ func TestMemoryGuardMeasuresEveryProcessFromTheBandsLastReadingWhereTheReadingAt
 		{name: "a fork that has run a program of its own since beside a build that grew 2 MiB", bandGap: late,
 			band: [][]fakeProcess{{build(600), pool(700, 100, 900)}, {build(602)}, {build(604), pool(701, 700, 900)}},
 			mark: []fakeProcess{build(606), {pid: 701, ppid: 700, args: []string{"python3", "own.py"}, anon: 500 * mib}}, want: []int{701}, rule: ruleGrew, sizes: sizesReread},
-		{name: "a process flat in the band that grew since beside a build that grew 2 MiB", bandGap: late,
+		{name: "a fork started since whose parent shrank and is read after it beside a build that grew 300 MiB", bandGap: late,
+			band: [][]fakeProcess{{build(600), pool(700, 100, 900)}, {build(602)}, {build(604)}},
+			mark: []fakeProcess{build(904), pool(700, 100, 500), pool(701, 700, 1000)}, want: []int{701}, rule: ruleGrew, sizes: sizesSearch, lessParent: 500 * mib},
+		{name: "a process flat in the band that grew from 100 to 700 MiB since beside a build that grew 2 MiB", bandGap: late,
 			band: [][]fakeProcess{{build(600), command(303, 100)}, {build(602)}, {build(604)}},
 			mark: []fakeProcess{build(606), command(303, 700)}, want: []int{303}, rule: ruleGrew, sizes: sizesReread},
 		{name: "a process that grew since where the band's sizes are under the floor", bandGap: late,
 			band: [][]fakeProcess{{build(100)}, nil, nil},
 			mark: []fakeProcess{build(700), command(900, 37)}, want: []int{300}, rule: ruleGrew, sizes: sizesReading},
+		{name: "a process the band listed and could not read is not one started since", bandGap: late,
+			band: [][]fakeProcess{{build(100), unread}, nil, nil},
+			mark: []fakeProcess{build(700), command(303, 900)}, want: []int{300}, rule: ruleGrew, sizes: sizesReading},
+		{name: "slow reads that find 2 MiB of a rise of 400 MiB leave the order without them", bandGap: late, band: builds, perRead: 60 * time.Millisecond,
+			mark: []fakeProcess{build(606), command(303, 1300)}, want: []int{303}, rule: ruleLargest, sizes: sizesReread},
+		{name: "a build that grew 2 MiB while a protected process grew stays", bandGap: late,
+			band: [][]fakeProcess{{build(600)}, {build(602)}, {build(604), command(303, 37)}},
+			mark: []fakeProcess{build(606)}, want: []int{303}, rule: ruleNew, sizes: sizesReread},
 		{name: "at the urgent share every process so grown and no flat one", bandGap: late,
 			band: [][]fakeProcess{{build(600), command(303, 37)}},
 			mark: []fakeProcess{build(606), command(900, 500)}, reading: 3800, want: []int{300, 900}, rule: ruleGrew, sizes: sizesSearch},
-	} {
+		{name: "at the urgent share a build that grew by the floor and a process flat in the band that grew more", bandGap: late, band: builds,
+			mark: []fakeProcess{build(1104), command(303, 1300)}, reading: 3800, want: []int{300, 303}, rule: ruleGrew, sizes: sizesReread},
+		{name: "at the urgent share every command started since where the band held protected processes alone", bandGap: late, band: [][]fakeProcess{nil, nil},
+			mark: []fakeProcess{command(900, 500), command(901, 500)}, reading: 3800, want: []int{901, 900}, rule: ruleGrew, sizes: sizesReading},
+	}
+	for _, meminfo := range []time.Duration{0, 40 * time.Millisecond, 60 * time.Millisecond, 120 * time.Millisecond, 200 * time.Millisecond} {
+		cases = append(cases, lateCase{name: fmt.Sprintf("a process flat in the band that grew since beside a build that grew 2 MiB, the read of meminfo taking %v", meminfo),
+			bandGap: late, band: builds, meminfo: meminfo, mark: []fakeProcess{build(606), command(303, 1300)}, want: []int{303}, rule: ruleGrew, sizes: sizesReread})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pod := newFakePod(t)
 			pod.add(agent(2 * gib))
 			h := newHarness(t, pod, protect("tester", 100))
 			h.signal.onKill = exitFreeing(pod, 0)
+			atMark, perRead := slowMark(h)
 			for i, changed := range tc.band {
 				pod.add(changed...)
 				pod.setAnon(3100 * mib)
@@ -3041,6 +3066,8 @@ func TestMemoryGuardMeasuresEveryProcessFromTheBandsLastReadingWhereTheReadingAt
 			h.requireKilled()
 			pod.add(tc.mark...)
 			pod.setAnon(cmp.Or(tc.reading, 3500) * mib)
+			atMark.Store(int64(tc.meminfo))
+			perRead.Store(int64(tc.perRead))
 			h.tickAfter(late - Defaults().Interval)
 			h.requireKilled(tc.want...)
 			requireRankedBy(h, tc.want[0], tc.rule, tc.sizes, tc.lessParent)
@@ -4898,7 +4925,7 @@ func TestMemoryGuardEndsTheGrowerFirstAtAnIntervalAboveTheWindow(t *testing.T) {
 	if h.pending.d != 500*time.Millisecond {
 		t.Fatalf("the guard waits %v between readings, want 500ms", h.pending.d)
 	}
-	for _, reading := range []uint64{3300, 3500} {
+	for _, reading := range []uint64{3450, 3500} {
 		pod.resize(&grower, grower.anon+50*mib)
 		pod.setAnon(reading * mib)
 		h.tick()
