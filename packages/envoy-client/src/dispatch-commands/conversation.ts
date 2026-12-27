@@ -24,6 +24,7 @@ import {
   defined,
   optionalString,
   optionalStringArray,
+  type ResolvedArtifact,
   stringArg,
 } from "./context";
 import { anchor, readRefOwner, resolveArtifact } from "./document-targets";
@@ -48,6 +49,7 @@ import {
   commentOwnerResult,
   followsAsk,
   notSubscribed,
+  ownerOfComment,
   resolvedTopic,
   withWriteRecipients,
   writeResultDetails,
@@ -416,18 +418,25 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   const replyTo = optionalString(args, "reply_to");
   const named = owner === null && replyTo !== undefined ? normalizeUUID(replyTo) : undefined;
   if (named === undefined) {
-    return ownedComment(context, context.documentOwner(), optionalString(args, "artifact"));
+    const place = context.documentOwner();
+    const artifact = optionalString(args, "artifact");
+    return ownedComment(
+      context,
+      place,
+      place.kind === "project" || artifact !== undefined
+        ? await context.resolveDocument(place, artifact)
+        : undefined
+    );
   }
   const parent = await replyParent(context, named);
   return parent.kind === "owned"
-    ? ownedComment(context, parent.owner, parent.artifact)
+    ? ownedComment(context, parent.owner, parent.document)
     : directReplyCommand(context, named, parent.attempt);
 }
 
-/** Whether `reply` is the text sent as `body`, whose line ends Dispatch can store as `\n`. */
-function holdsText(reply: { readonly body: string }, body: string): boolean {
+function sameButForLineEnds(stored: string, sent: string): boolean {
   const lines = (text: string): string => text.replace(/\r\n?/g, "\n");
-  return lines(reply.body) === lines(body);
+  return lines(stored) === lines(sent);
 }
 
 function commentConversationReadBack(commentId: string): string {
@@ -476,24 +485,24 @@ async function directPostCommand(
 }
 
 type ReplyParent =
-  | { readonly kind: "owned"; readonly owner: Owner; readonly artifact?: string }
+  | { readonly kind: "owned"; readonly owner: Owner; readonly document?: ResolvedArtifact }
   | { readonly kind: "direct"; readonly attempt: number };
 
-/** The newest attempt of `post` that went to `session`: Dispatch takes an answer to an attempt from
- *  the session it went to alone, and one that failed before it reached a session names none. */
-function attemptFor(post: Comment | undefined, session: string | undefined): number {
-  const own = (post?.deliveries ?? []).filter((delivery) => delivery.session_id === session);
-  return Math.max(1, ...own.map((delivery) => delivery.attempt));
+function newestAttemptThatReached(
+  deliveries: Comment["deliveries"],
+  session: string | undefined
+): number {
+  const reached = (deliveries ?? []).filter((delivery) => delivery.session_id != null);
+  const own = reached.filter((delivery) => delivery.session_id === session);
+  const answerable = own.length > 0 ? own : reached;
+  return Math.max(1, ...answerable.map((delivery) => delivery.attempt));
 }
 
 async function replyParent(context: CommandContext, id: string): Promise<ReplyParent> {
   const { client, hostSession } = context;
   let parent: Comment;
-  let named: Comment | undefined;
   try {
-    const read = await client.getComment(id, {}, undefined, hostSession || undefined);
-    parent = read.comment;
-    named = [parent, ...(read.replies ?? [])].find((post) => post.id === id);
+    parent = (await client.getComment(id, {}, undefined, hostSession || undefined)).comment;
   } catch (error) {
     if (
       (dispatchAnswered(error, 403) && error.code === "THREAD_FORBIDDEN") ||
@@ -503,18 +512,17 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
     }
     throw refuseMissingPost(error, { kind: "comment", id });
   }
-  if (parent.issue_key !== null) {
-    return { kind: "owned", owner: { kind: "issue", issue: parent.issue_key } };
+  const holder = await ownerOfComment(client, parent);
+  switch (holder.kind) {
+    case "issue":
+      return { kind: "owned", owner: holder };
+    case "document": {
+      const owner: Owner = { kind: "project", project: holder.artifact.project };
+      return { kind: "owned", owner, document: { owner, artifact: holder.artifact } };
+    }
+    case "direct":
+      return { kind: "direct", attempt: newestAttemptThatReached(parent.deliveries, hostSession) };
   }
-  if (parent.artifact_id === null) {
-    return { kind: "direct", attempt: attemptFor(named, hostSession) };
-  }
-  const artifact = await client.getArtifact(parent.artifact_id);
-  return {
-    kind: "owned",
-    owner: { kind: "project", project: artifact.project },
-    artifact: artifact.id,
-  };
 }
 
 const ANSWERS_FOR_ITS_SESSION =
@@ -555,7 +563,7 @@ async function directReplyCommand(
           )
         : error;
     });
-  if (reply.duplicate === true && holdsText(reply, body)) {
+  if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
     return withWriteRecipients(
       {
         text:
@@ -566,7 +574,7 @@ async function directReplyCommand(
       reply
     );
   }
-  if (!holdsText(reply, body)) {
+  if (!sameButForLineEnds(reply.body, body)) {
     return withWriteRecipients(
       {
         text:
@@ -577,7 +585,7 @@ async function directReplyCommand(
       reply
     );
   }
-  const readBack = commentConversationReadBack(id);
+  const readBack = commentConversationReadBack(reply.reply_to ?? id);
   const follows = reply.answers == null || reply.answers === id ? undefined : reply.answers;
   return withWriteRecipients(
     {
@@ -600,17 +608,13 @@ async function directReplyCommand(
 async function ownedComment(
   context: CommandContext,
   owner: Owner,
-  artifactReference: string | undefined
+  resolved: ResolvedArtifact | undefined
 ): Promise<DispatchToolResult> {
-  const { args, client, actor, input, resolveDocument, postWithPictures } = context;
+  const { args, client, actor, input, postWithPictures } = context;
   const issue = (): string => {
     if (owner.kind !== "issue") throw new Error("issue is required");
     return owner.issue;
   };
-  const resolved =
-    owner.kind === "project" || artifactReference !== undefined
-      ? await resolveDocument(owner, artifactReference)
-      : undefined;
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
   const replyTo = itemReplyTo(args, "reply_to");
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
@@ -768,7 +772,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       { body, attempt: 1, actor },
       { followUp: true }
     );
-    if (reply.duplicate === true && holdsText(reply, body)) {
+    if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
       return withWriteRecipients(
         {
           text:
@@ -779,7 +783,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         reply
       );
     }
-    if (!holdsText(reply, body)) {
+    if (!sameButForLineEnds(reply.body, body)) {
       return withWriteRecipients(
         {
           text:

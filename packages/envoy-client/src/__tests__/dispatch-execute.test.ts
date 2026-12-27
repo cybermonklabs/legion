@@ -1729,7 +1729,7 @@ describe("executeDispatchTool", () => {
   }
 
   function sessionCall(
-    tool: "dispatch_comment" | "dispatch_read",
+    tool: "dispatch_comment" | "dispatch_message" | "dispatch_read",
     args: Record<string, unknown>,
     fetchImpl: typeof fetch,
     sessionId = "ses_reader"
@@ -1901,20 +1901,45 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  test("a bare --reply-to to a direct post answers its newest attempt that went to the calling session", async () => {
-    const attempts = (...sessions: readonly (string | null)[]) => ({
-      deliveries: sessions.map((session, index) => ({ attempt: index + 1, session_id: session })),
-    });
-    const root = commentAt("root-1", {}, attempts("ses_reader", "ses_reader", "ses_reader"));
-    for (const [read, attempt] of [
-      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader")) }, 2],
-      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader", "ses_other")) }, 2],
-      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_other")) }, 1],
-      [{ comment: root, replies: [commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader"))] }, 2],
-    ] as const) {
+  test("a bare --reply-to to a later direct post names the conversation's first post to read back", async () => {
+    const first = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const dispatch = directPostAnswering(() =>
+      response(directAnswer("On it.", { reply_to: first }), 201)
+    );
+
+    const result = await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
+
+    expect(result.text).toBe(
+      `Replied to comment ${NAMED_COMMENT} with comment reply-1. dispatch read --comment ${first} reads the conversation back.`
+    );
+  });
+
+  for (const { answers, sessions, attempt } of [
+    {
+      answers: "the calling session's newest attempt",
+      sessions: ["ses_reader", null, "ses_reader"],
+      attempt: 3,
+    },
+    {
+      answers: "the calling session's attempt though a later one reached another session",
+      sessions: [null, "ses_reader", "ses_other"],
+      attempt: 2,
+    },
+    {
+      answers: "the newest attempt that reached a session, for a session that replaced that one",
+      sessions: ["ses_older", "ses_other", null],
+      attempt: 2,
+    },
+    { answers: "attempt 1 where none reached a session", sessions: [null, null], attempt: 1 },
+  ]) {
+    test(`a bare --reply-to to a direct post answers ${answers}`, async () => {
+      const deliveries = sessions.map((session, index) => ({
+        attempt: index + 1,
+        session_id: session,
+      }));
       const dispatch = recordingDispatch((method) =>
         method === "GET"
-          ? response({ replies: [], ...read })
+          ? response({ comment: commentAt(NAMED_COMMENT, {}, { deliveries }), replies: [] })
           : response(directAnswer("On it."), 201)
       );
 
@@ -1924,7 +1949,21 @@ describe("executeDispatchTool", () => {
         path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
         body: { attempt },
       });
-    }
+    });
+  }
+
+  test("a bare --in-reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
+    const dispatch = recordingDispatch(() =>
+      response({ id: "reply-1", issue_key: null, body: "Checked.\nAll fine." }, 201)
+    );
+
+    const result = await sessionCall(
+      "dispatch_message",
+      { in_reply_to: NAMED_COMMENT, body: "Checked.\r\nAll fine." },
+      dispatch.fetchImpl
+    );
+
+    expect(result.details).toMatchObject({ message: "reply-1", posted: true });
   });
 
   test("a bare --reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
@@ -2020,8 +2059,11 @@ describe("executeDispatchTool", () => {
 
     const result = await sessionCall("dispatch_comment", bareReply("Agreed."), dispatch.fetchImpl);
 
-    expect(dispatch.calls.filter(({ method }) => method === "POST")).toMatchObject([
+    expect(dispatch.calls).toMatchObject([
+      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
+      { method: "GET", path: "/api/v1/artifacts/doc-1" },
       {
+        method: "POST",
         path: "/api/v1/artifacts/doc-1/comments",
         body: { body: "Agreed.", reply_to: NAMED_COMMENT },
       },
