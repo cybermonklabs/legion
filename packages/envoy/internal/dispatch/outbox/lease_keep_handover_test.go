@@ -9,12 +9,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,7 +28,7 @@ type keepHandoverRow struct {
 	gate     *passGate
 	keeps    *takenKeeps
 	held     *process
-	client   *bus.Client
+	client   *envoybus.Publisher
 	working  *process
 	probes   *probeClock
 }
@@ -41,27 +40,22 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	row.probes = &probeClock{Clock: fake, fake: fake}
 	logtest.SetDefault(t, row.recorder)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the row's own NATS client: %v", err)
-	}
-	t.Cleanup(direct.Close)
+	direct := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 	rig := newRoleRigOn(t, url, direct, testnats.Connect(t, url))
 	seedIssue(t, rig.database, "T-1", nil)
 	counter := &sendCounter{}
 	claimed := make(chan error, 1)
-	row.held = startProcessWith(t, name, rig.database, row.proxy.URL(), counter, func(client *bus.Client, deps *Deps) {
+	row.held = startProcessWith(t, name, rig.database, row.proxy.URL(), counter, func(client *envoybus.Publisher, deps *Deps) {
 		row.client = client
-		holders := roles.NewBuckets(client, roles.Windows{Now: roleRigNow})
-		deps.Roles = resolving(holders, holders)
-		deps.KeptLanes = gatedLanes{KeptLaneReader: busKeptLanes{client}, subject: bus.KeptRoleSubject(keepHandoverRole), gate: row.gate}
+		deps.Roles = publishertest.RoleReadsAt(client, 0, 0, roleRigNow)
+		deps.KeptLanes = gatedLanes{KeptLaneReader: client, subject: envoybus.KeptRoleSubject(keepHandoverRole), gate: row.gate}
 		row.keeps = claimedUnderTheKeep(deps.Publisher, func() {
 			claimed <- rig.claimUnder(keepHandoverRole, keepHandoverHolder, session.SessionEntry{SelfSubscribed: true})
 		})
 		deps.Publisher = row.keeps
-	}, row.probes.setOutboxWithHoldClock, bus.WithWindowClock(row.probes))
+	}, row.probes.setOutboxWithHoldClock, envoybus.PublisherClocks{Window: row.probes})
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, rig.database), url, counter)
 
@@ -77,12 +71,12 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	if made := row.keeps.keeps.Load(); made != 1 {
 		t.Fatalf("held made %d kept publishes when the first keep's handover was reached, want that keep alone", made)
 	}
-	keptMsgID := bus.KeptMsgID(fmt.Sprintf("dispatch-%d", routed[0].ID), keepHandoverRole)
+	keptMsgID := envoybus.KeptMsgID(fmt.Sprintf("dispatch-%d", routed[0].ID), keepHandoverRole)
 	if lane := keptLane(t, direct, keepHandoverRole); len(lane) != 1 || lane[0].MsgID != keptMsgID {
 		t.Fatalf("role %s's kept lane holds %d copies (first id %q) while the handover's read is held, want the first keep's one under %q",
 			keepHandoverRole, len(lane), msgIDOf(lane), keptMsgID)
 	}
-	if _, err := direct.NextStoredMessage(testwait.Context(t), bus.KeptExpiredSubjectPrefix+">", 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if _, err := publishertest.StreamOf(t, direct).NextStored(t, testwait.Context(t), envoybus.KeptExpiredSubjectPrefix+">", 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("read the stream's expiry notices: %v, want none stored", err)
 	}
 	t.Logf("the handover behind the first of %d keeps of role %s is held at its read of the kept lane", kept, keepHandoverRole)

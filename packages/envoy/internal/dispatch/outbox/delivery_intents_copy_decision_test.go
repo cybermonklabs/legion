@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,7 +119,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if route == nil || route.postIntentComment == "" {
 				t.Fatalf("the event's destinations hold no route copy decided by the comment's intents: %+v", to.list)
 			}
-			route.forward = forwardOf(role, item, busResolution{State: roles.Unclaimed}, nil, time.Now())
+			route.forward = forwardOf(role, item, envoybus.RoleResolution{State: roles.Unclaimed}, nil, time.Now())
 			if route.forward.keptFor != role {
 				t.Fatalf("the route's forward for an unclaimed role keeps for %q, want %q", route.forward.keptFor, role)
 			}

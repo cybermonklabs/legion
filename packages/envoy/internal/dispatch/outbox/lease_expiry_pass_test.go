@@ -12,14 +12,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -89,7 +87,7 @@ type gatedLanes struct {
 }
 
 func (g gatedLanes) NextStoredKeptRole(ctx context.Context, role string, seq uint64) (_ envoybus.StoredMessage, err error) {
-	if bus.KeptRoleSubject(role) == g.subject && g.gate.takes() {
+	if envoybus.KeptRoleSubject(role) == g.subject && g.gate.takes() {
 		defer func() { g.gate.ended <- err }()
 		if err := g.gate.wait(ctx); err != nil {
 			return envoybus.StoredMessage{}, err
@@ -111,16 +109,6 @@ func (g gatedNotices) Next(ctx context.Context, sequence uint64) (_ envoybus.Kep
 		}
 	}
 	return g.KeptExpiryNoticeReader.Next(ctx, sequence)
-}
-
-type storedNotices struct{ reader *bus.KeptExpiryReader }
-
-func (n storedNotices) Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error) {
-	stored, err := n.reader.Next(ctx, sequence)
-	if err != nil {
-		return envoybus.KeptExpiryEvent{}, err
-	}
-	return envoybus.KeptExpiryEvent{DeliveryID: stored.MsgID, Sequence: stored.Sequence, Subject: stored.Subject, Data: stored.Data}, nil
 }
 
 type gatedClaims struct {
@@ -145,12 +133,12 @@ type gatedKeeps struct {
 	gate    *passGate
 }
 
-func (p gatedKeeps) WindowUntil(deadline func() time.Time) bus.Sender {
-	return gatedKeepWindow{Sender: p.Publisher.(busWindows).WindowUntil(deadline), keeps: p}
+func (p gatedKeeps) WindowUntil(deadline func() time.Time) Sender {
+	return gatedKeepWindow{Sender: windowOf(p.Publisher)(deadline), keeps: p}
 }
 
 type gatedKeepWindow struct {
-	bus.Sender
+	Sender
 	keeps gatedKeeps
 }
 
@@ -188,7 +176,7 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of an expired copy",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptRoleSubject(expiryPassRole), gate: gate}
+			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: envoybus.KeptRoleSubject(expiryPassRole), gate: gate}
 		},
 		skip:     1,
 		recorded: true,
@@ -204,7 +192,7 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the send of a keep",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.Publisher = gatedKeeps{Publisher: deps.Publisher, subject: bus.KeptRoleSubject(expiryPassRole), gate: gate}
+			deps.Publisher = gatedKeeps{Publisher: deps.Publisher, subject: envoybus.KeptRoleSubject(expiryPassRole), gate: gate}
 		},
 		recorded: true,
 		keep:     true,
@@ -218,8 +206,8 @@ type expiryPassRow struct {
 	recorder     *logtest.Recorder
 	gate         *passGate
 	held         *process
-	client       *bus.Client
-	notices      *bus.Client
+	client       *envoybus.Publisher
+	notices      *publishertest.KeptExpiries
 	working      *process
 	probes       atomic.Int64
 	window       *probeClock
@@ -238,7 +226,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row := &expiryPassRow{proxy: testnats.StartProxy(t, url), database: storetest.Open(t), counter: &sendCounter{}, recorder: recorder, gate: newPassGate(t)}
 	windows := fake
 	if !silent {
@@ -247,20 +235,11 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	row.window = &probeClock{Clock: windows, fake: windows}
 	row.noticeWindow = &probeClock{Clock: windows, fake: windows}
 	seedIssue(t, row.database, "T-1", nil)
-	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *bus.Client, deps *Deps) {
+	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *envoybus.Publisher, deps *Deps) {
 		row.client = client
-		holders := roles.NewBuckets(client, roles.Windows{})
-		deps.Roles, deps.KeptLanes = resolving(holders, holders), busKeptLanes{client}
-		notices, err := bus.ConnectKeptExpiryReader([]string{row.proxy.URL()}, bus.WithName(name+"-notices"),
-			bus.WithWindowClock(row.noticeWindow), bus.WithStartCheck(func(client *bus.Client) error {
-				row.notices = client
-				return nil
-			}))
-		if err != nil {
-			t.Fatalf("connect %s's notice reader: %v", name, err)
-		}
-		t.Cleanup(notices.Close)
-		deps.KeptExpiryNotices = storedNotices{reader: notices}
+		deps.Roles, deps.KeptLanes = client.RoleReads(0, 0), client
+		row.notices = publishertest.ConnectKeptExpiries(t, name+"-notices", []string{row.proxy.URL()}, row.noticeWindow)
+		deps.KeptExpiryNotices = row.notices
 		call.gateOn(deps, row.gate)
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
 	}, func(o *Outbox) {
@@ -269,14 +248,10 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 		} else {
 			o.clock = fake
 		}
-	}, bus.WithWindowClock(row.window), bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
+	}, envoybus.PublisherClocks{Window: row.window, Acknowledgement: clocktest.New(time.Time{})})
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, row.database), url, row.counter)
-	reader, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the row's own NATS client: %v", err)
-	}
-	t.Cleanup(reader.Close)
+	reader := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 
 	routed := routedEvent(t, row.database, row.held.broker, "T-2", expiryPassRole, model.Actor{Kind: "user", ID: "alice"})
 	row.held.broker.Publish(routed)
@@ -314,7 +289,7 @@ func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 			if !call.keep {
 				err := testwait.Receive(t, "the held read ending at the cut", row.gate.ended)
 				if errors.Is(err, context.DeadlineExceeded) ||
-					(!errors.Is(err, context.Canceled) && !errors.Is(err, bus.ErrReconnecting)) {
+					(!errors.Is(err, context.Canceled) && !errors.Is(err, envoybus.ErrReconnecting)) {
 					t.Fatalf("held read ended with %v, want cancellation by the pass or reconnect refusal, not its deadline", err)
 				}
 			}
