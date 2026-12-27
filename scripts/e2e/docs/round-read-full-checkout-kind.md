@@ -1,7 +1,7 @@
 # A new plan slot replaces the issue pod
 
 The driver applies a plan revision that adds `implementer-2`.
-It checks that the new slot alone opens a pod update round and that the replacement pod's launcher serves that slot.
+It checks that the new slot alone opens a pod update round and that the replacement pod's specification names that slot.
 The daemon does not inspect the workspace or wait on a workspace-read budget.
 
 `TestAnUpdateRoundReplacesThePodWithTheNewPlanSlotLive` runs the real daemon, listener and Kubernetes runtime with scratch Dispatch, NATS and PostgreSQL.
@@ -24,6 +24,7 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 ```
 
 Without `LEGION_E2E_IMAGE`, the script uses the checkout's head worker image.
+If the image is absent, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 The script creates and removes its own Kind cluster and PostgreSQL container.
 Set `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR` to a fresh evidence directory for `report.json` and `transcript.log`.
 Set `LEGION_E2E_RACE=1` to build the test with the race detector.

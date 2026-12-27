@@ -50,7 +50,7 @@ const (
 func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
 	t.Parallel()
 	databaseURLs := []string{storetest.URL(t), storetest.URL(t), storetest.URL(t)}
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	for i, step := range []struct {
 		name             string
 		from, to, second string
@@ -61,26 +61,26 @@ func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
 		{"3_from_the_new_prefix_back_to_the_old_with_the_new_as_second", moveNewPrefix, moveOldPrefix, moveNewPrefix, true},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			m := newStoreMove(t, binary, databaseURLs[i])
+			m := newStoreMove(t, binary, giveUp, databaseURLs[i])
 			m.move(step.from, step.to, step.second, step.carries)
 		})
 	}
 }
 
 type storeMove struct {
-	t                   *testing.T
-	binary, databaseURL string
-	issuer              *oidctest.Issuer
-	clientFile          string
-	certFile, keyFile   string
-	profiles            string
-	github              *proxyrulestest.Service
-	front               *front
-	db                  *pgx.Conn
-	pods                podclient.Pods
+	t                           *testing.T
+	binary, giveUp, databaseURL string
+	issuer                      *oidctest.Issuer
+	clientFile                  string
+	certFile, keyFile           string
+	profiles                    string
+	github                      *proxyrulestest.Service
+	front                       *front
+	db                          *pgx.Conn
+	pods                        podclient.Pods
 }
 
-func newStoreMove(t *testing.T, binary, databaseURL string) *storeMove {
+func newStoreMove(t *testing.T, binary, giveUp, databaseURL string) *storeMove {
 	t.Helper()
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "pod-key")
@@ -93,7 +93,7 @@ func newStoreMove(t *testing.T, binary, databaseURL string) *storeMove {
 	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}}).Answer)
 	certFile, keyFile := airlockCAFiles(t)
 	m := &storeMove{
-		t: t, binary: binary, databaseURL: databaseURL, issuer: issuer,
+		t: t, binary: binary, giveUp: giveUp, databaseURL: databaseURL, issuer: issuer,
 		clientFile: signInClientSecretFile(t), certFile: certFile, keyFile: keyFile, github: github,
 		profiles: `{"profiles": [{"name": "` + moveAppRead + `", "source": "` + moveApp + `",
 			"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
@@ -132,6 +132,7 @@ func moveStored(prefix, slug, value string) string {
 func (m *storeMove) start(prefix, second, secretsFile string, generation int64) *brokerProcess {
 	m.t.Helper()
 	broker := startBroker(m.t, brokerOptions{Binary: m.binary, Env: []string{
+		m.giveUp,
 		"BROKER_DATABASE_URL=" + m.databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=" + m.front.URL,
