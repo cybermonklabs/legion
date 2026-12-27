@@ -63,7 +63,13 @@ func TestAStartedTaskWithNoReportContinuesInANewProcess(t *testing.T) {
 	h.connect()
 	h.register()
 	h.ready()
-	wantCurrent(t, h, "in the process that replaced a dead one")
+	if got := h.currentTask(); !got.Delivery.Relaunch() || !got.More {
+		t.Fatalf("in the process that replaced a dead one the answer = %+v, want the note of the restart first, and that there is more", got)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
+	h.must(StreamTurnEnd{Claim: h.token})
+	wantCurrent(t, h, "once the new process has read the note")
 }
 
 func TestAReportedTaskEndsAndNeverStartsAgain(t *testing.T) {

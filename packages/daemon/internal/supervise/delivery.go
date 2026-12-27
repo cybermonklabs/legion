@@ -449,7 +449,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			m.log.Info("supervise: the pending task was taken by a turn, so the newer task takes its place",
 				"taken", pending.ID, "delivery", id, "phase", string(request.Phase), "generation", request.Generation)
 			replaces = pending.ID
-			if err := m.retirePending(ctx); err != nil {
+			if err := m.retirePendingWithCompletion(ctx, false, false, !request.reportsBack()); err != nil {
 				return err
 			}
 		}
@@ -486,6 +486,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Replaces: replaces}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		stored := m.stored()
+		if d.reportsBack() {
+			stored.Current = nil
+		}
 		if request.PhaseAssignment {
 			stored.CompletedPhase = PhaseCompletion{}
 			stored.WorkAdvance = WorkAdvance{Base: m.claim.WorkRevision, IDs: []string{fmt.Sprintf("assignment:%d:%s", request.Generation, id)}}
@@ -521,6 +524,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		m.cancelTaskRefusals()
 	}
 	m.claim.Pending, m.unsaved = &d, false
+	if d.reportsBack() {
+		m.claim.Current = nil
+	}
 	if codex {
 		m.askRetired = nil
 	}
@@ -1081,10 +1087,12 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 }
 
 func (m *Machine) retirePending(ctx context.Context) error {
-	return m.retirePendingWithCompletion(ctx, false, false)
+	return m.retirePendingWithCompletion(ctx, false, false, false)
 }
 
-func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled bool) error {
+// retirePendingWithCompletion empties the delivery slot. With keepUnreported, a started task that
+// still owes its report moves to Claim.Current in the same write.
+func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled, keepUnreported bool) error {
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	before := m.stored()
@@ -1118,6 +1126,10 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	}
 	retired.Budgets.Deaths = 0
 	retired.EndedWork.SentAgain = ""
+	if keepUnreported && p.reportsBack() && !p.ConfirmedAt.IsZero() {
+		kept := *p
+		retired.Current = &kept
+	}
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		return m.deps.Store.RetireDelivery(ctx, retired, p.ID)
 	})
@@ -1374,10 +1386,6 @@ func (m *Machine) ackedPromptStands(p *Delivery) bool {
 	return p.AckedPromptGeneration != 0 && p.AckedPromptGeneration == m.claim.Generation && p.ConfirmedAt.IsZero()
 }
 
-// reportsBack says that a completion ends the delivery's task. Every other delivery, an operator's
-// task, news and the sentence of a relaunch among them, ends with the turn that took it.
-func (d Delivery) reportsBack() bool { return d.Phase != "" && !d.NewsOnly && !d.Relaunch() }
-
 func (m *Machine) settle(ctx context.Context) error {
 	p := m.claim.Pending
 	if p == nil {
@@ -1406,15 +1414,9 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	if turnOver && !ended && p.reportsBack() {
-		drop, err := m.pendingDrop(ctx, *p)
-		if err != nil || drop == keepsTask {
-			return err
-		}
-	}
 	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
 		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
-	if err := m.retirePendingWithCompletion(ctx, completed, turnOver && !ended); err != nil {
+	if err := m.retirePendingWithCompletion(ctx, completed, turnOver && !ended, turnOver && !ended); err != nil {
 		return err
 	}
 	if ended {

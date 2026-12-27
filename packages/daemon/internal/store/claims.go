@@ -45,7 +45,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	coalesce(c.sign_off_mark_entry, 0),
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
-	c.turn_outcomes, c.abandoned_session, c.ended_work, c.end_kept_task, c.release_stopped, c.session_run,
+	c.turn_outcomes, c.abandoned_session, c.ended_work, c.current_task, c.end_kept_task, c.release_stopped, c.session_run,
 	c.update_round, c.update_reasons, c.update_repository, c.update_repository_round,
 	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_head, c.update_told_at,
 	c.update_left_round, c.provider_error_run, c.death_charged,
@@ -341,6 +341,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		}
 		endedWork = encoded
 	}
+	var current []byte
+	if c.Current != nil {
+		encoded, err := json.Marshal(c.Current)
+		if err != nil {
+			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its current task: %w", c.Token, err)
+		}
+		current = encoded
+	}
 	sessionRun, err := json.Marshal(c.SessionRun)
 	if err != nil {
 		return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its session's run: %w", c.Token, err)
@@ -424,12 +432,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
-		release_stopped, terminal_capability_hash, terminal_capability_generation)
+		release_stopped, terminal_capability_hash, terminal_capability_generation, current_task)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, nullif($87::text, ''),
 		$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51,
 		$52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73::jsonb, $74, $75,
 		case when $11 = any($76::text[]) then now() end,
-		$77, $78, $79, $80, $81, $82, $83, $84, $88, $89::jsonb, $90::jsonb, $91::jsonb, $92, $93, $94)
+		$77, $78, $79, $80, $81, $82, $83, $84, $88, $89::jsonb, $90::jsonb, $91::jsonb, $92, $93, $94, $95::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -504,6 +512,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		pending_cause = excluded.pending_cause,
 		leak_check_cause = excluded.leak_check_cause,
 		ended_work = excluded.ended_work,
+		current_task = excluded.current_task,
 		end_kept_task = excluded.end_kept_task,
 		release_stopped = excluded.release_stopped,
 		session_run = excluded.session_run,
@@ -594,7 +603,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
-		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
+		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration), current,
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1324,6 +1333,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		outcomes                                             []byte
 		abandoned                                            []byte
 		endedWork                                            []byte
+		current                                              []byte
 		sessionRun                                           []byte
 		updateOpened, updateTasked                           *time.Time
 		updateSignalled, updateTold                          *time.Time
@@ -1372,7 +1382,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.PluginContract, &c.PluginRelaunchFor, &agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
 		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark, &c.SignOffMarkEntry,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
-		&outcomes, &abandoned, &endedWork, &c.EndKeptTask, &c.ProjectReleaseStopped, &sessionRun,
+		&outcomes, &abandoned, &endedWork, &current, &c.EndKeptTask, &c.ProjectReleaseStopped, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
 		&c.UpdateHead, &updateTold,
 		&c.UpdateLeftRound, &c.ProviderErrorRun, &c.DeathCharged,
@@ -1462,6 +1472,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if endedWork != nil {
 		if err := json.Unmarshal(endedWork, &c.EndedWork); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode what its last let-go ended: %w", token, err)
+		}
+	}
+	if current != nil {
+		if err := json.Unmarshal(current, &c.Current); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s: decode its current task: %w", token, err)
 		}
 	}
 	if err := json.Unmarshal(sessionRun, &c.SessionRun); err != nil {

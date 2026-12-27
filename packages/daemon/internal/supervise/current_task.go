@@ -13,14 +13,54 @@ const (
 )
 
 // CurrentTask is what a claim's agent should be doing. Held and Delivery are never both set, and a
-// zero value is no task. Text is the task as the daemon would send it now.
+// zero value is no task. Text is the task as the daemon would send it now. More says that the agent
+// has a second one, its unreported task, behind this message: it asks again when this turn ends.
 type CurrentTask struct {
 	Delivery Delivery
 	Text     string
+	More     bool
 	Held     TaskHold
 }
 
-func (t CurrentTask) Started() bool { return !t.Delivery.ConfirmedAt.IsZero() }
+// Started holds after a process died in the turn that took the task, which clears ConfirmedAt and
+// marks the delivery interrupted.
+func (t CurrentTask) Started() bool {
+	return !t.Delivery.ConfirmedAt.IsZero() || t.Delivery.Interrupted
+}
+
+// reportsBack says that a completion ends the task. Every other delivery ends with the turn that
+// took it: an operator's task, news, the end of a declared wait and the sentence of a relaunch.
+func (d Delivery) reportsBack() bool {
+	return d.Phase != "" && !d.NewsOnly && d.WaitID == "" && !d.Relaunch()
+}
+
+func (r RequestDeliver) reportsBack() bool {
+	return Delivery{ID: r.ID, Phase: r.Phase, NewsOnly: r.NewsOnly, WaitID: r.WaitID}.reportsBack()
+}
+
+// unreported is the task that Claim.Current keeps, unless the claim was given a newer entry since:
+// a release before the column assigned that entry and left the column as it was.
+func (c Claim) unreported() *Delivery {
+	if d := c.Current; d != nil && d.Entry >= c.GivenEntryOf(d.Role) {
+		return d
+	}
+	return nil
+}
+
+// currentDelivery is the delivery in the slot while the agent has not read it or owes a report on
+// it. Otherwise it is the agent's unreported task, if there is one.
+func (c Claim) currentDelivery() (d *Delivery, more bool) {
+	p, unreported := c.Pending, c.unreported()
+	switch {
+	case p == nil:
+		return unreported, false
+	case unreported == nil || p.reportsBack():
+		return p, false
+	case p.ConfirmedAt.IsZero():
+		return p, true
+	}
+	return unreported, false
+}
 
 // CurrentTask answers in any state of the claim, a running turn too, and changes nothing: it leaves
 // no mark of the question and writes no row, so a plugin can ask as often as it likes.
@@ -40,10 +80,11 @@ func (m *Machine) CurrentTask(ctx context.Context, asker Claim) (CurrentTask, er
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
 		return CurrentTask{Held: TaskHeldByRelease}, nil
 	}
-	if m.claim.Pending == nil {
+	held, more := m.claim.currentDelivery()
+	if held == nil {
 		return CurrentTask{}, nil
 	}
-	d := *m.claim.Pending
+	d := *held
 	drop, err := m.pendingDrop(ctx, d)
 	if err != nil {
 		return CurrentTask{}, fmt.Errorf("read whether task %s of %s still stands: %w", d.ID, m.claim.Token, err)
@@ -57,5 +98,5 @@ func (m *Machine) CurrentTask(ctx context.Context, asker Claim) (CurrentTask, er
 		}
 	}
 	prefix, body, _ := d.message(m.claim, m.deps.CommentReviews)
-	return CurrentTask{Delivery: d, Text: prefix + body}, nil
+	return CurrentTask{Delivery: d, Text: prefix + body, More: more}, nil
 }

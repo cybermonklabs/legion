@@ -188,6 +188,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "what the last let-go of this claim's process ended, which reaches the next process in that agent's own prompt and in an architect's catch-up, and no surface"},
 	{Field: "EndKeptTask", Column: ColumnWithheld,
 		Reason: "whether the last end of this claim's session kept its phase task for the start that brings the claim back, which a restart's rebuild reads to keep or retire that task, and no surface"},
+	{Field: "Current", Column: ColumnWithheld,
+		Reason: "the task the claim's agent started and has not reported, which reaches that agent's own plugin in the answer of the task route, and no surface"},
 	{Field: "SessionLost", Column: ColumnWithheld,
 		Reason: "an argument of one spec build, set on the copy handed the builder and never on the claim, so no surface could carry it"},
 }

@@ -68,27 +68,30 @@ const (
 )
 
 type Claim struct {
-	Token                        claim.Token
-	Project                      string
-	Tree                         string
-	Issue                        string
-	Role                         claim.Role
-	Generation                   uint64
-	TreeEpoch                    uint64
-	WakePlace                    *wakepace.SavedPlace `json:"-"`
-	Session                      string
-	SessionFile                  string
-	AnsweredModel                string `json:"-"`
-	CompletedPhase               PhaseCompletion
-	WorkRevision                 WorkRevision
-	WorkRevisionOp               string
-	WorkAdvance                  WorkAdvance
-	CompletionWrite              PhaseCompletion
-	SessionAgent                 plan.AgentID
-	Abandoned                    AbandonedSession
-	SessionRun                   SessionRun
-	EndedWork                    EndedWork
-	EndKeptTask                  bool
+	Token           claim.Token
+	Project         string
+	Tree            string
+	Issue           string
+	Role            claim.Role
+	Generation      uint64
+	TreeEpoch       uint64
+	WakePlace       *wakepace.SavedPlace `json:"-"`
+	Session         string
+	SessionFile     string
+	AnsweredModel   string `json:"-"`
+	CompletedPhase  PhaseCompletion
+	WorkRevision    WorkRevision
+	WorkRevisionOp  string
+	WorkAdvance     WorkAdvance
+	CompletionWrite PhaseCompletion
+	SessionAgent    plan.AgentID
+	Abandoned       AbandonedSession
+	SessionRun      SessionRun
+	EndedWork       EndedWork
+	EndKeptTask     bool
+	// Current is the started task that still owes its report, once its turn has ended and Pending
+	// is free for the next message.
+	Current                      *Delivery
 	ProjectReleaseStopped        bool
 	ServingGeneration            uint64
 	GivenEntry                   int64
@@ -3721,6 +3724,10 @@ func copyClaim(c Claim) Claim {
 	if c.Pending != nil {
 		d := *c.Pending
 		c.Pending = &d
+	}
+	if c.Current != nil {
+		d := *c.Current
+		c.Current = &d
 	}
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)
 	c.CapabilityHash = bytes.Clone(c.CapabilityHash)

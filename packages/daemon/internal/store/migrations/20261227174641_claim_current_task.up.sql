@@ -1,0 +1,18 @@
+-- 20261227174641_claim_current_task.up.sql — the task an agent has started and not yet reported
+-- (dispatch://INFRA-8609).
+--
+-- claims.current_task is supervise.Claim.Current: the delivery, as JSON, that a turn of the claim's
+-- agent took and that owes a completion, once that turn has ended. The write that deletes the
+-- delivery's row of pending_task_deliveries sets it, so the task is in exactly one of the two. That
+-- table holds one delivery of a claim, and the next message for the agent needs the place: news, or
+-- the end of a wait it declared. A newer task of the claim sets the column back to null.
+--
+-- Every existing row takes null, which is "no such task": the release before kept none.
+--
+-- Rolling the image back needs no restore of the schema: the release before names this column in no
+-- statement, so its writes leave whatever the column held. A daemon rolled forward again reads that
+-- and answers no task of an entry older than the newest the claim was given, which both releases
+-- record (Claim.GivenEntry).
+--
+-- It carries no way back: rolling the image back needs no restore of the schema.
+alter table claims add column current_task jsonb;

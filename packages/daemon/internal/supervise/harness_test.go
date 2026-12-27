@@ -947,9 +947,6 @@ type harness struct {
 	m                            *Machine
 	pace                         func(*Deps)
 	cardSinceAnswer, silentTurns bool
-	// reported holds the id of each task whose completion is in: the harness's agent reports in a
-	// turn that it finishes, and a silent or failed turn reports nothing.
-	reported sync.Map
 }
 
 func testLimits() Limits { return Limits{LaunchFailures: 3} }
@@ -1058,10 +1055,6 @@ func newBareHarness(t *testing.T) *harness {
 		Tasks:           h.tasks,
 		TaskPluginFloor: 1,
 	}
-	h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
-		_, reported := h.reported.Load(d.ID)
-		return !reported, nil
-	}
 	return h
 }
 
@@ -1114,19 +1107,12 @@ func (h *harness) handle(ev Event) error {
 		h.cardSinceAnswer = true
 	case StreamAnswered:
 		h.cardSinceAnswer = false
-		if ev.StopReason == "stop" {
-			h.reportTask()
-		}
 	case StreamTurnEnd:
 		if h.cardSinceAnswer && !ev.Continues && !h.silentTurns {
 			if err := h.m.Handle(h.ctx, StreamAnswered{Claim: ev.Claim, StopReason: "stop", Generation: h.generation()}); err != nil {
 				return err
 			}
 			h.settle(h.m)
-			h.reportTask()
-		}
-		if !ev.Continues && !h.silentTurns && h.m.askConfirmed != "" {
-			h.reportTask()
 		}
 		if !ev.Continues {
 			h.cardSinceAnswer = false
@@ -1135,12 +1121,6 @@ func (h *harness) handle(ev Event) error {
 	err := h.m.Handle(h.ctx, ev)
 	h.settle(h.m)
 	return err
-}
-
-func (h *harness) reportTask() {
-	if p := h.claim().Pending; p != nil && !p.ConfirmedAt.IsZero() {
-		h.reported.Store(p.ID, true)
-	}
 }
 
 const helperBound = 30 * time.Second
