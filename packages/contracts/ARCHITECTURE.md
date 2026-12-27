@@ -41,7 +41,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 ## Invariants
 
-- A value that both languages enforce, such as a limit, is one exported constant here, emitted into Go as `contracts.<Name>`, as `native.<Name>` for a word or bound of native delivery, or, for a value another Go module reads, into a public package of the Envoy module, as the commit-id form is (`commitid`, which the daemon and `tools/` import); never write it twice.
+- A value that both languages enforce, such as a limit, is one exported constant here, emitted into Go as `contracts.<Name>`, as `native.<Name>` for a word or bound of native delivery, or, for a value another Go module reads, into a public package of the Envoy module, as the commit-id form is (`commitid`, which the daemon imports); never write it twice.
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A commit id's form is `COMMIT_ID_FORMATS` (`src/commit-id.ts`), and each Postgres check that spells it is held to `commitid.Pattern` by its store's test.
