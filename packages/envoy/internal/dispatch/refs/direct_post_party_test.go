@@ -91,7 +91,7 @@ func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 			if found != admitted {
 				t.Errorf("the route's own node: %s resolves for %s: %t, want %t", row.what, name, found, admitted)
 			}
-			ends, err := resolveNodes(reader.ctx, database.Pool, reader.who, false, []edgeRow{{kind: "mentions", otherKind: "comment", otherID: row.id}})
+			ends, err := resolveNodes(reader.ctx, database.Pool, reader.who, false, noScopes, []edgeRow{{kind: "mentions", otherKind: "comment", otherID: row.id}})
 			if err != nil {
 				t.Fatalf("resolve %s as a far end for %s: %v", row.what, name, err)
 			}

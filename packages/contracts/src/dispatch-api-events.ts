@@ -213,6 +213,8 @@ interface DispatchEventBase {
   readonly notify: boolean;
   readonly created_at: string;
   readonly trees?: Readonly<Record<string, DisplayTree>>;
+  readonly question_document?: string | null;
+  readonly ask_question_document?: string | null;
 }
 
 export type DispatchEvent =

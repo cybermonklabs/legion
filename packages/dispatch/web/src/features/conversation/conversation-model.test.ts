@@ -623,7 +623,7 @@ test("an answer that replaced an earlier one reads as a change in the activity l
   } as DispatchEvent;
   const question = {
     prose: "Ship it?",
-    source: { id: "ask-1", issue: "CORE-1", kind: "ask" as const },
+    source: { document: undefined, id: "ask-1", issue: "CORE-1", kind: "ask" as const },
     taskComments: WHOLE_TEXT,
     tree: undefined,
   };

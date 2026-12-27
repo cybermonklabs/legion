@@ -118,6 +118,7 @@ export interface PinnedConversationCard {
   readonly kind: ConversationPinKind;
   readonly recordId: string;
   readonly issue: string | null;
+  readonly questionDocument: string | null | undefined;
 }
 
 const NO_PINS: string[] = [];
@@ -457,6 +458,7 @@ export function useMarginItems(
             kind,
             recordId: id,
             issue: ask.issue_key,
+            questionDocument: ask.question_document,
           },
         ];
       }
@@ -475,6 +477,7 @@ export function useMarginItems(
           kind,
           recordId: id,
           issue: post.issue_key,
+          questionDocument: post.question_document,
         },
       ];
     });

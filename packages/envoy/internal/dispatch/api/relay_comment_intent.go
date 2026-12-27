@@ -67,7 +67,7 @@ func (s *server) carriedCreatedEvent(ctx context.Context, q queryer, comment mod
 		}
 	}
 	sides := []model.Comment{comment}
-	if err := hydrateCommentSides(ctx, q, sides); err != nil {
+	if _, err := hydrateCommentSides(ctx, q, nil, sides); err != nil {
 		return model.Event{}, fmt.Errorf("read the carried post's mentions and attempts: %w", err)
 	}
 	var payload any = model.CommentEventPayload{Comment: sides[0]}
@@ -270,7 +270,7 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	event := mentionFrameEvent(c.created, comment)
 	if comment.IssueKey == nil && comment.ArtifactID == nil {
 		sides := []model.Comment{comment}
-		if err := hydrateCommentSides(ctx, c.s.deps.Store.Pool, sides); err != nil {
+		if _, err := hydrateCommentSides(ctx, c.s.deps.Store.Pool, nil, sides); err != nil {
 			return resolvedDelivery{}, nil, fmt.Errorf("read the direct post's attempts for its frame: %w", err)
 		}
 		if event, err = directPostFrame(c.created, comment, sides[0].Deliveries); err != nil {

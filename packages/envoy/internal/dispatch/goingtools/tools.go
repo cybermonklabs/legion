@@ -128,18 +128,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Relations: []string{"answers", "replies_to"},
 		},
 	},
-	"dispatch_suggest": {
-		{
-			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "mentions"},
-		},
-		{
-			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
-			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "mentions"},
-		},
-	},
 	// The corrections of a post, each at the /api/v2 route its /api/v1 row names.
 	"dispatch_edit_comment": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
@@ -173,11 +161,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages",
 		Path: map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
 	}},
-	"dispatch_doc_edit": {{
-		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/edits",
-		Path:      map[string]string{"id": "artifact"},
-		Relations: []string{"mentions", "needs", "serves"},
-	}},
 	"dispatch_request_approval": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/approval-requests",
 		Path: map[string]string{"id": "artifact"}, Relations: []string{"owned_by"},
@@ -190,6 +173,10 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/results/{id}/state",
 			Path: map[string]string{"id": "retract"}, Body: map[string]any{"state": "retracted"},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries",
+			Path: map[string]string{"key": "issue"}, WhenArgument: "carried_from",
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/results",

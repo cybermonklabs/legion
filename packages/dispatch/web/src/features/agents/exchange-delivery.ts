@@ -62,6 +62,7 @@ export function agentReplyTo(
       excerptTree: node.body_tree,
       id: node.id,
       parentKind: "comment",
+      questionDocument: node.question_document,
       ...(owner.kind === "session"
         ? {}
         : { thread: { delivery: "steer" as const, target: `session:${agent.session_id}` } }),

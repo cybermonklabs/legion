@@ -439,7 +439,7 @@ func (s *server) messageThreadsOf(ctx context.Context, who model.Actor, roots []
 	if err != nil {
 		return nil, err
 	}
-	every, err := s.hydrateCommentSideTables(ctx, pool, who, append(append([]model.Comment{}, roots...), chained...))
+	every, err := s.hydrateCommentReads(ctx, pool, who, who, append(append([]model.Comment{}, roots...), chained...))
 	if err != nil {
 		return nil, err
 	}
@@ -458,7 +458,6 @@ const listIssueMessageRootsQuery = `
 		order by created_at, id
 	`
 
-// answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	r = asMessageRoute(r, true)
 	who, ok := s.actingReader(w, r)

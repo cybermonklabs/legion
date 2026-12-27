@@ -143,7 +143,9 @@ func shapedMessageOf(comment shapedComment) (shapedMessage, error) {
 	if err != nil {
 		return shapedMessage{}, err
 	}
-	return shapedMessage{Message: msg, BodyTree: comment.BodyTree, ReplyBlock: comment.ReplyBlock}, nil
+	return shapedMessage{
+		Message: msg, BodyTree: comment.BodyTree, ReplyBlock: comment.ReplyBlock, NamedDocument: comment.NamedDocument,
+	}, nil
 }
 
 // messageOfComment is comment in a message's read shape, for a route whose answer keeps the shape
@@ -172,7 +174,7 @@ func messageOfComment(comment model.Comment) (model.Message, error) {
 		Target: messageTargetOfComment(comment), InReplyTo: inReplyTo, BroadcastID: comment.BroadcastID,
 		CreatedAt: comment.CreatedAt, EditedAt: commentEditedAt(comment), DeletedAt: comment.DeletedAt,
 		DeletedBy: comment.DeletedBy, Deliveries: deliveries, ReplyBlock: comment.ReplyBlock,
-		RepliesToBlock: comment.RepliesToBlock,
+		RepliesToBlock: comment.RepliesToBlock, Scope: comment.Scope,
 	}, nil
 }
 

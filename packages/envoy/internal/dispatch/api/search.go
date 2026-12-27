@@ -164,7 +164,7 @@ func searchCommentOwned(alias string) string {
 	return "(" + alias + ".issue_key is not null or " + alias + ".artifact_id is not null)"
 }
 
-func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
+func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string, extra ...string) string {
 	selected := make([]string, 0, len(arms))
 	for index, arm := range arms {
 		if kinds&(1<<index) == 0 {
@@ -175,9 +175,13 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 	if kinds&1 == 0 {
 		return sql
 	}
+	columns := "kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,\n" +
+		"                issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r"
+	for _, name := range extra {
+		columns += ", " + name
+	}
 	return `select * from (` + sql + `
-) keyword_arms(kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,
-                issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r)`
+) keyword_arms(` + columns + `)`
 }
 
 func searchRowFilters(status, author, written string, window searchWindow) string {
@@ -224,13 +228,16 @@ func searchKeywordRank(searchColumn string) string {
 
 const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
 
+var searchOwnKeyScoreSQL = fmt.Sprintf(`%g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))`, searchOwnKeyLead)
+
 var searchFusedSQL = fmt.Sprintf(`fused as (
   select kind, id, bool_or(own) as own_lead,
-         sum(case list when 'keyword' then %[1]g * r else %[2]g * r end) / ($8 + 1)
-           + case when bool_or(own) then %[3]g else 0 end as score
+         case when bool_or(own) then %[3]s
+              else sum(case list when 'keyword' then %[1]g * r else %[2]g * r end) / ($8 + 1)
+          end as score
     from legs group by kind, id
 ),
-`, searchKeywordWeight, searchMeaningWeight, searchOwnKeyLead)
+`, searchKeywordWeight, searchMeaningWeight, searchOwnKeyScoreSQL)
 
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
@@ -294,26 +301,23 @@ const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
                           and strpos(lower(p.text), left(lexeme.word[1], -1) || 'y') > 0)`
 
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
-	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
-		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
-		true, searchParam(seen))
 	page := "page"
 	if shown != "" {
 		page = searchAsOfRankedPage
 	}
-	return fmt.Sprintf(`%[4]s as (
+	return fmt.Sprintf(`%[2]s as (
   select l.*, f.score, f.own_lead
     from %[1]s l join fused f using (kind, id)
    order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
    limit $3 offset $6
-)%[5]s
+)%[3]s
 select p.total, p.reachable, p.kind, p.owner_kind,
        p.issue_key, p.issue_title, p.issue_status,
        p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
        p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.hit_covers, p.hit_query, p.score::float8,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
-       %[10]s, p.capped
+       %[6]s, p.capped
   from (
 select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
        r.issue_key, r.issue_title, r.issue_status,
@@ -321,11 +325,21 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ar.slug as artifact_slug, ar.name as artifact_name, coalesce(ar.is_primary, false) as artifact_is_primary,
        r.id, r.block_id, hit.block_id as hit_block_id, pending.block_ids as hit_covers,
        case when pending.block_ids is not null then q.tsq::text end as hit_query, r.score,
-       %[6]s, t.capped,
+       %[4]s, t.capped,
        r.own_lead, r.updated_at
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
-%[2]s  -- The window of the text the headline is cut from: the %[9]d characters from 1500 before the
+%[5]s order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
+  ) p
+ order by p.score desc, case when p.own_lead then p.id end, p.updated_at desc, p.id
+`, legsSource, page, shown, searchHeadlineSelectSQL, searchSnippetLaterals(texts, seen), searchPartsSelectSQL)
+}
+
+func searchSnippetLaterals(texts string, seen int) string {
+	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
+		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
+		true, searchParam(seen))
+	return fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
   -- query's first term, or the text's head. It is selected beside the headline as well, so the
   -- scan has the very text ts_headline read and can set the headline back into it
   -- (pmdoc.SearchSnippet).
@@ -335,11 +349,11 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              else 1 end as window_start
   ) source_start on true
   left join lateral (
-    select search_text(substr(txt.text, source_start.window_start, %[9]d)) as text,
+    select search_text(substr(txt.text, source_start.window_start, %[5]d)) as text,
            source_start.window_start
   ) src on true
-%[8]s
-%[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+%[3]s
+%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's per version and an ask's per
   -- revision, the latest being the current text. A comment block's is the text
   -- comment_block_texts records at the block's own changed_revision, which the comment route
@@ -363,7 +377,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
                                  order by x.revision desc limit 1)
         end as text
       ) block
-     where %[3]s
+     where %[2]s
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
@@ -373,19 +387,76 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   left join lateral (
     select array_agg(covered.block_id order by covered.ord) as block_ids
       from unnest(r.covers) with ordinality as covered(block_id, ord)
-     where r.kind = 'comment' and %[3]s
+     where r.kind = 'comment' and %[2]s
     having bool_or(exists (select from comment_blocks b
                             where b.comment_id = r.id::uuid and b.block_id = covered.block_id and b.position is not null
                               and not exists (select from comment_block_texts x
                                                where x.comment_id = b.comment_id and x.block_id = b.block_id
                                                  and x.revision = b.changed_revision)))
   ) pending on true
- order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
+`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
+}
+
+func searchPresentPageAndTail(seen int) string {
+	return fmt.Sprintf(`page as (
+  select * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
+                   from legs_unique l join fused f using (kind, id)) h
+   order by %[1]s
+   limit $3 offset $6
+),
+snippets as (
+  select r.kind, r.id, r.issue_key, r.issue_title, r.issue_status,
+         r.owner_project, r.owner_slug, r.owner_artifact_id, r.owner_name,
+         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
+         ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
+         hit.block_id as match_block_id,
+         pending.block_ids as hit_covers,
+         case when pending.block_ids is not null then q.tsq::text end as hit_query,
+         %[3]s
+    from page r cross join q
+    left join artifacts ar on ar.id = r.artifact_id
+%[4]s)
+select p.total, p.reachable, p.kind, p.owner_kind,
+       p.issue_key, p.issue_title, p.issue_status,
+       p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
+       p.ar_slug, p.ar_name, p.ar_is_primary, p.id, p.block_id, p.hit_block_id, p.hit_covers, p.hit_query, p.score,
+       p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
+       p.window_start, p.origin_text, p.origin_pieces,
+       %[5]s, p.capped
+  from (
+select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
+       x.issue_key, x.issue_title, x.issue_status,
+       x.owner_project, x.owner_slug, x.owner_artifact_id::text as owner_artifact_id, x.owner_name,
+       x.ar_slug, x.ar_name, coalesce(x.ar_is_primary, false) as ar_is_primary, x.id, x.block_id,
+       x.match_block_id as hit_block_id,
+       x.hit_covers, x.hit_query,
+       x.score::float8 as score,
+       case when p.id is not null then p.headline else x.headline end as headline,
+       case when p.id is not null then p.text else x.text end as text,
+       -- A page with no hit answers one row of totals and no snippet row (x is null), which the
+       -- scanner skips on its null kind; its sentinel pair and window start are still read into
+       -- non-null columns, so they fall back to the first pair and the text's head as the inline
+       -- sel lateral gives them for a null text (searchSentinelLateralSQL). Each snippet column
+       -- carries the name the scanner and searchTaskOriginColumns read it by, as main's does.
+       case when p.id is not null then p.start_sel else coalesce(x.start_sel, U&'\E000') end as start_sel,
+       case when p.id is not null then p.stop_sel else coalesce(x.stop_sel, U&'\E001') end as stop_sel,
+       case when p.id is not null then p.is_free else coalesce(x.is_free, false) end as is_free,
+       case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
+       case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
+       case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
+       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at
+  from totals t cross join q
+  left join snippets x on true
+  left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
   ) p
- -- The page's own order, carried here: the outer select joins nothing, but SQL promises the order
- -- of a subquery to no reader of it.
- order by p.score desc, case when p.own_lead then p.id end, p.updated_at desc, p.id
-`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars, searchPartsSelectSQL)
+ order by %[2]s
+`, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen), searchPartsSelectSQL)
+}
+
+func searchPresentOrder(a string) string {
+	return "coalesce(" + a + ".passage_score, " + a + ".score) desc, case when " + a + ".own_lead then " + a + ".id end, " +
+		a + ".updated_at desc, case when " + a + ".passage_score is not null then " + a + ".passage_id else " + a + ".id end, " +
+		a + ".passage_score is null"
 }
 
 const (
@@ -1054,7 +1125,7 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 
 const searchMovedPostServed = `(select served_post.moved from comments served_post where served_post.id = l.id::uuid)`
 
-func searchOwnWindowLegs(kinds searchKinds, seen int) string {
+func searchOwnWindowLegs(kinds searchKinds, seen int, extra ...string) string {
 	var legs, names strings.Builder
 	for _, own := range searchOwnWindowKinds {
 		if searchMeaningUnindexedKinds&(1<<own.kind) == 0 || kinds&(1<<own.kind) != 0 {
@@ -1062,7 +1133,7 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 		}
 		visible := refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'",
 			own.blockOwner+" || '#' || covered.block_id", true, searchParam(seen))
-		legs.WriteString(searchOwnWindowLeg(own, visible))
+		legs.WriteString(searchOwnWindowLeg(own, visible, extra))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
 	}
 	if names.Len() == 0 {
@@ -1086,7 +1157,7 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 	return "own_window_" + searchIndexedKinds[own.kind]
 }
 
-func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
+func searchOwnWindowLeg(own searchOwnWindowKind, visible string, extra []string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	visibleText := ""
 	if own.kind == searchCommentKind {
@@ -1139,7 +1210,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
   select l.kind, 'meaning' as list, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id,
          w.window_id, w.covers,
          l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
-         false as own, w.r,
+         false as own, w.r` + extraLegColumns("l", extra) + `,
          row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
     from ` + name + `_fit l` + join + `
     cross join lateral (
@@ -1154,6 +1225,14 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
    where w.r >= $10
 ),
 `
+}
+
+func extraLegColumns(alias string, extra []string) string {
+	var columns strings.Builder
+	for _, name := range extra {
+		columns.WriteString(", " + alias + "." + name)
+	}
+	return columns.String()
 }
 
 func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int) string {
@@ -1498,7 +1577,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	}
 	started := time.Now()
 	step := trace.start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, response.Results, parameters.trees)
+	err = s.readSearchDisplay(ctx, parameters.who, response.Results, parameters.trees)
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
@@ -1508,17 +1587,18 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	return response, nil
 }
 
-func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
+func (s *server) readSearchDisplay(ctx context.Context, who model.Actor, results []displaymodel.SearchResult, trees bool) error {
 	reader := s.readDisplayTrees(ctx, trees)
 	if s.beforeSearchAskStates != nil {
 		if err := s.beforeSearchAskStates(ctx); err != nil {
 			return err
 		}
 	}
-	if err := s.attachAskStates(ctx, s.deps.Store.Pool, results, reader); err != nil {
+	nameSearchHitDocuments(results)
+	if err := s.attachAskStates(ctx, s.deps.Store.Pool, who, results, reader); err != nil {
 		return err
 	}
-	if err := attachItemAuthors(ctx, s.deps.Store.Pool, results); err != nil {
+	if err := attachItemAuthors(ctx, s.deps.Store.Pool, who, results); err != nil {
 		return err
 	}
 	reader.resolve()
@@ -1730,18 +1810,19 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	started := time.Now()
+	clock := s.clock()
+	started := clock.Now()
 	deadline := started.Add(cmp.Or(s.searchFallbackBudget, s.statementBound()))
 	read := make(chan hedgedKeywordRead, 1)
 	var start sync.Once
 	var cancelKeyword context.CancelFunc
 	startKeyword := func() {
 		start.Do(func() {
-			bound := time.Until(deadline)
+			bound := deadline.Sub(clock.Now())
 			if bound < time.Millisecond {
 				return
 			}
-			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline)
+			keywordCtx, cancel := clock.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
 			go func() {
 				response, err := s.runKeywordSearch(withSearchTrace(keywordCtx, nil), parameters, bound)
@@ -1749,7 +1830,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			}()
 		})
 	}
-	hedge := time.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
+	hedge := clock.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
 	response, err := s.runMeaningSearch(meaningCtx, parameters, embedding)
 	hedge.Stop()
 	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() {
@@ -1786,7 +1867,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		return displaymodel.SearchResponse{}, err
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
-	keyword.response.TookMS = time.Since(started).Milliseconds()
+	keyword.response.TookMS = clock.Now().Sub(started).Milliseconds()
 	return keyword.response, nil
 }
 
@@ -1891,7 +1972,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		arguments = searchBM25StatementArguments(arguments, read)
+		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
@@ -2026,7 +2107,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		}
 	}
 	if parameters.versions == nil {
-		arguments = searchBM25StatementArguments(arguments, read)
+		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 	}
 	if meaning {
 		arguments = append(arguments, movedCommentArguments(moved.paths)...)

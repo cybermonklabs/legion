@@ -36,8 +36,8 @@ const AskReplyChains = `
 		order by thread_id, created_at, id`
 
 // CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
-// scan order. CommentSideTables unions it with CommentMentionColumns, which must change with
-// it.
+// scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
+// aligned with it.
 const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, ` +
 	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
 	`connected_only is not null, command_outcome, post_attempt`

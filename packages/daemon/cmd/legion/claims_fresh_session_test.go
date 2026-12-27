@@ -18,7 +18,7 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	d.ready(architectClaim)
 	const workerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
 	d.succeed(append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))...)
+		"--role", "implementer")...)
 	d.ready(workerClaim)
 
 	stopped := d.succeed(append(append([]string{"stop"}, d.reach()...), "--claim", string(workerClaim))...)

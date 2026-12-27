@@ -367,6 +367,28 @@ begin
 end;
 $function$;
 
+create or replace function comment_list_mark_document(document uuid, spec_of text)
+ returns void
+ language plpgsql
+as $function$
+begin
+  perform public.comment_list_mark_scope(array(
+    select c.id from public.comments c where (c.anchor ->> 'artifact_id')::uuid = document
+    union
+    select c.id from public.comments c where c.artifact_id = document
+    union
+    select c.id from public.comments c where c.issue_key = spec_of and c.reply_to is null
+  ));
+  perform public.comment_list_mark_below(array(
+    select k.id from public.asks k where coalesce(k.block_artifact_id, (k.anchor ->> 'artifact_id')::uuid) = document
+    union
+    select k.id from public.asks k where k.artifact_id = document
+    union
+    select k.id from public.asks k where k.issue_key = spec_of
+  ));
+end;
+$function$;
+
 -- The message tables, their side tables, and the columns that name a message.
 drop table message_block_refs, message_blocks, message_block_state, message_send_request_keys,
   user_agent_thread_dismissed, message_deliveries, messages cascade;
@@ -454,4 +476,5 @@ drop function if exists refs_forms_owe_deleted_message_block_refs();
 drop function if exists user_agent_thread_dismissed_clear();
 drop function if exists import_post_attempt(uuid, integer);
 drop function if exists validate_message_attempt_pair();
+drop function if exists messages_scope_marks();
 drop function if exists user_threads_message();

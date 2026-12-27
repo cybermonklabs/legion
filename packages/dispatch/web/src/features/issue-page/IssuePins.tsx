@@ -67,7 +67,13 @@ export function IssuePins({
       const ask = asks.data?.find((one) => one.id === id);
       return ask === undefined
         ? undefined
-        : { deleted: null, edited: null, text: ask.question, tree: ask.question_tree };
+        : {
+            deleted: null,
+            edited: null,
+            questionDocument: ask.question_document,
+            text: ask.question,
+            tree: ask.question_tree,
+          };
     }
     const post =
       kind === "comment" || kind === "message"
@@ -78,6 +84,7 @@ export function IssuePins({
       : {
           deleted: postDeletion(post),
           edited: post.edited_at,
+          questionDocument: post.question_document,
           text: post.body,
           tree: post.body_tree,
         };
@@ -196,6 +203,7 @@ export function IssuePins({
 interface PinnedRecord {
   readonly deleted: PostDeletion | null;
   readonly edited: string | null | undefined;
+  readonly questionDocument: string | null | undefined;
   readonly text: string;
   readonly tree: DisplayTree | undefined;
 }
@@ -214,7 +222,7 @@ function PinLine({
   const { line, reads } = useNodeLine(
     {
       id,
-      source: textSourceOf(textSourceKind(kind), id, issueKey),
+      source: textSourceOf(textSourceKind(kind), id, issueKey, record.questionDocument),
       text: record.text,
       tree: record.tree,
       type: kind,

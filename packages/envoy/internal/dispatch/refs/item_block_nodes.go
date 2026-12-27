@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,12 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func loadCommentBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, ids, nodes)
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes))
+
+func loadCommentBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, scopes, ids, nodes)
 }
 
-func loadItemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, item ItemKind, kind string, ids []string, nodes map[[2]string]resolvedNode) error {
-	blocks, err := itemBlockNodes(ctx, q, who, item, ids, false)
+func loadItemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, item ItemKind, kind string, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	blocks, err := itemBlockNodes(ctx, q, who, item, ids, false, scopes)
 	if err != nil {
 		return err
 	}
@@ -39,7 +42,7 @@ type itemBlockNode struct {
 	documentName string
 }
 
-func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool) ([]itemBlockNode, error) {
+func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool, scopes nodeScopes) ([]itemBlockNode, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err
@@ -57,10 +60,11 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	if kind == ItemComment {
 		owned = " and (t.issue_key is not null or t.artifact_id is not null)"
 	}
+	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] })
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
-		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`
+		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`, `+scope+`
 		from `+tables.blocks+` b
 		join `+tables.items+` t on t.id = b.`+tables.item+`
 		left join issues i on i.key = t.issue_key
@@ -83,8 +87,9 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		var author []byte
 		var stored StoredNode
 		var marks postMarks
-		if err := rows.Scan(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
-			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...)...); err != nil {
+		var scope *string
+		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
+			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...), &scope)...); err != nil {
 			return nil, fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
 		block.documentName = projectDocumentName(issueKey, project, slug, name)
@@ -104,7 +109,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 			MadeAt:         madeAt,
 			ChangedBy:      authors,
 			ChangedAt:      &changedAt,
-			Parent:         itemParent(string(kind), issueKey, project, slug, itemID),
+			Parent:         itemParentNamed(string(kind), issueKey, project, slug, itemID, scopes.named(scope)),
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
 		}
@@ -117,7 +122,9 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	return blocks, rows.Err()
 }
 
-func loadMovedPostBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+var _ = declareNodeKind("message_block", resolvedKind(loadMovedPostBlockNodes))
+
+func loadMovedPostBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	asked := make(map[string]string, len(ids))
 	comments := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -125,7 +132,7 @@ func loadMovedPostBlockNodes(ctx context.Context, q store.Queryer, who model.Act
 		asked[comment] = id
 		comments = append(comments, comment)
 	}
-	blocks, err := itemBlockNodes(ctx, q, who, ItemComment, comments, false)
+	blocks, err := itemBlockNodes(ctx, q, who, ItemComment, comments, false, scopes)
 	if err != nil {
 		return err
 	}
@@ -141,6 +148,13 @@ func movedPostBlockNode(nodeID string) string {
 	}
 	return nodeID
 }
+
+var itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
+	return map[ItemKind]string{
+		ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
+		ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
+	}
+})
 
 func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {
 	switch kind {
@@ -214,9 +228,9 @@ func commentBlockText(blocks []itemblocks.Block, position int, sum, excerpt stri
 	return excerpt
 }
 
-func itemBlockParent(issueKey *string, project, slug, nodeID string) *model.NodeParent {
+func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {
 	kind, itemID, blockID, _ := ParseItemBlockNode(nodeID)
-	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)}
+	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID), NamedDocument: named}
 }
 
 type ItemBlockRevision struct {
@@ -348,7 +362,7 @@ func itemRemovedAtSQL(tables itemTables, item, block string) string {
 }
 
 func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
-	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true)
+	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true, allScopes)
 	if err != nil || len(blocks) == 0 {
 		return model.GraphNode{}, false, err
 	}

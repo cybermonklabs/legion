@@ -801,6 +801,14 @@ func largeListTail(items int) string {
 	return b.String()
 }
 
+func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
+	t.Helper()
+	prev.launch(t)
+	curr.launch(t)
+	waitTwoBuildHealthy(t, prev.process)
+	waitTwoBuildHealthy(t, curr.process)
+}
+
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -812,8 +820,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", currBinary, "")
 	dispatchSlots.reserve(t, 2)
-	prev.start(t)
-	curr.start(t)
+	startExcerptPair(t, prev, curr)
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
@@ -1336,12 +1343,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantBlockID:     true,
 	})
 
-	prev.stop(t)
-	curr.stop(t)
+	stop(t, prev.process, curr.process)
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
-	prev.start(t)
-	curr.start(t)
+	startExcerptPair(t, prev, curr)
 	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 

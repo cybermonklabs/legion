@@ -160,13 +160,16 @@ var (
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
 	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
-	BrokerUnavailable = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous    = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended    = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI   = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended    = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput    = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound   = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	BrokerUnavailable           = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous              = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended              = both("CHECK_CONTENDED", http.StatusConflict)
+	CarrySourceHasNoPass        = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict)
+	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict)
+	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict)
+	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended              = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput              = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound             = both("COMMENT_NOT_FOUND", http.StatusNotFound)
 	// CommentHasNoOwner refuses a write of a carried post to a role that no attempt has brought to
 	// a session yet, which no session owns (the take of PUT /comments/{id}/deliveries/{attempt}/state).
 	CommentHasNoOwner = both("COMMENT_HAS_NO_OWNER", http.StatusConflict)
@@ -188,6 +191,7 @@ var (
 	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 	// DocNewerContent means the stored tree holds something this build does not know: a node,
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.
@@ -1039,6 +1043,8 @@ var (
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
 	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
 	GoingPlanNotFound        = v2Only("GOING_PLAN_NOT_FOUND", http.StatusNotFound)
+	GoingPlanChanged         = v2Only("GOING_PLAN_CHANGED", http.StatusConflict)
+	GoingPlanReviewInput     = v2Only("GOING_PLAN_REVIEW_INPUT", http.StatusBadRequest)
 	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
 	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
 	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)

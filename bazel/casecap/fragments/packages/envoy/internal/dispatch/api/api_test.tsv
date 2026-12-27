@@ -1413,7 +1413,6 @@
 ["TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession"]	300
 ["TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage"]	300
 ["TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew"]	300
-["TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry"]	300
 ["TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen"]	300
 ["TestAStoredSizeInEitherSpellingReadsAsOneNumber"]	300
 ["TestAStoredUnitFormSizeReadsAsTheCountItSpells"]	300

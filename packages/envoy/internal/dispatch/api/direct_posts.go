@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
 // A direct post is a comment whose owner is one session: each post of a person's direct
@@ -55,6 +57,7 @@ type directPost struct {
 	urgency        *string
 	connectedOnly  bool
 	liveView       bool
+	returnPending  bool
 }
 
 // mentions is the delivery mode and the one mention of a direct post: its session. A mention of
@@ -135,7 +138,11 @@ func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
-	direct := &directPost{actor: actor, session: session, urgency: input.Urgency, connectedOnly: input.ConnectedOnly, liveView: hasLiveViewMessageSource(r)}
+	direct := &directPost{
+		actor: actor, session: session, urgency: input.Urgency, connectedOnly: input.ConnectedOnly,
+		liveView:      hasLiveViewMessageSource(r),
+		returnPending: actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
+	}
 	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
 		direct.sendRequestKey = &claim.key
@@ -675,7 +682,7 @@ func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Acto
 	if err != nil {
 		return nil, err
 	}
-	every, err := s.hydrateCommentSideTables(ctx, q, who, append(append([]model.Comment{}, roots...), replies...))
+	every, err := s.hydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), replies...))
 	if err != nil {
 		return nil, err
 	}

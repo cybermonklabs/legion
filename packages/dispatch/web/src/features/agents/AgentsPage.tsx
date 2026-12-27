@@ -24,7 +24,6 @@ import type {
   MessageDeliveryMode,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
@@ -40,6 +39,8 @@ import {
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
+import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
@@ -83,7 +84,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath, documentItemPath } from "../refs/routes";
 import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -238,7 +238,7 @@ function AgentExchangeReply({
               taskComments={WHOLE_TEXT}
               deleted={postDeletion(reply)}
               markdown={reply.body}
-              source={textSourceOf("comment", reply.id, reply.issue_key)}
+              source={textSourceOf("comment", reply.id, reply.issue_key, reply.question_document)}
               surface="agents-row-reply"
               tree={reply.body_tree}
               wholeText
@@ -270,7 +270,7 @@ function AgentExchangeReply({
               edited: parent.edited_at,
               excerpt: parent.body,
               excerptTree: parent.body_tree,
-              source: textSourceOf("comment", parent.id, parent.issue_key),
+              source: textSourceOf("comment", parent.id, parent.issue_key, parent.question_document),
               to: postLink(parent, document),
             }
       }
@@ -326,7 +326,7 @@ function AgentTargetedMessage({
                 taskComments={WHOLE_TEXT}
                 deleted={postDeletion(read)}
                 markdown={read.body}
-                source={textSourceOf("comment", read.id, read.issue_key)}
+                source={textSourceOf("comment", read.id, read.issue_key, read.question_document)}
                 surface="agents-row-message"
                 tree={read.body_tree}
                 wholeText

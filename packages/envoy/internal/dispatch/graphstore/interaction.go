@@ -264,7 +264,7 @@ func RunNextSequenceSQL(run string) string {
 }
 
 // RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a post whose text it
-// gave its model no longer stands: a going_request_posts row of the run (api's recordGoingPosts)
+// gave its model no longer stands: a going_request_posts row of the run (api's recordGoingSources)
 // whose comment no comments row answers with deleted_at unset, which is a deleted post and a post
 // whose row is gone alike. A moved post is read through its comment alone: the mirror names it on
 // a comment_id row beside the message_id row a build before this one wrote, and carries its

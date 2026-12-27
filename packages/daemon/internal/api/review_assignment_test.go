@@ -32,6 +32,8 @@ const (
 	sideHead     = "51de000000000000000000000000000000000042"
 	nextSideHead = "51de000000000000000000000000000000000043"
 	movedOnHead  = "51de0000000000000000000000000000000000ff"
+	// sha256SideHead is the head of a pull request of a SHA-256 repository, 64 digits.
+	sha256SideHead = "51de000000000000000000000000000000000000000000000000000000000046"
 )
 
 func reviewAssignGitHub(t *testing.T, during func()) string {
@@ -39,7 +41,7 @@ func reviewAssignGitHub(t *testing.T, during func()) string {
 	var once sync.Once
 	heads := map[string]string{"/repos/acme/widgets/pulls/42": sideHead, "/repos/acme/widgets/pulls/43": nextSideHead,
 		"/repos/acme/widgets/pulls/50": sideHead, "/repos/acme/widgets/pulls/51": sideHead, "/repos/acme/gadgets/pulls/42": sideHead,
-		"/repos/acme/widgets/pulls/44": sideHead, "/repos/acme/widgets/pulls/45": sideHead}
+		"/repos/acme/widgets/pulls/44": sideHead, "/repos/acme/widgets/pulls/45": sideHead, "/repos/acme/widgets/pulls/46": sha256SideHead}
 	forks := map[string]string{"/repos/acme/widgets/pulls/44": `{"full_name":"outsider/widgets"}`, "/repos/acme/widgets/pulls/45": "null"}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		head, known := heads[r.URL.Path]
@@ -116,6 +118,27 @@ func reviewAssignmentOf(t *testing.T, h *harness, issue string) *record.ReviewAs
 		t.Fatalf("read the review assignment of %s: %v", issue, err)
 	}
 	return assigned
+}
+
+func TestAnArchitectAssignsItsReviewerAPullRequestOfASHA256Repository(t *testing.T) {
+	t.Parallel()
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	assign := func(head string) *httptest.ResponseRecorder {
+		return h.request(http.MethodPost, reviewAssignRoute,
+			map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209", "repo": "acme/widgets", "pullRequest": 46, "head": head}, nil)
+	}
+	for _, cut := range []string{sha256SideHead[:40], sha256SideHead[:63], strings.ToUpper(sha256SideHead)} {
+		if recorder := assign(cut); recorder.Code == http.StatusOK {
+			t.Errorf("an assignment at %q, no whole commit ID of the pull request's head, = %d %s, want a refusal", cut, recorder.Code, recorder.Body)
+		}
+	}
+	if recorder := assign(sha256SideHead); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
+		t.Fatalf("the assignment at the 64-digit head %s = %d %s, want 200 {}", sha256SideHead, recorder.Code, recorder.Body)
+	}
+	if got := reviewAssignmentOf(t, h, "LEGION-209"); got == nil || got.Number != 46 || got.Head != sha256SideHead {
+		t.Fatalf("LEGION-209's assignment = %+v, want acme/widgets#46 at %s", got, sha256SideHead)
+	}
 }
 
 func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
@@ -363,7 +386,7 @@ func failedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal erro
 	refusedLaunch := fake.SpawnResult{Err: refusal}
 	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
-		Role: claim.RoleReviewer, State: supervise.StateQueued}, "role prompt")
+		Role: claim.RoleReviewer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}

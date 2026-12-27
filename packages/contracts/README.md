@@ -37,9 +37,9 @@ Change the source and regenerate; never edit these by hand.
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
-  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
-  `role_chain_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
-  `fixtures/envoy-native/`),
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
+  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route

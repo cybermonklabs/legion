@@ -6,10 +6,13 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { refreshQueries } from "../../api/query-refresh";
 import type { CommentWithTrees, IssueClaim, IssueDetails } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -222,6 +225,112 @@ test("approving sends one direct post naming the issue and the words, and the ba
     bar.restore();
   }
 });
+
+test.each([
+  ["sent", "Sent to", null],
+  ["queued", "Queued:", null],
+  ["failed", "Could not send it", "The session no longer accepts Aside."],
+] as const)(
+  "a pending send shows its %s settlement when the delivery event arrives",
+  async (state, text, error) => {
+    const user = userEvent.setup();
+    const bar = openBar(sessionClaim, "live");
+    const at = new Date().toISOString();
+    const pending = {
+      attempt: 1,
+      comment_id: "comment-one",
+      created_at: at,
+      delivery: "aside",
+      envelope_id: null,
+      error: null,
+      reply_id: null,
+      resolve_error: null,
+      session_id: "",
+      state: "pending",
+      target: `session:${session}`,
+    } as const;
+    const comment: CommentWithTrees = {
+      ...commentDeliveryFields(),
+      anchor: null,
+      ask_id: null,
+      author: { id: "alice", kind: "user" },
+      body: `${issueKey}: ${words}`,
+      created_at: at,
+      deliveries: [pending],
+      direct_session_id: session,
+      edited_at: null,
+      id: pending.comment_id,
+      issue_key: null,
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suggestion: null,
+      turn: null,
+    };
+    const getComment = spyOn(api, "getComment").mockResolvedValue({ comment, replies: [] });
+    bar.createDirectPost.mockResolvedValue(comment);
+    try {
+      await typeWords(user);
+      await user.click(await screen.findByText(offerLabel));
+
+      const outcome = await screen.findByTestId("search-send-to-agent-said");
+      expect(outcome.textContent).toContain("On its way");
+      expect(screen.queryByText(offerLabel)).toBeNull();
+      await waitFor(() => expect(getComment).toHaveBeenCalledWith(comment.id));
+      getComment.mockResolvedValue({
+        comment: {
+          ...comment,
+          deliveries: [
+            {
+              ...pending,
+              envelope_id: state === "failed" ? null : "envelope-one",
+              error,
+              session_id: session,
+              state,
+            },
+          ],
+        },
+        replies: [],
+      });
+      act(() => {
+        refreshQueries(
+          bar.queryClient,
+          eventRefreshTargets(
+            {
+              actor: comment.author,
+              created_at: at,
+              id: 1,
+              issue_key: null,
+              notify: false,
+              payload: {
+                attempt: 1,
+                delivery: "aside",
+                ...(error === null ? {} : { error }),
+                comment_id: comment.id,
+                session_id: session,
+                state,
+                target: pending.target,
+                reply_id: null,
+              },
+              seq: 0,
+              type: "comment.delivery",
+            },
+            "alice"
+          )
+        );
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId("search-send-to-agent-said").textContent).toContain(text)
+      );
+      if (error !== null) expect(screen.getByRole("alert").textContent).toContain(error);
+      expect(bar.createDirectPost).toHaveBeenCalledTimes(1);
+    } finally {
+      getComment.mockRestore();
+      bar.restore();
+    }
+  }
+);
 
 test("a send the listener queued for a session that has stopped says so, and is not offered again", async () => {
   const user = userEvent.setup();

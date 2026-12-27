@@ -450,6 +450,7 @@ export interface ReplyItem {
   readonly author: Actor;
   readonly id: string;
   readonly kind: "ask" | "comment";
+  readonly questionDocument?: string | null;
   readonly text: string;
 }
 
@@ -479,7 +480,7 @@ export function replyItemOf(node: TreeNode): ReplyItem | StatementItem | undefin
   const item = conversationItem(node);
   return item === undefined || node.author === undefined || node.deletedAt !== undefined
     ? undefined
-    : { ...item, author: node.author, text: node.text };
+    : { ...item, author: node.author, questionDocument: node.source?.document, text: node.text };
 }
 
 function statementItemOf(node: TreeNode): StatementItem | undefined {
@@ -511,6 +512,7 @@ function replyTargetOf(
     actor: item.author,
     excerpt: item.text,
     id: item.id,
+    questionDocument: item.questionDocument,
     to: buildIssuePath({ id: item.id, key: issueKey, kind: item.kind }),
   };
   if (item.kind === "ask") return { ...base, parentKind: "ask" };

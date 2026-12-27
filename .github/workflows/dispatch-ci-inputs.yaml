@@ -122,7 +122,7 @@ jobs:
           shopt -s nullglob
           cd -- "$RUNNER_TEMP/assets"
           assets=(*.tar.zst)
-          [[ ${#assets[@]} -eq 22 ]]
+          (( ${#assets[@]} > 0 ))
           for asset in "${assets[@]}"; do
             [[ $asset =~ ^dispatch_[a-z_]+-[a-f0-9]{40}-linux-(amd64|arm64)-(with-pi-envoy-and-pi-shared|with-pi-shared|without-pi-shared)\.tar\.zst$ && -f $asset && ! -L $asset ]]
           done

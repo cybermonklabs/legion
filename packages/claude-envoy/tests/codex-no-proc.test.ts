@@ -285,12 +285,13 @@ function startEnvoyChannel(
   args: readonly string[],
   ps: string,
   data: string,
+  preloaded = "",
 ): Bun.Subprocess<"pipe", "pipe", "pipe"> {
   return Bun.spawn(
     [
       process.execPath,
       "--preload",
-      noProcPreload(ps),
+      noProcPreload(ps, preloaded),
       join(packageRoot, "bin", "envoy-channel.ts"),
       ...args,
     ],
@@ -369,6 +370,9 @@ describe("with no /proc and a ps that never answers, a stop", () => {
 const STOP_EXIT_MS = 30_000
 
 const LATER_SIGNAL_EXIT_MS = 5_000
+
+const SLOWEST_GOOD_PS_MS = 800
+const LONGEST_PS_LIMIT_MS = STOP_EXIT_MS / 2
 
 function codexModule(name: string): string {
   return JSON.stringify(join(packageRoot, "src", "codex", `${name}.ts`))
@@ -896,42 +900,61 @@ describe("with no /proc and a ps that never answers, a SIGTERM to the server dur
 describe("with no /proc and a ps that never answers, a SIGTERM to a standby the hook started", () => {
   test("before its election leaves no ps it started running, and it exits 0", async () => {
     const data = join(root, "standby-early-signal")
+    const liveThread = "s-standby-early"
     const started = "ps:Sat Nov 21 22:00:00 2026"
-    const session = "s-standby-early-signal"
     const servers = codexServersDirectory(data, process.pid)
-    // With no live thread the standby stops by itself at its first lifetime check, and a SIGTERM
-    // that comes after that stop is a later signal, which ends it by that signal.
-    await writeSharedCodexRecord(sharedCodexRecordFile(data, process.pid, session), {
-      codex_executable: null,
-      codex_home: join(data, "home", ".codex"),
-      codex_started: started,
-      cwd: root,
-      generation: "load-1",
-      session_id: session,
-      source: "startup",
-      transcript_path: join(root, "t.jsonl"),
-    })
     const owner = Bun.spawn(["sleep", "300"])
-    const { ps, pids } = recordingPs("ps-standby-early", process.pid)
+    const pids = join(root, "ps-standby-early.pids")
+    const ownerAsked = join(root, "standby-early-owner-asked")
+    const signalled = join(root, "standby-early-signalled")
+    const limits = join(root, "standby-early-limits")
+    const ps = standInPs(
+      "ps-standby-early",
+      `if [ "$4" = ${owner.pid} ]; then ${recordsCall(pids)}; fi\n` +
+        `while [ -e ${shellWord(ownerAsked)} ] && [ ! -e ${shellWord(signalled)} ]; do sleep 0.01; done\n` +
+        `if [ "$4" != ${process.pid} ]; then exit; fi\n` +
+        ANSWERS,
+    )
+    const standbyReads =
+      'import { appendFileSync, writeFileSync } from "node:fs"\n' +
+      "const { spawn, spawnSync } = psReads\n" +
+      "psReads.spawn = (argv) => {\n" +
+      `  writeFileSync(${JSON.stringify(ownerAsked)}, "")\n` +
+      "  return spawn(argv)\n" +
+      "}\n" +
+      "psReads.spawnSync = (file, args, options) => {\n" +
+      `  appendFileSync(${JSON.stringify(limits)}, \`\${options.timeout}\\n\`)\n` +
+      "  return spawnSync(file, args, { ...options, timeout: undefined })\n" +
+      "}\n"
     let standby: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
     try {
+      await writeTeardownRecords(data, liveThread)
       await markCodexServerStopping(servers, await registerServer(servers, owner.pid, started))
       standby = startEnvoyChannel(
         ["--codex-standby", String(process.pid), started, "--from-hook"],
         ps,
         data,
+        standbyReads,
       )
       await until("the standby's ps read of the owner's start", () =>
         unanswered(pids).some((call) => call.asked === owner.pid),
       )
-      const tookMs = await exitAfter(standby, "SIGTERM")
+      standby.kill("SIGTERM")
+      const sentAt = performance.now()
+      writeFileSync(signalled, "")
+      await settled("the standby's exit once it was sent SIGTERM", standby.exited)
+      const tookMs = performance.now() - sentAt
       expect(unanswered(pids).filter((call) => processRunning(call.ps))).toEqual([])
       expect(tookMs).toBeLessThan(STOP_EXIT_MS)
       expect(standby.exitCode).toBe(0)
+      const asked = readFileSync(limits, "utf8").trimEnd().split("\n").map(Number)
+      const wrong = asked.filter((ms) => !(ms > SLOWEST_GOOD_PS_MS && ms < LONGEST_PS_LIMIT_MS))
+      expect(wrong).toEqual([])
     } finally {
       standby?.kill("SIGKILL")
       owner.kill("SIGKILL")
       killUnanswered(pids)
+      writeFileSync(signalled, "")
     }
   })
 })

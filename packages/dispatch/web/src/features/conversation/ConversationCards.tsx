@@ -144,6 +144,7 @@ function commentReplyTarget(
     excerptTree: comment.body_tree,
     id: comment.id,
     parentKind: "comment" as const,
+    questionDocument: comment.question_document,
     to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
   };
   const thread = agentThreadOf(comment);

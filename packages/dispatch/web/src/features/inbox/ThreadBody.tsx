@@ -18,6 +18,7 @@ import type {
 } from "../../api/types";
 import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import {
@@ -56,7 +57,6 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReadTogether } from "../refs/reference-reads-together";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -82,6 +82,7 @@ interface ThreadTurn {
   readonly body: string;
   readonly created_at: string;
   readonly issue: string | null;
+  readonly questionDocument: string | null | undefined;
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly tree?: DisplayTree;
@@ -141,7 +142,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           deleted={turn.deleted}
           markdown={turn.body}
           preservePaintedNodes
-          source={textSourceOf("comment", turn.id, turn.issue)}
+          source={textSourceOf("comment", turn.id, turn.issue, turn.questionDocument)}
           surface="inbox-thread-turn"
           tree={turn.tree}
           wholeText
@@ -418,19 +419,40 @@ function CommentThreadBody({
               id: root.id,
               parentKind: "comment",
               thread: agentThreadOf(root),
+              questionDocument: root.question_document,
             }}
             standing
           />
         )
       }
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={commentTurn(root)}
-      sending={sending}
-      thread={thread}
+      {...issueThreadTurns(
+        thread,
+        commentTurn(root),
+        replies,
+        markNewest,
+        openAtFirstUnread,
+        sending
+      )}
     />
   );
+}
+
+function issueThreadTurns(
+  thread: MyReplyThreadRow,
+  rootTurn: ThreadTurn | undefined,
+  replies: readonly ThreadTurn[],
+  markNewest: DwellRef,
+  openAtFirstUnread: boolean,
+  sending: boolean
+): Omit<Parameters<typeof QuotableReplyThread>[0], "composer"> {
+  return {
+    markNewest,
+    openAtFirstUnread,
+    replies,
+    root: rootTurn,
+    sending,
+    thread,
+  };
 }
 
 function commentTurn(comment: CommentWithTrees | AgentComment, note?: ReactNode): ThreadTurn {
@@ -442,6 +464,7 @@ function commentTurn(comment: CommentWithTrees | AgentComment, note?: ReactNode)
     edited: comment.edited_at,
     id: comment.id,
     issue: comment.issue_key,
+    questionDocument: comment.question_document,
     tree: comment.body_tree,
     ...(note === undefined ? {} : { note }),
   };

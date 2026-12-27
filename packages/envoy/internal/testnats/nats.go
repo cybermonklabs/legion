@@ -731,6 +731,14 @@ func (b waitEnd) left() time.Duration {
 	return max(time.Until(b.end), time.Millisecond)
 }
 
+func (b waitEnd) requestWait(most time.Duration) (time.Duration, bool) {
+	if !b.bounded {
+		return most, true
+	}
+	left := time.Until(b.end)
+	return min(most, left), left > 0
+}
+
 func (b waitEnd) String() string { return b.end.Format(time.RFC3339Nano) }
 
 func left(t testing.TB) time.Duration { return boundOf(t).left() }

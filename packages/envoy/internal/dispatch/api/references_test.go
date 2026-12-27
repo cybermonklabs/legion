@@ -1147,8 +1147,9 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	if want := (model.GraphNode{
 		Kind: "ask", ID: ask.ID, IssueKey: &legionKey, Project: "LEGION", Ref: askRef,
 		MadeBy: []model.Actor{ask.Author}, MadeAt: &ask.CreatedAt, ChangedBy: []model.Actor{ask.Author}, ChangedAt: &ask.CreatedAt,
-		Parent: &model.NodeParent{Kind: "issue", ID: legion.Key, Ref: "dispatch://" + legion.Key},
+		Parent: &model.NodeParent{Kind: "issue", ID: legion.Key, Ref: "dispatch://" + legion.Key, NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})},
 		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: legion.PrimaryArtifactID}),
 	}); !reflect.DeepEqual(incoming.Node, want) {
 		t.Fatalf("queried node = %#v; want %#v", incoming.Node, want)
 	}
@@ -1162,7 +1163,8 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 		Kind: "block", ID: "comment/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: commentRef + "#b-b1",
 		ChangedVersion: 1,
 		MadeBy:         []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
-		Parent: &model.NodeParent{Kind: "comment", ID: message.ID, Ref: commentRef}, ParentVersion: new(1),
+		Parent: &model.NodeParent{Kind: "comment", ID: message.ID, Ref: commentRef,
+			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: acme.PrimaryArtifactID})}, ParentVersion: new(1),
 		State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
 	if edge.Kind != "mentions" || edge.Direction != "in" || !reflect.DeepEqual(edge.Node, wantNode) {
@@ -1897,7 +1899,7 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 		{`delete from refs where from_kind = 'comment' and to_kind = 'artifact' and to_id = $1`, []any{issue.Key + "/spec"}},
 		{`insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('artifact', $1, 'issue', 'ZZZ-9', 1)`, []any{design.ID}},
 		{`insert into refs (from_kind, from_id, to_kind, to_id) values ('message', '00000000-0000-0000-0000-000000000000', 'issue', $1)`, []any{issue.Key}},
-		{`delete from message_block_state`, nil},
+		{`delete from comment_block_state`, nil},
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement.sql, statement.args...); err != nil {
 			t.Fatalf("doctor refs: %v", err)
@@ -1927,14 +1929,13 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 	}
 	var items, owedItems int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from comments) + (select count(*) from messages),
-		       (select count(*) from comments c join comment_block_state s on s.comment_id = c.id where s.owed_at is not null) +
-		       (select count(*) from messages m join message_block_state s on s.message_id = m.id where s.owed_at is not null)
+		select (select count(*) from comments),
+		       (select count(*) from comments c join comment_block_state s on s.comment_id = c.id where s.owed_at is not null)
 	`).Scan(&items, &owedItems); err != nil {
-		t.Fatalf("read the block state of every comment and message: %v", err)
+		t.Fatalf("read the block state of every comment: %v", err)
 	}
 	if items != 2 || owedItems != items {
-		t.Fatalf("after rebuild-refs %d of %d comments and messages are owed a block index, want every one", owedItems, items)
+		t.Fatalf("after rebuild-refs %d of %d comments are owed a block index, want every one", owedItems, items)
 	}
 	rebuilt := readRefRows(t, database)
 	if len(rebuilt) != len(live) {

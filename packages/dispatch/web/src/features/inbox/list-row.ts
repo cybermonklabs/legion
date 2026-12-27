@@ -10,12 +10,12 @@ import type {
   MyReplyRow,
   OpenAskOwner,
 } from "../../api/types";
+import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import type { DispatchReferenceRoute, InboxRowType } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
 import { askIssueKey } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
 
 export interface AnsweredAsk {
   readonly entries: readonly [MyAnswerRow, ...MyAnswerRow[]];
