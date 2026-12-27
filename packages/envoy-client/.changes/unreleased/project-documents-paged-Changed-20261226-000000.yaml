@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
   Live project-document resolution, deleted-document lookup, upload name checks and
-  `dispatch read --project` use every matching page of the v2 project-artifacts list.
+  `dispatch read --project` use every matching page of the v2 project-artifacts list, and
+  read the pages after the first together, at most four at a time.
   Resolution preserves id, slug and file-name precedence, deleted-document refusals,
   ambiguity and not-found hints. Named reads use summary version counts and obtain
   version detail only for the matched artifact when the command needs it.

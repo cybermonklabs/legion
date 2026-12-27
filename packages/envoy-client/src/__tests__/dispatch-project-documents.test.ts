@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -52,9 +53,13 @@ const referenceUnknown = {
 let held: ArtifactV2[] = [];
 let lists: string[] = [];
 let refusesReference: (list: number) => boolean;
-let beforeList: (list: number) => void;
+let beforeList: (list: number, signal: AbortSignal) => void | Promise<void>;
 let countOf: (list: number, rows: number) => number;
-let answerList: (() => Response) | undefined;
+let answerList: ((list: number) => Response | undefined) | undefined;
+let answered: number;
+let threeAnswered = Promise.withResolvers<void>();
+let asking: number;
+let mostAsking: number;
 
 beforeEach(() => {
   held = [];
@@ -63,6 +68,10 @@ beforeEach(() => {
   beforeList = () => {};
   countOf = (_list, rows) => rows;
   answerList = undefined;
+  answered = 0;
+  threeAnswered = Promise.withResolvers();
+  asking = 0;
+  mostAsking = 0;
 });
 
 const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -94,12 +103,19 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   }
   lists.push(search.slice(1));
   const list = lists.length;
-  if (answerList !== undefined) return answerList();
+  const stated = answerList?.(list);
+  if (stated !== undefined) return stated;
   const reference = searchParams.get("reference");
   if (reference !== null && refusesReference(list)) {
     return Response.json(referenceUnknown, { status: 400 });
   }
-  beforeList(list);
+  mostAsking = Math.max(mostAsking, ++asking);
+  try {
+    await beforeList(list, request.signal);
+  } finally {
+    asking--;
+  }
+  if (++answered === 3) threeAnswered.resolve();
   const rows = held.filter(
     (row) =>
       (searchParams.get("include_deleted") === "true" || row.deleted_at === undefined) &&
@@ -115,8 +131,8 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   });
 }) as typeof fetch;
 
-const client = () =>
-  new DispatchClient("http://dispatch.test", bearerCredential(TOKEN), stubDispatch);
+const client = (signal?: AbortSignal) =>
+  new DispatchClient("http://dispatch.test", bearerCredential(TOKEN), stubDispatch, { signal });
 
 const idsOf = (rows: readonly ArtifactV2[]) => rows.map((row) => row.id);
 
@@ -281,10 +297,12 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
   test("reads again when a document leaves between the last two of four pages", async () => {
     held = documents(650);
     beforeList = (list) => {
-      if (list === 4) remove("id-1");
+      if (list !== 4) return;
+      remove("id-1");
+      held.push(document(651));
     };
     expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(
-      idsOf(documents(650).slice(1))
+      idsOf(documents(651).slice(1))
     );
     expect(lists).toEqual([
       "issue=none&limit=200&offset=0",
@@ -324,10 +342,43 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
     );
   });
 
-  test("reads on past a total counted before documents came back", async () => {
+  test("reads on past a total that is too low", async () => {
     held = documents(201);
-    countOf = (list, rows) => (list === 1 ? 199 : rows);
+    countOf = () => 199;
     expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(201)));
+    expect(lists).toHaveLength(2);
+  });
+
+  test("reads again when two pages give different totals", async () => {
+    held = documents(201);
+    beforeList = (list) => {
+      if (list === 2) held.push(document(202));
+    };
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(202)));
+    expect(lists).toHaveLength(4);
+  });
+
+  test("reads again when a later page is empty and the total stayed", async () => {
+    held = documents(201);
+    countOf = (list, rows) => (list <= 2 ? 201 : rows);
+    beforeList = (list) => {
+      if (list === 2) remove("id-1", "id-2");
+    };
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(
+      idsOf(documents(201).slice(2))
+    );
+    expect(lists).toHaveLength(3);
+  });
+
+  test("reads again when a page is short before the last one, though the next one meets it", async () => {
+    held = documents(150);
+    countOf = () => 210;
+    const restored = [...documents(210).slice(160), ...documents(160)];
+    beforeList = (list) => {
+      if (list === 2) held = restored;
+    };
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(restored));
+    expect(lists).toHaveLength(4);
   });
 
   test("fails after three readings that each changed", async () => {
@@ -339,6 +390,97 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
       "The list of project DSP's documents changed during each of 3 readings, so this command did not read all of it. Run the command again."
     );
     expect(lists).toHaveLength(6);
+  });
+});
+
+describe("listProjectDocuments reads the pages after the first together", () => {
+  let stopped: number;
+  const untilStopped = async (signal: AbortSignal) => {
+    const { promise, reject } = Promise.withResolvers<void>();
+    signal.addEventListener("abort", () => {
+      stopped++;
+      reject(signal.reason);
+    });
+    await promise;
+  };
+
+  beforeEach(() => {
+    stopped = 0;
+  });
+
+  test("sees a document leave while the second page is out and the later ones are in", async () => {
+    held = documents(650);
+    beforeList = async (list) => {
+      if (list !== 2) return;
+      await threeAnswered.promise;
+      remove("id-1");
+      held.push(document(651));
+    };
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(
+      idsOf(documents(651).slice(1))
+    );
+    expect(lists).toHaveLength(8);
+  });
+
+  test("keeps the list's order when the second page comes last", async () => {
+    held = documents(650);
+    beforeList = async (list) => {
+      if (list === 2) await threeAnswered.promise;
+    };
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(650)));
+    expect(lists).toHaveLength(4);
+  });
+
+  test("asks for four pages at a time and no more", async () => {
+    held = documents(2702);
+    beforeList = () => nextTurn();
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(2702)));
+    expect(lists).toHaveLength(14);
+    expect(mostAsking).toBe(4);
+  });
+
+  test.each([
+    [0, 1],
+    [199, 1],
+    [200, 2],
+  ])("reads a list of %i documents in %i requests", async (count, requests) => {
+    held = documents(count);
+    expect(await client().listProjectDocuments("DSP")).toHaveLength(count);
+    expect(lists).toHaveLength(requests);
+  });
+
+  test("fails with the error of one page and stops the others", async () => {
+    held = documents(900);
+    answerList = (list) =>
+      list === 4
+        ? Response.json({ code: "INTERNAL", error: "refused" }, { status: 500 })
+        : undefined;
+    beforeList = async (list, signal) => {
+      if (list > 1) await untilStopped(signal);
+    };
+    await expect(client().listProjectDocuments("DSP")).rejects.toMatchObject({
+      name: "DispatchServiceError",
+      status: 500,
+      message: "refused",
+    });
+    await nextTurn();
+    expect(stopped).toBe(3);
+    expect(lists).toHaveLength(5);
+  });
+
+  test("stops every page in flight when the command is stopped", async () => {
+    held = documents(900);
+    const command = new AbortController();
+    beforeList = async (list, signal) => {
+      if (list === 1) return;
+      const stop = untilStopped(signal);
+      if (list === 5) command.abort(new Error("the command was stopped"));
+      await stop;
+    };
+    await expect(client(command.signal).listProjectDocuments("DSP")).rejects.toThrow(
+      "the command was stopped"
+    );
+    expect(stopped).toBe(4);
   });
 });
 

@@ -517,6 +517,9 @@ export class DispatchUnreachableError extends Error {
 
 const PROJECT_DOCUMENT_PAGE = 200;
 
+// Each page takes a database connection of a server that other callers use.
+const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
+
 const PROJECT_DOCUMENT_READINGS = 3;
 
 export class ProjectDocumentsMovedError extends Error {
@@ -528,6 +531,41 @@ export class ProjectDocumentsMovedError extends Error {
         "so this command did not read all of it. Run the command again."
     );
   }
+}
+
+// Two documents that both exist never change their order in the list. So a page that starts with the
+// row that ends the page before it skips no document, whichever of the two pages was read first.
+// The total can be too low, so it plans pages and never ends the reading.
+async function readProjectDocumentPages(
+  readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
+): Promise<ArtifactV2[] | undefined> {
+  const others = new AbortController();
+  const first = await readPage(0, others.signal);
+  const step = PROJECT_DOCUMENT_PAGE - 1;
+  const planned = Math.ceil(first.total / step);
+  const pages = [first];
+  while (pages.length < planned || pages.at(-1)?.items?.length === PROJECT_DOCUMENT_PAGE) {
+    const left = Math.max(planned - pages.length, 1);
+    const offsets = Array.from(
+      { length: Math.min(left, PROJECT_DOCUMENT_PAGES_AT_ONCE) },
+      (_, ahead) => (pages.length + ahead) * step
+    );
+    try {
+      pages.push(...(await Promise.all(offsets.map((offset) => readPage(offset, others.signal)))));
+    } catch (error) {
+      others.abort();
+      throw error;
+    }
+  }
+  const documents: ArtifactV2[] = [];
+  for (const [index, page] of pages.entries()) {
+    const items = page.items ?? [];
+    const short = index < pages.length - 1 && items.length < PROJECT_DOCUMENT_PAGE;
+    const apart = index > 0 && items[0]?.id !== documents.at(-1)?.id;
+    if (short || apart || page.total !== first.total) return undefined;
+    documents.push(...(index === 0 ? items : items.slice(1)));
+  }
+  return documents;
 }
 
 export interface AsOfRead {
@@ -1558,25 +1596,21 @@ export class DispatchClient {
     reference?: string
   ): Promise<readonly ArtifactV2[]> {
     for (let reading = 1; reading <= PROJECT_DOCUMENT_READINGS; reading++) {
-      const documents: ArtifactV2[] = [];
-      for (;;) {
-        const last = documents.at(-1);
-        const page: PageOfArtifactV2 = await this.#read(
+      const documents = await readProjectDocumentPages((offset, signal) =>
+        this.#read<PageOfArtifactV2>(
           ["api", "v2", "projects", project, "artifacts"],
           {
             issue: "none",
             ...(reference === undefined ? {} : { reference }),
             ...(includeDeleted ? { include_deleted: "true" } : {}),
             limit: PROJECT_DOCUMENT_PAGE,
-            offset: last === undefined ? 0 : documents.length - 1,
+            offset,
           },
-          {}
-        );
-        const items = page.items ?? [];
-        if (last !== undefined && items[0]?.id !== last.id) break;
-        documents.push(...(last === undefined ? items : items.slice(1)));
-        if (items.length < PROJECT_DOCUMENT_PAGE) return documents;
-      }
+          {},
+          signal
+        )
+      );
+      if (documents !== undefined) return documents;
     }
     throw new ProjectDocumentsMovedError(project);
   }

@@ -2532,8 +2532,10 @@ It reads the list after a slug that has a UUID's shape in any spelling: in Dispa
 It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
 It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
 Live project-list reads use every page of `GET /api/v2/projects/{key}/artifacts?issue=none` (`listProjectDocuments`, `src/dispatch-http.ts`).
-Each page after the first starts at the last row already read, and only a page of fewer than 200 rows ends the read.
-A later page that does not start with that row shows that the list changed, so the client reads the list again from its first row.
+The `total` of the first page plans the others, which the client reads together, at most four at a time.
+Each page after the first starts at the last row of the page before it, and only a page of fewer than 200 rows ends the read.
+The list changed when a page does not start with that row, when two pages give different totals, or when a page before the last is short.
+The client then reads the list again from its first row.
 When three readings each meet a change, the command fails with that reason: it reports no document as absent and uploads nothing.
 Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
 An older Dispatch refuses that key with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
