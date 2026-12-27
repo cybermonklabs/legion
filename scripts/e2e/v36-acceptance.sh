@@ -196,13 +196,15 @@ go_leg() {
     ([$all[] | select(type == "object" and (.Action == "build-output" or (.Action == "output" and .Test == null)))
       | .Output | rtrimstr("\n") | select(test("\\.go:[0-9]+|panic:|FAIL"))] | first) as $pkgLine |
     ([$out[] | select(test("_test\\.go:[0-9]+:|panic:"))] | first) as $first |
+    ([$all[] | select(type == "object" and (.Test // "" | startswith($t + "/")) and (.Action == "pass" or .Action == "fail"))]
+      | group_by(.Action) | map({(.[0].Action): length}) | add // {}) as $subs |
     (if $end == null then (if $pkgFailed then "FAIL" else "UNKNOWN" end)
      elif $end.Action == "pass" then "PASS" elif $end.Action == "fail" then "FAIL" else "UNKNOWN" end) as $v |
     $leg + {verdict: $v,
       reason: (if $end == null and $pkgFailed then "the package failed before this test reported a result (a build failure, a panic or the binary deadline)"
         elif $end == null then "go test reported no result for the test"
         elif $end.Action == "skip" then "skipped: \([$out[] | select(test("_test\\.go:[0-9]+:"))] | last // "no reason printed" | sub("^\\s+"; ""))"
-        else "\($end.Action) in \($end.Elapsed // 0) s" end),
+        else "\($end.Action) in \($end.Elapsed // 0) s\(if ($subs | length) > 0 then ", subtests: \($subs.pass // 0) pass, \($subs.fail // 0) fail" else "" end)" end),
       firstFailingLine: (if $v == "PASS" then null elif $first != null then ($first | sub("^\\s+"; ""))
         elif $end == null then ($pkgLine // "no result line") else "--- \($end.Action | ascii_upcase): \($t)" end),
       evidence: [$events, $log]}' "$events" 2>/dev/null ||
