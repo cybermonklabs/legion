@@ -335,8 +335,9 @@ func (a *r3Answer) read(row pgx.CollectableRow) error {
 // Each issue's last version stays its latest, whole, so a cut between an issue's first and last
 // versions reaches a version B, C and D hold narrowed, and a cut after its last version the whole
 // latest one. The four databases differ in their issue rows alone, and each row is ranked by
-// itself, so their answers can part only where a version of an issue starts: the cuts are those
-// (r3Cuts) and the log's last, and the test requires every issue version of B in an answer of A.
+// itself, so a version whose answers agree at one cut agrees at every cut that reads it: the cuts
+// are the fewest that read each issue version of B (r3Cuts), the log's last among them, and the
+// test requires each of those versions in an answer of A.
 // At each cut and for each query of the list (r3Queries), the test builds the keyword statement at
 // that cut as the route builds it on each database (TextVersionsAt, then searchAsOfQuery with
 // ranksFirstAtACut as the route reads it), and runs it there. B, C and D must answer every row A
@@ -397,7 +398,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("B's sweep did %+v; want rows narrowed and rows kept whole, and none left", swept)
 	}
 	requireR3Specials(t, w, b)
-	cuts := r3Cuts(t, b)
+	cuts := r3Cuts(t, b, last)
 	if stripped {
 		r3Strip(t, b)
 		r3Strip(t, w.database)
@@ -533,32 +534,43 @@ func r3CountSent(queries []r3Query) int {
 
 func r3LastCut(t *testing.T, database *store.Store) r3Cut {
 	t.Helper()
-	return r3CutsWhere(t, database, "created_at = (select max(created_at) from events)")[0]
+	var at time.Time
+	var last r3Cut
+	if err := database.Pool.QueryRow(t.Context(), "select created_at, id from events order by created_at desc, id desc limit 1").Scan(&at, &last.event); err != nil {
+		t.Fatalf("read the log's last event: %v", err)
+	}
+	last.cut = asof.CutAt(at)
+	return last
 }
 
-func r3Cuts(t *testing.T, database *store.Store) []r3Cut {
+func r3Cuts(t *testing.T, database *store.Store, last r3Cut) []r3Cut {
 	t.Helper()
-	return r3CutsWhere(t, database, `created_at = (select max(created_at) from events)
-		    or created_at in (select started_at from public.search_text_versions where kind = 'issue')`)
-}
-
-func r3CutsWhere(t *testing.T, database *store.Store, condition string) []r3Cut {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), "select created_at, max(id) from events where "+condition+" group by created_at order by created_at")
+	rows, err := database.Pool.Query(t.Context(), "select id, started_at, event_id from public.search_text_versions where kind = 'issue' order by started_at, event_seq")
 	if err != nil {
-		t.Fatalf("read the events' times: %v", err)
+		t.Fatalf("read the issue versions' starts: %v", err)
 	}
-	cuts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (r3Cut, error) {
+	defer rows.Close()
+	var cuts []r3Cut
+	var start r3Cut
+	unread := map[string]bool{}
+	for rows.Next() {
+		var issue string
 		var at time.Time
-		var cut r3Cut
-		err := row.Scan(&at, &cut.event)
-		cut.cut = asof.CutAt(at)
-		return cut, err
-	})
-	if err != nil || len(cuts) == 0 {
-		t.Fatalf("read the events' times: %v, %d cuts", err, len(cuts))
+		var event int64
+		if err := rows.Scan(&issue, &at, &event); err != nil {
+			t.Fatalf("read the issue versions' starts: %v", err)
+		}
+		if unread[issue] {
+			cuts = append(cuts, start)
+			clear(unread)
+		}
+		unread[issue] = true
+		start = r3Cut{cut: asof.CutAt(at), event: event}
 	}
-	return cuts
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the issue versions' starts: %v", err)
+	}
+	return append(cuts, last)
 }
 
 func requireR3Specials(t *testing.T, w *r3World, b *store.Store) {
