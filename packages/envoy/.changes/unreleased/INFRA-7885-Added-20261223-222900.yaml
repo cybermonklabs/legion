@@ -26,6 +26,11 @@ body: |-
   Verified survivor-exit and fresh replacement-start events can establish only a missed-start
   exclusion without extending that evidence horizon or reconstructing the cold signal.
   Legacy seals retain established failures but cannot qualify a pass or negative control.
+  Final recovery retains stalls for sources with multiple pending event rows, and an in-phase
+  calls-file fault leaves no request of its dependent kinds judged from an incomplete call record.
+  The fake sends responses without waiting for its main evidence writer. Optional call-timing
+  diagnostics use an independent lossy queue; summaries list slow and undelivered calls without
+  changing any request classification or verdict.
 time: 2026-12-23T22:29:00Z
 custom:
     Issue: INFRA-7885

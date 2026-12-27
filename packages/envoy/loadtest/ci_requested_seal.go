@@ -55,6 +55,7 @@ type crSource struct {
 	kinds []string
 	child bool
 	cold  bool
+	event bool
 	rows  func(ev *crEvidenceSet, c crCut) crKeepLine
 }
 
@@ -62,6 +63,11 @@ func crRows[T any](file string, kinds []string, cold bool, into func(*crEvidence
 	return crSource{file: file, kinds: kinds, cold: cold, rows: func(ev *crEvidenceSet, c crCut) crKeepLine {
 		return crKeepInto(into(ev), func(row T) bool { return keep(c, row) })
 	}}
+}
+
+func crEvents(src crSource) crSource {
+	src.event = true
+	return src
 }
 
 func crLog(process string, kinds []string, cold bool, into func(*crEvidenceSet) *[]crLogLine) crSource {
@@ -81,15 +87,15 @@ var (
 var crSources = []crSource{
 	crRows(crFileKV, crEveryKind, false, func(ev *crEvidenceSet) *[]crKVEntry { return &ev.kv }, crCut.kv),
 	crRows(crFileNotifications, nil, false, func(ev *crEvidenceSet) *[]crNotification { return &ev.notes }, crCut.note),
-	crRows(crFileHistory, crReadKinds, false, func(ev *crEvidenceSet) *[]crHeadEvent { return &ev.history }, crCut.head),
-	crRows(crFileCalls, crEveryKind, false, func(ev *crEvidenceSet) *[]crGitHubRequest { return &ev.calls }, crCut.call),
+	crEvents(crRows(crFileHistory, crReadKinds, false, func(ev *crEvidenceSet) *[]crHeadEvent { return &ev.history }, crCut.head)),
+	crEvents(crRows(crFileCalls, crEveryKind, false, func(ev *crEvidenceSet) *[]crGitHubRequest { return &ev.calls }, crCut.call)),
 	crRows(crFileArrivals, nil, false, func(ev *crEvidenceSet) *[]crArrival { return &ev.arrivals }, crCut.arrival),
-	crRows(crFileWebhooks, nil, false, func(ev *crEvidenceSet) *[]crWebhookLine { return &ev.deliveries }, crCut.webhook),
+	crEvents(crRows(crFileWebhooks, nil, false, func(ev *crEvidenceSet) *[]crWebhookLine { return &ev.deliveries }, crCut.webhook)),
 	crRows(crFilePreparation, nil, false, func(ev *crEvidenceSet) *[]crArrival { return &ev.prepared }, crCut.arrival),
 	crRows(crFileColdPreparation, nil, true, func(ev *crEvidenceSet) *[]crArrival { return &ev.coldPrepared }, crCut.arrival),
 	crRows(crFileColdArrivals, nil, true, func(ev *crEvidenceSet) *[]crArrival { return &ev.coldArrivals }, crCut.arrival),
 	crRows(crFileLease, nil, false, func(ev *crEvidenceSet) *[]crLeaseSample { return &ev.leases }, crCut.lease),
-	crRows(crFileRecord, crEveryKind, false, func(ev *crEvidenceSet) *[]crRecordRow { return &ev.records }, crRecordKept),
+	crEvents(crRows(crFileRecord, crEveryKind, false, func(ev *crEvidenceSet) *[]crRecordRow { return &ev.records }, crRecordKept)),
 	crLog("listener", crVerifyKinds, false, func(ev *crEvidenceSet) *[]crLogLine { return &ev.listener }),
 	crLog(crDispatchA, crReadKinds, false, crDispatchSource),
 	crLog(crDispatchB, crReadKinds, false, crDispatchSource),
@@ -98,6 +104,7 @@ var crSources = []crSource{
 
 var crNonSources = []string{
 	"run.json", "latency-input.json", crSealDir + "/", crWarmDir + "/", crWarmArchive, crWarmDigest, "runtime/",
+	crFileCallTimes,
 	crLogFile("initdb"), crLogFile("postgres"), crLogFile("nats"),
 	"summary.json", "summary.txt", "requests.json", "listener-events.json", "dispatch-events.json", "reproduction.json", "cold-census.json",
 }
@@ -231,9 +238,9 @@ func (f *crFileHash) sealed(file string) crSealedSource {
 	return crSealedSource{File: file, Bytes: f.bytes, Lines: f.lines, SHA256: hex.EncodeToString(f.sha.Sum(nil)), Failed: f.failed, Error: f.err}
 }
 
-func (f *crFileHash) resume(path string, earlier crSealedSource, keep crKeepLine) {
-	terminal := earlier.Error != "" && !earlier.Stalled
-	if terminal || crReadSealedSource(path, earlier, keep, f.add) != "" {
+func (f *crFileHash) resume(path string, earlier crSealedSource, src crSource) {
+	kept := earlier.Error != "" && (!earlier.Stalled || src.event)
+	if kept || crReadSealedSource(path, earlier, src.rows(&crEvidenceSet{}, crWholeCut), f.add) != "" {
 		f.held = &earlier
 		return
 	}
@@ -423,7 +430,7 @@ func crSealFinal(dir string, at time.Time) (crSeal, error) {
 	if len(seals) > 0 {
 		earlier := &seals[len(seals)-1]
 		for _, src := range crSources {
-			sealer.logs[src.file].resume(filepath.Join(dir, src.file), earlier.source(src.file), src.rows(&crEvidenceSet{}, crWholeCut))
+			sealer.logs[src.file].resume(filepath.Join(dir, src.file), earlier.source(src.file), src)
 		}
 	}
 	var boundaries *crBoundaries

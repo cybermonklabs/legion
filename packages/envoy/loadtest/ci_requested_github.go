@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -15,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -313,6 +315,7 @@ type crHeadEvent struct {
 type crGitHubRequest struct {
 	T           time.Time `json:"t"`
 	Done        time.Time `json:"done"`
+	AnswerDue   time.Time `json:"answer_due,omitzero"`
 	Method      string    `json:"method"`
 	Route       string    `json:"route"`
 	Path        string    `json:"path"`
@@ -356,6 +359,16 @@ type crFake struct {
 
 	requests *crJSONL
 	history  *crJSONL
+	times    *crCallTimes
+
+	requestMu   sync.Mutex
+	pending     []crPendingRequest
+	requestDone chan struct{}
+}
+
+type crPendingRequest struct {
+	row   crGitHubRequest
+	write func(func(time.Time) any)
 }
 
 func newCrFake(key *rsa.PublicKey, delay time.Duration, requests, history *crJSONL) *crFake {
@@ -363,6 +376,7 @@ func newCrFake(key *rsa.PublicKey, delay time.Duration, requests, history *crJSO
 		key: key, delay: delay,
 		heads: map[string]*crHead{}, tokens: map[string]crToken{},
 		requests: requests, history: history,
+		times: newCrCallTimes(filepath.Dir(requests.path)),
 	}
 }
 
@@ -446,17 +460,39 @@ func crError(status int, route, message string) crAnswer {
 
 func (f *crFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	clientLeft := crWatchClient(r)
+	observed := crCallTime{T: start, Method: r.Method, Path: r.URL.RequestURI()}
+	defer func() {
+		observed.ClientLeft = clientLeft()
+		f.times.offer(observed)
+	}()
 	a := f.answer(r, start)
-	var delay time.Duration
+	observed.SHA = a.sha
+	due := start
 	if a.delayed {
-		delay = f.delay
-		timer := time.NewTimer(delay)
+		due = due.Add(f.delay)
+		timer := time.NewTimer(f.delay)
 		select {
 		case <-timer.C:
 		case <-r.Context().Done():
 			timer.Stop()
 			a.note = "the client left during the delay"
 		}
+	}
+	f.requestMu.Lock()
+	at, write := f.requests.event()
+	f.pending = append(f.pending, crPendingRequest{row: crGitHubRequest{
+		T: start, Done: at, AnswerDue: due, Method: r.Method, Route: a.route, Path: r.URL.RequestURI(), Status: a.status,
+		DelayMs: float64(at.Sub(start)) / float64(time.Millisecond), NotModified: a.notModified, Injected: a.injected, Auth: a.auth,
+		SHA: a.sha, Number: a.number, Page: a.page, PerPage: a.perPage, Objects: a.objects, Total: a.total, Note: a.note,
+	}, write: write})
+	if f.requestDone == nil {
+		f.requestDone = make(chan struct{})
+		go f.writeRequests()
+	}
+	f.requestMu.Unlock()
+	if r.Context().Err() != nil {
+		return
 	}
 	for name, values := range a.header {
 		for _, value := range values {
@@ -465,18 +501,50 @@ func (f *crFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.status != http.StatusNotModified {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(a.body)))
 	}
 	w.WriteHeader(a.status)
 	if a.status != http.StatusNotModified && len(a.body) > 0 {
-		_, _ = w.Write(a.body)
-	}
-	f.requests.write(func(at time.Time) any {
-		return crGitHubRequest{
-			T: start, Done: at, Method: r.Method, Route: a.route, Path: r.URL.RequestURI(), Status: a.status,
-			DelayMs: float64(delay) / float64(time.Millisecond), NotModified: a.notModified, Injected: a.injected, Auth: a.auth,
-			SHA: a.sha, Number: a.number, Page: a.page, PerPage: a.perPage, Objects: a.objects, Total: a.total, Note: a.note,
+		if n, err := w.Write(a.body); err != nil || n != len(a.body) {
+			return
 		}
-	})
+	}
+	if http.NewResponseController(w).Flush() == nil {
+		observed.AnswerWritten = time.Now()
+	}
+}
+
+func (f *crFake) writeRequests() {
+	for {
+		f.requestMu.Lock()
+		if len(f.pending) == 0 {
+			close(f.requestDone)
+			f.requestDone = nil
+			f.pending = nil
+			f.requestMu.Unlock()
+			return
+		}
+		pending := f.pending[0]
+		f.pending[0] = crPendingRequest{}
+		f.pending = f.pending[1:]
+		f.requestMu.Unlock()
+		pending.write(func(time.Time) any { return pending.row })
+	}
+}
+
+func (f *crFake) waitRequests(ctx context.Context) error {
+	f.requestMu.Lock()
+	done := f.requestDone
+	f.requestMu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("the fake GitHub still has request evidence pending: %w", ctx.Err())
+	}
 }
 
 func (f *crFake) answer(r *http.Request, now time.Time) crAnswer {
@@ -924,6 +992,7 @@ func crETagMatches(ifNoneMatch, etag string) bool {
 
 type crGitHubServer struct {
 	server *http.Server
+	fake   *crFake
 	ln     net.Listener
 	done   chan error
 }
@@ -935,10 +1004,12 @@ func startCrGitHub(fake *crFake, addr string) (*crGitHubServer, error) {
 	}
 	fake.baseURL = "http://" + ln.Addr().String()
 	s := &crGitHubServer{
+		fake:   fake,
 		server: &http.Server{Handler: fake, ReadHeaderTimeout: 10 * time.Second},
 		ln:     ln,
 		done:   make(chan error, 1),
 	}
+	go fake.times.run()
 	go func() {
 		err := s.server.Serve(ln)
 		if errors.Is(err, http.ErrServerClosed) {
@@ -950,9 +1021,19 @@ func startCrGitHub(fake *crFake, addr string) (*crGitHubServer, error) {
 }
 
 func (s *crGitHubServer) close() error {
-	err := s.server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), crCatchUpBound)
+	defer cancel()
+	err := s.server.Shutdown(ctx)
+	defer s.fake.times.close(ctx)
+	if err != nil {
+		s.fake.times.close(ctx)
+		_ = s.server.Close()
+	}
 	if serveErr := <-s.done; serveErr != nil && err == nil {
 		err = serveErr
+	}
+	if pendingErr := s.fake.waitRequests(ctx); pendingErr != nil && err == nil {
+		err = pendingErr
 	}
 	return err
 }

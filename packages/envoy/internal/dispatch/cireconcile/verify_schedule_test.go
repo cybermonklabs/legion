@@ -48,6 +48,7 @@ type simClock struct {
 	preparing   int
 	sleeping    map[clock.Timer]time.Time
 	prepareWait map[context.Context]bool
+	picking     int
 }
 
 type simBudget struct {
@@ -138,6 +139,9 @@ func (c *simClock) settled(armed []time.Time) bool {
 	}
 	c.bounds = open
 	budgets := len(c.running)
+	if c.picking > 0 {
+		return len(armed) == 2*budgets+len(open)+c.picking
+	}
 	if c.preparing > 0 {
 		if budgets != 0 || len(open) != 0 || c.preparing != len(c.sleeping) || len(armed) != len(c.sleeping)+len(c.prepareWait) {
 			return false
@@ -563,6 +567,7 @@ type verifySim struct {
 	placementReads   atomic.Int64
 
 	readListingFailure error
+	storage            *simStorage
 	placementFailure   error
 }
 
@@ -653,6 +658,12 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 	writerClock := clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), s.clock.Now))
 	options := []cistore.WriterOption{cistore.WithWriterClock(simWriterClock{Clock: writerClock, sim: s.clock})}
 	options = append(options, cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+		if s.storage != nil {
+			legacy := simStorageLegacy{KeyValue: kv.Legacy(), kv: kv, storage: s.storage}
+			watch := simStorageWatch{KeyValue: kv.WatchHandle(), storage: s.storage}
+			streams := simStorageStreams{JetStream: kv.Streams(), storage: s.storage}
+			return bus.NewKeyValue(legacy, watch, streams)
+		}
 		if readWatchOpens == 0 && s.readListingDelay == 0 && s.placementDelay == 0 && s.readListingFailure == nil && s.placementFailure == nil {
 			return kv
 		}
@@ -672,6 +683,11 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 		return bus.NewKeyValue(legacy, watch, streams)
 	}))
 	return func() (Writer, error) {
+		if s.storage != nil && s.storage.active.Load() {
+			for range 2 {
+				s.storage.advance("bind lookup")
+			}
+		}
 		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, options...)
 		if err != nil {
 			return nil, err
@@ -912,11 +928,17 @@ func (s *verifySim) passOf(process int) {
 	s.turn++
 	s.arrive()
 	s.listedBy(r)
+	if s.storage != nil {
+		s.storage.beginPass()
+	}
 	started := s.clock.Now()
 	s.passes = append(s.passes, started)
 	s.passProcess = append(s.passProcess, process)
 	var next time.Time
 	s.clock.run(s.t, func() { next = r.Verify(s.h.ctx) }, s.arrive)
+	if s.storage != nil {
+		s.storage.active.Store(false)
+	}
 	if floor := started.Add(VerifyInterval); next.Before(floor) {
 		next = floor
 	}

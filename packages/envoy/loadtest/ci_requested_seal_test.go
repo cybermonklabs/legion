@@ -165,6 +165,7 @@ func TestCIRequestedEachSourceDecidesNothingBeyondItsSeal(t *testing.T) {
 	never := func(string) bool { return false }
 	for _, src := range crSources {
 		ofKind := func(kind string) bool { return slices.Contains(src.kinds, kind) }
+		cutShort := func(kind string) bool { return ofKind(kind) && (kind == crKeyRead || src.file == crFileCalls) }
 		for _, mode := range []struct {
 			name     string
 			plant    func(e *crEvidence)
@@ -176,14 +177,14 @@ func TestCIRequestedEachSourceDecidesNothingBeyondItsSeal(t *testing.T) {
 			{"a failed write before the seal", func(e *crEvidence) {
 				e.failed[src.file] = e.run.Cold.SignalAt.Add(20 * time.Minute)
 				e.ticks = append(e.ticks, e.failed[src.file])
-			}, func(*testing.T, string) {}, "holds its rows only up to its writer's failure", func(kind string) bool { return kind == crKeyRead && ofKind(kind) }},
+			}, func(*testing.T, string) {}, "holds its rows only up to its writer's failure", cutShort},
 			{"a failed write before the seal, carried by the exit sealer's seal", func(e *crEvidence) {
 				k := e.run.Cold.SignalAt
 				e.failed[src.file] = k.Add(20 * time.Minute)
 				e.ticks = append(e.ticks, e.failed[src.file])
 				e.endBefore(k.Add(25 * time.Minute))
 				e.final = k.Add(26 * time.Minute)
-			}, func(*testing.T, string) {}, "holds its rows only up to its writer's failure", func(kind string) bool { return kind == crKeyRead && ofKind(kind) }},
+			}, func(*testing.T, string) {}, "holds its rows only up to its writer's failure", cutShort},
 			{"a missing file", func(*crEvidence) {}, func(t *testing.T, path string) {
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
@@ -640,7 +641,7 @@ func TestCIRequestedEveryEvidenceFileIsASourceOrANonSource(t *testing.T) {
 		listed[name]++
 	}
 	written := []string{"run.json", "latency-input.json", crSealDir + "/", crWarmDir + "/", crWarmArchive, crWarmDigest, "runtime/",
-		"summary.json", "summary.txt", "requests.json", "listener-events.json", "dispatch-events.json", "reproduction.json", "cold-census.json"}
+		"summary.json", "summary.txt", "requests.json", "listener-events.json", "dispatch-events.json", "reproduction.json", "cold-census.json", crFileCallTimes}
 	for _, child := range []string{"initdb", "postgres", "nats", "listener", crDispatchA, crDispatchB, crDispatchC} {
 		written = append(written, crLogFile(child))
 	}
@@ -1571,6 +1572,120 @@ func TestCIRequestedTheExitSealerKeepsAStallThatNeverClearedTimed(t *testing.T) 
 	j := crJudged(t, dir)
 	if entry := crEntryOf(t, j.Cold, crKeyVerify, failed); entry.Final || !crExcludedBy(entry, "source "+crFileCalls) {
 		t.Errorf("cold entry %+v; the GitHub request log stalled 1 s before the tick and never wrote another row, so the harness-made error on this head 10 s after it is not in the log, and the request is not judged", entry)
+	}
+}
+
+func TestCIRequestedALaterCallsStallExcludesARequestReadFromAnEarlierSeal(t *testing.T) {
+	t.Parallel()
+	const head = crColdArrivalBase + 67
+	e := crSmallEvidence("fixed")
+	k := e.run.Cold.SignalAt
+	earlier, later := k.Add(15*time.Minute), k.Add(20*time.Minute)
+	e.request(head, k.Add(3*time.Minute))
+	e.record(head+1, earlier.Add(-time.Second))
+	e.ticks = append(e.ticks, earlier)
+	e.lateRecord(head+1, earlier.Add(time.Minute), earlier)
+	e.endBefore(later)
+	e.beforeSeal = func(t *testing.T, sealer *crSealer, at time.Time) {
+		if !at.Equal(later) {
+			return
+		}
+		calls := crRewritten(t, filepath.Join(sealer.dir, crFileCalls), func() time.Time { return later.Add(-time.Second) })
+		calls.event()
+		sealer.writers[crFileCalls] = calls
+		sealer.now = func() time.Time { return later.Add(crCatchUpBound + time.Millisecond) }
+	}
+	dir := e.sealed(t)
+	crFlipByte(t, filepath.Join(dir, crFileKV), crInLastLine)
+	j := crJudged(t, dir)
+	if entry := crEntryOf(t, j.Cold, crKeyVerify, head); entry.Final || entry.Stands || !crExcludedBy(entry, "source "+crFileCalls) {
+		t.Errorf("cold entry %+v; the later verified calls source is stalled inside the cold phase and may omit an error for this earlier-capture request", entry)
+	}
+	crRequireVerdict(t, j, "INVALID", "the verify requests are judged from")
+}
+
+func crRewritten(t *testing.T, path string, now func() time.Time) *crJSONL {
+	t.Helper()
+	saved := crRowsIn[json.RawMessage](t, path)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := newCrJSONL(path, f, f)
+	t.Cleanup(func() { _ = out.close() })
+	out.now = now
+	for _, row := range saved {
+		out.write(func(time.Time) any { return row })
+	}
+	return out
+}
+
+func TestCIRequestedTheExitSealerKeepsAStallWhenOnlyOneOfTwoPendingRowsWasWritten(t *testing.T) {
+	t.Parallel()
+	const other = crColdArrivalBase + 64
+	for _, src := range []struct {
+		file     string
+		row      func(at time.Time) any
+		written  []int
+		excluded []string
+	}{
+		{crFileCalls, func(at time.Time) any {
+			return crGitHubRequest{T: at.Add(-time.Millisecond), Done: at, Method: "GET", Route: crRouteCheckRuns, Status: 200, SHA: crHeadSHA(other), Number: other, Page: 1, PerPage: 100}
+		}, []int{0}, []string{crKeyVerify, crKeyRead, crEntryGiveUp}},
+		{crFileWebhooks, func(at time.Time) any {
+			return crWebhookLine{T: at.Add(-time.Millisecond), Done: at, Delivery: "ci-requested-" + crHeadSHA(other) + "-0", SHA: crHeadSHA(other), Event: "check_run", Status: 200}
+		}, []int{0, 1}, nil},
+		{crFileHistory, func(at time.Time) any {
+			return crHeadEvent{T: at, Event: "completed", Kind: string(crKindWithheld), Number: other, SHA: crHeadSHA(other)}
+		}, []int{0, 1}, []string{crKeyRead}},
+		{crFileRecord, func(at time.Time) any {
+			return crRecordRow{T: at, Process: &crProcessRecord{Name: "helper", PID: 104, Binary: "/fixture/bin/helper", Started: at}}
+		}, []int{0, 1}, []string{crKeyRead}},
+	} {
+		for _, n := range src.written {
+			t.Run(fmt.Sprintf("%s: only pending row %d of 2", src.file, n+1), func(t *testing.T) {
+				t.Parallel()
+				e := crStandingColdFailures()
+				k := e.run.Cold.SignalAt
+				stalled, at := k.Add(20*time.Minute), k.Add(25*time.Minute)
+				e.endBefore(k.Add(15 * time.Minute))
+				e.final, e.lostSave = k.Add(26*time.Minute), true
+				e.beforeFinal = func(t *testing.T, dir string) {
+					clock := &crTestClock{at: k.Add(15 * time.Minute)}
+					out := crRewritten(t, filepath.Join(dir, src.file), clock.now)
+					var writes []func(func(time.Time) any)
+					for i := range 2 {
+						clock.set(stalled.Add(time.Duration(i) * time.Second))
+						_, write := out.event()
+						writes = append(writes, write)
+					}
+					sealer, err := newCrSealer(dir, map[string]*crJSONL{src.file: out})
+					if err != nil {
+						t.Fatal(err)
+					}
+					sealer.now = func() time.Time { return at.Add(crCatchUpBound + time.Millisecond) }
+					tick, err := crSealAt(sealer, crSealKindTick, at, e.tick(dir, at), "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := tick.source(src.file); !got.Stalled || !got.Failed.Equal(stalled) {
+						t.Fatalf("tick source %+v; want a stall at the earliest pending row's stamp %s", got, stalled)
+					}
+					writes[n](src.row)
+				}
+				dir := e.sealed(t)
+				tick, _ := crSealOf(t, dir, crSealKindTick)
+				final, _ := crSealOf(t, dir, crSealKindFinal)
+				if got, want := final.source(src.file), tick.source(src.file); !reflect.DeepEqual(got, want) {
+					t.Errorf("final source %+v, want the tick's stalled entry %+v; the pending row that was never written may record a harness fault", got, want)
+				}
+				j := crJudged(t, dir)
+				if !slices.ContainsFunc(j.Cold.Invalid, func(r string) bool { return strings.Contains(r, "source "+src.file+" ") }) {
+					t.Errorf("cold reasons %q; want one naming %s, which lacks a pending row", j.Cold.Invalid, src.file)
+				}
+				crRequireColdKinds(t, j, func(kind string) bool { return slices.Contains(src.excluded, kind) })
+			})
+		}
 	}
 }
 
@@ -2516,6 +2631,9 @@ func crActualKExitControl(t *testing.T, second, catchup bool) {
 	ev := crReadSealed(dir, &final, nil, nil)
 	if !ev.run.Cold.SignalAt.IsZero() || !final.source(crFileRecord).Stalled {
 		t.Fatalf("the final record holds cold %+v and source %+v; want the pre-K record and a save stalled after the process rows", ev.run.Cold, final.source(crFileRecord))
+	}
+	if src := final.source(crFileColdArrivals); second && !src.Stalled {
+		t.Fatalf("the final cold arrivals source %+v; want the stall of the only pending arrival, which was never written", src)
 	}
 	if !second && ev.holds(crOfFiles(crFileColdArrivals)) {
 		t.Fatal("the later cold-arrival suffix still matches its seal")

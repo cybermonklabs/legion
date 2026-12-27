@@ -1,19 +1,163 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"flag"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestCIRequestedAStalledCallsWriteDoesNotHoldTheSameConnection(t *testing.T) {
+	t.Parallel()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name        string
+		other, cond bool
+	}{
+		{"its own 200 row", false, false},
+		{"its own 304 row", false, true},
+		{"another call's row before a 200", true, false},
+		{"another call's row before a 304", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "github-requests.jsonl")
+			sha, first := crHeadSHA(42), crHeadSHA(43)
+			match := `"status":200`
+			if row.cond {
+				match = `"status":304`
+			}
+			if row.other {
+				match = first
+			}
+			calls, entered, release := crStalledWriter(t, path, match)
+			history, err := crCreateJSONL(filepath.Join(dir, "github-heads.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = history.close() })
+			fake := newCrFake(&key.PublicKey, 0, calls, history)
+			now := time.Now().UTC()
+			fake.register(crNewHead(crKindSettled, 42, sha, crShape{Runs: 1, Suites: 1, Statuses: 1}, now))
+			fake.register(crNewHead(crKindSettled, 43, first, crShape{Runs: 1, Suites: 1, Statuses: 1}, now))
+			fake.tokens["ghs_fixture"] = crToken{expires: now.Add(time.Hour), perms: map[string]string{"checks": "read", "statuses": "read"}}
+			server, err := startCrGitHub(fake, "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = calls.close() })
+			closeServer := sync.OnceValue(server.close)
+			t.Cleanup(func() { _ = closeServer() })
+			t.Cleanup(release)
+			conn, err := net.Dial("tcp", server.ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			reader := bufio.NewReader(conn)
+			get := func(sha, etag string) (int, string, error) {
+				if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+					return 0, "", err
+				}
+				request, err := http.NewRequest(http.MethodGet, fake.baseURL+"/repos/"+crOwner+"/"+crRepo+"/commits/"+sha+"/status?per_page=100", nil)
+				if err != nil {
+					return 0, "", err
+				}
+				request.Header.Set("Authorization", "token ghs_fixture")
+				if etag != "" {
+					request.Header.Set("If-None-Match", etag)
+				}
+				if err := request.Write(conn); err != nil {
+					return 0, "", err
+				}
+				response, err := http.ReadResponse(reader, request)
+				if err != nil {
+					return 0, "", err
+				}
+				_, err = io.Copy(io.Discard, response.Body)
+				_ = response.Body.Close()
+				return response.StatusCode, response.Header.Get("ETag"), err
+			}
+			etag := ""
+			if row.cond {
+				status, found, err := get(sha, "")
+				if err != nil || status != http.StatusOK || found == "" {
+					t.Fatalf("the initial read answered %d, ETag %q: %v", status, found, err)
+				}
+				etag = found
+			}
+			if row.other {
+				request := httptest.NewRequest(http.MethodGet, "/repos/"+crOwner+"/"+crRepo+"/commits/"+first+"/status?per_page=100", nil)
+				request.Header.Set("Authorization", "token ghs_fixture")
+				go fake.ServeHTTP(httptest.NewRecorder(), request)
+				select {
+				case <-entered:
+				case <-time.After(time.Second):
+					t.Fatal("the other call never reached the blocked writer")
+				}
+			}
+			before := time.Now().UTC()
+			want := http.StatusOK
+			if row.cond {
+				want = http.StatusNotModified
+			}
+			for i := range 2 {
+				status, found, err := get(sha, etag)
+				if err != nil || status != want || found == "" {
+					t.Fatalf("response %d on the same connection answered %d, ETag %q: %v", i+1, status, found, err)
+				}
+				if i == 0 && !row.other {
+					select {
+					case <-entered:
+					case <-time.After(time.Second):
+						t.Fatal("the first call never reached the blocked writer")
+					}
+				}
+			}
+			answered := time.Now().UTC()
+			state := calls.reached(answered)
+			if !state.writing || state.stamp.IsZero() || state.stamp.After(answered) {
+				t.Fatalf("the seal lost a pending call before both responses ended: %+v", state)
+			}
+			release()
+			if err := closeServer(); err != nil {
+				t.Fatal(err)
+			}
+			if err := calls.close(); err != nil {
+				t.Fatal(err)
+			}
+			var observed int
+			for _, call := range crRowsIn[crGitHubRequest](t, path) {
+				if call.SHA != sha || call.T.Before(before) {
+					continue
+				}
+				observed++
+				if call.Status != want || call.Done.After(answered) || call.DelayMs != float64(call.Done.Sub(call.T))/float64(time.Millisecond) {
+					t.Errorf("the completed HTTP exchange has incorrect timing or status: %+v", call)
+				}
+			}
+			if observed != 2 {
+				t.Fatalf("the calls writer kept %d same-connection exchanges, want two", observed)
+			}
+		})
+	}
+}
 
 func TestCIRequestedAWithheldHeadsCompletionWaitHoldsNoWebhookSlot(t *testing.T) {
 	t.Parallel()
@@ -222,6 +366,11 @@ func TestCIRequestedTheFakesPagingRefusalNamesItsHead(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/repos/"+crOwner+"/"+crRepo+"/commits/"+sha+"/check-runs?page=0", nil)
 	req.Header.Set("Authorization", "token ghs_fixture")
 	fake.ServeHTTP(httptest.NewRecorder(), req)
+	ctx, cancel := context.WithTimeout(context.Background(), crCatchUpBound)
+	defer cancel()
+	if err := fake.waitRequests(ctx); err != nil {
+		t.Fatal(err)
+	}
 	for _, f := range []*crJSONL{requests, history} {
 		if err := f.close(); err != nil {
 			t.Fatal(err)

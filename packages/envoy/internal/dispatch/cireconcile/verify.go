@@ -99,17 +99,18 @@ const (
 var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 
 type verifyFailure struct {
-	episode   uint64
-	revision  uint64
-	stream    int64
-	claimID   string
-	failures  int
-	retryAt   time.Time
-	gaveUp    bool
-	unmarked  bool
-	at        time.Time
-	placeHeld time.Duration
-	suiteRuns map[string][]string
+	episode       uint64
+	revision      uint64
+	stream        int64
+	claimID       string
+	failures      int
+	retryAt       time.Time
+	gaveUp        bool
+	unmarked      bool
+	at            time.Time
+	placeHeld     time.Duration
+	storageFailed bool
+	suiteRuns     map[string][]string
 }
 
 type readFailureKey struct {
@@ -134,7 +135,7 @@ func (f verifyFailure) due(revision uint64) time.Time {
 }
 
 func (f verifyFailure) limited() bool {
-	return f.failures > 0 && !f.gaveUp && f.placeHeld > verifyLimitedAfter
+	return (f.storageFailed || f.failures > 0 && !f.gaveUp) && f.placeHeld > verifyLimitedAfter
 }
 
 // verifyCurrentnessKey binds a currentness decision to one request, never just its SHA or episode.
@@ -380,10 +381,14 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 			limitedBy = startBy
 		}
 		requestCtx, done := r.requestBudget(ctx, limitedBy)
+		var storageFailed bool
+		requestCtx = context.WithValue(requestCtx, storageFailedKey{}, &storageFailed)
+		attemptAt := r.clock()
 		answers.Add(1)
 		go func() {
 			defer answers.Done()
 			goesOn := answer(requestCtx)
+			r.finishAttempt(requestCtx, taken, attemptAt, storageFailed)
 			done()
 			if !goesOn {
 				stopped.Store(true)
@@ -393,6 +398,51 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 		}()
 	}
 	answers.Wait()
+}
+
+type storageFailedKey struct{}
+
+func failedStorageOperation(ctx context.Context) {
+	if failed, ok := ctx.Value(storageFailedKey{}).(*bool); ok {
+		*failed = true
+	}
+}
+
+func clearStorageFailure(ctx context.Context) {
+	if failed, ok := ctx.Value(storageFailedKey{}).(*bool); ok {
+		*failed = false
+	}
+}
+
+func (r *Reconciler) finishAttempt(ctx context.Context, request waitingRequest, at time.Time, storageFailed bool) {
+	if !storageFailed {
+		return
+	}
+	held := r.placeHeld(ctx)
+	r.verifyMu.Lock()
+	defer r.verifyMu.Unlock()
+	var failed verifyFailure
+	var known bool
+	if request.read {
+		failed, known = r.readFailed[readFailureIdentity(request.readRequest)]
+	} else {
+		failed, known = r.verifyFailed[verifyHeadKey(request.head)]
+		known = known && failed.matches(request.verify)
+	}
+	if !known {
+		failed = verifyFailure{suiteRuns: failed.suiteRuns}
+	} else if failed.failures == 0 && failed.revision != request.revision {
+		failed.retryAt = time.Time{}
+	}
+	failed.at, failed.placeHeld, failed.storageFailed = at, held, true
+	if request.read {
+		failed.revision = request.readRequest.Revision
+		remember(&r.readFailed, readFailureIdentity(request.readRequest), failed)
+	} else {
+		failed.episode, failed.revision = request.verify.Episode, request.verify.Revision
+		failed.stream, failed.claimID = request.verify.Stream, request.verify.ClaimID
+		remember(&r.verifyFailed, verifyHeadKey(request.head), failed)
+	}
 }
 
 type waitingRequest struct {
@@ -522,7 +572,7 @@ func verifyHeadKey(head contracts.CIHead) string {
 // give up on (verifyFailure). stopped says a rate limit or the pass's own end stopped the read,
 // which is no failure of the head's, and goOn then whether the pass goes on to the next request: a
 // limit on one installation's budget costs that installation's heads alone, and a limit on the
-// App's ends the pass. changed says the gate refused the writes (Verify), and standing is what the
+// App's ends the pass. changed says the locked head rows refused the writes, and standing is what the
 // rows said under the lock. pull is the head as a complete read reached it, with the token and
 // scope of its installation, for a named-pull read of its pull request (retireObsolete).
 type requestedRead struct {
@@ -536,10 +586,10 @@ type requestedRead struct {
 }
 
 // readRequested reads the head a request names from GitHub whole (readWhole) and records what it
-// read (record); then, for a verify request, answered writes the answer, both behind the gate
-// Verify describes. before is the head's classification the caller read before the GitHub read,
-// nil where that read failed. created is when the request was stored, zero for a verify request,
-// which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
+// read (record); then, for a verify request, answered writes the answer. Both writes require the
+// locked head rows to match before, or not to name a former head where before is nil because its
+// read failed. created is the read request's stored time, zero for a verify request. A Reconciler
+// with no Pool, a test's, writes with no lock.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
@@ -615,6 +665,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 
 func failure[K comparable](failures *map[K]verifyFailure, key K, failed verifyFailure, episode, revision uint64, now time.Time, held time.Duration, err error) (verifyFailure, time.Duration) {
 	failed.episode, failed.revision, failed.at, failed.placeHeld = episode, revision, now, held
+	failed.storageFailed = false
 	failed.failures++
 	var retry time.Duration
 	if permanentVerifyFailure(err) {
@@ -729,7 +780,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			return
 		}
 		failed.at = now
-		failed.failures = 0
+		failed.failures, failed.storageFailed = 0, false
 		failed.retryAt = now.Add(verifyCurrentnessInterval)
 		r.rememberFailure(request, failed)
 		decided = true
@@ -770,6 +821,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		}
 		standing = &read
 	} else {
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not read what a held head stands at; it answers the request with no check of the rows before its read", append(fields, "error", err)...)
 	}
 	var c counts
@@ -825,7 +877,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// hold fails or changes no record, the listener counts that look as one with no answer,
 		// and a WARN says so.
 		failed.at = now
-		failed.failures = 0
+		failed.failures, failed.storageFailed = 0, false
 		failed.retryAt = judged.readAgain
 		r.rememberFailure(request, failed)
 		decided = true
@@ -833,6 +885,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
 		switch marked, err := writer.MarkHeld(ctx, head, request.Revision, request.Stream); {
 		case err != nil:
+			failedStorageOperation(ctx)
 			r.Logger.Warn("ci verify did not write its held answer", append(fields, "error", err)...)
 		case !marked:
 			r.Logger.Warn("ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request", fields...)
@@ -877,6 +930,7 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 		return standing.former, err
 	})
 	if err != nil {
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not end the episode of a former head; it tries again at its next pass", append(fields, "error", err)...)
 		return false
 	}
@@ -885,6 +939,7 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 	}
 	if !retirementStopped(outcome) {
 		if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, ""); err != nil {
+			failedStorageOperation(ctx)
 			r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
 			return false
 		}
@@ -923,6 +978,7 @@ func (r *Reconciler) markGivenUp(ctx context.Context, request contracts.CIVerify
 		return true
 	}
 	if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, head.SHA); err != nil {
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not mark the issues that hold a pull request whose verification it gave up; it marks them at its next pass", append(fields, "error", err)...)
 		return false
 	}
@@ -1027,6 +1083,7 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	repo := head.Owner + "/" + head.Repo
 	before, found, err := authoritativeHead(ctx, r.Pool, repo, number, head.SHA)
 	if err != nil {
+		failedStorageOperation(ctx)
 		if ctx.Err() == nil {
 			r.Logger.Warn("ci verify kept a running-suite hold: its pull request row could not be read", append(fields, "error", err)...)
 		}
@@ -1104,6 +1161,7 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 		outcome, revision, _, err = r.retireUnderHeadLock(ctx, writer, request, number, check)
 	}
 	if err != nil {
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not retire an obsolete episode", append(fields, "error", err)...)
 		return false, ctx.Err() == nil
 	}
@@ -1158,6 +1216,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	}()
 	standing, err := r.openHead(ctx, r.Pool, head, request.Created)
 	if err != nil {
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not read whether a held head is still open; it reads the head at its next pass", append(fields, "error", err)...)
 		return true
 	}
@@ -1251,16 +1310,44 @@ func (r *Reconciler) openHead(ctx context.Context, q rowQuerier, head contracts.
 func (r *Reconciler) doneVerifying(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) {
 	head := request.Head
 	if err := writer.DoneVerifying(ctx, request); err != nil {
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not delete a verify request",
 			"repository", head.Owner+"/"+head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision, "error", err)
+		return
+	}
+	clearStorageFailure(ctx)
+	r.verifyMu.Lock()
+	defer r.verifyMu.Unlock()
+	key := verifyHeadKey(head)
+	if failed, held := r.verifyFailed[key]; held && failed.matches(request) && failed.revision == request.Revision {
+		if failed.gaveUp {
+			failed.storageFailed = false
+			r.verifyFailed[key] = failed
+		} else {
+			delete(r.verifyFailed, key)
+		}
 	}
 }
 
 func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request contracts.CIReadRequest) {
 	head := request.Head
 	if err := writer.DoneReading(ctx, request); err != nil {
+		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not delete a read request",
 			"repository", head.Owner+"/"+head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision, "error", err)
+		return
+	}
+	clearStorageFailure(ctx)
+	r.verifyMu.Lock()
+	defer r.verifyMu.Unlock()
+	key := readFailureIdentity(request)
+	if failed, held := r.readFailed[key]; held {
+		if failed.gaveUp {
+			failed.storageFailed = false
+			r.readFailed[key] = failed
+		} else {
+			delete(r.readFailed, key)
+		}
 	}
 }
 

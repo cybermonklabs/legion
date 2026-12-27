@@ -258,6 +258,10 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The record's ordering keeps such a write from taking the head back: a queued or running run never replaces the same run finished, nor a newer run of its name.
   A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordRuns`), so they land together or not at all; a failed write is named at WARN, `ci reconcile did not record the check runs of a head`.
   A write that would take the record past its bound is refused whole: the store writes the record as it was, marked Overflowed, so the head never settles.
+  The head's completed suites and final commit statuses use one separate compare-and-swap after the check runs, with each observation's ordering and repository identity preserved.
+  If that group exceeds the record's size bound, it writes nothing, including no overflow mark or removed status; the suites and then statuses fall back to their individual writes, in listing order, so one refused item loses no peer's evidence.
+  Other storage errors leave the group unrecorded without individual retries.
+  A suite naming another commit is written to that commit's own record, outside the group.
   Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever.
   Only the App named by `DISPATCH_VERDICT_APP_ID` can contribute `tester` and `architect` check runs.
   If that setting is unset or blank, Dispatch reads the former name `DISPATCH_REVIEWER_APP_ID`.

@@ -2491,8 +2491,8 @@ func TestCIRequestedAPresentBoundaryKeepsAStandingFailureAfterItsWritersRecover(
 					if err != nil {
 						t.Fatal(err)
 					}
-					if recovery.Number <= boundary.Number || recovery.source(crFileKV).Stalled || recovery.source(crFileRecord).Stalled {
-						t.Fatalf("recovery %+v; want a later capture after both source-local stalls cleared", recovery)
+					if recovery.Number <= boundary.Number || recovery.source(crFileKV).Stalled || !recovery.source(crFileRecord).Stalled {
+						t.Fatalf("recovery %+v; want a later capture with the KV stall cleared and the record stall kept", recovery)
 					}
 					intact := checkRecovery(crJudged(t, dir))
 					file := suffix.damagedFile
@@ -3378,51 +3378,127 @@ func TestCIRequestedARecoveredReadRewriteDoesNotInheritAnotherRevisionsHorizon(t
 
 func TestCIRequestedARecoveredInPhaseExclusionRevokesTheSameReadsFailure(t *testing.T) {
 	t.Parallel()
-	const head = 1_000_126
+	for _, row := range []struct {
+		name   string
+		status int
+		want   string
+		margin time.Duration
+	}{
+		{"the pending row is a harness-made error on the head", 500, "INVALID", 20 * time.Second},
+		{"the pending row is a clean answer", 200, "FIXED_FAIL", 40 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const head = 1_000_126
+			e := crSmallEvidence("fixed")
+			w := e.run.WarmEnd
+			pending, exit := w.Add(-time.Second), w.Add(40*time.Second)
+			e.sent(head, crKindWithheld, e.run.MeasuredEnd.Add(-time.Minute), &e.arrivals)
+			e.readAnswered(head, w.Add(-crAnswerBound-row.margin), w.Add(time.Minute), crDispatchB)
+			e.until = w
+			dir := e.write(t)
+			calls, entered, release := crStalledWriter(t, filepath.Join(dir, crFileCalls), `"done":"`+pending.Format(time.RFC3339Nano)+`"`)
+			clock := &crTestClock{at: pending}
+			calls.now = clock.now
+			t.Cleanup(func() { _ = calls.close() })
+			t.Cleanup(release)
+			for _, call := range e.calls {
+				calls.write(func(time.Time) any { return call })
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				calls.write(func(at time.Time) any {
+					return crGitHubRequest{T: at.Add(-time.Millisecond), Done: at, Method: "GET", Route: crRouteCheckRuns, Status: row.status, SHA: crHeadSHA(head), Number: head, Page: 1, PerPage: 100}
+				})
+			}()
+			t.Cleanup(func() {
+				release()
+				testwait.Receive(t, "the pending GitHub call row to finish", done)
+			})
+			testwait.Receive(t, "the in-phase GitHub call row to stall", entered)
+			e.beforeSeal = func(_ *testing.T, sealer *crSealer, _ time.Time) { sealer.writers[crFileCalls] = calls }
+			e.seal(t, dir)
+			undecided := func(seal, dir string) {
+				t.Helper()
+				j := crJudged(t, dir)
+				if entry := crEntryOf(t, j.Warm, crKeyRead, head); entry.Stands || entry.Final || !crExcludedBy(entry, "source "+crFileCalls) || j.Verdict != "INVALID" {
+					t.Errorf("verdict %s and entry %+v from the %s seal; the row it holds as pending may be a harness-made error on this head, so the missed deadline is not judged", j.Verdict, entry, seal)
+				}
+			}
+			undecided("W", dir)
+			clock.set(w.Add(31 * time.Second))
+			release()
+			testwait.Receive(t, "the pending GitHub call row to flush", done)
+			killed := t.TempDir()
+			if err := os.CopyFS(killed, os.DirFS(dir)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := crSealFinal(killed, exit); err != nil {
+				t.Fatal(err)
+			}
+			undecided("final", killed)
+			sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileCalls: calls})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovery, err := crSealAt(sealer, crSealKindExit, exit, e.tick(dir, exit), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if src := recovery.source(crFileCalls); src.Stalled || src.Error != "" {
+				t.Fatalf("exit source %+v; want the real writer recovered", src)
+			}
+			after := crJudged(t, dir)
+			stands := row.want == "FIXED_FAIL"
+			if entry := crEntryOf(t, after.Warm, crKeyRead, head); entry.Stands != stands || entry.Final != stands ||
+				(len(entry.Excluded) == 0) != stands || crExcludedBy(entry, "GitHub 500") == stands {
+				t.Errorf("recovered entry %+v; the live exit seal holds the row of status %d, so the missed deadline stands: %t", entry, row.status, stands)
+			}
+			crRequireVerdict(t, after, row.want)
+		})
+	}
+}
+
+func TestCIRequestedAGitHubCallStalledAfterWLeavesTheWarmFailureFinal(t *testing.T) {
+	t.Parallel()
+	const head = 1_000_128
 	e := crSmallEvidence("fixed")
 	w := e.run.WarmEnd
+	stalled, tick := w.Add(5*time.Second), w.Add(40*time.Second)
 	e.sent(head, crKindWithheld, e.run.MeasuredEnd.Add(-time.Minute), &e.arrivals)
 	e.readAnswered(head, w.Add(-crAnswerBound-20*time.Second), w.Add(time.Minute), crDispatchB)
 	e.until = w
-	dir := e.write(t)
-	calls, entered, release := crStalledWriter(t, filepath.Join(dir, crFileCalls), `"status":500`)
-	clock := &crTestClock{at: w.Add(-time.Second)}
-	calls.now = clock.now
-	t.Cleanup(func() { _ = calls.close() })
-	t.Cleanup(release)
-	for _, call := range e.calls {
-		calls.write(func(time.Time) any { return call })
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		calls.write(func(at time.Time) any {
-			return crGitHubRequest{T: at.Add(-time.Millisecond), Done: at, Method: "GET", Route: crRouteCheckRuns, Status: 500, SHA: crHeadSHA(head), Number: head, Page: 1, PerPage: 100}
-		})
-	}()
-	t.Cleanup(func() {
-		release()
-		testwait.Receive(t, "the recovered GitHub error to finish", done)
-	})
-	testwait.Receive(t, "the in-phase GitHub error row to stall", entered)
-	e.beforeSeal = func(_ *testing.T, sealer *crSealer, _ time.Time) { sealer.writers[crFileCalls] = calls }
-	e.seal(t, dir)
-	before := crJudged(t, dir)
-	if entry := crEntryOf(t, before.Warm, crKeyRead, head); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
-		t.Fatalf("W entry %+v; want its missed deadline proved before the disjoint source stall", entry)
-	}
-	clock.set(w.Add(31 * time.Second))
-	release()
-	testwait.Receive(t, "the contrary in-phase exclusion to flush", done)
-	if _, err := crSealFinal(dir, w.Add(40*time.Second)); err != nil {
+	dir := e.sealed(t)
+	clock := &crTestClock{at: w}
+	calls := crRewritten(t, filepath.Join(dir, crFileCalls), clock.now)
+	clock.set(stalled)
+	calls.event()
+	sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileCalls: calls})
+	if err != nil {
 		t.Fatal(err)
 	}
-	after := crJudged(t, dir)
-	if entry := crEntryOf(t, after.Warm, crKeyRead, head); entry.Stands || entry.Final || len(entry.Excluded) == 0 {
-		t.Errorf("recovered entry %+v; the same native request now has a proved in-phase head exclusion", entry)
+	sealer.now = func() time.Time { return tick.Add(crCatchUpBound + time.Millisecond) }
+	seal, err := crSealAt(sealer, crSealKindTick, tick, e.tick(dir, tick), "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	crRequireVerdict(t, before, "FIXED_FAIL")
-	crRequireVerdict(t, after, "INVALID")
+	if src := seal.source(crFileCalls); !src.Stalled || !src.Failed.Equal(stalled) {
+		t.Fatalf("tick source %+v; want a call row stamped %s, after W, still pending", src, stalled)
+	}
+	stands := func(seal string) {
+		t.Helper()
+		j := crJudged(t, dir)
+		if entry := crEntryOf(t, j.Warm, crKeyRead, head); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+			t.Errorf("warm entry %+v from the %s seal; the calls through W are whole, so a row pending after W reopens nothing", entry, seal)
+		}
+		crRequireVerdict(t, j, "FIXED_FAIL")
+	}
+	stands("tick")
+	if _, err := crSealFinal(dir, tick.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	stands("final")
 }
 
 func TestCIRequestedAVerifyHorizonFollowsItsNativeClaimAcrossARecoveredRewrite(t *testing.T) {

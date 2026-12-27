@@ -24,6 +24,7 @@ const maxPages = 100
 
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
+	RecordHeadEvidence(context.Context, contracts.CIHead, []contracts.CIObservation, []contracts.StatusObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
@@ -201,18 +202,54 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 	if !runsOK {
 		return changedRuns, false
 	}
-	changedSuites, suitesOK := r.recordSuites(ctx, writer, head, answer.suites)
-	changedStatuses, statusesOK := r.recordStatuses(ctx, writer, head, answer.statuses)
-	return changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
+	changedEvidence, evidenceOK := r.recordEvidence(ctx, writer, head, answer)
+	return changedRuns || changedEvidence, evidenceOK
 }
 
-func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool) {
-	ok = true
-	for i := range items {
-		observation, mapped := githubRepoStatusObservation(&items[i], head.owner, head.repo, head.number, head.sha)
-		if !mapped {
-			continue
+func (r *Reconciler) recordEvidence(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
+	suites := make([]contracts.CIObservation, 0, len(answer.suites))
+	var otherSuites []contracts.CIObservation
+	for i := range answer.suites {
+		observation, mapped := githubCheckSuiteObservation(&answer.suites[i], head.owner, head.repo, head.number)
+		if mapped && observation.Status == "completed" && contracts.GithubSuiteCanHold(observation.AppID) &&
+			!contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
+			if observation.SHA == head.sha {
+				suites = append(suites, observation)
+			} else {
+				otherSuites = append(otherSuites, observation)
+			}
 		}
+	}
+	statuses := make([]contracts.StatusObservation, 0, len(answer.statuses))
+	for i := range answer.statuses {
+		if observation, mapped := githubRepoStatusObservation(&answer.statuses[i], head.owner, head.repo, head.number, head.sha); mapped {
+			statuses = append(statuses, observation)
+		}
+	}
+	changedRecord, ok = r.recordSuites(ctx, writer, head, otherSuites)
+	if len(suites) == 0 && len(statuses) == 0 {
+		return changedRecord, ok
+	}
+	changed, err := writer.RecordHeadEvidence(ctx, contracts.CIHead{
+		Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
+	}, suites, statuses)
+	if err == nil {
+		return changedRecord || changed, ok
+	}
+	if refused(err) {
+		changedSuites, suitesOK := r.recordSuites(ctx, writer, head, suites)
+		changedStatuses, statusesOK := r.recordStatuses(ctx, writer, head, statuses)
+		return changedRecord || changedSuites || changedStatuses, ok && suitesOK && statusesOK
+	}
+	r.Logger.Warn("ci reconcile did not record the suites and commit statuses of a head",
+		"suites", len(suites), "statuses", len(statuses), "repository", head.repository(),
+		"pr", head.number, "sha", head.sha, "error", err)
+	return changedRecord || changed, false
+}
+
+func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []contracts.StatusObservation) (changedRecord, ok bool) {
+	ok = true
+	for _, observation := range items {
 		changed, err := writer.RecordStatus(ctx, observation)
 		if err != nil {
 			ok = false
@@ -248,14 +285,9 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 	return changed, true
 }
 
-func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []github.CheckSuite) (changedRecord, ok bool) {
+func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []contracts.CIObservation) (changedRecord, ok bool) {
 	ok = true
-	for i := range items {
-		observation, mapped := githubCheckSuiteObservation(&items[i], head.owner, head.repo, head.number)
-		if !mapped || observation.Status != "completed" ||
-			!contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
-			continue
-		}
+	for _, observation := range items {
 		changed, err := writer.RecordSuite(ctx, observation)
 		if err != nil {
 			if !refused(err) {

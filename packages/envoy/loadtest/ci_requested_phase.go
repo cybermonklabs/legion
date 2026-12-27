@@ -623,7 +623,7 @@ func (f crPhaseFaults) exclusions(kind, head string, written time.Time) []string
 		why = append(why, "its head received a harness-made "+e)
 	}
 	for _, s := range f.sources {
-		if s.from.IsZero() && slices.Contains(s.kinds, kind) {
+		if (s.from.IsZero() || s.file == crFileCalls) && slices.Contains(s.kinds, kind) {
 			why = append(why, s.describe())
 		}
 	}
@@ -640,7 +640,7 @@ func (f crPhaseFaults) exclusions(kind, head string, written time.Time) []string
 		}
 	}
 	for _, s := range f.sources {
-		if !s.from.IsZero() && slices.Contains(s.kinds, kind) && (crInterval{From: s.from}).meets(written, to) {
+		if !s.from.IsZero() && s.file != crFileCalls && slices.Contains(s.kinds, kind) && (crInterval{From: s.from}).meets(written, to) {
 			why = append(why, s.describe())
 		}
 	}
@@ -1696,7 +1696,8 @@ func (r *crSealReader) exclusions(later []crSeal, end, k time.Time) []crPhaseFau
 		out = append(out, crFaults(nil, nil, time.Time{}, crMissedBounds(&view), nil, end, nil))
 	}
 	if ev := r.latest(later, crOfFiles(crFileCalls)); ev != nil {
-		out = append(out, crFaults(nil, nil, time.Time{}, nil, ev.calls, end, nil))
+		sources := slices.DeleteFunc(slices.Clone(ev.sources), func(s crSourceFault) bool { return s.file != crFileCalls })
+		out = append(out, crFaults(nil, nil, time.Time{}, nil, ev.calls, end, sources))
 	}
 	return out
 }

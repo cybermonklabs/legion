@@ -556,6 +556,7 @@ type crJudgment struct {
 	GitHubNotModified int                `json:"github_304_answers"`
 	InjectedFaults    int                `json:"injected_github_502_answers"`
 	GitHubLatencyMs   float64            `json:"injected_github_latency_ms"`
+	SlowGitHubCalls   []crSlowCall       `json:"slow_github_calls,omitempty"`
 	Unmodelled        map[string]int     `json:"unmodelled_github_routes"`
 	ReconcilePasses   int                `json:"reconcile_passes"`
 	ReconcileHeldMin  int                `json:"observed_reconcile_heads_held_min"`
@@ -1128,6 +1129,7 @@ func crPreparedHeads(prepared []crArrival, deliveries []crWebhookLine, history [
 }
 
 func crSaveJudgment(dir string, j *crJudgment) error {
+	j.SlowGitHubCalls = crReadSlowCalls(dir)
 	if err := crWriteJSON(filepath.Join(dir, "summary.json"), j); err != nil {
 		return err
 	}
@@ -1214,6 +1216,10 @@ func crSaveJudgment(dir string, j *crJudgment) error {
 	fmt.Fprintf(&text, "reconcile heads_held observed min=%d max=%d over %d pass lines (process-local retry waits, not listener waiting records)\n", j.ReconcileHeldMin, j.ReconcileHeldMax, j.ReconcilePasses)
 	for _, pass := range j.ReconcileLines {
 		fmt.Fprintf(&text, "reconcile pass %s %s %s (started %s): heads_held=%d heads_waiting=%d heads_failed=%d heads_unread=%d heads=%d deadline_reached=%t\n", stamp(pass.T), pass.Process, pass.Window, stamp(pass.Started), pass.HeadsHeld, pass.HeadsWaiting, pass.HeadsFailed, pass.HeadsUnread, pass.Heads, pass.Deadline)
+	}
+	for _, call := range j.SlowGitHubCalls {
+		fmt.Fprintf(&text, "GitHub timing, report only: %s %s head %s started %s queued %s answer due %s answer written %s client left %s\n",
+			call.Method, call.Path, call.SHA, stamp(call.T), stamp(call.Done), stamp(call.AnswerDue), stamp(call.AnswerWritten), stamp(call.ClientLeft))
 	}
 	for _, reason := range j.Reasons {
 		fmt.Fprintln(&text, reason)
