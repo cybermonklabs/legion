@@ -1,4 +1,8 @@
+// Package plainwords holds Dispatch's copy of Legion's plain-words skill (skills/plain-words).
+// skill/ is that directory's text, copied by go generate; run it after the skill changes.
 package plainwords
+
+//go:generate sh -c "rm -rf skill && mkdir -p skill/references && cp ../../../../../../skills/plain-words/SKILL.md ../../../../../../skills/plain-words/LICENSE skill/ && cp ../../../../../../skills/plain-words/references/*.md skill/references/"
 
 import (
 	_ "embed"
@@ -10,6 +14,12 @@ var skillFile string
 
 //go:embed skill/references/patterns.md
 var Patterns string
+
+//go:embed skill/references/presentation.md
+var Presentation string
+
+//go:embed skill/references/editing.md
+var Editing string
 
 //go:embed skill/references/terminology.md
 var Terminology string
