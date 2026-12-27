@@ -244,6 +244,11 @@ pub fn layer(text: &str, rests_on: &[Question]) -> Given {
     Given::Full(Full { answer, rests_on: rests_on.to_vec(), complete: Complete::Yes, ..full() })
 }
 
+/// An answer that only the ends of units change.
+pub fn steady(text: &str) -> Given {
+    layer(text, &[Question::Made(())])
+}
+
 /// A unit that is done, and asked these questions.
 pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
     Ran {

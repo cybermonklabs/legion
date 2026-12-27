@@ -4,11 +4,12 @@
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
 use crate::message::{Answer, Question};
-use crate::start::{ACCEPTED, accepts, host};
+use crate::start::{ACCEPTED, accepts, arguments, environment, host, variables};
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
 use std::io::{self, ErrorKind, Read, Write as _};
@@ -32,6 +33,10 @@ pub struct World {
     root: PathBuf,
     seen: RefCell<Stamps>,
     accepted: Vec<String>,
+    /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
+    given: Option<Vec<String>>,
+    /// The plug-in with its arguments.
+    command: Vec<OsString>,
     /// The first answer about each fact of the machine.
     hosts: RefCell<HashMap<String, Answer>>,
 }
@@ -117,7 +122,8 @@ pub enum Since {
 /// Follows a path, and sees by the times of each part whether it led to another place since a moment.
 struct Walk {
     moment: Moment,
-    /// Whether the answer to the question was looked up at that moment and is the same now.
+    /// Whether the answer to the question was looked up at that moment and is the same now. What came and went in between is
+    /// not seen by that.
     is_known: bool,
     links: u32,
     is: Since,
@@ -155,7 +161,7 @@ impl Walk {
                 Ok(there) => there,
                 Err(error) => {
                     let is_absent = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
-                    if !is_absent || entries && !self.is_known {
+                    if !is_absent || entries && !(is_made_up && self.is_known) {
                         self.see(Since::CannotTell);
                     }
                     return None;
@@ -207,13 +213,26 @@ impl Walk {
 impl World {
     /// Paths that are not absolute are below `root`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), seen: RefCell::default(), accepted: Vec::new(), hosts: RefCell::default() }
+        Self {
+            root: root.into(),
+            seen: RefCell::default(),
+            accepted: Vec::new(),
+            given: None,
+            command: Vec::new(),
+            hosts: RefCell::default(),
+        }
     }
 
     /// Says what the client accepts ([`Question::Accepted`]). A record that rests on something else that was accepted when it
     /// was made does not hold.
     pub fn accepting(mut self, accepted: Vec<String>) -> Self {
         self.accepted = accepted;
+        self
+    }
+
+    /// Says how the plug-in is started: which variables it gets beside `PATH`, or `None` where it gets all, and its command.
+    pub fn starting(mut self, given: Option<Vec<String>>, command: Vec<OsString>) -> Self {
+        (self.given, self.command) = (given, command);
         self
     }
 
@@ -264,8 +283,15 @@ impl World {
             Question::Link(path) => link(&self.place(path)),
             Question::Dir(path) => dir(&self.place(path), &[]),
             Question::DirWithout(path, names) => dir(&self.place(path), names),
+            Question::OthersIn(path, names) => match dir(&self.place(path), names) {
+                // A link that leads nowhere is something.
+                Err(error) if error.kind() == ErrorKind::NotFound && !self.place(path).is_symlink() => Ok(digest(&[])),
+                found => found,
+            },
             Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
-            Question::Variable(name) => return Some(variable(name)),
+            Question::Variable(name) => return Some(self.variable(name)),
+            Question::Variables(()) => return Some(variables(&environment(self.given.as_deref()))),
+            Question::Arguments(()) => return Some(arguments(&self.command)),
             Question::Host(name) => {
                 let now = host(name);
                 self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
@@ -297,34 +323,35 @@ impl World {
     }
 
     /// How what the question asks is since a moment. `is_known` says that its answer was looked up at that moment and is the
-    /// same now. Then this can say [`Since::Same`] of what came and went again, where no time shows it: a file that is not
-    /// there, a name in [`Question::DirWithout`], and what the kernel makes up when it is read.
+    /// same now. That shows no more than that: what was not there may have come and gone, and nobody can tell. For what the
+    /// kernel makes up when it is read it is all that can be known, and this then says [`Since::Same`].
     pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
-        let mut walk = Walk { moment, is_known, links: LINKS, is: Since::Same };
-        if moment.is_lost() {
-            return if matches!(question, Question::Variable(_) | Question::Accepted(_)) {
-                Since::Same
-            } else {
-                Since::CannotTell
-            };
+        // Each of these is the same for as long as this process runs.
+        if let Question::Variable(_) | Question::Variables(()) | Question::Arguments(()) | Question::Accepted(_) =
+            question
+        {
+            return Since::Same;
         }
+        if moment.is_lost() {
+            return Since::CannotTell;
+        }
+        let mut walk = Walk { moment, is_known, links: LINKS, is: Since::Same };
         match question {
-            // Each is the same for as long as this process runs.
-            Question::Variable(_) | Question::Accepted(_) => {}
             // An interface or a limit can change, and no time shows it.
             Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}
             Question::Host(_) => walk.see(Since::Changed),
             Question::Link(path) => {
                 let at = walk.follow(self.root.clone(), Path::new(path), false);
                 // What is no link now can have been one.
-                let is_new = |at: PathBuf| {
-                    fs::symlink_metadata(at).is_ok_and(|there| !there.is_symlink() && walk.changed(&there))
-                };
-                if !is_known && at.is_some_and(is_new) {
+                if at.is_some_and(|at| fs::symlink_metadata(at).is_ok_and(|at| !at.is_symlink() && walk.changed(&at))) {
                     walk.see(Since::CannotTell);
                 }
             }
-            Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
+            Question::File(path)
+            | Question::Dir(path)
+            | Question::DirWithout(path, _)
+            | Question::OthersIn(path, _)
+            | Question::Tree(path) => {
                 if let Some(at) = walk.follow(self.root.clone(), Path::new(path), true) {
                     self.look(question, &at, &mut walk);
                 }
@@ -355,8 +382,7 @@ impl World {
             walk.all(at);
         } else if walk.changed(&there) {
             match question {
-                Question::DirWithout(..) if walk.is_known => {}
-                Question::DirWithout(..) => walk.see(Since::CannotTell),
+                Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
                 Question::File(_) | Question::Program(_) if there.is_dir() => {}
                 _ => walk.see(Since::Changed),
             }
@@ -402,6 +428,15 @@ impl World {
             self.seen.borrow_mut().insert(path.to_owned(), (stamp, content.clone()));
         }
         Ok(content)
+    }
+
+    /// A variable as the plug-in has it.
+    fn variable(&self, name: &str) -> Answer {
+        let is_given = self.given.as_ref().is_none_or(|given| name == "PATH" || given.iter().any(|one| one == name));
+        match std::env::var_os(name).filter(|_| is_given) {
+            None => Answer::Absent,
+            Some(value) => value.into_string().map_or(Answer::Unknown, Answer::Found),
+        }
     }
 
     fn program(&self, name: &str) -> io::Result<String> {
@@ -534,13 +569,6 @@ fn take(list: &mut &[u8]) -> Option<Vec<u8>> {
     Some(part.to_vec())
 }
 
-fn variable(name: &str) -> Answer {
-    match std::env::var_os(name) {
-        None => Answer::Absent,
-        Some(value) => value.into_string().map_or(Answer::Unknown, Answer::Found),
-    }
-}
-
 fn runs(there: &Metadata) -> bool {
     there.permissions().mode() & 0o111 != 0
 }
@@ -608,5 +636,16 @@ mod tests {
         let steady = since(Moment::now(SystemTime::now()));
         fs::remove_dir_all(&root).unwrap();
         assert_eq!((lost, steady), (Since::CannotTell, Since::Same));
+    }
+
+    #[test]
+    fn a_fact_of_the_machine_that_is_another_one_than_at_first_has_changed() {
+        let (world, moment) = (World::new("/"), Moment::now(SystemTime::now()));
+        let question = Question::Host("identity".to_owned());
+        let since = || world.since(&question, moment, false);
+        assert!(world.answer(&question).is_some());
+        assert_eq!(since(), Since::Same);
+        world.hosts.borrow_mut().insert("identity".to_owned(), Answer::Found("somebody else".to_owned()));
+        assert_eq!(since(), Since::Changed);
     }
 }

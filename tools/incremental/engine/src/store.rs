@@ -218,7 +218,10 @@ impl Store {
             let questions: HashSet<u32> = notes.map(|note| self.facts.notes.get(*note).question).collect();
             let paths = questions.into_iter().filter_map(|question| match self.facts.questions.get(question) {
                 Question::File(path) | Question::Link(path) => Some((place(path), false)),
-                Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => Some((place(path), true)),
+                Question::Dir(path)
+                | Question::DirWithout(path, _)
+                | Question::OthersIn(path, _)
+                | Question::Tree(path) => Some((place(path), true)),
                 _ => None,
             });
             let paths: Vec<(PathBuf, bool)> = paths.collect();
@@ -501,33 +504,43 @@ impl Store {
         restored
     }
 
-    /// Keeps the content of a file of the project that is changed for a check. Gives where, to be removed once the file is as
-    /// it was.
-    pub fn keep_original(&self, path: &Path, content: &[u8]) -> Result<PathBuf> {
+    /// Keeps the content of a file of the project before a check gives it another one. Gives where, to be removed once the
+    /// file is as it was.
+    pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<PathBuf> {
         let name = path.as_os_str().as_bytes();
-        let note = self.dir.join("originals").join(world::digest(name));
-        self.replace(&note, &[&(name.len() as u64).to_le_bytes()[..], name, content].concat())?;
-        Ok(note)
+        let (scratch, place) = (self.scratch()?, self.dir.join("originals").join(world::digest(name)));
+        fs::create_dir(&scratch).on(scratch.display())?;
+        for (part, bytes) in [("path", name), ("was", was), ("made", made)] {
+            fs::write(scratch.join(part), bytes).on(scratch.display())?;
+        }
+        remove(&place)?;
+        fs::rename(&scratch, &place).on(place.display())?;
+        Ok(place)
     }
 
-    /// Puts the files of this project back that a check changed and that it could not put back, because it was killed.
-    pub fn put_back(&self, root: &Path) -> Result<()> {
+    /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
+    /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
+    pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
         let dir = self.dir.join("originals");
+        let mut edited = Vec::new();
         for entry in fs::read_dir(&dir).on(dir.display())? {
-            let note = entry.on(dir.display())?.path();
-            let bytes = fs::read(&note).on(note.display())?;
-            let read = || {
-                let (size, rest) = bytes.split_first_chunk::<8>()?;
-                rest.split_at_checked(usize::try_from(u64::from_le_bytes(*size)).ok()?)
-            };
-            let (name, content) = read().ok_or_else(|| Error::new(format!("{} is cut short", note.display())))?;
-            let path = Path::new(OsStr::from_bytes(name));
-            if path.starts_with(root) {
-                fs::write(path, content).on(path.display())?;
-                remove(&note)?;
+            let place = entry.on(dir.display())?.path();
+            let read = |part: &str| fs::read(place.join(part)).on(place.display());
+            let path = PathBuf::from(OsString::from_vec(read("path")?));
+            if !path.starts_with(root) {
+                continue;
+            }
+            let (was, made) = (read("was")?, read("made")?);
+            // It was killed before it wrote the one, while it did, or while it wrote the other.
+            let is_ours = |now: Vec<u8>| made.starts_with(&now) || was.starts_with(&now);
+            if fs::read(&path).is_ok_and(is_ours) {
+                fs::write(&path, was).on(path.display())?;
+                remove(&place)?;
+            } else {
+                edited.push((path, place.join("was")));
             }
         }
-        Ok(())
+        Ok(edited)
     }
 
     /// Removes what engines left in this project that were killed while they put an output back.
