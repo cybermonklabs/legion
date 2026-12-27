@@ -200,7 +200,7 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			notes: addClaims("platform", dispatchDir+"/outbox/copyrule/zz.go"), order: true,
 			after: put(map[string]string{dispatchDir + "/outbox/copyrule/zz.go": "package copyrule\n"}),
 			want: []string{fmt.Sprintf("the claim %q (dispatch-platform.md) lies inside the claim %q (dispatch-posts.md), which lies inside the claim %q (dispatch-platform.md)",
-				dispatchDir+"/outbox/copyrule/zz.go", dispatchDir+"/outbox/copyrule", dispatchDir+"/outbox")}},
+				dispatchDir+"/outbox/copyrule/zz.go", dispatchDir+"/outbox/copyrule", dispatchDir+"/outbox"), "check found 1 failure:\n"}},
 		{name: "a claim of another module's family", notes: addClaims("asks", tables.WireRoot+"/posts"), order: true,
 			want: []string{fmt.Sprintf("dispatch-asks.md: the claim %q is under %s", tables.WireRoot+"/posts", tables.WireRoot)}},
 		{name: "asks claims events/issues.go", notes: addClaims("asks", tables.WireRoot+"/events/issues.go"), order: true,
@@ -221,7 +221,23 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		{name: "the list that the markers replace, kept", after: put(map[string]string{oldListFile: "./internal/dispatch/...\n"}),
 			want: []string{oldListFile + ": no program reads it, since each pattern is a marker of " + lintPackagesDir}},
 		{name: "a file that no module holds", after: put(map[string]string{dispatchDir + "/zzorphan/orphan.go": "package zzorphan\n"}),
-			want: []string{dispatchDir + "/zzorphan/orphan.go: no module holds the file"}},
+			want: []string{"check found 1 failure:\n" + dispatchDir + "/zzorphan/orphan.go: no module holds the file"}},
+		{name: "a Dispatch file that two notes claim by globs",
+			notes: func(modules map[string]*moduleSpec) {
+				addClaims("graph", dispatchDir+"/asks/part*.go")(modules)
+				addClaims("posts", dispatchDir+"/asks/*art.go")(modules)
+			},
+			after: put(map[string]string{dispatchDir + "/asks/part.go": "package asks\n"}),
+			want: []string{fmt.Sprintf("check found 1 failure:\n%s: %q is claimed by both dispatch-graph.md and dispatch-posts.md",
+				dispatchDir+"/asks/part.go", dispatchDir+"/asks/part.go")}},
+		{name: "a file outside Dispatch that two notes claim by globs",
+			notes: func(modules map[string]*moduleSpec) {
+				addClaims("asks", tables.EnvoyTree+"/internal/cistore/part*.go")(modules)
+				addClaims("graph", tables.EnvoyTree+"/internal/cistore/*art.go")(modules)
+			},
+			after: put(map[string]string{tables.EnvoyTree + "/internal/cistore/part.go": "package cistore\n\nimport _ \"strings\"\n"}),
+			want: []string{fmt.Sprintf("check found 1 failure:\n%s: %q is claimed by both dispatch-asks.md and dispatch-graph.md",
+				tables.EnvoyTree+"/internal/cistore/part.go", tables.EnvoyTree+"/internal/cistore/part.go")}},
 		{name: "a non-test file whose name starts with _", after: put(map[string]string{dispatchDir + "/asks/_part.go": "package asks\n"}),
 			want: []string{dispatchDir + `/asks/_part.go: the Go file's name starts with "_"`}},
 		{name: "a non-test file whose name starts with .", after: put(map[string]string{dispatchDir + "/asks/.part.go": "package asks\n"}),

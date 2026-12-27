@@ -126,6 +126,10 @@ func (c *checker) run(exact bool) *lintInput {
 
 	filled := c.lintSections(m)
 
+	if len(orderProblems) == 0 {
+		c.agreement(pol, written, files, imports)
+	}
+
 	c.baseline(m, pol, written, files, imports)
 
 	if exact {
@@ -150,12 +154,9 @@ func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]stri
 			c.fail("%s: the Go file does not parse: %v", file, err)
 		}
 		imports[file] = found
-		if !dispatchFile(file) {
-			continue
-		}
 		if module, err := pol.fileModule(file); err != nil {
 			c.fail("%s: %v", file, err)
-		} else if module == "" {
+		} else if module == "" && dispatchFile(file) {
 			c.fail("%s: no module holds the file: no claim of a module note covers it", file)
 		}
 	}

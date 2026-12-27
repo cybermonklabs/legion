@@ -23,6 +23,7 @@ type policy struct {
 	eventsFiles  map[string]bool
 	closures     map[string][]string
 	fileModules  map[string]fileModuleAnswer
+	holders      map[string]string
 }
 
 type fileModuleAnswer struct {
@@ -35,7 +36,7 @@ func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) 
 	p := &policy{set: set, fsys: fsys, modulePath: modulePath, claims: claims, dirClaims: directoryClaims(claims),
 		importable: map[string]bool{}, moduleNotes: map[string]bool{},
 		libNotes: map[string]bool{}, eventsFiles: map[string]bool{},
-		closures: map[string][]string{}, fileModules: map[string]fileModuleAnswer{}}
+		closures: map[string][]string{}, fileModules: map[string]fileModuleAnswer{}, holders: map[string]string{}}
 	for _, c := range claims {
 		if c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module {
 			p.wireFamilies = append(p.wireFamilies, c.Path+"/")
@@ -273,7 +274,14 @@ func (p *policy) claimsFile(file string) bool {
 	})
 }
 
-func (p *policy) holder(dir string) string { return packageHolder(p.set, p.dirClaims, dir) }
+func (p *policy) holder(dir string) string {
+	held, ok := p.holders[dir]
+	if !ok {
+		held = packageHolder(p.set, p.dirClaims, dir)
+		p.holders[dir] = held
+	}
+	return held
+}
 
 func packageHolder(set *tables.Set, dirClaims map[string]string, dir string) string {
 	if rest, ok := strings.CutPrefix(dir, tables.WireRoot+"/"); ok {
