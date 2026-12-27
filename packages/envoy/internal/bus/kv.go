@@ -1044,6 +1044,28 @@ type HeaderDeletes interface {
 	DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error
 }
 
+// DeleteWithHeaderAck writes a conditional delete marker and returns its acknowledged revision.
+// An error-only HeaderDeletes implementation cannot provide an acknowledgement and is not called.
+func (kv KeyValue) DeleteWithHeaderAck(ctx context.Context, key string, revision uint64, header nats.Header) (uint64, error) {
+	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+		return 0, err
+	}
+	if !natsKeyValid(key) {
+		return 0, kvAnswer(key, nats.ErrInvalidKey)
+	}
+	if _, ok := kv.legacy.(HeaderDeletes); ok {
+		return 0, errors.New("bus: the legacy delete implementation provides no acknowledged revision")
+	}
+	ack, err := kv.deleteWithHeader(ctx, key, revision, header)
+	if err != nil {
+		return 0, err
+	}
+	if ack == nil || ack.Stream != "KV_"+kv.Bucket() || ack.Sequence <= revision || ack.Duplicate {
+		return 0, fmt.Errorf("%w: missing new KV_%s marker sequence for key %q", ErrUnacknowledged, kv.Bucket(), key)
+	}
+	return ack.Sequence, nil
+}
+
 func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
@@ -1054,17 +1076,21 @@ func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision ui
 	if deletes, ok := kv.legacy.(HeaderDeletes); ok {
 		return deletes.DeleteWithHeader(ctx, key, revision, header)
 	}
+	_, err := kv.deleteWithHeader(ctx, key, revision, header)
+	return err
+}
+
+func (kv KeyValue) deleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) (*jetstream.PubAck, error) {
 	msg := nats.NewMsg("$KV." + kv.Bucket() + "." + key)
 	for k, vals := range header {
 		msg.Header[k] = slices.Clone(vals)
 	}
 	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
-	_, err := writtenWithin(kv, ctx, key, storeWriteDelete, func(sends context.Context) (struct{}, error) {
-		_, err := kv.streams.PublishMsg(sends, msg)
-		return struct{}{}, err
+	ack, err := writtenWithin(kv, ctx, key, storeWriteDelete, func(sends context.Context) (*jetstream.PubAck, error) {
+		return kv.streams.PublishMsg(sends, msg)
 	})
-	return kvAnswer(key, mapKVRevisionMismatch(legacyAnswer(err)))
+	return ack, kvAnswer(key, mapKVRevisionMismatch(legacyAnswer(err)))
 }
 func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.deleteCheck(key); err != nil {

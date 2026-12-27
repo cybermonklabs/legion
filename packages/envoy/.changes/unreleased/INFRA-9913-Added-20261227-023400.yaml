@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Legacy role-claim resets use a fresh non-reconnecting connection and return the
+  holder snapshot at their acknowledged conditional rewrite. Lost acknowledgements
+  and changed stream history return no snapshot; absent claims retain epoch markers.
+time: 2026-12-27T02:34:00Z
+custom:
+    Issue: INFRA-9913
