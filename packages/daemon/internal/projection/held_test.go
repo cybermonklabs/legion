@@ -102,13 +102,12 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		mirror: []record.DispatchIssueRow{
 			unmetRow("LEGION-130", "LEGION-903"),
 			{Key: "LEGION-171", Project: "LEGION", Status: "todo", Eligible: new(false), Parent: "LEGION-170"},
-			eligibleRow("LEGION-173", "todo"),
 			unmetRow("LEGION-180", "LEGION-901"),
-			eligibleRow("LEGION-181", "todo"),
 			{Key: "LEGION-182", Project: "LEGION", Status: "backlog", Parent: "LEGION-181"},
 			{Key: "LEGION-187", Project: "LEGION", Status: "todo", Parent: "LEGION-186"},
 		},
 	}
+	store.mirror = append(answeredRows(store.issues), store.mirror...)
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {

@@ -172,6 +172,14 @@ func eligibleRow(key, status string) record.DispatchIssueRow {
 	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: status, Eligible: new(true)}
 }
 
+func answeredRows(issues []record.Issue) []record.DispatchIssueRow {
+	rows := make([]record.DispatchIssueRow, 0, len(issues))
+	for _, issue := range issues {
+		rows = append(rows, record.DispatchIssueRow{Key: issue.Key, Project: issue.Project, Status: issue.Status, Eligible: new(true)})
+	}
+	return rows
+}
+
 func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
 	children := make(map[string][]record.DispatchIssueRow, len(parents))
 	for _, row := range s.mirror {

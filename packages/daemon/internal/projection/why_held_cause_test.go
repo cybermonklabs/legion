@@ -32,11 +32,10 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 
 	readingRoot := treeRoot("LEGION-100", "todo", phase.Done)
 	readingRoot.LingerUntil, readingRoot.MergeReadWaits = &opened, true
-	answered := []record.DispatchIssueRow{eligibleRow("LEGION-101", "todo")}
 	mergeRead := projectionStore{issues: []record.Issue{readingRoot,
-		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}, mirror: answered}
+		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	closedTree := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "done", phase.Done),
-		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}, mirror: answered}
+		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	expired := projectedAt.Add(-time.Hour)
 	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Admitted)
 	parkedRoot.LingerUntil = &expired
@@ -171,7 +170,9 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 					t.Fatalf("a fixture walks %s under %s, which heldSentences does not serve", word, state)
 				}
 				key := fixture.row.Issue
-				projected, err := Project(context.Background(), Inputs{Store: fixture.store, Project: "LEGION", Now: projectedAt})
+				store := fixture.store
+				store.mirror = append(answeredRows(store.issues), store.mirror...)
+				projected, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 				if err != nil {
 					t.Fatalf("Project: %v", err)
 				}
