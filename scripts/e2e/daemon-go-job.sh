@@ -120,9 +120,33 @@ if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
   copy_checkout=false
 fi
 work_root=$(realpath -m -- "${TMPDIR:-$(dirname -- "$out")}")
+daemon_go_remove() {
+  chmod -R u+w -- "$1" 2>/dev/null || true
+  find -P "$1" -mindepth 1 -maxdepth 1 ! -name client.lock -exec rm -rf -- {} + && rm -rf -- "$1"
+}
+daemon_go_sweep() {
+  local dir=$1 dir_lock changed why
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] && [ -f "$dir/client.lock" ] && [ ! -L "$dir/client.lock" ] || return 0
+  { exec {dir_lock}<"$dir/client.lock"; } 2>/dev/null || return 0
+  if flock -n "$dir_lock" 2>/dev/null; then
+    if ! changed=$(find -P "$dir" -mmin -60 -print -quit 2>/dev/null); then
+      [ ! -d "$dir" ] || echo "daemon-go-job: warning: kept $dir, which a client that no longer runs left: cannot read all of it" >&2
+    elif [ -n "$changed" ]; then
+      :
+    elif why=$(daemon_go_remove "$dir" 2>&1); then
+      echo "daemon-go-job: removed $dir, which a client that no longer runs left" >&2
+    else
+      echo "daemon-go-job: warning: cannot remove $dir, which a client that no longer runs left: ${why%%$'\n'*}" >&2
+    fi
+  fi
+  exec {dir_lock}<&-
+}
+for left in "$work_root"/daemon-go-job.*; do daemon_go_sweep "$left"; done
 { mkdir -p "$work_root" && work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX"); } ||
   refuse "cannot make a work directory in $work_root; set TMPDIR to a directory the client can write"
-trap 'rm -rf -- "$work"' EXIT
+trap 'daemon_go_remove "$work"' EXIT
+{ { exec {work_lock}>"$work/client.lock.new"; } 2>/dev/null && flock -n "$work_lock" && mv -- "$work/client.lock.new" "$work/client.lock"; } ||
+  echo "daemon-go-job: warning: cannot lock $work, so no later client removes it if this one is killed" >&2
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
@@ -328,8 +352,7 @@ cleanup() {
       cancel_job
     fi
   fi
-  chmod -R u+w "$work" 2>/dev/null || true
-  rm -rf "$work"
+  daemon_go_remove "$work"
   exit "$status"
 }
 trap cleanup EXIT
