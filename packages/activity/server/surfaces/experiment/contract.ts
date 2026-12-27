@@ -31,31 +31,26 @@ const sessionSchema = z.strictObject({
 
 const gradeSchema = z.strictObject({
   commit: z.string().min(1),
-  /** When the grade run started (the push that it grades) and when it ended. */
-  startedAt: timestampSchema,
-  finishedAt: timestampSchema,
-  /** The grader's own times of the push and of the grade, where its result names them. */
-  pushedAt: timestampSchema.nullable(),
-  gradedAt: timestampSchema.nullable(),
+  /** When the graded commit reached `main`, and when its grade ended. */
+  pushedAt: timestampSchema,
+  gradedAt: timestampSchema,
   /**
-   * A function grade's functions whose proof and link both built, and each of the two counts
-   * alone; null for a target grade, which counts no functions.
+   * The functions whose proof and link both built, each of the two counts alone, and the boot
+   * points proved; null where the grader checked none.
    */
   functions: count.nullable(),
   proofs: count.nullable(),
   links: count.nullable(),
-  /** Boot points proved, and for a target grade the fixed points still open. */
-  points: count,
-  openPoints: count.nullable(),
+  points: count.nullable(),
 });
 
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema,
   /**
-   * The experiment's CI grades of `main`: the grader's counts at each graded commit, read from the
-   * `experiment` workflow's results. `added` is the change from `from`, the last grade before the
-   * window or else the first in it, to `through`, the newest grade in the window; null when the
-   * window holds no readable grade. `coversWindow` is true when `from` is before the window.
+   * The experiment's CI grades of `main`, as the telemetry pipeline loads them (LINUX-4116), by
+   * push time. `added` is the change from `from`, the last grade pushed before the window or else
+   * the first in it, to `through`, the newest grade pushed in it; null when the window holds no
+   * grade. `coversWindow` is true when `from` is before the window.
    */
   graded: z.strictObject({
     repositories: z.array(
@@ -63,18 +58,10 @@ export const experimentSchema = z.strictObject({
         repo: z.string().min(1),
         before: gradeSchema.nullable(),
         grades: z.array(gradeSchema),
-        /** Grade runs in the window whose result could not be read, with the reason. */
-        unread: z.array(
-          z.strictObject({
-            commit: z.string().min(1),
-            startedAt: timestampSchema,
-            reason: z.string().min(1),
-          })
-        ),
         added: z
           .strictObject({
             functions: z.int().nullable(),
-            points: z.int(),
+            points: z.int().nullable(),
             from: timestampSchema,
             through: timestampSchema,
             coversWindow: z.boolean(),

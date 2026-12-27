@@ -332,8 +332,19 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
               <p className="mb-1 text-sm font-medium">
                 {repository.repo}
                 {repository.added === null
-                  ? ": no readable grade in the window"
-                  : `: ${repository.added.functions === null ? "" : `+${count.format(repository.added.functions)} functions, `}+${count.format(repository.added.points)} points, ${clock.format(new Date(repository.added.from))} to ${clock.format(new Date(repository.added.through))} UTC`}
+                  ? ": no grade pushed in the window"
+                  : `: ${[
+                      repository.added.functions === null
+                        ? null
+                        : `+${count.format(repository.added.functions)} functions`,
+                      repository.added.points === null
+                        ? null
+                        : `+${count.format(repository.added.points)} points`,
+                    ]
+                      .filter((part) => part !== null)
+                      .join(
+                        ", "
+                      )}, ${clock.format(new Date(repository.added.from))} to ${clock.format(new Date(repository.added.through))} UTC`}
               </p>
               <table className="w-full min-w-[32rem] text-sm tabular-nums">
                 <thead>
@@ -342,8 +353,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                     <th className="text-start font-medium">Pushed (UTC)</th>
                     <th className="text-start font-medium">Graded (UTC)</th>
                     <th className="text-end font-medium">Functions</th>
-                    <th className="text-end font-medium">Points proved</th>
-                    <th className="text-end font-medium">Points open</th>
+                    <th className="text-end font-medium">Points</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -351,30 +361,23 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                     ...(repository.before ? [{ ...repository.before, label: "before" }] : []),
                     ...repository.grades.map((grade) => ({ ...grade, label: "" })),
                   ].map((grade) => (
-                    <tr key={grade.commit + grade.startedAt} className="border-t border-line">
+                    <tr key={grade.commit + grade.pushedAt} className="border-t border-line">
                       <td className="font-mono text-xs">
                         {grade.commit.slice(0, 8)}
                         {grade.label ? ` (${grade.label} the window)` : ""}
                       </td>
-                      <td>{clock.format(new Date(grade.pushedAt ?? grade.startedAt))}</td>
-                      <td>{clock.format(new Date(grade.gradedAt ?? grade.finishedAt))}</td>
+                      <td>{clock.format(new Date(grade.pushedAt))}</td>
+                      <td>{clock.format(new Date(grade.gradedAt))}</td>
                       <td className="text-end">
                         {grade.functions === null ? "-" : count.format(grade.functions)}
                       </td>
-                      <td className="text-end">{count.format(grade.points)}</td>
                       <td className="text-end">
-                        {grade.openPoints === null ? "-" : count.format(grade.openPoints)}
+                        {grade.points === null ? "-" : count.format(grade.points)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              {repository.unread.length > 0 && (
-                <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-                  {count.format(repository.unread.length)} grade runs in the window have no readable
-                  result, for example {repository.unread[0]?.reason}.
-                </p>
-              )}
             </div>
           ))}
         </section>

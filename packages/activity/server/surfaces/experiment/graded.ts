@@ -10,30 +10,23 @@ type Grade = NonNullable<Graded["repositories"][number]["before"]>;
 interface Row {
   repo: string;
   commit: string;
-  startedAt: number;
-  finishedAt: number;
-  pushedAt: number | null;
-  gradedAt: number | null;
+  pushedAt: number;
+  gradedAt: number;
   functions: number | null;
   proofs: number | null;
   links: number | null;
   points: number | null;
-  openPoints: number | null;
-  unread: string | null;
 }
 
 function gradeOf(row: Row): Grade {
   return {
     commit: row.commit,
-    startedAt: iso(row.startedAt),
-    finishedAt: iso(row.finishedAt),
-    pushedAt: row.pushedAt === null ? null : iso(row.pushedAt),
-    gradedAt: row.gradedAt === null ? null : iso(row.gradedAt),
+    pushedAt: iso(row.pushedAt),
+    gradedAt: iso(row.gradedAt),
     functions: row.functions,
     proofs: row.proofs,
     links: row.links,
-    points: row.points ?? 0,
-    openPoints: row.openPoints,
+    points: row.points,
   };
 }
 
@@ -45,12 +38,13 @@ const unknownOf = (reason: string): Graded => ({
   reason,
 });
 
+const difference = (newest: number | null, start: number | null) =>
+  newest === null || start === null ? null : newest - start;
+
 /**
- * The grades of each repository experiment over the window [from, to): the last readable grade
- * that started before it, each grade that started in it, and the change from the last grade before
- * the window (or else the first in it) to the newest grade in it. A run with no readable result is
- * listed with its reason; it changes nothing, since a cancelled run only means a newer push replaced
- * it and the newest readable grade still names its commit and time.
+ * The grades of each repository experiment over the window [from, to), by push time: the last
+ * grade pushed before it, each grade pushed in it, and the change from the last grade before the
+ * window (or else the first in it) to the newest in it.
  */
 export function readGraded(
   db: Database,
@@ -69,13 +63,12 @@ export function readGraded(
     );
   const rows = db
     .query<Row, Bindings>(
-      `SELECT repo, commit_sha AS "commit", started_at AS startedAt, finished_at AS finishedAt,
-         pushed_at AS pushedAt, graded_at AS gradedAt, functions, proofs, links, points,
-         open_points AS openPoints, unread
+      `SELECT repo, commit_sha AS "commit", pushed_at AS pushedAt, graded_at AS gradedAt,
+         functions, proofs, links, points
        FROM experiment_grades
        WHERE substr(repo, instr(repo, '/') + 1) IN (SELECT value FROM json_each($repositories))
-         AND started_at < $to
-       ORDER BY repo, started_at, run_id`
+         AND pushed_at < $to
+       ORDER BY repo, pushed_at, ci_run`
     )
     .all({ repositories: JSON.stringify(repositories), to });
   const byRepo = new Map<string, Row[]>();
@@ -86,63 +79,36 @@ export function readGraded(
   let pointsAdded: number | null = missing.length > 0 ? null : 0;
   let coversWindow = missing.length === 0;
   const listed = [...byRepo].map(([repo, kept]) => {
-    const readable = kept.filter((row) => row.unread === null);
-    const before = readable.filter((row) => row.startedAt < from).at(-1) ?? null;
-    const grades = readable.filter((row) => row.startedAt >= from);
+    const before = kept.filter((row) => row.pushedAt < from).at(-1) ?? null;
+    const grades = kept.filter((row) => row.pushedAt >= from);
     const start = before ?? grades[0] ?? null;
     const newest = grades.at(-1) ?? null;
     const added =
       start !== null && newest !== null
         ? {
-            functions:
-              start.functions === null || newest.functions === null
-                ? null
-                : newest.functions - start.functions,
-            points: (newest.points ?? 0) - (start.points ?? 0),
-            from: iso(start.gradedAt ?? start.finishedAt),
-            through: iso(newest.gradedAt ?? newest.finishedAt),
+            functions: difference(newest.functions, start.functions),
+            points: difference(newest.points, start.points),
+            from: iso(start.pushedAt),
+            through: iso(newest.pushedAt),
             coversWindow: before !== null,
           }
         : null;
     functionsAdded =
       functionsAdded === null || added?.functions == null ? null : functionsAdded + added.functions;
-    pointsAdded = pointsAdded === null || added === null ? null : pointsAdded + added.points;
+    pointsAdded = pointsAdded === null || added?.points == null ? null : pointsAdded + added.points;
     coversWindow = coversWindow && added?.coversWindow === true;
     return {
       repo,
       before: before === null ? null : gradeOf(before),
       grades: grades.map(gradeOf),
-      unread: kept
-        .filter((row) => row.unread !== null && row.startedAt >= from)
-        .map((row) => ({
-          commit: row.commit,
-          startedAt: iso(row.startedAt),
-          reason: row.unread ?? "",
-        })),
       added,
     };
   });
-  const why = new Map(
-    db
-      .query<{ repo: string; unread: string | null }, []>(
-        "SELECT repo, unread FROM experiment_grade_repos"
-      )
-      .all()
-      .map(({ repo, unread }) => [repo.slice(repo.indexOf("/") + 1), unread])
-  );
-  const missingText = missing
-    .map((name) => {
-      const unread = why.get(name);
-      if (unread === undefined)
-        return `${name} (no merged pull request of it is known, so it was not read)`;
-      return unread === null ? `${name} (it ran no grade in the window)` : `${name} (${unread})`;
-    })
-    .join("; ");
   const reason =
     missing.length > 0
-      ? `no grade is kept of ${missingText}`
+      ? `the telemetry pipeline holds no grade of ${missing.join(", ")}: it loads the grades of registered Linux experiment runs only (LINUX-4116)`
       : listed.some((repository) => repository.added === null)
-        ? "the window holds no readable grade of a repository: see its unread runs"
+        ? "no grade was pushed in the window"
         : null;
   return { repositories: listed, functionsAdded, pointsAdded, coversWindow, reason };
 }

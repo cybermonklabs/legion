@@ -9,11 +9,9 @@ import { refresh as costAndToolsRefresh, migrations as storageMigrations } from 
 
 export const migrations = [...storageMigrations, ...gradeMigrations];
 
-/** Tool time and model cost from the store, and the CI grades through GitHub with the Overview's token. */
+/** Tool time, model cost and the CI grades, all from the store. */
 export function refresh(store: StoreReader) {
-  const tokenFile = process.env.ACTIVITY_GIT_TOKEN_FILE;
-  const token = async () => (tokenFile ? (await Bun.file(tokenFile).text()).trim() : "");
-  return [...costAndToolsRefresh(store), ...gradesRefresh(token)];
+  return [...costAndToolsRefresh(store), ...gradesRefresh(store)];
 }
 
 export function routes({ model }: SurfaceDependencies) {

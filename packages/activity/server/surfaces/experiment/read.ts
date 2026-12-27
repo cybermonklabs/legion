@@ -322,10 +322,6 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     notes.unshift(
       "Graded functions are the functions whose proof and link both built, counted by the experiment's CI grade of main."
     );
-  if (kept.some((grade) => grade.openPoints !== null))
-    notes.unshift(
-      "Boot points are the experiment's fixed targets: its CI grade of main lists those proved and those still open."
-    );
   if (graded.reason !== null) notes.push(`Graded output is unknown: ${graded.reason}.`);
   else if (!graded.coversWindow)
     notes.push(
