@@ -693,6 +693,17 @@ func (r *pauseDaemonRig) advanceSettled(d time.Duration, tokens ...claim.Token) 
 	}
 }
 
+func (r *pauseDaemonRig) stays(broken func() string) {
+	r.t.Helper()
+	var fault string
+	if testwait.Holds(2*pauseRigOutboxSweep, testwait.Poll, func() bool {
+		fault = broken()
+		return fault != ""
+	}) {
+		r.t.Fatal(fault)
+	}
+}
+
 func (r *pauseDaemonRig) awaitLanePass(trace *rigTrace, issue string, kind record.OutboxKind) {
 	r.t.Helper()
 	key := record.LaneKey{Issue: issue, Lane: record.LaneOf(kind)}

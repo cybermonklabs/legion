@@ -44,6 +44,7 @@ const (
 
 var fullCheckoutRepository = ghrepo.MustParse("legion-e2e/round-read-full-checkout")
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does
 func TestAnUpdateRoundReplacesThePodWithTheNewPlanSlotLive(t *testing.T) {
 	f := newFullCheckoutRun(t)
 	defer f.writeReport()

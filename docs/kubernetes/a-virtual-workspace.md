@@ -52,6 +52,10 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 
 - `/vws/commits/<40-hex commit>` is a read-only view of the lower layer's root, in which a lookup of a default-branch commit's id loads that commit's tree.
 
+The daemon requires `LEGION_VIRTUAL_METADATA_DENIAL_LABEL` when its configuration selects virtual workspaces.
+Set it to the qualified Kubernetes label key your admission and network policies use to deny virtual pods access to the node's metadata server, such as `example.org/metadata`.
+Legion sets the label to `denied`.
+
 ## The cache
 
 A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS (INFRA-4651), and from no repository cache:

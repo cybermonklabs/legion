@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const podWaitRigRole = claim.Role("checker")
@@ -99,14 +100,22 @@ func TestAPodBuiltBeforeARoleIsKeptWhileItsStartWaits(t *testing.T) {
 	kept := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue, uid string) {
 		t.Helper()
 		for tick := range 3 {
-			time.Sleep(2 * idleRigTick)
-			if now := rig.podUID(issue); now != uid {
+			var now string
+			var names []string
+			var claimed bool
+			testwait.Holds(2*idleRigTick, testwait.Poll, func() bool {
+				now = rig.podUID(issue)
+				names = rig.startWaitsForPod(issue)
+				claimed = rig.claimOf(issue, podWaitRigRole)
+				return now != uid || !slices.Contains(names, string(podWaitRigRole)) || claimed
+			})
+			if now != uid {
 				t.Errorf("tick %d: the pod of %s is %q, want the pod %q kept", tick, issue.key, now, uid)
 			}
-			if names := rig.startWaitsForPod(issue); !slices.Contains(names, string(podWaitRigRole)) {
+			if !slices.Contains(names, string(podWaitRigRole)) {
 				t.Errorf("tick %d: the served issue %s names %v as waiting for its pod, want the checker", tick, issue.key, names)
 			}
-			if rig.claimOf(issue, podWaitRigRole) {
+			if claimed {
 				t.Errorf("tick %d: a claim of the checker on %s exists, want none while its start waits", tick, issue.key)
 			}
 		}
