@@ -1091,8 +1091,9 @@ func conversionRecordsOfRefusingClasses() map[string][]convertedRecord {
 func TestARefusingClassStopsTheColdUpgradeAndTheConversionKeepsItsStop(t *testing.T) {
 	t.Parallel()
 	kept := conversionRecordsOfRefusingClasses()
+	stops := coldPathStops(t)
 	for name, tc := range upgradeClassCases() {
-		if !tc.refuses {
+		if !stops[name] {
 			continue
 		}
 		records, named := kept[name]

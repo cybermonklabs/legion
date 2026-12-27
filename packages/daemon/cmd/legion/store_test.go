@@ -313,7 +313,7 @@ func precheckDSNVerdict(dsn, account, defaultHost string) (verdict, disagreement
 	if wantErr == nil {
 		want = &parsed.Config
 	}
-	got, read := precheckConfig(dsn, false, precheckTestSettings(""))
+	got, read := storeConfig(dsn, false, precheckTestSettings(""))
 	switch {
 	case wantErr != nil && !read:
 		return "both refuse", ""

@@ -33,7 +33,7 @@ const (
 func liftCase(t *testing.T) upgradeClassCase {
 	t.Helper()
 	tc, named := upgradeClassCases()[liftClass]
-	if !named || !tc.refuses {
+	if !named || !coldPathStops(t)[liftClass] {
 		t.Fatalf("%s is no refusing class of the cold upgrade path, so this test watches no lift", liftClass)
 	}
 	return tc

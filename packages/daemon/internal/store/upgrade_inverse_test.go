@@ -1165,14 +1165,14 @@ func TestAConditionWrittenBeforeTheLocksRefusesTheDowngradeUnderThem(t *testing.
 	}
 }
 
-const stoppedClaimToken = "legion-legion-legion-620-tester"
+const claimsStopToken = "legion-legion-legion-620-tester"
 
-var stoppedClaimSeed = []string{
+var claimsStopSeed = []string{
 	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-620', 'LEGION-620', 'legion', 'a claims stop', 'implementing', 1, 'in_progress', 'A', 1)`,
 	`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state, launch_failures,
 		prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, stopped_at, last_start_row, retired_at_write_mark)
-		values ('` + stoppedClaimToken + `', 'legion', 'LEGION-620', 'LEGION-620', 'tester', 1, 7, 'ses-s', '', 'retired',
+		values ('` + claimsStopToken + `', 'legion', 'LEGION-620', 'LEGION-620', 'tester', 1, 7, 'ses-s', '', 'retired',
 			0, 0, 0, 0, 1, 3, '2026-12-20T12:00:00Z', 900, 100)`,
 	`select setval('outbox_write_mark_seq', 120)`,
 	`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, write_mark) values
@@ -1183,9 +1183,9 @@ var stoppedClaimSeed = []string{
 const (
 	stoppedClaimRead = `select state || ' ' || retired_at_write_mark::text || ' ' ||
 		coalesce(to_char(stopped_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI'), '-') || ' ' || coalesce(locator->>'incarnation', '-')
-		from claims where token = '` + stoppedClaimToken + `'`
+		from claims where token = '` + claimsStopToken + `'`
 	startsPastTheStop = `select coalesce(string_agg(o.id::text, ',' order by o.id), 'none') from outbox o, claims c
-		where c.token = '` + stoppedClaimToken + `' and o.issue = c.issue and o.kind = 'supervise' and o.payload->>'op' = 'start'
+		where c.token = '` + claimsStopToken + `' and o.issue = c.issue and o.kind = 'supervise' and o.payload->>'op' = 'start'
 			and o.write_mark > c.retired_at_write_mark`
 )
 
@@ -1204,20 +1204,20 @@ func TestTheDowngradePutsAClaimsStopBackWhileNoLaterStartHasRun(t *testing.T) {
 	}{
 		{name: "the later start is still queued", project: "INVSTOPQUEUED"},
 		{name: "the later start ran and its session runs", project: "INVSTOPRAN", ran: []string{`delete from outbox where id = 2102`,
-			`update claims set state = 'working', locator = '` + locatorOf(stoppedClaimToken, "7777:1") + `', last_start_row = 2102
-				where token = '` + stoppedClaimToken + `'`}, claim: "working 0 - 7777:1"},
+			`update claims set state = 'working', locator = '` + locatorOf(claimsStopToken, "7777:1") + `', last_start_row = 2102
+				where token = '` + claimsStopToken + `'`}, claim: "working 0 - 7777:1"},
 		{name: "the later start ran and its session ended", project: "INVSTOPENDED", ran: []string{`delete from outbox where id = 2102`,
-			`update claims set last_start_row = 2102 where token = '` + stoppedClaimToken + `'`}, claim: "queued 0 - -"},
+			`update claims set last_start_row = 2102 where token = '` + claimsStopToken + `'`}, claim: "queued 0 - -"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			old, dsn := sOldStore(t)
-			execAll(t, old, stoppedClaimSeed...)
+			execAll(t, old, claimsStopSeed...)
 			claim, starts := cmp.Or(row.claim, readFact(t, old, stoppedClaimRead)), readFact(t, old, startsPastTheStop)
 			if err := convertAtBoot(testwait.Context(t), t, dsn, row.project); err != nil {
 				t.Fatalf("convert the 6ca8f1c4 store: %v", err)
 			}
-			if got := oneRow(t, old, `select count(*)::text from claim_holds where token = $1`, stoppedClaimToken); got != "0" {
+			if got := oneRow(t, old, `select count(*)::text from claim_holds where token = $1`, claimsStopToken); got != "0" {
 				t.Fatalf("the conversion holds the stopped claim with %s holds, want none: a claims stop is no hold", got)
 			}
 			if got := readFact(t, old, stoppedClaimRead); got == claim {
