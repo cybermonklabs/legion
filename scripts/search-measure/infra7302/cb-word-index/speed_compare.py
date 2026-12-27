@@ -10,7 +10,12 @@ holds (SETS):
   second  the head whose second embedding call for a text has a draw of its own:
           p95 at most MOST_P95_MS, in every form
   third   the head with its vector arms off, with the first set's delays:
-          p95 at most MOST_RATIO times main's, in the forms of the full search
+          p95 at most MOST_RATIO times main's, in the forms of the full search in which both sides
+          walked the same graphs of embeddings: elsewhere the times say nothing about the walk
+
+A form of the third set in which one side alone walked a kind's graph is a miss: that arm does not
+run main's search. Where no form is left the set judges nothing, and the reading is void. --any-walk,
+for a smoke, whose database is too small for a walk, judges those forms by their times alone.
 
 With --off it judges the third set alone, over the rounds of main and that arm.
 
@@ -23,7 +28,7 @@ ms and the third set's keyword forms.
 With --add-ms N, the control, N ms are added to each of the head's request times first.
 Exit 0 where every form passes, 1 where one misses a limit, 2 where the rounds cannot be judged: an
 arm, a form or a round with no record, fewer than LEAST_REQUESTS requests, or arms that did not send
-the same texts with the same delays.
+the same texts with the same delays. Exit 3 where the reading is void.
 """
 
 import argparse
@@ -115,10 +120,31 @@ def reading(requests):
     return row
 
 
-def judge(readings, arms):
+def walks_of(records, rounds, search, scope):
+    """For each kind, how often main and OFF_ARM scanned its graph in a form's timed requests."""
+    sums = [collections.Counter() for _ in (MAIN, OFF_ARM)]
+    for phase in rounds:
+        found = [record_of(records, arm, phase, search, scope)["graphs"] for arm in (MAIN, OFF_ARM)]
+        for total, graphs in zip(sums, found):
+            total.update(graphs)
+        if set(found[0]) != set(found[1]) or not found[0]:
+            raise Unjudged(f"{MAIN} and {OFF_ARM} do not name the scans of the same graphs for {search} in {scope} in {phase}")
+    return {kind: (sums[0][kind], sums[1][kind]) for kind in sorted(sums[0])}
+
+
+def third_set(walks):
+    """The forms the third set is judged over, and a failure for each graph that one side alone walked."""
+    walked = [form for form, kinds in walks.items() if any(main and head for main, head in kinds.values())]
+    faults = [f"third set, {search} in {scope}: the graph of {kind} was scanned {main} times by {MAIN} and {head} times by {OFF_ARM}, "
+              "so it does not run main's search"
+              for (search, scope), kinds in walks.items() for kind, (main, head) in kinds.items() if bool(main) != bool(head)]
+    return walked, faults
+
+
+def judge(readings, arms, third):
     failures = []
     for name, arm, limit, forms in SETS:
-        for search, scope in forms if arm in arms else ():
+        for search, scope in (third if arm == OFF_ARM else forms) if arm in arms else ():
             p95, main_p95 = (readings[(search, scope, of)]["p95_ms"] for of in (arm, MAIN))
             if limit == "ms" and p95 > MOST_P95_MS:
                 failures.append(f"{name}, {search} in {scope}: the limit in ms: p95 of {arm} is {p95:.1f} ms, past {MOST_P95_MS:.0f} ms")
@@ -158,6 +184,7 @@ def finite(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--off", action="store_true", help=f"judge the third set alone, over {MAIN} and {OFF_ARM}")
+    parser.add_argument("--any-walk", action="store_true", help="a smoke: judge the third set's forms whatever graphs they walked")
     parser.add_argument("--add-ms", type=float, default=0, metavar="N", help="the control: add N ms to each of the head's times")
     parser.add_argument("--table", required=True, help="the TSV table to write")
     parser.add_argument("--verdict", required=True, help="the JSON verdict to write")
@@ -168,7 +195,9 @@ def main():
         records = {key[:4]: record for key, record in read_results(args.logs).items()}
         rounds, (version, requests_sha256) = one_plan(records)
         readings = {key: reading(requests) for key, requests in pooled(records, rounds, arms, args.add_ms).items()}
-        failures = judge(readings, arms)
+        walks = {form: walks_of(records, rounds, *form) for form in FULL_FORMS}
+        third, faults = (list(FULL_FORMS), []) if args.any_walk else third_set(walks)
+        failures = faults + judge(readings, arms, third)
         rows = table(readings)
     except (Unjudged, OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         print(f"cannot judge the rounds: {type(error).__name__}: {error}", file=sys.stderr)
@@ -177,7 +206,10 @@ def main():
         out.writelines("\t".join(row) + "\n" for row in rows)
     verdict = {
         "most_ratio": MOST_RATIO, "most_p95_ms": MOST_P95_MS, "version": version, "requests_sha256": requests_sha256, "rounds": rounds,
-        "added_ms": args.add_ms, "failures": failures, "holds": not failures,
+        "added_ms": args.add_ms, "failures": failures, "holds": not failures and bool(third),
+        "third_set_judged_over": [f"{search} in {scope}" for search, scope in third],
+        "graphs_scanned": {f"{search} in {scope}": {kind: {MAIN: main, OFF_ARM: head} for kind, (main, head) in kinds.items()}
+                           for (search, scope), kinds in walks.items()},
         "readings": [{"search": search, "scope": scope, "arm": arm, **row} for (search, scope, arm), row in readings.items()],
     }
     with open(args.verdict, "w", encoding="utf-8") as out:
@@ -197,12 +229,16 @@ def main():
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
     print(f"measurement version {version}, {len(rounds)} rounds of the list with sha256 {requests_sha256}, "
           f"{args.add_ms:g} ms added to the head's times")
+    for (search, scope), kinds in walks.items():
+        print(f"graphs: {search} in {scope}: " + ", ".join(f"{kind} scanned {main} times by {MAIN} and {head} by {OFF_ARM}" for kind, (main, head) in kinds.items()) +
+              f": {'judged' if (search, scope) in third else 'not judged'} in the third set")
     for failure in failures:
         print("FAIL: " + failure)
     if args.off:
         print("an early reading of the third set alone, which decides nothing: the reading that decides runs every set")
-    print("VERDICT of the times: " + (f"past a limit {len(failures)} times" if failures else "within every limit"))
-    return 0 if not failures else 1
+    print("VERDICT of the times: " + (
+        f"{len(failures)} misses" if failures else "within every limit" if third else "void: in no form of the third set did both sides walk a graph"))
+    return 1 if failures else 0 if third else 3
 
 
 if __name__ == "__main__":

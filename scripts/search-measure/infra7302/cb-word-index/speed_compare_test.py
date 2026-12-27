@@ -16,7 +16,7 @@ SLOW_EMBEDDING = "degraded embedder_unavailable: embed_timeout"
 OFF = speed_compare.OFF_ARM
 
 
-def records(p95s=None, marked=None, count=PER_ROUND, arms=speed_compare.ARMS):
+def records(p95s=None, marked=None, count=PER_ROUND, arms=speed_compare.ARMS, graphs=None):
     """Each arm's records, each request at 100 ms but each round's slowest tenth, which is at the
     arm's p95 of p95s (default 500 ms), so that the pool's p95 is that time. The first marked[arm]
     full searches of each round carry a mark."""
@@ -32,6 +32,7 @@ def records(p95s=None, marked=None, count=PER_ROUND, arms=speed_compare.ARMS):
                           "times_ms": times, "drawn_ms": [40.0] * count, "marks": [SLOW_EMBEDDING] * marks + [""] * (count - marks)}
                 if search == "full":
                     record["embed_ms"] = [ms / 4 for ms in times]
+                record["graphs"] = dict((graphs or {}).get((arm, scope), {"issue": 3, "ask": 3, "message": 3}))
                 made.append(record)
     return made
 
@@ -62,6 +63,26 @@ class SpeedCompareTests(unittest.TestCase):
         self.assertEqual([head[name] for name in ("requests", "p50_ms", "p95_ms", "p99_ms", "embed_p95_ms", "embed_ms_of_p95_request")],
                          [400, 100.0, 660.0, 660.0, 165.0, 165.0])
         self.assertIn("p95 of the plain head in the first set is 660.0 ms", out)
+
+    def test_the_third_set_is_judged_over_the_forms_that_both_sides_walked(self):
+        none = {"issue": 0, "ask": 0, "message": 0}
+        unwalked = {(arm, "one project"): none for arm in ("main", OFF)}
+        code, verdict, out, _ = self.run_main(records({"main": 600.0, OFF: 661.0}, graphs=unwalked))
+        self.assertEqual((code, verdict["third_set_judged_over"]), (1, ["full in every project"]))
+        self.assertMisses(verdict, "the limit against main", 1, OFF)
+        self.assertIn("graphs: full in one project: ask scanned 0 times by main and 0 by head-arms-off, ", out)
+
+    def test_a_graph_that_one_side_alone_walked_is_a_miss(self):
+        code, verdict, _, _ = self.run_main(records(graphs={(OFF, "every project"): {"issue": 3, "ask": 0, "message": 3}}))
+        self.assertEqual((code, len(verdict["failures"])), (1, 1))
+        self.assertIn("the graph of ask was scanned 6 times by main and 0 times by head-arms-off", verdict["failures"][0])
+
+    def test_the_reading_is_void_where_no_form_walked_but_for_a_smoke(self):
+        none = {(arm, scope): {"issue": 0, "ask": 0, "message": 0} for arm in ("main", OFF) for scope in ("one project", "every project")}
+        code, verdict, out, _ = self.run_main(records(graphs=none))
+        self.assertEqual((code, verdict["holds"]), (3, False), out)
+        self.assertEqual(self.run_main(records(graphs=none), "--any-walk")[0], 0)
+        self.assertEqual(self.run_main(records({OFF: 900.0}, graphs=none), "--any-walk")[0], 1)
 
     def test_fails_past_the_limit_in_ms_alone(self):
         code, verdict, _, _ = self.run_main(records({"main": 1000.0, "head": 1000.0, "head-two-draws": 1000.1, OFF: 1000.0}))

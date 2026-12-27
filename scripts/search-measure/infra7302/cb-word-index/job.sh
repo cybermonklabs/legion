@@ -21,6 +21,8 @@
 # main and the head with its vector arms off alone, the head that production serves first, which
 # decides nothing: with the arms off it sends main's statement, so the Job fills, builds and warms
 # nothing of the head's meaning vectors, and the control of the answers, which needs them, cannot run.
+# Equal answers prove main's statement only where it walked a graph, so each answer and each round's
+# form names the scans of the three graphs of embeddings, and both judges read them.
 set -uo pipefail
 here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 out=/work/out/cb-word-index
@@ -183,8 +185,9 @@ speed_rounds=4
 [[ -z $smoke ]] || speed_rounds=2
 # speed_list_arms answer the fixed list. speed_control_misses is how many times the control of the
 # times must miss the limit in ms and the one against main.
-speed_arms=(main head head-two-draws head-arms-off) speed_list_arms=(main head-arms-off head) speed_judge=() speed_control_misses="4 6"
-[[ $speed != off ]] || speed_arms=(main head-arms-off) speed_list_arms=(main head-arms-off) speed_judge=(--off) speed_control_misses="0 2"
+speed_arms=(main head head-two-draws head-arms-off) speed_list_arms=(main head-arms-off head) speed_judge=() speed_control_misses="4 4"
+[[ $speed != off ]] || speed_arms=(main head-arms-off) speed_list_arms=(main head-arms-off) speed_judge=(--off) speed_control_misses="0 0"
+[[ -z $smoke ]] || speed_judge+=(--any-walk)
 # speed_untimed is how many texts a form sends before its timed requests, every one where empty.
 speed_untimed=""
 
@@ -251,17 +254,28 @@ speed_compare() {
 # head's times 2 s longer; it exits 1 where a form still passes one and 2 where it could not judge.
 speed_control_caught() {
 	speed_compare -control --add-ms 2000
-	local rc=$? misses
+	local rc=$? misses third
 	((rc <= 1)) || return 2
+	third=$(python3 -B -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["third_set_judged_over"]))' "$out/speed-verdict-control.json") &&
+		((third > 0)) || { echo 'the 2 s control judged no form of the third set'; return 1; }
 	misses="$(grep -c ': the limit in ms: ' "$out/speed-verdict-control.json") $(grep -c ': the limit against main: ' "$out/speed-verdict-control.json")"
-	((rc == 1)) && [[ $misses == "$speed_control_misses" ]] && { echo 'the 2 s control is caught: every form fails each limit of each set'; return 0; }
-	printf 'the 2 s control is not caught: the judge exited %d with %s misses in ms and against main, not %s\n' "$rc" "$misses" "$speed_control_misses"
+	((rc == 1)) && [[ $misses == "${speed_control_misses% *} $((${speed_control_misses#* } + third))" ]] && { echo 'the 2 s control is caught: every form fails each limit of each set'; return 0; }
+	printf 'the 2 s control is not caught: the judge exited %d with %s misses in ms and against main, not %s with %s forms of the third set beside them\n' "$rc" "$misses" "$speed_control_misses" "$third"
 	return 1
 }
 
 # speed_answers judges the fixed list's answers of the arm $1, writing the verdict $2.
 speed_answers() {
 	python3 -B "$here/speed_answers.py" --arm "$1" --verdict "$out/$2.json" "$out/speed-answers-list-main.jsonl" "$out/speed-answers-list-$1.jsonl"
+}
+
+# speed_answers_judged judges the head with its vector arms off. A smoke's database is too small for
+# the planner to walk a graph, so there an exit for that alone (4) is no failure, nor a difference (1).
+speed_answers_judged() {
+	speed_answers head-arms-off answers-verdict
+	local rc=$?
+	[[ -z $smoke ]] || ((rc != 1 && rc != 4)) || { echo 'smoke, not judged at this size: the verdict above'; return 0; }
+	return "$rc"
 }
 
 # speed_answers_control_caught passes where the judge of the answers fails the head with its vector
@@ -322,7 +336,12 @@ speed_measure() {
 	for arm in "${speed_list_arms[@]}"; do
 		step "answers-$arm" speed_test "$arm" TestSearchSpeedAnswersTheList
 	done
-	step speed-answers verdict speed_answers head-arms-off answers-verdict
+	step speed-answers speed_answers_judged || {
+		# The early reading stops here, before its long rounds, where the list is void or proves nothing
+		# for a kind: a person decides what to change.
+		local rc=$?
+		((rc != 3 && rc != 4)) || [[ $speed != off ]] || { cat "$out/speed-answers.log"; collect_default_logs; exit "$first"; }
+	}
 	[[ $speed == off ]] || step speed-answers-control speed_answers_control_caught
 	for ((round = 1; round <= speed_rounds; round++)); do
 		order=()

@@ -230,6 +230,9 @@ func speedWindowVector(t *testing.T, conn *pgx.Conn, model string, window speedW
 // since nothing is timed; main is asked again where it answers failed or degraded. It fails where a
 // record of main's names another shape than the form's, since the list would then lack a statement.
 //
+// Each request is sent alone and names how often it scanned the graph of each of the three kinds
+// that main's statement can walk, since equal answers show main's statement only where it walked.
+//
 // The related check's keyword half differs between the builds on purpose, so its statements are
 // compared and not its answer: the ones the server sent are run again on the same rows, with the
 // values it bound and the settings of its transaction (speedServer.related).
@@ -249,6 +252,8 @@ func TestSearchSpeedAnswersTheList(t *testing.T) {
 	server.served.searchBound, server.served.suggestionTimeout = speedListBound, speedListBound
 	server.served.meaningBound, server.served.crossProjectWait = speedListBound, speedListBound
 	conn := presentIndexExplainer(t, context.Background(), databaseURL)
+	scans := speedScans{database: database, conn: runner.Conn(), rerun: conn}
+	scans.sees(t)
 	scansBefore := speedIndexScans(t, runner.Conn())
 
 	write, requestsSHA256 := openSpeedAnswers(t, speedListSet, server.arm), presentIndexHash(strings.Join(list.requests(), "\n"))
@@ -257,17 +262,21 @@ func TestSearchSpeedAnswersTheList(t *testing.T) {
 		answers := speedAnswers{Arm: server.arm, Set: speedListSet, Search: form.name(), Scope: form.scope.Name, RequestsSHA256: requestsSHA256}
 		for _, text := range list.texts(form) {
 			target := form.target(text.Text)
-			answer := server.ask(t, target)
+			var answer speedAnswer
+			ask := func() { answer = server.ask(t, target) }
+			graphs := scans.walked(t, ask)
 			for asked := 1; answer.mark != "" && server.arm == speedArmMain && asked < speedListAsks; asked++ {
 				t.Logf("main answered %s %s; asking again", target, answer.mark)
-				answer = server.ask(t, target)
+				graphs = scans.walked(t, ask)
 			}
 			if server.arm == speedArmMain && answer.mark == "" && answer.record.Shape != form.shape {
 				t.Errorf("%s in %s: main's record of %s names the shape %q, not %q, so the list lacks the statement this form is there for",
 					form.name(), form.scope.Name, target, answer.record.Shape, form.shape)
 			}
-			answers.Answers = append(answers.Answers, answer.given(text.Text, text.Wordless))
-			t.Logf("PROGRESS %q: %d hits of %d in %v, shape %q %s", text.Text, len(answer.page.hits()), answer.page.Total, answer.took.Round(time.Millisecond), answer.record.Shape, answer.mark)
+			given := answer.given(text.Text, text.Wordless)
+			given.Graphs = graphs
+			answers.Answers = append(answers.Answers, given)
+			t.Logf("PROGRESS %q: %d hits of %d in %v, shape %q, graphs' scans %v %s", text.Text, len(answer.page.hits()), answer.page.Total, answer.took.Round(time.Millisecond), answer.record.Shape, graphs, answer.mark)
 		}
 		write(answers)
 	}
@@ -276,7 +285,7 @@ func TestSearchSpeedAnswersTheList(t *testing.T) {
 	cross.Scope = "the statement to other projects"
 	for _, item := range list.Related {
 		t.Logf("PHASE the related check of %q in %s", item.Text, item.Project)
-		armRows, crossRows := server.related(t, conn, tracer, item.Project, item.Text)
+		armRows, crossRows := server.related(t, conn, tracer, scans, item.Project, item.Text)
 		arms.Answers, cross.Answers = append(arms.Answers, armRows), append(cross.Answers, crossRows)
 		t.Logf("PROGRESS the arms have %d candidate rows %s, the statement to other projects %d %s", len(armRows.Hits), armRows.Mark, len(crossRows.Hits), crossRows.Mark)
 	}
@@ -288,15 +297,18 @@ func TestSearchSpeedAnswersTheList(t *testing.T) {
 // related sends the related check of text for a new item of project, and answers what the two
 // statements by meaning that the server sent for it find when run again: the candidate rows of the
 // issue, ask and message arms, in the order the page ranks them, and every row and column of the
-// statement to other projects.
-func (s speedServer) related(t *testing.T, conn *pgx.Conn, tracer *presentIndexTracer, project, text string) (arms, cross speedGiven) {
+// statement to other projects. Each answer's walks are those of its statement's second run.
+func (s speedServer) related(t *testing.T, conn *pgx.Conn, tracer *presentIndexTracer, scans speedScans, project, text string) (arms, cross speedGiven) {
 	t.Helper()
 	tracer.begin()
 	response := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/projects/"+project+"/related", map[string]any{"text": text}, s.reader)
 	tracer.awaitQuiet(presentIndexQuiet)
 	sent := tracer.end()
-	given := func(rows [][]any, err error) speedGiven {
-		answer := speedGiven{Text: project + ": " + text, Total: len(rows), Reachable: len(rows), Hits: append([][]any{}, rows...)}
+	given := func(run func(*pgx.Conn, []presentIndexSent) ([][]any, error)) speedGiven {
+		var rows [][]any
+		var err error
+		graphs := scans.walked(t, func() { rows, err = run(conn, sent) })
+		answer := speedGiven{Graphs: graphs, Text: project + ": " + text, Total: len(rows), Reachable: len(rows), Hits: append([][]any{}, rows...)}
 		switch {
 		case response.Code != http.StatusOK:
 			answer.Mark = fmt.Sprintf("failed %d", response.Code)
@@ -305,7 +317,7 @@ func (s speedServer) related(t *testing.T, conn *pgx.Conn, tracer *presentIndexT
 		}
 		return answer
 	}
-	return given(speedArmRows(conn, sent)), given(speedCrossRows(conn, sent))
+	return given(speedArmRows), given(speedCrossRows)
 }
 
 // speedArmsPage begins the page in each build's statement, after its arms.

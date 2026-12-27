@@ -18,7 +18,7 @@ SLOW = "degraded meaning_timeout: meaning_timeout"
 
 def answer(text, hits=HITS, wordless=False):
     return {"text": text, "wordless": wordless, "shape": "meaning-every", "total": len(hits), "reachable": len(hits),
-            "total_capped": False, "hits": copy.deepcopy(hits)}
+            "total_capped": False, "hits": copy.deepcopy(hits), "graphs": dict.fromkeys(speed_answers.MEANING_KINDS, 1)}
 
 
 def records(arm, sets=("list",)):
@@ -170,6 +170,41 @@ class SpeedAnswersTests(unittest.TestCase):
         given(arms_on)["mark"] = "failed 500"
         code, verdict, _ = self.run_main(records(MAIN), arms_on, arguments=("--arm", "head"))
         self.assertEqual((code, verdict["full_searches_that_differ"]), (1, 0))
+
+    def scanned(self, made, kind, scans):
+        for record in made:
+            for one in record["answers"]:
+                one["graphs"][kind] = scans
+        return made
+
+    def test_a_graph_that_one_side_alone_walked_is_a_fault(self):
+        for main, head in ((1, 0), (0, 1)):
+            with self.subTest(main=main, head=head):
+                code, verdict, out = self.run_main(self.scanned(records(MAIN), "ask", main) + self.scanned(records(OFF), "ask", head))
+                self.assertEqual((code, verdict["outcome"]), (1, "different"))
+                self.assertIn("the graph of ask was scanned by one side alone for 2 of 2 requests", out)
+
+    def test_one_request_that_one_side_walked_is_not_hidden_by_those_that_both_did(self):
+        made = records(OFF)
+        given(made)["graphs"]["issue"] = 0
+        code, verdict, _ = self.run_main(records(MAIN) + made)
+        self.assertEqual((code, len(verdict["failures"])), (1, 1))
+
+    def test_equal_answers_prove_nothing_for_a_kind_whose_graph_neither_walked(self):
+        code, verdict, out = self.run_main(self.scanned(records(MAIN), "message", 0) + self.scanned(records(OFF), "message", 0))
+        self.assertEqual((code, verdict["outcome"], verdict["kinds_no_search_counts_for"]), (4, "unwalked", ["message"]))
+        self.assertIn("the same, which proves nothing for message", out)
+
+    def test_a_kind_counts_where_one_search_of_the_list_walked_it(self):
+        mains, theirs = (self.scanned(records(arm), "message", 0) for arm in (MAIN, OFF))
+        for made in (mains, theirs):
+            given(made)["graphs"]["message"] = 2
+        self.assertEqual(self.run_main(mains + theirs)[0], 0)
+
+    def test_answers_that_name_no_scans_cannot_be_judged(self):
+        made = records(OFF)
+        del given(made)["graphs"]
+        self.assertEqual(self.run_main(records(MAIN) + made)[0], 2)
 
     def test_missing_answers_cannot_be_judged(self):
         short = records(OFF)

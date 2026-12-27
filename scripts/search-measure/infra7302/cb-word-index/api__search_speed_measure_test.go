@@ -380,6 +380,7 @@ func TestSearchSpeedStatesItsPlan(t *testing.T) {
 // hold one entry for each text, in the texts' order: the request's time, the time until its
 // embedding was in hand or given up (the record's embed_us), the delay of the search's embedding
 // call and, where it is drawn on its own, of the second, and why the answer failed or was degraded.
+// Graphs is the walks of all its timed requests.
 type speedResult struct {
 	Arm            string         `json:"build"`
 	Round          string         `json:"phase"`
@@ -395,6 +396,7 @@ type speedResult struct {
 	Marks          []string       `json:"marks"`
 	Problems       int            `json:"problems"`
 	Shapes         map[string]int `json:"shapes"`
+	Graphs         speedWalks     `json:"graphs"`
 }
 
 // speedAnswers is what one arm answered one form of one set, the fixed list or a round, for
@@ -420,6 +422,8 @@ type speedGiven struct {
 	Reachable   int     `json:"reachable"`
 	TotalCapped bool    `json:"total_capped"`
 	Hits        [][]any `json:"hits"`
+	// Graphs is the walks of this one request, in the fixed list alone.
+	Graphs speedWalks `json:"graphs,omitempty"`
 }
 
 func (a speedAnswer) given(text string, wordless bool) speedGiven {
@@ -461,6 +465,86 @@ func speedUntimed(t *testing.T, texts []string) []string {
 		t.Fatalf("%s is %q, not a count of the %d texts", speedUntimedEnv, value, len(texts))
 	}
 	return texts[:count]
+}
+
+// speedGraphs is the graph of embeddings that main's statement can walk for each of its three kinds,
+// with the kind of the windows it holds.
+var speedGraphs = map[string]struct{ index, window string }{
+	"issue":   {"embeddings_cosine_issue", "issue"},
+	"ask":     {"embeddings_cosine_ask_part", "ask_part"},
+	"message": {"embeddings_cosine_message_block", "message_block"},
+}
+
+// speedWalks is how often each kind's graph (speedGraphs) was scanned.
+type speedWalks map[string]int64
+
+// speedScans reads the scans of one arm's requests, which are sent one at a time. conn reads the
+// counts; a backend else reports its scans up to ten seconds late, so each idle connection of
+// database's pool, and rerun where the test has one, is made to report them first.
+type speedScans struct {
+	database    *store.Store
+	conn, rerun *pgx.Conn
+}
+
+func (s speedScans) settle(t *testing.T) {
+	t.Helper()
+	const flush = `select pg_stat_force_next_flush()`
+	ctx := context.Background()
+	for _, idle := range s.database.Pool.AcquireAllIdle(ctx) {
+		_, err := idle.Exec(ctx, flush)
+		idle.Release()
+		if err != nil {
+			t.Fatalf("make a connection of the server report its scans: %v", err)
+		}
+	}
+	if s.rerun != nil {
+		if _, err := s.rerun.Exec(ctx, flush); err != nil {
+			t.Fatalf("make the connection that runs statements again report its scans: %v", err)
+		}
+	}
+}
+
+// walked is how often send scanned each kind's graph.
+func (s speedScans) walked(t *testing.T, send func()) speedWalks {
+	t.Helper()
+	s.settle(t)
+	before := speedIndexScans(t, s.conn)
+	send()
+	s.settle(t)
+	after, walks := speedIndexScans(t, s.conn), speedWalks{}
+	for kind, graph := range speedGraphs {
+		walks[kind] = after[graph.index] - before[graph.index]
+	}
+	return walks
+}
+
+// sees fails the test where the counts miss a walk of a graph that it forces on rerun, so that a
+// request's count of 0 is the planner's choice and no fault of the counting.
+func (s speedScans) sees(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	for kind, graph := range speedGraphs {
+		walks := s.walked(t, func() {
+			if err := pgx.BeginFunc(ctx, s.rerun, func(tx pgx.Tx) error {
+				var vector, id string
+				if err := tx.QueryRow(ctx, `select embedding::text from embeddings where kind = $1 and embedding is not null limit 1`, graph.window).Scan(&vector); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `set local enable_seqscan = off; set local enable_bitmapscan = off; set local enable_sort = off`); err != nil {
+					return err
+				}
+				return tx.QueryRow(ctx, `select id from embeddings where kind = '`+graph.window+`' and embedding is not null order by embedding <=> $1::vector limit 1`, vector).Scan(&id)
+			}); err != nil {
+				t.Fatalf("walk the graph of the kind %s: %v", kind, err)
+			}
+		})
+		for other, scans := range walks {
+			if (scans > 0) != (other == kind) {
+				t.Fatalf("after one forced walk of the graph of the kind %s the counts say %v", kind, walks)
+			}
+		}
+	}
+	t.Logf("the counts see a forced walk of each kind's graph and of no other")
 }
 
 // speedIndexScans is the scans of each index of embeddings and of meaning_vectors' partitions, the
@@ -524,7 +608,8 @@ func TestSearchSpeedOnTheSeededDatabase(t *testing.T) {
 	embedder.vectors = speedStoredVectors(t, context.Background(), runner.Conn(), embedder.identity, texts)
 	second := embedder
 	second.second = true
-	server := newSpeedServer(t, benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv)), subjects, embedder, second)
+	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
+	server, scans := newSpeedServer(t, database, subjects, embedder, second), speedScans{database: database, conn: runner.Conn()}
 	round, scansBefore := os.Getenv(speedRoundEnv), speedIndexScans(t, runner.Conn())
 
 	drawn, secondDrawn := make([]time.Duration, len(texts)), make([]time.Duration, len(texts))
@@ -557,7 +642,7 @@ func TestSearchSpeedOnTheSeededDatabase(t *testing.T) {
 		answers := speedAnswers{Arm: server.arm, Set: round, Search: result.Search, Scope: result.Scope, RequestsSHA256: requestsSHA256}
 		var times []time.Duration
 		marked := 0
-		pass(form, texts, func(text string, answer speedAnswer) {
+		timed := func(text string, answer speedAnswer) {
 			times = append(times, answer.took)
 			answers.Answers = append(answers.Answers, answer.given(text, false))
 			if !form.keywords {
@@ -577,7 +662,8 @@ func TestSearchSpeedOnTheSeededDatabase(t *testing.T) {
 				result.Problems++
 				t.Errorf("%s: %s", form.target(text), problem)
 			}
-		})
+		}
+		result.Graphs = scans.walked(t, func() { pass(form, texts, timed) })
 		result.TimesMS = presentIndexMillis(times)
 		line, err := json.Marshal(result)
 		if err != nil {
@@ -585,8 +671,8 @@ func TestSearchSpeedOnTheSeededDatabase(t *testing.T) {
 		}
 		t.Logf("PRESENT_RESULT %s", line)
 		write(answers)
-		t.Logf("%s, %s in %s: p50 %v and p95 %v as measured, %d failed or degraded, %d problems; the search records name the shapes %v",
-			server.arm, form.name(), form.scope.Name, speedQuantile(times, 0.5), speedQuantile(times, 0.95), marked, result.Problems, result.Shapes)
+		t.Logf("%s, %s in %s: p50 %v and p95 %v as measured, %d failed or degraded, %d problems; the search records name the shapes %v; the graphs' scans %v",
+			server.arm, form.name(), form.scope.Name, speedQuantile(times, 0.5), speedQuantile(times, 0.95), marked, result.Problems, result.Shapes, result.Graphs)
 	}
 	writeSpeedScans(t, runner.Conn(), round, server.arm, scansBefore)
 	past := 0
