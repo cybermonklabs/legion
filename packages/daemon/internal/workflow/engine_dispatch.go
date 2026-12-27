@@ -198,6 +198,12 @@ func UnappliedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 	return authorizedStoppedTodo(issue, fact, statusMoved(&issue, fact))
 }
 
+// StoppedTodoEvent identifies a decoded Dispatch event of a stopped issue that resumes it when its
+// handlers apply it.
+func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
+	return authorizedStoppedTodo(issue, fact, fact.StatusChanged)
+}
+
 func runsNextChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && record.InWorkflow(issue) && issue.Phase != phase.Held && issue.Phase != phase.Verifying
 }

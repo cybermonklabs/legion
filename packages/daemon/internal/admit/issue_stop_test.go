@@ -316,6 +316,48 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 	}
 }
 
+func TestAControllersOwnTodoAtAListedTodosSequenceResumesAStoppedChildOnceAndNoRoot(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{ownerChild, ownerRoot} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, nil)
+			rig.mirrored = true
+			rig.personMove(ownerRoot, "backlog", true)
+			stopped := issue(t, rig.pool, key)
+			seq := stopped.LastDispatchSeq + 1
+			reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{intake.ListedIssue(dispatch.IssueSummary{Key: key, Title: stopped.Title,
+				Status: "todo", Rank: stopped.Rank, Parent: stopped.Parent, HandedOver: stopped.HandedOver, LastSeq: seq, ResolvedRepo: stopped.Repo})}, 1, 1, true)
+			if listed := issue(t, rig.pool, key); listed.StoppedBy != ownerRoot || listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
+				t.Fatalf("premise: the listing left %s showing %s at %d stopped by %q; want todo at %d recorded with the stop of %s kept",
+					key, listed.DispatchStatus, listed.LastDispatchSeq, listed.StoppedBy, seq, ownerRoot)
+			}
+			move := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: stopped.Title, Rank: stopped.Rank,
+				Parent: deref(stopped.Parent), HandedOver: stopped.HandedOver, ResolvedRepo: stopped.Repo, ActorSession: "ses-controller",
+				StatusRole: claim.RoleController, StatusChanged: true}
+			rig.applyEvent("the-controllers-todo", move)
+			once := issue(t, rig.pool, key)
+			starts := len(startsOf(t, rig.pool, key))
+			rig.applyEvent("the-controllers-todo-under-another-envelope", move)
+			got := issue(t, rig.pool, key)
+			if key == ownerRoot {
+				if got.StoppedBy != ownerRoot || got.Generation != stopped.Generation {
+					t.Fatalf("the controller's own todo of the stopped root left it at generation %d stopped by %q; want the stop of %s kept at generation %d",
+						got.Generation, got.StoppedBy, ownerRoot, stopped.Generation)
+				}
+				return
+			}
+			if once.StoppedBy != "" {
+				t.Fatalf("the controller's own todo at the listed todo's sequence %d left %s stopped by %q; want its stop cleared", seq, key, once.StoppedBy)
+			}
+			if got.StoppedBy != "" || got.Generation != once.Generation || got.Phase != once.Phase || len(startsOf(t, rig.pool, key)) != starts {
+				t.Fatalf("the second delivery of the controller's todo moved %s from %s generation %d with %d starts to %s generation %d with %d starts, stopped by %q; "+
+					"want it resumed once", key, once.Phase, once.Generation, starts, got.Phase, got.Generation, len(startsOf(t, rig.pool, key)), got.StoppedBy)
+			}
+		})
+	}
+}
+
 func TestAnAlreadyAppliedTodoCannotClearALaterAncestorsStop(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, nil)

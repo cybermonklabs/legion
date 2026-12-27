@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, level bool) bool {
@@ -41,31 +42,25 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	return true
 }
 
-type listedChange struct {
-	intake.StatusChange
-	heldTodo bool
-}
-
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*listedChange, error) {
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
 	var events []json.RawMessage
 	read := false
 	if recorded.StoppedBy != "" {
-		after, err := w.unappliedTodoFrom(ctx, recorded)
+		after, err := w.unappliedTodoFrom(ctx, *recorded)
 		if err != nil {
 			return nil, err
 		}
-		if events, err = w.listedEvents(ctx, recorded, after); err != nil {
+		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
 			return nil, err
 		}
-		todo, err := intake.FirstPersonsStatusChangeTo(events, listed.Seq, "todo")
-		if err != nil {
+		if err := w.applyStoppedTodo(ctx, recorded, events, listed.Seq); err != nil {
 			return nil, err
 		}
-		if todo != nil {
-			return &listedChange{StatusChange: *todo, heldTodo: true}, nil
+		if !recorded.Behind(listed.Seq) {
+			return nil, nil
 		}
 		events = slices.DeleteFunc(events, func(raw json.RawMessage) bool {
 			change, err := intake.StatusChangeOf(raw)
@@ -74,12 +69,12 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 		read = true
 	}
 	stoppedTodo := recorded.StoppedBy != "" && listed.Status == "todo"
-	if !record.InWorkflow(recorded) && !decides && !stoppedTodo {
+	if !record.InWorkflow(*recorded) && !decides && !stoppedTodo {
 		if listed.Status == recorded.Status {
 			return nil, nil
 		}
-		if (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) && !record.VerificationParked(recorded) {
-			open, err := w.outOfWorkflowSource(ctx, recorded)
+		if (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) && !record.VerificationParked(*recorded) {
+			open, err := w.outOfWorkflowSource(ctx, *recorded)
 			if err != nil || !open {
 				return nil, err
 			}
@@ -87,15 +82,59 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	}
 	if !read {
 		var err error
-		if events, err = w.listedEvents(ctx, recorded, recorded.LastDispatchSeq); err != nil {
+		if events, err = w.listedEvents(ctx, *recorded, recorded.LastDispatchSeq); err != nil {
 			return nil, err
 		}
 	}
-	change, err := intake.NewestStatusChange(events, listed.Seq)
-	if err != nil || change == nil {
-		return nil, err
+	return intake.NewestStatusChange(events, listed.Seq)
+}
+
+// applyStoppedTodo applies the first event in a stopped issue's unapplied log that resumes it, under
+// that event's own Dispatch id, as its delivery would: the delivery after this is one already
+// applied. The daemon's own todo for a person's approval names its person only through its write's
+// asker, so the own-write catch-up before the listing applies that one.
+func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
+	for i, raw := range events {
+		var head struct {
+			Seq int64 `json:"seq"`
+		}
+		if json.Unmarshal(raw, &head) == nil && head.Seq > upTo {
+			events = events[:i]
+			break
+		}
 	}
-	return &listedChange{StatusChange: *change}, nil
+	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, events)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.issue == nil || !workflow.StoppedTodoEvent(*recorded, *entry.issue) {
+			continue
+		}
+		prepared, err := w.prepareIssueOn(ctx, *entry.issue, recorded, true)
+		if err != nil {
+			return fmt.Errorf("prepare the todo %d of the stopped %s: %w", entry.seq, recorded.Key, err)
+		}
+		var later *intake.RetryLater
+		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(entry.id), prepared, w.handlers...); errors.As(err, &later) {
+			w.log.Info("workflow: the todo of a stopped listed issue waits for its own status write to settle; its event applies when it arrives",
+				"issue", recorded.Key, "seq", entry.seq, "error", err)
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("apply the todo %d of the stopped %s: %w", entry.seq, recorded.Key, err)
+		}
+		fresh, err := w.recordOf(ctx, recorded.Key)
+		if err != nil {
+			return err
+		}
+		if fresh != nil {
+			*recorded = *fresh
+		}
+		w.log.Info("workflow: the listing applied the todo of a stopped issue from its Dispatch event log",
+			"issue", recorded.Key, "seq", entry.seq, "event", entry.id, "stopped_by", recorded.StoppedBy)
+		return nil
+	}
+	return nil
 }
 
 func (w *workflowRuntime) listedEvents(ctx context.Context, recorded record.Issue, after int64) ([]json.RawMessage, error) {

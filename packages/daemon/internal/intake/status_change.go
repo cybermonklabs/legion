@@ -108,42 +108,6 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 	return newest, nil
 }
 
-// FirstPersonsStatusChangeTo answers the first status change to status among events, up to the
-// sequence upTo, that a person made.
-func FirstPersonsStatusChangeTo(events []json.RawMessage, upTo int64, status string) (*StatusChange, error) {
-	for i, raw := range events {
-		change, err := StatusChangeOf(raw)
-		if err != nil {
-			var event struct {
-				Seq int64 `json:"seq"`
-			}
-			_ = json.Unmarshal(raw, &event)
-			if event.Seq > upTo {
-				return nil, nil
-			}
-			return nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
-		}
-		if change.Seq > upTo {
-			return nil, nil
-		}
-		if !change.Changed || change.Person() == "" {
-			continue
-		}
-		var event struct {
-			Payload struct {
-				Status string `json:"status"`
-			} `json:"payload"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil {
-			return nil, &dispatch.EventLogError{Event: i + 1, Seq: change.Seq, Err: fmt.Errorf("decode the status of Dispatch event %d of %d: %w", i+1, len(events), err)}
-		}
-		if event.Payload.Status == status {
-			return &change, nil
-		}
-	}
-	return nil, nil
-}
-
 type StatusChangeTo struct {
 	StatusChange
 	Status string
