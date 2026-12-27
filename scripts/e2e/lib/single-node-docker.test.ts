@@ -419,6 +419,9 @@ start_envoy${success ? "\nremove_envoy || exit $?" : ""}`,
       expect(readFileSync(path.join(dir, "work/evidence/logs/listener.log"), "utf8")).toBe(
         "listener message\n"
       );
+      expect(readFileSync(path.join(dir, "work/envoy.compose.yml"), "utf8")).toEndWith(
+        '      ENVOY_VERDICT_APP_ID: "1"\n      ENVOY_OIDC_ISSUER: "x"\n'
+      );
     }
   });
 }

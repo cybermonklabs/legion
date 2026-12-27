@@ -384,7 +384,6 @@ free_port() { python3 -c 'import socket, sys; s = socket.socket(); s.bind((sys.a
 envoy_compose() {
   local seconds=$1
   shift
-  if [ -n "${compose_env[0]:-}" ]; then local -x "${compose_env[@]}"; fi
   rig_docker --within "$seconds" compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
 }
 
@@ -460,9 +459,17 @@ services:
       ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
       ENVOY_VERDICT_APP_ID: "$review_app_id"
 EOF
+  # Dispatch's identity at the listener (dispatch_identity_start), as more of the listener's own
+  # settings above. Compose reads each value as a double-quoted YAML scalar and interpolates it, so
+  # none may hold a quote, a backslash, a dollar sign or a line break.
+  local setting setting_grammar=$'^[A-Z_]+=[^"\\$\n]*$'
+  for setting in "${dispatch_identity_listener_env[@]}"; do
+    [[ $setting =~ $setting_grammar ]] ||
+      fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
+    printf '      %s: "%s"\n' "${setting%%=*}" "${setting#*=}"
+  done >>"$work/envoy.compose.yml"
   envoy_compose_started=1
   local up=0 rig_docker_complete=no
-  local -a compose_env=("${dispatch_identity_listener_env[@]}")
   ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
     ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
