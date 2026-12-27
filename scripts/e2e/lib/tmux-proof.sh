@@ -540,7 +540,7 @@ plan_refusals() {
   jq -c --argjson sessions "$sessions" '[.[] | select(.type == "comment.created" and (.actor.id as $id | $sessions | index($id))
     and ((.payload.body // "") | test("^\\s*\\**Plan refused:"; "i"))) | {seq, at: .created_at, body: .payload.body}]' <<<"$events"
 }
-issue_done() { dispatch_get "issues/$1" | jq -e '.status == "done"' >/dev/null || rest; }
+issue_done() { dispatch_get "issues/$1?referenced_by_count=none" | jq -e '.status == "done"' >/dev/null || rest; }
 
 
 

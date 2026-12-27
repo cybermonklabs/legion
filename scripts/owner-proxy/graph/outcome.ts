@@ -302,7 +302,7 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       }
       const key = issueKey(url);
       if (key === null) return null;
-      const path = `/api/v1/issues/${key}`;
+      const path = `/api/v1/issues/${key}?referenced_by_count=none`;
       const body = await bodyOrMissing(get, path, "dispatch");
       if (body === null) return null;
       const status = field(body, "status");

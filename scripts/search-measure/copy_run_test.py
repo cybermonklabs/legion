@@ -255,7 +255,7 @@ class Dispatch:
             return {"markdown": self.documents[path.split("/")[-2]]}
         prefix = "/api/v1/issues/"
         assert path.startswith(prefix), path
-        issue, _, route = path.removeprefix(prefix).partition("/")
+        issue, _, route = path.removeprefix(prefix).removesuffix("?referenced_by_count=none").partition("/")
         known = issue in ("ACME-1", "ACME-2", "ACME-9", REFERENCE_SET_ISSUE)
         if not route:
             if not known:
@@ -1092,7 +1092,8 @@ class RefusalTest(CommandTest):
                     client = Dispatch()
                     self.assert_run_refused(spec("export", **{field: "ACME-404"}), "ACME-404: no such issue",
                                             client=client, estimate=estimate)
-                    self.assertEqual(client.calls, [f"/api/v1/issues/{issue}" for issue in issues])
+                    self.assertEqual(client.calls,
+                                     [f"/api/v1/issues/{issue}?referenced_by_count=none" for issue in issues])
 
     def test_a_refused_issue_read_keeps_its_status_and_message(self):
         client = Dispatch()
@@ -1106,7 +1107,7 @@ class RefusalTest(CommandTest):
         self.assertIn("Items: 40", self.out[0])
         self.assertIn("Restore seconds: 500", self.out[0])
         self.assertEqual(client.calls, [
-            "/api/v1/issues/ACME-2", "/api/v1/issues/ACME-1",
+            "/api/v1/issues/ACME-2?referenced_by_count=none", "/api/v1/issues/ACME-1?referenced_by_count=none",
             "/api/v1/search/coverage", "/api/v1/issues/ACME-1/artifacts",
             "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3",
             "/api/v1/issues/ACME-1/artifacts/embedder-rates-json/versions/3",
@@ -1118,7 +1119,8 @@ class RefusalTest(CommandTest):
         rows = {key: value for key, value in AZURE.items() if key != QUOTA}
         self.refused(spec(builds=[build(rows=rows)], rates_issue="ACME-1"), QUOTA, "--estimate", client=client)
         self.assertEqual(client.calls, [
-            "/api/v1/issues/ACME-2", "/api/v1/issues/ACME-1", "/api/v1/issues/ACME-1/artifacts",
+            "/api/v1/issues/ACME-2?referenced_by_count=none", "/api/v1/issues/ACME-1?referenced_by_count=none",
+            "/api/v1/issues/ACME-1/artifacts",
             "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3",
         ])
 
@@ -1484,7 +1486,7 @@ class KeywordAgreementTest(unittest.TestCase):
         ask = "00000000-0000-4000-8000-000000000003"
         doc = "00000000-0000-4000-8000-000000000001"
         comment = "00000000-0000-4000-8000-000000000002"
-        self.reads["/api/v1/issues/ACME-4"] = {"created_at": "2026-11-30T02:00:00Z"}
+        self.reads["/api/v1/issues/ACME-4?referenced_by_count=none"] = {"created_at": "2026-11-30T02:00:00Z"}
         stable = [hit("ask", ask), hit("issue", "ACME-4", 2)]
         copies = [{"id": "A001", "answered": True, "results": stable},
                   {"id": "A002", "answered": False, "results": []}]

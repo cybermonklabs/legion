@@ -140,7 +140,7 @@ class GateDispatch(DispatchFixture):
     def set_rows(self, rows):
         super().set_rows(rows)
         self.routes[f"/api/v1/issues/{CHANGE}/artifacts"] = []
-        self.routes[f"/api/v1/issues/{ITEM.split(':', 1)[1]}"] = {
+        self.routes[f"/api/v1/issues/{ITEM.split(':', 1)[1]}?referenced_by_count=none"] = {
             "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"}
 
 
@@ -190,7 +190,7 @@ class LeaveOutGateTest(unittest.TestCase):
         self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v1-jsonl-gz/versions/1"] = data(
             agent(prior, text="an older text"))
         cases_issue = "ACME-7"
-        self.client.routes[f"/api/v1/issues/{cases_issue}"] = {"key": cases_issue}
+        self.client.routes[f"/api/v1/issues/{cases_issue}?referenced_by_count=none"] = {"key": cases_issue}
         self.client.routes[f"/api/v1/issues/{cases_issue}/artifacts"] = [
             {"kind": "file", "slug": "ruling-cases-json", "name": "ruling-cases.json", "versions": [{"number": 1}]}]
         self.client.routes[f"/api/v1/issues/{cases_issue}/artifacts/ruling-cases-json/versions/1"] = json.dumps(

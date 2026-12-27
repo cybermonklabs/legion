@@ -123,10 +123,15 @@ class SetArtifacts:
         return None
 
 
+def issue_path(key):
+    """The read of an issue without the count of its backlinks."""
+    return f"/api/v1/issues/{quote(key, safe='')}?referenced_by_count=none"
+
+
 def require_issue(client, issue):
     """Check the issue itself: a missing issue can have an empty artifact listing."""
     try:
-        client.get(f"/api/v1/issues/{quote(issue, safe='')}")
+        client.get(issue_path(issue))
     except DispatchRefused as error:
         if error.status == 404:
             raise SetRefused(f"{issue}: no such issue") from error
@@ -140,7 +145,7 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
         key = pending.pop()
         if key in seen:
             continue
-        answer = client.get(f"/api/v1/issues/{quote(key, safe='')}")
+        answer = client.get(issue_path(key))
         seen.add(key)
         pending.extend(child["key"] for child in answer["children"] or [])
     return seen
@@ -223,6 +228,8 @@ class ItemReads:
         kind, _, identifier = key.partition(":")
         if kind not in self._routes or not identifier:
             raise SetRefused(f"{key}: unknown item key")
+        if kind == "issue":
+            return issue_path(identifier)
         return f"/api/v1/{self._routes[kind]}/{quote(identifier, safe='')}"
 
     def _cache_path(self, *parts):

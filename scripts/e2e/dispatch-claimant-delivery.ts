@@ -287,8 +287,8 @@ const claimedKey = String(claimed.key);
 await asSession(sessionP, "POST", issuePath(claimedKey, "/claim"), {}).catch((error: unknown) =>
   setupFailed(`claim of ${claimedKey} by ${sessionP}`, error)
 );
-const claimedIssue = (await asAgent(issuePath(claimedKey)).catch((error: unknown) =>
-  setupFailed(`read of ${claimedKey}`, error)
+const claimedIssue = (await asAgent(issuePath(claimedKey, "?referenced_by_count=none")).catch(
+  (error: unknown) => setupFailed(`read of ${claimedKey}`, error)
 )) as Json;
 const holder = ((claimedIssue.claim as Json | null)?.actor ?? null) as Json | null;
 console.log(
@@ -390,7 +390,7 @@ await runCase("unclaimed-issue", async () => {
     title: "Claimed by nobody",
   })) as Json;
   const key = String(issue.key);
-  const read = (await asAgent(issuePath(key))) as Json;
+  const read = (await asAgent(issuePath(key, "?referenced_by_count=none"))) as Json;
   note(
     `issue ${key} claim=${JSON.stringify(read.claim ?? null)} route=${JSON.stringify(read.route ?? null)}`
   );
@@ -447,7 +447,7 @@ await runCase("mention-failed-follower", async () => {
     title: "Asked about by session C",
   })) as Json;
   const key = String(issue.key);
-  const read = (await asAgent(issuePath(key))) as Json;
+  const read = (await asAgent(issuePath(key, "?referenced_by_count=none"))) as Json;
   note(
     `issue ${key} claim=${JSON.stringify(read.claim ?? null)} route=${JSON.stringify(read.route ?? null)}`
   );

@@ -415,7 +415,7 @@ capture() {
   fi
   for key in "${filed[@]}"; do
     mkdir -p "$dir/$key"
-    read_to "$dir/$key/issue.json" dispatch_get "issues/$key"
+    read_to "$dir/$key/issue.json" dispatch_get "issues/$key?referenced_by_count=none"
     read_to "$dir/$key/events.json" dispatch_events "$key"
     if [ "$1" != before ] || [ "$operation" = take-in ] || [ "$key" != "$issue_adopted" ]; then
       read_to "$dir/$key/steps.json" dispatch_steps "$key"

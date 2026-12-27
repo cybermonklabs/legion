@@ -243,7 +243,7 @@ def read_items(reader, wanted, slugs):
         done.add((kind, ident))
         quoted = urllib.parse.quote(ident)
         if kind == "issue":
-            read, error = reader.get("/api/v1/issues/" + quoted)
+            read, error = reader.get("/api/v1/issues/%s?referenced_by_count=none" % quoted)
         elif kind == "document":
             read, error = reader.get("/api/v1/artifacts/" + quoted)
         elif kind in ("comment", "ask", "message"):
@@ -499,7 +499,7 @@ def verify(args):
         if not args.base:
             continue
         if kind == "issue":
-            local = read_back("/api/v1/issues/" + quoted)
+            local = read_back("/api/v1/issues/%s?referenced_by_count=none" % quoted)
             if local is None:
                 continue
             for field, of in (("status", lambda r: r.get("status")), ("assignee", lambda r: r.get("assignee")),

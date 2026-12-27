@@ -366,7 +366,7 @@ m_done() {
 }
 
 
-left_backlog() { dispatch_get "issues/$1" | jq -e '.status != "backlog"' >/dev/null || rest; }
+left_backlog() { dispatch_get "issues/$1?referenced_by_count=none" | jq -e '.status != "backlog"' >/dev/null || rest; }
 
 
 
@@ -382,7 +382,7 @@ p_child_started_by_architect() {
     fail "the daemon wrote C1's todo ($start): P's architect asked the daemon to start it, and did not write it in Dispatch itself"
   grep -qxF "$(jq -r .actor.id <<<"$start")" <<<"$sessions" ||
     fail "C1's todo was written by $(jq -c .actor <<<"$start"), which is no session of P's architect ($(tr '\n' ' ' <<<"$sessions"))"
-  [ "$(dispatch_get "issues/$issue_c2" | jq -r .status)" = backlog ] || fail "C2 left backlog, which only the person moves it out of"
+  [ "$(dispatch_get "issues/$issue_c2?referenced_by_count=none" | jq -r .status)" = backlog ] || fail "C2 left backlog, which only the person moves it out of"
   note "P's architect wrote C1's todo: $start"
 }
 
@@ -399,7 +399,7 @@ p_own_task_ends() {
   [ -n "$started" ] || fail "P's own merge run records no start: $merge"
   fact p-own-merge-start "$started"
   record "$issue_p" | keep p-own-task-ends record.json >/dev/null
-  [ "$(dispatch_get "issues/$issue_c2" | jq -r .status)" = backlog ] || fail "C2 is no longer in backlog, so no child was open when P's own task ended"
+  [ "$(dispatch_get "issues/$issue_c2?referenced_by_count=none" | jq -r .status)" = backlog ] || fail "C2 is no longer in backlog, so no child was open when P's own task ended"
   note "P's own task merged ($merge), its merge run started at $started, while C2 stands in backlog"
 }
 

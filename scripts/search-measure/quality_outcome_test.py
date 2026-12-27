@@ -87,8 +87,8 @@ class OutcomeTest(unittest.TestCase):
             f"{self.artifacts}/{slug}/versions/1": data(
                 row, meta={**header(2, frozen=True), "judge_model": SET_MODEL}),
             "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
-            f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
-            "/api/v1/issues/ACME-1": {
+            f"/api/v1/issues/{REFERENCE_SET_ISSUE}?referenced_by_count=none": {"children": []},
+            "/api/v1/issues/ACME-1?referenced_by_count=none": {
                 "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"},
         })
         baseline = self.directory / "one.gz"

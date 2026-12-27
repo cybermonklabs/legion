@@ -450,7 +450,7 @@ type DispatchIssue = z.infer<typeof DispatchIssue>;
 async function issueOf(dispatch: StandinDispatch, key: string): Promise<DispatchIssue | Response> {
   const read = await dispatchRead(
     dispatch,
-    `/api/v1/issues/${encodeURIComponent(key)}`,
+    `/api/v1/issues/${encodeURIComponent(key)}?referenced_by_count=none`,
     DispatchIssue
   );
   if (!("refusal" in read)) return read.data;
