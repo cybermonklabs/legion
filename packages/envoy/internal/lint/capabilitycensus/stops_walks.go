@@ -4,7 +4,7 @@ import "github.com/sjawhar/envoy/internal/lint/internal/report"
 
 var depsReads = map[string]map[string]string{
 	"api.Deps.ResolveWriteDestinations": {
-		"api.closureBudget.Query":           "601d5ab16e869807",
+		"api.closureBudget.Query":           "5f72903054c4bbce",
 		"main.startupState.buildAppContext": "d2cd98e882d4d2f9",
 		"outbox.SelectWriteDestinations":    "908931eb02ac4731",
 		"outbox.loadCommentRecipients":      "ed4438c1e6862b74",
@@ -19,20 +19,20 @@ var depsReads = map[string]map[string]string{
 		"outbox.loadRootCommentAuthors":     "e9fca79933e3446f",
 		"outbox.loadThreadLeaves":           "92aa9db1510e0b19",
 		"outbox.loadThreadRecipients":       "9f05cbd950f5d496",
-		"refs.taggedQueryer.Query":          "0fa0e66583475b7d",
-		"store.Pool.Query":                  "ea7c709d8113548b",
-		"store.Pool.queryAtCut":             "95deeae77ca601a1",
-		"store.cutTx.Query":                 "1bffaf06f396acd3",
+		"refs.taggedQueryer.Query":          "bdba6d34b54e5696",
+		"store.Pool.Query":                  "bf94372cdd8be52e",
+		"store.Pool.queryAtCut":             "a30d6559a9f63bd7",
+		"store.cutTx.Query":                 "07acfd26b3b79588",
 	},
 	"api.Deps.ReferenceReadGate": {
 		"access.RecordedViewer":              "64b0d89f84709b81",
 		"api.WriteJSON":                      "998558016d113b90",
-		"api.closureBudget.QueryRow":         "60b0c4f39a98d47a",
+		"api.closureBudget.QueryRow":         "539ba26d35ed9ad4",
 		"api.displayTreeReader.fill":         "556d588b46260757",
 		"api.displayTreeReader.storedTrees":  "9697c0556ba28460",
 		"api.namedPeopleFilter.names":        "4a6cba88f385df09",
 		"api.projectNamedPeople":             "7dad55056562ab5e",
-		"api.server.humanWriteRecipients":    "0c6e2c463ca289b7",
+		"api.server.humanWriteRecipients":    "be984e806c061acd",
 		"api.server.recordedWriteRecipients": "d0cff589539f8a3c",
 		"api.server.visibleLostEdit":         "bd8967e5c113ff10",
 		"api.server.writeHandlerError":       "fa805812d9226049",
@@ -45,15 +45,15 @@ var depsReads = map[string]map[string]string{
 		"api.writeRecipientWriter.writeJSON": "04952f15f2a5c9df",
 		"api.writeVersionedError":            "39ea39fbb0042cda",
 		"graphstore.ScopeOf":                 "1fdea350875993aa",
-		"refs.taggedQueryer.QueryRow":        "8205710dd3314eb4",
+		"refs.taggedQueryer.QueryRow":        "0f12337883cf8f29",
 		"routes.router.answerAPIV1Ended":     "d790d64ccd1a9aac",
 		"routes.router.gateAPIV1Member":      "ad14bb14a9f36f08",
-		"store.Pool.Query":                   "ea7c709d8113548b",
-		"store.Pool.QueryRow":                "579413e0a6769a12",
-		"store.Pool.queryAtCut":              "95deeae77ca601a1",
-		"store.Pool.queryRowAtCut":           "344827b5ebab30c6",
-		"store.cutTx.Query":                  "1bffaf06f396acd3",
-		"store.cutTx.QueryRow":               "fe7a9a339f077e56",
+		"store.Pool.Query":                   "bf94372cdd8be52e",
+		"store.Pool.QueryRow":                "9ee6db83bf0751f0",
+		"store.Pool.queryAtCut":              "a30d6559a9f63bd7",
+		"store.Pool.queryRowAtCut":           "97ef77374ac79820",
+		"store.cutTx.Query":                  "07acfd26b3b79588",
+		"store.cutTx.QueryRow":               "bacaab4f6bd3414e",
 		"texttrees.Table.ReadKeys":           "a4551d4a013e2b48",
 	},
 }
@@ -355,7 +355,7 @@ var unfollowedCalls = map[string]CarryEntry{
 		"decideServiceToken and addChangedToRefusals return, each of which calls the handler it is handed; routeContext, addChangedToRefusals " +
 		"and compressAnswers each wrap it in a literal that calls it with the request, and every walk enters each route's handler, each " +
 		"layer's wrap and each of those literals from the function that declares it"},
-	"api.server.writeMarksIn": {Code: "6c7ca816babbda9b", Reason: "step is each markStep its caller collected from planMarkWrite " +
+	"api.server.writeMarksIn": {Code: "9da03e068dafd55c", Reason: "step is each markStep its caller collected from planMarkWrite " +
 		"(v2_me.go): a literal planMarkWrite declares itself, or one that planThreadMark or planAskMark declares and planMarkWrite " +
 		"returns (planMessageMark returns none), and every walk enters each from the function that declares it, which planMarkWrite calls"},
 	"inbox.scanPage": {Code: "332671d20111bed1", Reason: "part.into is a literal the local ofAsk or ofReply returns, or ofIndex returns " +
@@ -527,25 +527,25 @@ var builtReads = map[SiteKey]BuiltRead{
 			"exists subselects (issue_visibility.go, sight.go), a column of the same select. asof.sqlList uses strings.ReplaceAll to double every single " +
 			"quote before enclosing each value in quotes and joining its literal list; inboxsql.DocumentRolePredicate adds a dot to its alias, a " +
 			"constant each caller hands it (inboxsql.AliasedVerificationRole and aliasedPlanRole hand \"a\"), so these leaves cannot add SQL outside a read",
-		Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, documentRoleAliasLeaf}},
-	{Function: "events.OpenedEventIDs", Form: "Query", Ordinal: 1}: {Code: "24d7946552e859bb",
-		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, cutLiteralLeaf}},
-	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "09a596e2130056b4",
-		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, cutLiteralLeaf}},
+		Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, sqlListValueLeaf, documentRoleAliasLeaf}},
+	{Function: "events.OpenedEventIDs", Form: "Query", Ordinal: 1}: {Code: "61f3caf1150716eb",
+		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, sqlListValueLeaf, cutLiteralLeaf}},
+	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "f26a849f0b20fe1b",
+		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, sqlListValueLeaf, cutLiteralLeaf}},
 	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "68eebbbbc895798d",
 		Reason: "at a cut, it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksAtCutFor writes, which " +
 			"openApprovalAsksAtCutStatement holds (reviews.go), or inboxsql.GateOpenAsksAtCut, that select after GateArtifactsTerms (gates.go), " +
 			"whose latest reviews docs.CurrentReviewAuthoritySQL, a constant, filters. " +
 			"asof.sqlList doubles single quotes with strings.ReplaceAll before enclosing each event type in quotes and joining its literal list; " +
 			"inboxsql.DocumentRolePredicate adds a dot to its callers' constant alias, so these leaves cannot add SQL outside a read",
-		Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, documentRoleAliasLeaf}},
+		Leaves: []string{sqlListLeaf, sqlListReplaceLeaf, sqlListValueLeaf, documentRoleAliasLeaf}},
 	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "25fdc533c9be1935",
 		Reason: "it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksFor writes, which " +
 			"openApprovalAsksStatement holds (reviews.go), or inboxsql.GateOpenAsks, that select after GateArtifactsTerms (gates.go), whose " +
 			"latest reviews docs.CurrentReviewAuthoritySQL, a constant, filters. " +
 			"inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text is a select whatever that leaf holds",
 		Leaves: []string{documentRoleAliasLeaf}},
-	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "f8272f79fc13eef5",
+	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "f4f9de2cbb2010f4",
 		Reason: "it reads the asks of an issue, a document or a thread page: the select of inboxsql.AskReadColumns from inboxsql.AskReadFrom " +
 			"(inbox/inboxsql/asks.go) each readerIssueAsksQuery and readerArtifactAsksQuery variable (asks.go), the open and answered ones with " +
 			"asks.NodeStateOf's state, documentIssueAsksQuery's select of the issue's asks of one document, filtered by asks.NodeStateOf's state " +
@@ -556,11 +556,13 @@ var builtReads = map[SiteKey]BuiltRead{
 			"through graphstore's author SQL helpers, and notStaleOfLiteralKind's true or StaleSQL's exists over standingWalkSQL's recursive select " +
 			"and CurrentFarEndSQL. StoredKindOf returns either the registered literal storedKind (`block`, set only by storedAsBlock) or its kind " +
 			"input, and storedKindSQL wraps a kind expression in a CASE over registrySQL.storedRewrites, which deriveRegistryLists builds from " +
-			"registered literal `when '<kind>' then '<stored>'` arms. store.QuoteLiteral doubles single quotes before store.QuoteLiterals joins " +
-			"the quoted standing kinds into an IN list. commentStepTests supplies only these predicates to commentScopeWalk's select columns and " +
-			"where clauses. The explicit suppliers pin the concrete returned SQL construction behind the callback and multi-result leaves. " +
-			"asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants. The opaque registry-field inputs are held by " +
-			"this literal-kind construction reason rather than declaration pins; no hard dependency-proof failure is admitted",
+			"`when '<kind>' then '<stored>'` arms. That leaf remains read-only for every registered kind without a single quote; its stored kind " +
+			"is the fixed `block` literal. Every SQL use of standingKinds, assigned only by init, passes through store.QuoteLiterals, which " +
+			"doubles single quotes, so any standing kind remains a literal in an IN list. commentStepTests supplies only these predicates to " +
+			"commentScopeWalk's select columns and where clauses. " +
+			"The explicit suppliers pin the concrete returned SQL construction behind the callback and multi-result leaves. " +
+			"asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants. The registry-field leaf is justified by " +
+			"these literal-kind constraints, not by a pin of every registry entry",
 		Functions: []string{
 			dispatchPath + "/refs.scopeVisibility.and",
 			dispatchPath + "/refs.scopeVisibility.of",
@@ -572,9 +574,14 @@ var builtReads = map[SiteKey]BuiltRead{
 			"parameter 0 of " + dispatchPath + "/refs.VisibleKind, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
 			"parameter 1 of " + dispatchPath + "/refs.VisibleKind, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
 			"parameter 2 of " + dispatchPath + "/refs.VisibleKind, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 0 of " + dispatchPath + "/refs.scopeVisibility.and, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 1 of " + dispatchPath + "/refs.scopeVisibility.and, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 0 of " + dispatchPath + "/refs.scopeVisibility.of, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
+			"parameter 1 of " + dispatchPath + "/refs.scopeVisibility.of, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give",
 			"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList",
 			quoteLiteralsLeaf,
 			quoteLiteralReplaceLeaf,
+			quoteLiteralsValueLeaf,
 			"the call visible in " + dispatchPath + "/refs.scopeVisibility.and",
 			"the call visible in " + dispatchPath + "/refs.scopeVisibility.of",
 			"the field " + dispatchPath + "/refs.nodeVisibility.storedKind, which a function of the module stores into in " + dispatchPath + "/refs.StoredKindOf",
@@ -582,7 +589,7 @@ var builtReads = map[SiteKey]BuiltRead{
 			"the local commentVisible, which a result of a call gives in " + dispatchPath + "/refs.commentScopeWalk",
 			"the local specVisible, which a result of a call gives in " + dispatchPath + "/refs.commentScopeWalk",
 		}},
-	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "113ecc2554b22a1c",
+	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "b8999586b381d515",
 		Reason: "it counts the edges into each asked ask: a select of the count backlink_counts stores for each ask whose row is exact, and, behind a " +
 			"filter on the stored rows, the live count backlinkCountStatement builds for every other (keptAskCountStatementWith, kept_counts.go), a " +
 			"select of to_id, count(*) over the union of the arms backlinkTargetArms builds (backlinkCountSQL), each a select backlinkArm.sql, " +
@@ -594,14 +601,20 @@ var builtReads = map[SiteKey]BuiltRead{
 			"hold only declared backlinkArms keys and ItemKind.tables/ItemKind.BlockKind constants. The arm where, kept and held locals append only " +
 			"declared arm predicates, rowNamesNoNode, projectionCarries, blockRefCarries, liveVisibleNode and item block_refs selects; mentionBacklinkArms' " +
 			"local arm closure builds selects over block_refs and itemBlockLinks; authorOnlyGate's admitted local is QuoteLiterals(graphstore.AuthorOnlyKinds()) " +
-			"from storeAdmitsAuthor's OnceValues; and registrySQL.credentialCompared/storedRewrites come from deriveRegistryLists' quoted literal kind " +
-			"lists and CASE rewrite arms. The stored select's where clause joins the checks keptAskCountStatementWith appends with and: its own predicates, " +
+			"from storeAdmitsAuthor's OnceValues. Every SQL use of standingKinds, assigned only by init, passes through store.QuoteLiterals, " +
+			"so any standing kind remains a literal and cannot add a write, lock or statement. registrySQL.credentialCompared is read-only for " +
+			"any registered kind because store.QuoteLiterals " +
+			"escapes it; registrySQL.storedRewrites remains read-only for any registered kind without a single quote, because deriveRegistryLists " +
+			"puts that kind and its fixed `block` storage kind into CASE arms without escaping the kind. The stored select's where clause joins " +
+			"the checks keptAskCountStatementWith appends with and: its own predicates, " +
 			"the definition's sha256 hex digest in quotes (keptAskCountDefinition) and the storage identity keptCountStorage's package initializer builds " +
-			"through store.StorageIdentity.SQL and keptCountTriggers; its select list adds keptReaderCount's parts, each a coalesce of the row's delta at " +
+			"through store.StorageIdentity.SQL and keptCountTriggers. keptCountedRelations contains table names of this build without a single " +
+			"quote; keptCountStorage places them in to_regclass's quoted literals without escaping them. Its other lists pass through " +
+			"store.QuoteLiterals. Its select list adds keptReaderCount's parts, each a coalesce of the row's delta at " +
 			"a key's position (part); for several asks strings.ReplaceAll puts a sub-select of the missing asks where the live statement binds any($1); " +
 			"and the pending rows' expansion (keptPendingReach, kept_counts_worker.go) joins with union all the selects it lists and those it builds from " +
-			"each item kind's tables, constants of ItemKind.tables. Opaque IIFE, OnceValue, registry, arm-field and item-kind inputs are held by " +
-			"these concrete SELECT/literal/hex construction reasons rather than declaration pins; no hard dependency-proof failure is admitted. " +
+			"each item kind's tables, constants of ItemKind.tables. Opaque IIFE, OnceValue, registry, arm-field and item-kind inputs are justified " +
+			"by these SELECT/literal/hex construction constraints, not by a proof of their initialization stores. " +
 			"Around it, store.QueueStatementTimeout queues the batch's transaction-local statement_timeout bound and its restore (Census.ParamSent)",
 		Functions: []string{
 			dispatchPath + "/refs.heldByABlock",
@@ -626,6 +639,7 @@ var builtReads = map[SiteKey]BuiltRead{
 			"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.keptAskCountStatementWith",
 			"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.keptPendingReach",
 			quoteLiteralsLeaf,
+			quoteLiteralsValueLeaf,
 			"strings.Join of a slice that is no literal in " + dispatchPath + "/store.StorageIdentity.SQL",
 			"the call (func() string literal) in " + dispatchPath + "/refs.keptCountStorage",
 			"the call arm in " + dispatchPath + "/refs.mentionBacklinkArms",
@@ -633,6 +647,7 @@ var builtReads = map[SiteKey]BuiltRead{
 			"the call len in " + dispatchPath + "/store.StorageIdentity.SQL",
 			"the call part in " + dispatchPath + "/refs.keptReaderCount",
 			"the call rewrite in " + dispatchPath + "/refs.backlinkCountStatement",
+			"the call rewrite, which may change the local string collection excludeKinds in " + dispatchPath + "/refs.backlinkCountStatement",
 			"the call rows in " + dispatchPath + "/refs.backlinkTarget.readOnce",
 			"the call strings.ReplaceAll in " + dispatchPath + "/refs.keptAskCountStatementWith",
 			quoteLiteralReplaceLeaf,
@@ -682,8 +697,10 @@ const (
 	dispatchPath            = "github.com/sjawhar/envoy/internal/dispatch"
 	sqlListLeaf             = "strings.Join of a slice that is no literal in " + dispatchPath + "/asof.sqlList"
 	sqlListReplaceLeaf      = "the call strings.ReplaceAll in " + dispatchPath + "/asof.sqlList"
+	sqlListValueLeaf        = "the local value, which the body assigns as the census cannot follow in " + dispatchPath + "/asof.sqlList"
 	quoteLiteralsLeaf       = "strings.Join of a slice that is no literal in " + dispatchPath + "/store.QuoteLiterals"
 	quoteLiteralReplaceLeaf = "the call strings.ReplaceAll in " + dispatchPath + "/store.QuoteLiteral"
+	quoteLiteralsValueLeaf  = "the local value, which the body assigns as the census cannot follow in " + dispatchPath + "/store.QuoteLiterals"
 	documentRoleAliasLeaf   = "the parameter alias, which the body assigns in " + dispatchPath + "/inbox/inboxsql.DocumentRolePredicate"
 	cutLiteralLeaf          = "the call c.t.Format in " + dispatchPath + "/asof.Cut.String"
 	openedEventIDsRead      = "it reads the lowest event id of each ask's opening events at the cut: a select over asof.AskEventsAtCut (identity.go). " +
@@ -764,6 +781,11 @@ var depsCalls = map[SiteKey]Call{
 	},
 	{Function: "api.server.proposedCloseBasis", Form: "HeadsAttributedTo", Ordinal: 1}: {
 		Followed: []string{"delivery.Attributor.HeadsAttributedTo"}, Reason: attributorHeadsReason + "headsAttributedAfterRead, as a proposed basis is passed)",
+	},
+	{Function: "api.server.prepareResultCarry", Form: "SharedPullRequestHeadRepo", Ordinal: 1}: {
+		Followed: []string{"delivery.Attributor.SharedPullRequestHeadRepo"},
+		Reason: "Attributor is a *delivery.Attributor, built by NewDeps, so the call runs its stored-head pair read through HeadsAttributedTo " +
+			"on the queryer it is handed; it neither fetches a pull request nor records attribution",
 	},
 }
 

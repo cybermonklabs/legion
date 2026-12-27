@@ -396,7 +396,7 @@ func (r *run) holdFaults(code *builtCode) []finding {
 		now := map[string][]string{}
 		unpinnable := map[string]bool{}
 		for n := range held {
-			hash := r.entryCode(code, n)
+			hash := r.sendingCode(code, n)
 			if hash == "" {
 				unpinnable[n.name] = true
 			} else if !slices.Contains(now[n.name], hash) {
@@ -437,9 +437,13 @@ func (r *run) holdFaults(code *builtCode) []finding {
 }
 
 func (r *run) pinFault(code *builtCode, check, entry, function string, named []*node, pin string) (finding, bool) {
+	return r.pinFaultOf(func(n *node) string { return r.sendingCode(code, n) }, check, entry, function, named, pin)
+}
+
+func (r *run) pinFaultOf(codeOf func(*node) string, check, entry, function string, named []*node, pin string) (finding, bool) {
 	var now []string
 	for _, n := range named {
-		if hash := r.entryCode(code, n); hash != "" && !slices.Contains(now, hash) {
+		if hash := codeOf(n); hash != "" && !slices.Contains(now, hash) {
 			now = append(now, hash)
 		}
 	}
@@ -460,7 +464,8 @@ func (r *run) pinFaults(code *builtCode) []finding {
 		if len(named) == 0 {
 			return
 		}
-		if found, stale := r.pinFault(code, checkCarry, table+" "+entry, function, named, pin); stale {
+		own := func(n *node) string { return r.entryCode(code, n) }
+		if found, stale := r.pinFaultOf(own, checkCarry, table+" "+entry, function, named, pin); stale {
 			faults = append(faults, found)
 		}
 	}
@@ -491,6 +496,19 @@ func (r *run) pinFaults(code *builtCode) []finding {
 }
 
 func (r *run) entryCode(code *builtCode, n *node) string {
+	return r.entryCodeWith(code, n, code.ownCode)
+}
+
+func (r *run) sendingCode(code *builtCode, n *node) string {
+	return r.entryCodeWith(code, n, func(name string) string {
+		if databaseMethod(name) {
+			return code.declaredCode(name)
+		}
+		return code.sendingCode(name)
+	})
+}
+
+func (r *run) entryCodeWith(code *builtCode, n *node, namedCode func(string) string) string {
 	if n.lit != nil || n.fn != nil && n.fn.Function.Name == "" {
 		return r.c.literalCode(n)
 	}
@@ -502,25 +520,16 @@ func (r *run) entryCode(code *builtCode, n *node) string {
 		}
 		name = program.TextName(fn)
 	}
-	if fn != nil && fn.Signature().Recv() != nil && types.IsInterface(fn.Signature().Recv().Type()) {
-		receiver := namedOf(fn.Signature().Recv().Type())
-		if receiver != nil && receiver.Obj().Parent() == fn.Pkg().Scope() {
-			if _, found := code.funcs[name]; found && code.ownCode(name) == "" {
-				return ""
-			}
-			if _, found := code.hashes[name]; found && code.ownCode(name) == "" {
-				return ""
-			}
-		}
-		return linesHash(map[string]bool{"interface " + types.ObjectString(fn, nil): true})
-	}
 	if _, found := code.funcs[name]; found {
-		return code.ownCode(name)
+		return namedCode(name)
 	}
 	if _, found := code.hashes[name]; found {
-		return code.ownCode(name)
+		return namedCode(name)
 	}
-	return ""
+	if fn == nil || fn.Signature().Recv() == nil || !types.IsInterface(fn.Signature().Recv().Type()) {
+		return ""
+	}
+	return linesHash(map[string]bool{"interface " + types.ObjectString(fn, nil): true})
 }
 
 func (c *checker) declaredFunc(name string) *types.Func {
@@ -545,13 +554,7 @@ func (c *checker) declaredFunc(name string) *types.Func {
 					if !types.IsInterface(receiver) {
 						receiver = types.NewPointer(receiver)
 					}
-					selected, index, _ := types.LookupFieldOrMethod(receiver, true, pkg, method)
-					if len(index) == 1 {
-						if fn, ok := selected.(*types.Func); ok && fn.Signature().Recv() != nil &&
-							types.Identical(namedOf(fn.Signature().Recv().Type()), namedOf(declared.Type())) {
-							object = fn
-						}
-					}
+					object, _, _ = types.LookupFieldOrMethod(receiver, true, pkg, method)
 				}
 			}
 			if fn, ok := object.(*types.Func); ok {

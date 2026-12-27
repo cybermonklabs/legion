@@ -33,8 +33,8 @@ var walkStops = map[string]WalkStop{
 		"and commit reads, the branch's commits, the check states it moves to a head's new key, the effects it applies once (applied_deliveries), and the " +
 		"owner locks and events that record them", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
-		"delivery.upsertHeadRow":                                              "486f9fb8a09e2700",
-		"delivery.upsertPullRequestHeadInTx":                                  "9be41caef91bdec4",
+		"delivery.upsertHeadRow":                                              "bc37efe27c946194",
+		"delivery.upsertPullRequestHeadInTx":                                  "ab4658bcc019f175",
 		"events.Broker.QueueAppendWithLogins":                                 "672cb24eaa3d6606",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
 		"store.QueueLockWait":                                                 "575a5370f31c4a60",
@@ -601,7 +601,7 @@ var writerReads = map[string]WriterRead{
 		"those, and every key where that read fails. So a row it reads adds nothing to the answer, and the refusal writeStatusChangeRefusal " +
 		"writes keeps the handed error's code",
 		Beneath: map[string]string{"api.projectIssueKeyFields": "37b0a10e0d25782c", "api.hiddenIssueKeys": "98c47ef4d55d429f",
-			"api.seenIssueKeys": "a57651cedcaef459"}},
+			"api.seenIssueKeys": "5b87a343d3f73b2e"}},
 	"api.displayTreeReader.storedTrees": {Code: "9697c0556ba28460", Reason: "it reads only the stored display trees of the texts its caller " +
 		"hands the reader, each by the text's own sum and mode at the current display parser version (texttrees.Table.ReadKeys of text_trees, " +
 		"the cache of a text's rendering), and nothing for a reader that is primed or holds no server: the reader shapeBuilt makes " +
@@ -619,8 +619,8 @@ var writerReads = map[string]WriterRead{
 		"(namedPeopleFilter.names). The failure of any of these reads marks the recipients unknown (Known false) and refuses nothing, and the " +
 		"error it hands writeHandlerError is json.Marshal's (Census.Sites' entry of it), no read's. So what it reads decides no refusal, is read " +
 		"for no refusal a writer writes, and adds to a success answer only the recipients of the caller's own write",
-		Beneath: map[string]string{"api.server.writeRecipients": "618112ca8faf22d7", "api.server.recordedWriteRecipients": "1abf624a66405140",
-			"api.server.humanWriteRecipients": "44d036b5de7197fe", "access.RecordedViewer": "0ae3e990f5b6c325",
+		Beneath: map[string]string{"api.server.writeRecipients": "618112ca8faf22d7", "api.server.recordedWriteRecipients": "d0cff589539f8a3c",
+			"api.server.humanWriteRecipients": "be984e806c061acd", "access.RecordedViewer": "64b0d89f84709b81",
 			"api.namedPeopleFilter.names": "4a6cba88f385df09", "api.projectNamedPeople": "7dad55056562ab5e"}},
 }
 
@@ -690,7 +690,7 @@ var builtStops = map[string]map[string]string{
 	"access.Resolve": {"1807440d847cf45a": "its FROM is one VALUES row, the credential, cross joined to a lateral select whose WITH reads one " +
 		"viewer row from selects with no FROM, and whose select over viewer, left-joined to projects, groups by viewer's columns alone, so it " +
 		"answers one row"},
-	"api.heldV2": {"6f1449ceed1a182b": "each statement its callers hand it is select exists (…) with no FROM, which answers one row; an id " +
+	"api.heldV2": {"66c378a22f8b3b13": "each statement its callers hand it is select exists (…) with no FROM, which answers one row; an id " +
 		"that is no uuid, or one ctx marks hidden (hidesID), is not read"},
 	"access.RecordedViewer": {"64b0d89f84709b81": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
@@ -706,7 +706,7 @@ var builtStops = map[string]map[string]string{
 	"refs.IssueAncestors":     {"34fdcfe0a413e4e5": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
 	"api.sameProjectAncestors": {"8f1694bac7b961ab": "its select has no FROM, only sameProjectAncestorsTerm's scalar subselect, " +
 		"coalesce(array_agg(key order by depth), '{}') over the recursive WITH with no GROUP BY, an aggregate, so it answers one row"},
-	"api.legionManagedStatusBy": {"7c3a03bde8962d07": "each statement its callers hand it, legionManagedStatusSQL and the claim's walk " +
+	"api.legionManagedStatusBy": {"3bffabb98f5a9bd5": "each statement its callers hand it, legionManagedStatusSQL and the claim's walk " +
 		"(claimWalkStatement, which only a test makes another), selects exists (…) over a recursive WITH with no FROM at its top, which answers one row"},
 	"api.readChildStatusScope": {"508075cab9d62b44": "its statement, childStatusScopeSQL, selects from root cross joined to a lateral holder read: " +
 		"root's max(depth) and the holder's bool_or and array_agg have no GROUP BY, so each answers one row over no rows too and their cross join answers one row"},

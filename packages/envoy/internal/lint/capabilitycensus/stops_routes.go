@@ -191,9 +191,9 @@ var architectureImportUnread = map[string]string{
 	"store.WriteBatch.Send":                                         "e1fbc8c3fdcdfc9a",
 	"store.argumentReleaser.TraceRelease":                           "ab08b7549859ae36",
 	"the function literal #1 in store.WriteBatch.QueueLockWait":     "40008c8346333a9e",
-	"the function literal #1 in store.ensureTextTreePartitionInTx":  "9e01f3077a34897e",
-	"the function literal #1 in store.guardedDropTextTreePartition": "4e411d4f94744f66",
-	"the function literal #1 in store.withTextTreePartitionKey":     "63bdaf924fbb7bb1",
+	"the function literal #1 in store.ensureTextTreePartitionInTx":  "5f38a3166d36c9ef",
+	"the function literal #1 in store.guardedDropTextTreePartition": "20641a6f2beffbac",
+	"the function literal #1 in store.withTextTreePartitionKey":     "96b8174d6317f2d0",
 }
 
 var runOnlyWrites = map[string]RouteStop{

@@ -22,7 +22,7 @@ const maxBuiltTexts = 1024
 func (w *writesWalk) unread(statement writeStatement, at reading) {
 	const unread = "it sends a statement whose SQL the census cannot read, so it cannot tell it from a write"
 	entry, named := w.table.BuiltReads[statement.key]
-	built := w.builder(statement, entry.Functions, entry.Uncalled)
+	built := w.builder(statement, entry.Functions)
 	if !named {
 		advice := "name the statement with a constant"
 		if built.read && built.hash != "" && len(built.others) == 0 && len(built.writes) == 0 {
@@ -121,11 +121,11 @@ type builtKey struct {
 	functions string
 }
 
-func (w *writesWalk) builder(statement writeStatement, functions, uncalled []string) builtText {
+func (w *writesWalk) builder(statement writeStatement, functions []string) builtText {
 	if w.c.code == nil {
-		w.c.code = newBuiltCodeWithBoundaries(w.c.prog, w.c.collectionBoundaries)
+		w.c.code = newBuiltCode(w.c.prog)
 	}
-	code := w.c.code.underConditions(w.c.code.collectionConditions(uncalled, w.table.Seams))
+	code := w.c.code
 	key := builtKey{site: statement.key, functions: strings.Join(functions, "\n")}
 	if built, ok := code.built[key]; ok {
 		return built
@@ -136,10 +136,6 @@ func (w *writesWalk) builder(statement writeStatement, functions, uncalled []str
 }
 
 func (w *writesWalk) build(code *builtCode, statement writeStatement, functions []string) builtText {
-	return w.buildUnder(code, statement, functions, code.conditions)
-}
-
-func (w *writesWalk) buildUnder(code *builtCode, statement writeStatement, functions []string, conditions []program.ProofCondition) builtText {
 	fn := code.funcs[textName(statement.fn)]
 	if fn == nil || statement.fn.fn == nil {
 		return builtText{}
@@ -154,30 +150,26 @@ func (w *writesWalk) buildUnder(code *builtCode, statement writeStatement, funct
 			continue
 		}
 		lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
-		sources := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
-		others, _ := code.followSourcesUnder(fn, sent.Text, lines, sources, false, conditions)
-		built := builtText{read: true, others: others, in: fn, text: &sent.Text}
-		if !code.statementCodeUnder(fn, lines, conditions) {
+		built := builtText{read: true, others: code.follow(fn, sent.Text, lines), in: fn, text: &sent.Text}
+		if code.sendingCode(fn.Name) == "" {
 			lines[""] = true
 			built.others = append(built.others, "the function "+fn.Name+", whose dependencies the census cannot pin")
 		}
 		for _, name := range functions {
 			if pinned := code.funcs[name]; pinned != nil {
 				lines["func "+pinned.Name+" "+pinned.Code] = true
-				sources["func "+pinned.Name+" "+pinned.Code] = true
-				if !code.statementCodeUnder(pinned, lines, conditions) {
+				if code.sendingCode(pinned.Name) == "" {
 					lines[""] = true
 					built.others = append(built.others, "the function "+pinned.Name+", whose dependencies the census cannot pin")
 				}
-				others, unpinned := code.followSourcesUnder(pinned, program.Text{Kind: program.TextAll, Of: returnedTexts(pinned)}, lines, sources, true, conditions)
+				others, unpinned := code.followFrom(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines, true)
 				built.others = append(built.others, others...)
 				if len(unpinned) > 0 {
 					lines[""] = true
 				}
 			} else if hash, found := code.hashes[name]; found {
 				lines["func "+name+" "+hash] = true
-				sources["func "+name+" "+hash] = true
-				if code.ownCodeUnder(name, conditions) == "" {
+				if code.sendingCode(name) == "" {
 					lines[""] = true
 					built.others = append(built.others, "the function "+name+", whose dependencies the census cannot pin")
 				}
@@ -186,7 +178,7 @@ func (w *writesWalk) buildUnder(code *builtCode, statement writeStatement, funct
 			}
 		}
 		built.hash = linesHash(lines)
-		for line := range sources {
+		for line := range lines {
 			kind, rest, _ := strings.Cut(line, " ")
 			name, _, _ := strings.Cut(rest, " ")
 			var pieces []string
@@ -195,24 +187,20 @@ func (w *writesWalk) buildUnder(code *builtCode, statement writeStatement, funct
 			case kind == "func" && code.funcs[name] != nil:
 				held := code.funcs[name]
 				pieces = held.Pieces
-				elsewhere := slices.Concat(held.Calls, held.Built)
+				elsewhere := slices.Clone(held.Built)
 				for _, sent := range held.Sent {
 					elsewhere = append(elsewhere, sent.Text)
 				}
-				placed = placedPieces(returnedTexts(held), elsewhere)
-			case kind == "decl":
-				if declared, _, _ := code.effectiveDeclaration(name); declared != nil {
-					pieces = declared.Pieces
-					placed = placedPieces([]program.Text{declared.Value}, nil)
-				}
+				placed = placedPieces(held.Returns, elsewhere, held.Calls...)
+			case kind == "decl" && code.decls[name] != nil:
+				pieces = code.decls[name].Pieces
+				placed = placedPieces([]program.Text{code.decls[name].Value}, nil)
 			case kind == "map" && code.maps[name] != nil:
 				pieces = code.maps[name].Pieces
 			case kind == "field":
 				for _, literal := range code.fields[name] {
 					pieces = append(pieces, sqltext.Collapse(literal.Text))
 				}
-			case kind == "literal":
-				pieces = []string{rest}
 			}
 			for _, piece := range pieces {
 				built.pieces = append(built.pieces, piece)
@@ -237,28 +225,6 @@ func (w *writesWalk) buildUnder(code *builtCode, statement writeStatement, funct
 	return builtText{}
 }
 
-func returnedTexts(fn *program.TextFunc) []program.Text {
-	if len(fn.Results) == 0 {
-		return fn.Returns
-	}
-	var texts []program.Text
-	count := 0
-	for _, result := range fn.Results {
-		if len(result) > 0 {
-			texts = result
-			count += len(result)
-		}
-	}
-	if count == len(texts) {
-		return texts
-	}
-	texts = make([]program.Text, 0, count)
-	for _, result := range fn.Results {
-		texts = append(texts, result...)
-	}
-	return texts
-}
-
 func pieceTakes(piece string) bool {
 	scanned := false
 	for _, reading := range pieceReadings(piece) {
@@ -274,12 +240,13 @@ func pieceTakes(piece string) bool {
 	return !scanned
 }
 
-func placedPieces(texts, elsewhere []program.Text) map[string]bool {
+func placedPieces(texts, elsewhere []program.Text, calls ...program.TextCallGraph) map[string]bool {
 	var shallow []string
 	deep := map[string]bool{}
 	readable := true
-	var visit func(text program.Text, top bool)
-	visit = func(text program.Text, top bool) {
+	var visit func(text program.Text, top bool, nodes []program.Text)
+	visit = func(text program.Text, top bool, nodes []program.Text) {
+		text = program.ResolveText(text, nodes)
 		switch text.Kind {
 		case program.TextOther, program.TextCycle, program.TextDeps:
 			readable = false
@@ -291,12 +258,12 @@ func placedPieces(texts, elsewhere []program.Text) map[string]bool {
 			}
 		}
 		for _, each := range text.Of {
-			visit(each, top && (text.Kind == program.TextJoin || text.Kind == program.TextAll))
+			visit(each, top && (text.Kind == program.TextJoin || text.Kind == program.TextAll), nodes)
 		}
 	}
 	var rendered []string
 	for _, text := range texts {
-		visit(text, true)
+		visit(text, true, nil)
 		each, ok := shallowTexts(text)
 		if !ok {
 			return nil
@@ -304,7 +271,10 @@ func placedPieces(texts, elsewhere []program.Text) map[string]bool {
 		rendered = append(rendered, each...)
 	}
 	for _, text := range elsewhere {
-		visit(text, false)
+		visit(text, false, nil)
+	}
+	for _, call := range calls {
+		visit(call.Text, false, call.Nodes)
 	}
 	if !readable {
 		return nil
@@ -608,16 +578,19 @@ func ends(joined string) (text string) {
 }
 
 type renderFrame struct {
-	fn     *program.TextFunc
-	args   []program.Text
-	caller *renderFrame
-	depth  int
+	fn          *program.TextFunc
+	args        []program.Text
+	caller      *renderFrame
+	nodes       []program.Text
+	depth       int
+	declaration bool
 }
 
 func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 	if r.more {
 		return r.read.part()
 	}
+	text = program.ResolveText(text, at.nodes)
 	switch text.Kind {
 	case program.TextConst:
 		return r.read.of(text.Name)
@@ -628,15 +601,15 @@ func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 		if callee == nil || at.depth > 32 {
 			return r.read.part()
 		}
-		entered := &renderFrame{fn: callee, args: text.Of, caller: at, depth: at.depth + 1}
-		var texts T
+		entered := &renderFrame{fn: callee, args: text.Of, caller: at, depth: at.depth + 1, declaration: at.declaration}
 		returns := callee.Returns
 		if text.Result != 0 {
-			if text.Result < 1 || text.Result > len(callee.Results) || callee.Results[text.Result-1] == nil {
+			if !at.declaration || text.Result < 1 || text.Result > len(callee.Results) || callee.Results[text.Result-1] == nil {
 				return r.read.part()
 			}
 			returns = callee.Results[text.Result-1]
 		}
+		var texts T
 		for _, returned := range r.reached(entered, returns) {
 			texts = r.union(texts, r.render(entered, returned))
 		}
@@ -667,6 +640,7 @@ func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 
 func (r *renderer[T]) reached(at *renderFrame, alternatives []program.Text) []program.Text {
 	refuted := func(each program.Text) bool {
+		each = program.ResolveText(each, at.nodes)
 		return slices.ContainsFunc(each.When, func(guard program.TextGuard) bool {
 			if guard.Param < 0 {
 				return true
@@ -688,13 +662,13 @@ func (r *renderer[T]) decl(name string) T {
 	if texts, ok := r.decls[name]; ok {
 		return texts
 	}
-	declared, faults, assigned := r.code.effectiveDeclaration(name)
+	declared := r.code.decls[name]
 	key := "decl " + name
-	if declared == nil || len(faults) > 0 || declared.Var && assigned || r.active[key] {
+	if declared == nil || declared.Var && (r.code.assigned[name] || r.code.initOnly[name]) || r.active[key] {
 		return r.read.part()
 	}
 	r.active[key] = true
-	texts := r.render(&renderFrame{fn: &program.TextFunc{Name: declared.Name}}, declared.Value)
+	texts := r.render(&renderFrame{fn: &program.TextFunc{Name: declared.Name}, declaration: true}, declared.Value)
 	delete(r.active, key)
 	r.decls[name] = texts
 	return texts
@@ -724,7 +698,7 @@ func (r *renderer[T]) param(at *renderFrame, index int) T {
 			texts = r.union(texts, r.read.part())
 			continue
 		}
-		texts = r.union(texts, r.render(&renderFrame{fn: each.caller}, each.call.Of[index]))
+		texts = r.union(texts, r.render(&renderFrame{fn: each.caller, nodes: each.call.Nodes}, each.call.Of[index]))
 	}
 	delete(r.active, key)
 	r.params[key] = texts

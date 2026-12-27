@@ -13,65 +13,64 @@ import (
 // and a walk, a route or a writer stop the lines Held pins for it, so a refusal or a caller added
 // beneath one cannot pass unseen.
 type Census struct {
-	Walk                 map[string]WalkStop
-	Sites                map[string]map[string]SiteStop
-	OneRow               map[string]map[string]OneRowStop
-	Built                map[string]map[string]string
-	SameRead             map[string]map[string]SameReadStop
-	Routes               map[string]map[string]RouteStop
-	AtCalls              map[SiteKey][]string
-	AtCallReasons        map[string]string
-	Callbacks            map[string]Callback
-	Undeleted            map[string][]string
-	UnreadDeletes        map[string]UnreadDelete
-	Held                 string
-	Origins              map[string]string
-	StatusAnswerers      map[string]string
-	StatusReaders        map[string]StatusReader
-	NoStatus             map[string]string
-	ServeHTTP            map[SiteKey]string
-	RowIndependent       map[string]string
-	WriterReads          map[string]WriterRead
-	BindingStops         map[BindingKey]BindingStop
-	JudgeStepCalls       map[string]string
-	LayerVerdicts        map[string]string
-	ResultOnly           map[string]string
-	ThirdParty           map[string]ThirdPartyRead
-	CollectionBoundaries map[string]CollectionBoundary
-	DocsReads            map[string]string
-	OutboundReads        map[string]string
-	AtCut                map[string]string
-	ValueMethods         map[string]string
-	ResolutionCalls      map[string]string
-	Calls                map[SiteKey]Call
-	Seams                map[string]string
-	BatchCallbacks       map[string]string
-	DepsFields           map[string]string
-	MainHashes           map[string]string
-	DepsReads            map[string]map[string]string
-	Implementers         map[string][]string
-	Packages             map[string]string
-	RequestScoped        map[string]string
-	RequestStrips        map[string]string
-	UnsharedWork         map[string]CarryEntry
-	Unfollowed           map[string]CarryEntry
-	Renderings           map[string]CarryEntry
-	Admission            Admission
-	Resolution           []ResolutionWrite
-	Triggers             map[string]Trigger
-	BuiltReads           map[SiteKey]BuiltRead
-	ParamSent            map[string]ParamSent
-	Views                map[string][]string
-	ReadFunctions        []string
-	CheckLayers          []string
-	Mappings             []Mapping
-	NotFoundReads        map[string]string
-	CarryHelpers         map[string]CarryEntry
-	Translations         map[SiteKey]Translation
-	Joins                map[SiteKey]CarryEntry
-	Results              map[SiteKey]ResultCarry
-	Contexts             map[string]CarryEntry
-	Rewrites             map[SiteKey]CarryEntry
+	Walk            map[string]WalkStop
+	Sites           map[string]map[string]SiteStop
+	OneRow          map[string]map[string]OneRowStop
+	Built           map[string]map[string]string
+	SameRead        map[string]map[string]SameReadStop
+	Routes          map[string]map[string]RouteStop
+	AtCalls         map[SiteKey][]string
+	AtCallReasons   map[string]string
+	Callbacks       map[string]Callback
+	Undeleted       map[string][]string
+	UnreadDeletes   map[string]UnreadDelete
+	Held            string
+	Origins         map[string]string
+	StatusAnswerers map[string]string
+	StatusReaders   map[string]StatusReader
+	NoStatus        map[string]string
+	ServeHTTP       map[SiteKey]string
+	RowIndependent  map[string]string
+	WriterReads     map[string]WriterRead
+	BindingStops    map[BindingKey]BindingStop
+	JudgeStepCalls  map[string]string
+	LayerVerdicts   map[string]string
+	ResultOnly      map[string]string
+	ThirdParty      map[string]ThirdPartyRead
+	DocsReads       map[string]string
+	OutboundReads   map[string]string
+	AtCut           map[string]string
+	ValueMethods    map[string]string
+	ResolutionCalls map[string]string
+	Calls           map[SiteKey]Call
+	Seams           map[string]string
+	BatchCallbacks  map[string]string
+	DepsFields      map[string]string
+	MainHashes      map[string]string
+	DepsReads       map[string]map[string]string
+	Implementers    map[string][]string
+	Packages        map[string]string
+	RequestScoped   map[string]string
+	RequestStrips   map[string]string
+	UnsharedWork    map[string]CarryEntry
+	Unfollowed      map[string]CarryEntry
+	Renderings      map[string]CarryEntry
+	Admission       Admission
+	Resolution      []ResolutionWrite
+	Triggers        map[string]Trigger
+	BuiltReads      map[SiteKey]BuiltRead
+	ParamSent       map[string]ParamSent
+	Views           map[string][]string
+	ReadFunctions   []string
+	CheckLayers     []string
+	Mappings        []Mapping
+	NotFoundReads   map[string]string
+	CarryHelpers    map[string]CarryEntry
+	Translations    map[SiteKey]Translation
+	Joins           map[SiteKey]CarryEntry
+	Results         map[SiteKey]ResultCarry
+	Contexts        map[string]CarryEntry
+	Rewrites        map[SiteKey]CarryEntry
 }
 
 // Translation is an entry of Census.Translations. Reason says why the judge carries the site's
@@ -295,8 +294,8 @@ type Trigger struct {
 // each function whose item beneath the stop is "<function> writes unread" (Census.Held), a write
 // whose relation the census cannot read, as where a part of its text is built at run time: the
 // reason's word for what such a write writes rests on that code alone. Each pin is the hash of
-// the function's code and of the code that builds each statement its QueryRows build at run time
-// (builtCode.siteCode), or a literal's own code (checker.literalCode). A stop that sets it pins
+// the function's code and of the code that builds each SQL statement it sends at run time
+// (builtCode.functionCode), or a literal's own code (checker.literalCode). A stop that sets it pins
 // each such function and no other, so an edit of one fails the stop until its reason is read
 // again against the code.
 type WalkStop struct {
@@ -321,7 +320,7 @@ const (
 
 // SiteStop is a site stop: how many refusals of its code its function makes, and why the census
 // counts none of them. Code, where set, pins the hash of the function's code and of the code that
-// builds each statement its QueryRows build at run time (builtCode.siteCode), for a stop whose
+// builds each SQL statement it sends at run time (builtCode.functionCode), for a stop whose
 // reason leans on how those statements are built, so an edit of that code fails the stop until it
 // is read again; a stop keyed by a function literal pins the literal's own code there
 // (checker.literalCode), since a literal's name is its place, which an edit can move another
@@ -416,42 +415,41 @@ type Admission struct {
 
 // Stops is the census of the server's routes.
 var Stops = Census{
-	Walk:                 walkStops,
-	Sites:                siteStops,
-	OneRow:               oneRowStops,
-	Built:                builtStops,
-	SameRead:             sameReadStops,
-	Routes:               routeStops,
-	AtCalls:              atCalls,
-	AtCallReasons:        atCallReasons,
-	Callbacks:            callbacks,
-	Undeleted:            undeletedTables,
-	UnreadDeletes:        unreadDeletes,
-	Held:                 stopsHeld,
-	Origins:              unreadOrigins,
-	RowIndependent:       rowIndependent,
-	WriterReads:          writerReads,
-	BindingStops:         bindingStops,
-	JudgeStepCalls:       judgeStepCalls,
-	LayerVerdicts:        layerVerdicts,
-	StatusAnswerers:      statusAnswerers,
-	StatusReaders:        statusReaders,
-	NoStatus:             noStatus,
-	ServeHTTP:            serveHTTP,
-	ResultOnly:           resultOnly,
-	ThirdParty:           thirdParty,
-	CollectionBoundaries: collectionBoundaries,
-	Calls:                depsCalls,
-	Resolution:           resolutionWrites,
-	Triggers:             resolutionTriggers,
-	OutboundReads:        outboundReads,
-	AtCut:                atCut,
-	ValueMethods:         valueMethods,
-	ResolutionCalls:      resolutionCalls,
-	BuiltReads:           builtReads,
-	ParamSent:            paramSent,
-	Views:                viewCalls,
-	ReadFunctions:        readOnlyFunctions,
+	Walk:            walkStops,
+	Sites:           siteStops,
+	OneRow:          oneRowStops,
+	Built:           builtStops,
+	SameRead:        sameReadStops,
+	Routes:          routeStops,
+	AtCalls:         atCalls,
+	AtCallReasons:   atCallReasons,
+	Callbacks:       callbacks,
+	Undeleted:       undeletedTables,
+	UnreadDeletes:   unreadDeletes,
+	Held:            stopsHeld,
+	Origins:         unreadOrigins,
+	RowIndependent:  rowIndependent,
+	WriterReads:     writerReads,
+	BindingStops:    bindingStops,
+	JudgeStepCalls:  judgeStepCalls,
+	LayerVerdicts:   layerVerdicts,
+	StatusAnswerers: statusAnswerers,
+	StatusReaders:   statusReaders,
+	NoStatus:        noStatus,
+	ServeHTTP:       serveHTTP,
+	ResultOnly:      resultOnly,
+	ThirdParty:      thirdParty,
+	Calls:           depsCalls,
+	Resolution:      resolutionWrites,
+	Triggers:        resolutionTriggers,
+	OutboundReads:   outboundReads,
+	AtCut:           atCut,
+	ValueMethods:    valueMethods,
+	ResolutionCalls: resolutionCalls,
+	BuiltReads:      builtReads,
+	ParamSent:       paramSent,
+	Views:           viewCalls,
+	ReadFunctions:   readOnlyFunctions,
 	CheckLayers: []string{
 		"api.server.drainBeforeAnswer", "api.server.varyOnDisplayTreesLayer", "api.server.refuseLimitedToken", "api.server.asOfGate",
 		"api.server.readV2QueryLayer", "api.server.refuseUnstorableParametersLayer", "api.server.resolveIDPrefixes", "api.server.withinSeenTarget",

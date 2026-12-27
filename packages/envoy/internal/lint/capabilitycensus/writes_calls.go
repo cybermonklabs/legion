@@ -348,7 +348,7 @@ func (w *writesWalk) paramSent(n *node, at place) bool {
 	}
 	w.paramMet[n.name] = true
 	if w.c.code == nil {
-		w.c.code = newBuiltCodeWithBoundaries(w.c.prog, w.c.collectionBoundaries)
+		w.c.code = newBuiltCode(w.c.prog)
 	}
 	hash, missing := w.c.code.codeOf(append([]string{textName(n)}, entry.Functions...))
 	switch {

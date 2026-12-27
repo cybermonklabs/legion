@@ -182,6 +182,55 @@ func (s *Sink) LiteralPinSent(literal *ast.FuncLit) []Text {
 	return s.literalPinSent(literal)
 }
 
+func (s *Sink) literalSink(literal *ast.FuncLit) *Sink {
+	signature, _ := s.info.TypeOf(literal).(*types.Signature)
+	nested := NewSink(s.info, literal.Body, signature)
+	nested.ReadBodies(s.bodies)
+	return nested
+}
+
+func (s *Sink) bindLiteralText(literal *ast.FuncLit, text Text) Text {
+	captures := map[string]*ast.Ident{}
+	ast.Inspect(literal.Body, func(visited ast.Node) bool {
+		ident, ok := visited.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		variable, ok := s.info.Uses[ident].(*types.Var)
+		if !ok || packageLevel(variable) || variable.IsField() || variable.Pos() >= literal.Pos() ||
+			variable.Pos() < s.body.Pos() && !slices.Contains(s.params, variable) {
+			return true
+		}
+		if stringCollection(variable.Type()) {
+			captures["the captured string collection "+variable.Name()] = ident
+		} else if !isString(variable.Type()) && !isInt(variable.Type()) {
+			return true
+		}
+		captures["the variable "+variable.Name()] = ident
+		return true
+	})
+	var bind func(Text) Text
+	bind = func(text Text) Text {
+		if text.Kind == TextParam {
+			return Text{Kind: TextOther, Name: "parameter " + strconv.Itoa(text.Value) + " of a function literal, whose calls the statement text does not give"}
+		}
+		if text.Kind == TextOther {
+			if ident := captures[text.Name]; ident != nil {
+				if stringCollection(s.info.TypeOf(ident)) {
+					return s.collectionSource(ident, map[*types.Var]bool{})
+				}
+				return s.Text(ident)
+			}
+		}
+		text.When = nil
+		for index := range text.Of {
+			text.Of[index] = bind(text.Of[index])
+		}
+		return text
+	}
+	return bind(text)
+}
+
 func (s *Sink) literalPinSent(target *ast.FuncLit) []Text {
 	var sent []Text
 	ast.Inspect(s.body, func(visited ast.Node) bool {
@@ -213,59 +262,6 @@ func (s *Sink) literalPinSent(target *ast.FuncLit) []Text {
 		return false
 	})
 	return sent
-}
-
-func (s *Sink) bindLiteralText(literal *ast.FuncLit, text Text) Text {
-	return s.bindLiteralTextUnder(literal, text, newTextWalk())
-}
-
-func (s *Sink) bindLiteralTextUnder(literal *ast.FuncLit, text Text, seen *textWalk) Text {
-	captures := map[string]*ast.Ident{}
-	ast.Inspect(literal.Body, func(visited ast.Node) bool {
-		ident, ok := visited.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		variable, ok := s.info.Uses[ident].(*types.Var)
-		if !ok || packageLevel(variable) || variable.IsField() || variable.Pos() >= literal.Pos() ||
-			variable.Pos() < s.body.Pos() && !slices.Contains(s.params, variable) {
-			return true
-		}
-		if stringCollection(variable.Type()) {
-			captures["the captured string collection "+variable.Name()] = ident
-		} else if !isString(variable.Type()) && !isInt(variable.Type()) {
-			return true
-		}
-		captures["the variable "+variable.Name()] = ident
-		return true
-	})
-	var bind func(Text) Text
-	bind = func(text Text) Text {
-		if text.Kind == TextParam {
-			text.Kind = TextOther
-			text.Name = "parameter " + strconv.Itoa(text.Value) + " of a function literal, whose calls the statement text does not give"
-			text.Value = 0
-		}
-		if text.Kind == TextOther && !text.Unpinned {
-			if ident := captures[text.Name]; ident != nil {
-				var bound Text
-				if stringCollection(s.info.TypeOf(ident)) {
-					bound = s.collectionSource(ident, seen)
-				} else {
-					bound = s.text(ident, seen)
-				}
-				bound.Obligations = append(bound.Obligations, text.Obligations...)
-				bound.ProofOnly = bound.ProofOnly || text.ProofOnly
-				return bound
-			}
-		}
-		text.When = nil
-		for index := range text.Of {
-			text.Of[index] = bind(text.Of[index])
-		}
-		return text
-	}
-	return bind(text)
 }
 
 func (s *Sink) sentSQL(c *ast.CallExpr) ast.Expr {
@@ -304,80 +300,113 @@ func Pieces(root ast.Node) []string {
 func (b *builder) recordAssignedVars() {
 	aliases := map[*types.Var][]*types.Var{}
 	for _, file := range b.sources {
-		ast.Inspect(file, func(visited ast.Node) bool {
-			pairedTextStores(visited, func(target, value ast.Expr) {
-				ident, ok := ast.Unparen(target).(*ast.Ident)
-				if !ok {
-					return
+		for _, declared := range file.Decls {
+			gen, ok := declared.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok || len(value.Values) != len(value.Names) {
+					continue
 				}
-				variable, _ := b.pass.TypesInfo.ObjectOf(ident).(*types.Var)
-				if variable == nil {
-					return
-				}
-				switch variable.Type().Underlying().(type) {
-				case *types.Slice, *types.Pointer:
-					if source := collectionAlias(b.pass.TypesInfo, value); source != nil {
-						aliases[variable] = append(aliases[variable], source)
+				for index, name := range value.Names {
+					variable, ok := b.pass.TypesInfo.Defs[name].(*types.Var)
+					if !ok {
+						continue
+					}
+					switch variable.Type().Underlying().(type) {
+					case *types.Slice, *types.Pointer:
+						if source := collectionAlias(b.pass.TypesInfo, value.Values[index]); source != nil && packageLevel(source) {
+							aliases[variable] = append(aliases[variable], source)
+						}
 					}
 				}
-			})
-			return true
-		})
+			}
+		}
 	}
-	held := map[string]bool{}
-	seen := map[*types.Var]bool{}
-	var add func(*types.Var)
-	add = func(variable *types.Var) {
-		if variable == nil || seen[variable] {
+	held, other := map[string]bool{}, map[string]bool{}
+	var add func(assigned map[string]bool, variable *types.Var)
+	add = func(assigned map[string]bool, variable *types.Var) {
+		if variable == nil || !packageLevel(variable) || assigned[objectName(variable)] {
 			return
 		}
-		seen[variable] = true
-		if packageLevel(variable) {
-			held[objectName(variable)] = true
-		}
+		assigned[objectName(variable)] = true
 		for _, source := range aliases[variable] {
-			add(source)
+			add(assigned, source)
 		}
 	}
 	for _, n := range b.nodes {
 		if n.body == nil {
 			continue
 		}
-		for _, variable := range NewSink(b.pass.TypesInfo, n.body, n.sig).Assigned() {
-			add(variable)
+		sink := NewSink(b.pass.TypesInfo, n.body, n.sig)
+		initializes := n.object != nil && n.name == "init"
+		addressed := sink.addressed()
+		for _, variable := range sink.Assigned() {
+			add(held, variable)
+			if !initializes || addressed[variable] {
+				add(other, variable)
+			}
 		}
 	}
 	for _, file := range b.sources {
 		ast.Inspect(file, func(visited ast.Node) bool {
-			switch x := visited.(type) {
-			case *ast.AssignStmt:
-				for _, target := range x.Lhs {
-					switch ast.Unparen(target).(type) {
-					case *ast.IndexExpr, *ast.StarExpr:
-						if variable := collectionAlias(b.pass.TypesInfo, target); !packageLevel(variable) {
-							add(variable)
-						}
-					}
-				}
-			case *ast.UnaryExpr:
-				if x.Op == token.AND {
-					add(collectionAlias(b.pass.TypesInfo, x.X))
-				}
-			case *ast.CallExpr:
-				if len(x.Args) < 2 {
-					break
-				}
-				fun, ok := ast.Unparen(x.Fun).(*ast.Ident)
-				if !ok {
-					break
-				}
-				if builtin, ok := b.pass.TypesInfo.Uses[fun].(*types.Builtin); ok &&
-					(builtin.Name() == "copy" || builtin.Name() == "append") {
-					add(collectionAlias(b.pass.TypesInfo, x.Args[0]))
-				}
+			call, ok := visited.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return true
+			}
+			fun, ok := ast.Unparen(call.Fun).(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if builtin, ok := b.pass.TypesInfo.Uses[fun].(*types.Builtin); ok && builtin.Name() == "copy" {
+				add(held, collectionAlias(b.pass.TypesInfo, call.Args[0]))
+				add(other, collectionAlias(b.pass.TypesInfo, call.Args[0]))
 			}
 			return true
 		})
+		for _, declared := range file.Decls {
+			if gen, ok := declared.(*ast.GenDecl); !ok || gen.Tok != token.VAR {
+				continue
+			}
+			ast.Inspect(declared, func(visited ast.Node) bool {
+				if x, ok := visited.(*ast.UnaryExpr); ok && x.Op == token.AND {
+					add(held, collectionAlias(b.pass.TypesInfo, x.X))
+					add(other, collectionAlias(b.pass.TypesInfo, x.X))
+				}
+				return true
+			})
+		}
 	}
 	b.pkg.AssignedVars = slices.Sorted(maps.Keys(held))
+	for _, name := range b.pkg.AssignedVars {
+		if !other[name] {
+			b.pkg.InitAssignedVars = append(b.pkg.InitAssignedVars, name)
+		}
+	}
+}
+
+func (s *Sink) addressed() map[*types.Var]bool {
+	held := map[*types.Var]bool{}
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				held[s.rootVar(x.X)] = true
+			}
+		case *ast.SelectorExpr:
+			method, ok := s.info.Uses[x.Sel].(*types.Func)
+			if !ok || method.Signature().Recv() == nil {
+				break
+			}
+			if _, pointer := method.Signature().Recv().Type().(*types.Pointer); pointer {
+				held[s.rootVar(x.X)] = true
+			}
+		}
+		return true
+	})
+	return held
 }

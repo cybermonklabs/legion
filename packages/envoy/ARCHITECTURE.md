@@ -214,9 +214,8 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - Code-rule facts carry the full module dependency closure, because analysis drivers do not forward imported package facts.
-  Each package is compressed separately and decoded eagerly; equal payloads share immutable records only while a consumer holds them.
-  A decoding failure stops analysis rather than supplying partial evidence.
-  Both private fact codecs reject incomplete or trailing gob values before replacing evidence, and cold package imports validate then decode the same compressed payload in two streaming passes.
+  SQL dependency pins retain known sources and require `BuiltReads` entries to justify named opaque leaves.
+  They do not prove collection storage, aliases, receivers or initializer effects.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.

@@ -73,7 +73,7 @@ func (r *run) writerReadFaults(entries map[string]WriterRead) []finding {
 		}
 	}
 	if c.code == nil {
-		c.code = newBuiltCodeWithBoundaries(c.prog, c.collectionBoundaries)
+		c.code = newBuiltCode(c.prog)
 	}
 	for _, name := range slices.Sorted(maps.Keys(entries)) {
 		named := c.named[name]
@@ -121,7 +121,7 @@ func (r *run) beneathFaults(named []*node, pins map[string]string, passes func(*
 				continue
 			}
 			hashes := now[holder.name]
-			if hash := r.entryCode(c.code, holder); hash != "" && !slices.Contains(hashes, hash) {
+			if hash := r.sendingCode(c.code, holder); hash != "" && !slices.Contains(hashes, hash) {
 				hashes = append(hashes, hash)
 			}
 			now[holder.name] = hashes

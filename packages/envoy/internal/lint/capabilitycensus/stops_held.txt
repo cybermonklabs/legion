@@ -21,13 +21,6 @@ atcall api.issuesOpenForResult	api.issuesOpenForResult 404 NOT_FOUND	2
 atcall api.lensKindNamed	api.lensKindNamed 400 INVALID_POINTER	1
 atcall api.nearCopyRefusal	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
 atcall api.parentStatusConflictOf	api.parentStatusConflictOf 409 PARENT_STATUS_CONFLICT	1
-atcall api.prepareResultCarry	api.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
-atcall api.prepareResultCarry	api.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
-atcall api.prepareResultCarry	api.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
-atcall api.prepareResultCarry	api.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
-atcall api.prepareResultCarry	docs.newerContent 409 DOC_NEWER_CONTENT	1
-atcall api.prepareResultCarry	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-atcall api.prepareResultCarry	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall api.refuseBoardRank	api.refuseBoardRank 400 RANK_INPUT	3
 atcall api.refuseBoardRank	api.refuseBoardRank 409 RANK_CONTENDED	1
 atcall api.refuseCheckProvedByCI	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
@@ -47,13 +40,16 @@ atcall api.replierRefusal	api.replierRefusal 403 REPLY_FORBIDDEN	1
 atcall api.resultRetractionRefusal	api.resultRetractionRefusal 409 RESULT_RETRACTED	1
 atcall api.server.confirmCloseCheckRead	api.closeChecksRefusal 409 ISSUE_CHECKS_NOT_PASSING	1
 atcall api.server.confirmCloseCheckRead	api.server.confirmCloseCheckRead 409 ISSUE_CLOSE_BASIS_CHANGED	1
+atcall api.server.prepareResultCarry	api.server.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
+atcall api.server.prepareResultCarry	api.server.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
+atcall api.server.prepareResultCarry	api.server.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
+atcall api.server.prepareResultCarry	api.server.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
+atcall api.server.prepareResultCarry	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall api.server.prepareResultCarry	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+atcall api.server.prepareResultCarry	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall api.server.recordNewDeploy	api.server.recordNewDeploy 400 DEPLOY_COMMIT_UNKNOWN	1
 atcall api.server.recordNewDeploy	api.server.recordNewDeploy 409 DEPLOY_NOT_NEWEST	1
 atcall api.server.recordResultUnderOwnerLocks	api.issuesOpenForResult 404 NOT_FOUND	2
-atcall api.server.recordResultUnderOwnerLocks	api.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
-atcall api.server.recordResultUnderOwnerLocks	api.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
-atcall api.server.recordResultUnderOwnerLocks	api.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
-atcall api.server.recordResultUnderOwnerLocks	api.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
 atcall api.server.recordResultUnderOwnerLocks	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
 atcall api.server.recordResultUnderOwnerLocks	api.refuseHiddenResultCheck 400 UNKNOWN_CHECK	1
 atcall api.server.recordResultUnderOwnerLocks	api.refuseHiddenResultProject 400 UNKNOWN_CHECK	1
@@ -61,6 +57,10 @@ atcall api.server.recordResultUnderOwnerLocks	api.refuseMissingNegativeControl 4
 atcall api.server.recordResultUnderOwnerLocks	api.refuseResultOnClosedIssue 409 ISSUE_CLOSED	1
 atcall api.server.recordResultUnderOwnerLocks	api.refuseSupersededCIResult 409 CHECK_PROVED_BY_CI	1
 atcall api.server.recordResultUnderOwnerLocks	api.seesAnswerProject 404 (access.CredentialCovers)	1
+atcall api.server.recordResultUnderOwnerLocks	api.server.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
+atcall api.server.recordResultUnderOwnerLocks	api.server.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
+atcall api.server.recordResultUnderOwnerLocks	api.server.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
+atcall api.server.recordResultUnderOwnerLocks	api.server.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
 atcall api.server.recordResultUnderOwnerLocks	api.server.recordResultUnderOwnerLocks 400 UNKNOWN_CHECK	1
 atcall api.server.recordResultUnderOwnerLocks	api.server.refuseResultScreenshots 400 RESULT_INPUT	2
 atcall api.server.recordResultUnderOwnerLocks	docs.newerContent 409 DOC_NEWER_CONTENT	1
@@ -1285,9 +1285,7 @@ notfound api.findWrittenNode	refs.OwedBlockNode 404 NOT_FOUND	1
 notfound api.insertCheckResult	api.insertCheckResult 404 NOT_FOUND	1
 notfound api.lockIssueOwner	api.lockIssueOwner 404 NOT_FOUND	1
 notfound api.outageEndWrite.prepare	api.outageEndWrite.prepare 404 NOT_FOUND	1
-notfound api.prepareCarryResult	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.prepareFreshResult	api.storedCheckVersionTree 404 NOT_FOUND	1
-notfound api.prepareResultCarry	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.readCommentBody	api.readItemBlockRows 404 NOT_FOUND	1
 notfound api.refuseCheckProvedByCI	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.refuseSupersededCIResult	api.storedCheckVersionTree 404 NOT_FOUND	1
@@ -1315,6 +1313,8 @@ notfound api.server.outageJoin	docs.stateBeforeRetraction 404 NOT_FOUND	1
 notfound api.server.outageJoin	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
 notfound api.server.outageJoin	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound api.server.outageJoin	refs.readBlockStand 404 NOT_FOUND	1
+notfound api.server.prepareCarryResult	api.storedCheckVersionTree 404 NOT_FOUND	1
+notfound api.server.prepareResultCarry	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.server.readFreshResultRequest	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.server.readFreshResultRequest	cievents.Serving 404 NOT_FOUND	1
 notfound api.server.recordResultUnderOwnerLocks	api.insertCheckResult 404 NOT_FOUND	1
@@ -1586,13 +1586,6 @@ returns api.goingRouteMutation.keepIssue	peoplestore.PgSessionStore.CurrentSessi
 returns api.lockIssueOwner	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
 returns api.outageEndWrite.prepare	api.requestKeyRecoveryArgs returns call encoding/json.Marshal error	1
 returns api.outageEndWrite.prepare	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
-returns api.prepareCarryResult	api.prepareResultCarry returns row the census cannot follow	1
-returns api.prepareCarryResult	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
-returns api.prepareCarryResult	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
-returns api.prepareCarryResult	pmdoc.markdownReader.parse returns local err error	1
-returns api.prepareCarryResult	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
-returns api.prepareCarryResult	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
-returns api.prepareCarryResult	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns api.prepareFreshResult	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
 returns api.prepareFreshResult	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
 returns api.prepareFreshResult	pmdoc.markdownReader.parse returns local err error	1
@@ -1609,6 +1602,13 @@ returns api.server.optionalActor	oidc.IAPVerifier.Verify returns built github.co
 returns api.server.optionalActor	oidc.Verifier.verify returns field oidc.keySetError.err error	1
 returns api.server.optionalActor	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
 returns api.server.optionalActor	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
+returns api.server.prepareCarryResult	api.server.prepareResultCarry returns row the census cannot follow	1
+returns api.server.prepareCarryResult	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
+returns api.server.prepareCarryResult	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns api.server.prepareCarryResult	pmdoc.markdownReader.parse returns local err error	1
+returns api.server.prepareCarryResult	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
+returns api.server.prepareCarryResult	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns api.server.prepareCarryResult	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns api.server.queueIssueComment	api.encodeJSON returns call encoding/json.Marshal error	1
 returns api.server.queueIssueComment	events.Broker.QueueAppendWithLogins returns call encoding/json.Marshal error	1
 returns api.server.queueIssueComment	graphstore.encodeAttributes returns call encoding/json/v2.Marshal error	1
@@ -2635,14 +2635,14 @@ route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	docs.newerContent 409 DOC_NEWER_CONTENT	1
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route POST /api/v2/issues/{key}/results api.prepareCarryResult	api.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
-route POST /api/v2/issues/{key}/results api.prepareCarryResult	api.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
-route POST /api/v2/issues/{key}/results api.prepareCarryResult	api.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
-route POST /api/v2/issues/{key}/results api.prepareCarryResult	api.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
-route POST /api/v2/issues/{key}/results api.prepareCarryResult	caller api.server.recordResultUnderOwnerLocks	1
-route POST /api/v2/issues/{key}/results api.prepareCarryResult	docs.newerContent 409 DOC_NEWER_CONTENT	1
-route POST /api/v2/issues/{key}/results api.prepareCarryResult	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route POST /api/v2/issues/{key}/results api.prepareCarryResult	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/issues/{key}/results api.server.prepareCarryResult	api.server.prepareResultCarry 409 CARRY_SOURCE_HAS_NO_PASS	1
+route POST /api/v2/issues/{key}/results api.server.prepareCarryResult	api.server.prepareResultCarry 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST	1
+route POST /api/v2/issues/{key}/results api.server.prepareCarryResult	api.server.prepareResultCarry 409 CHECK_CANNOT_BE_CARRIED	1
+route POST /api/v2/issues/{key}/results api.server.prepareCarryResult	api.server.prepareResultCarry 409 CHECK_PROVED_BY_CI	1
+route POST /api/v2/issues/{key}/results api.server.prepareCarryResult	caller api.server.recordResultUnderOwnerLocks	1
+route POST /api/v2/issues/{key}/results api.server.prepareCarryResult	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues/{key}/results api.server.prepareCarryResult	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues/{key}/results api.server.prepareCarryResult	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/messages/{id}/replies api.server.answerDefinitionFrame	api.server.answerDefinitionFrame 403 REPLY_FORBIDDEN	2
 route POST /api/v2/messages/{id}/replies api.server.answerDefinitionFrame	api.server.answerDefinitionFrame 409 DEFINITION_ANSWER_LATE	1
 route POST /api/v2/messages/{id}/replies api.server.answerDefinitionFrame	caller api.server.answerMessageDelivery	1
@@ -2988,13 +2988,13 @@ unread local refused pmdoc.nestingError	pmdoc.nestingRefusal local refused pmdoc
 unread parameter a function literal captures	graphstore.queueRefusal parameter a function literal captures	33
 unread row scanned into destinations its call does not give inert	versions.scanVersion row scanned into destinations its call does not give inert	6
 unread row the census cannot follow	api.loadCheckResults row the census cannot follow	2
-unread row the census cannot follow	api.prepareResultCarry row the census cannot follow	1
 unread row the census cannot follow	api.readIssueRows row the census cannot follow	2
 unread row the census cannot follow	api.scanAskReads row the census cannot follow	1
 unread row the census cannot follow	api.scanAskV2Rows row the census cannot follow	8
 unread row the census cannot follow	api.scanCommentSideTables row the census cannot follow	5
 unread row the census cannot follow	api.server.loadMessageDeliveries row the census cannot follow	2
 unread row the census cannot follow	api.server.loadVersions row the census cannot follow	1
+unread row the census cannot follow	api.server.prepareResultCarry row the census cannot follow	1
 unread row the census cannot follow	api.server.readReplyChainFor row the census cannot follow	5
 unread row the census cannot follow	delivery.CurrentDeploys row the census cannot follow	2
 unread row the census cannot follow	docs.asksOfBlocks row the census cannot follow	13
@@ -3411,7 +3411,7 @@ walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes pull_re
 walk api.server.readThroughPullRequests	delivery.upsertHeadRow writes unread	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes delivery_pull_requests	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes merge_bot_pull_request_claims	1
-walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_heads	1
+walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_heads	3
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_link_reads	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes unread	1
 walk api.server.readThroughPullRequests	delivery.writeBranchCommit writes branch_commits	1
@@ -3590,11 +3590,6 @@ writer api.server.writeHandlerError	api.server.writeHandlerError 429 EDIT_QUEUE_
 writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	2
 writer api.server.writeHandlerError	api.writeAmbiguousID 409 ID_AMBIGUOUS	1
 writer api.server.writeHandlerError	api.writeAmbiguousTarget 409 TARGET_AMBIGUOUS	1
-writer api.server.writeSessionGroupError	api.server.writeSessionGroupError 400 SESSION_GROUP_INPUT	1
-writer api.server.writeSessionGroupError	api.server.writeSessionGroupError 404 SESSION_GROUP_NOT_FOUND	1
-writer api.server.writeSessionGroupError	api.server.writeSessionGroupError 409 SESSION_GROUP_NAME_IS_SESSION_TITLE	1
-writer api.server.writeSessionGroupError	api.server.writeSessionGroupError 409 SESSION_GROUP_NAME_TAKEN	1
-writer api.server.writeSessionGroupError	api.server.writeSessionGroupError 409 SESSION_IN_GROUP	1
 writer api.server.writeStatusChangeRefusal	api.server.writeStatusChangeRefusal 409 PARENT_STATUS_CONFLICT	1
 writer api.server.writeUploadDocumentError	api.server.writeUploadDocumentError 409 PRECONDITION_FAILED	2
 writer api.server.writeUploadNoTokenError	api.server.writeUploadNoTokenError 409 PRECONDITION_FAILED	1

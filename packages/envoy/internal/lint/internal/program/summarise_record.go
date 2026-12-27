@@ -41,14 +41,14 @@ func (b *builder) record() {
 			fn.Code, fn.Names = LiteralCode(b.pass.Fset, n.lit), NamedDeclarations(b.pass.TypesInfo, n.lit.Body, n.sig)
 			holder := n.declaring
 			if holder != nil {
-				sink := b.collectionSink(holder.body, holder.sig, b.collectionFunctionRef(holder.object), b.collectionEffect)
-				fn.PinSent = sink.LiteralPinSent(n.lit)
+				fn.PinSent = holder.sink.LiteralPinSent(n.lit)
 			} else {
 				holder = n
 				for holder.within != nil {
 					holder = holder.within
 				}
-				sink := b.collectionSink(&ast.BlockStmt{Lbrace: holder.lit.Pos(), List: []ast.Stmt{&ast.ExprStmt{X: holder.lit}}, Rbrace: holder.lit.End()}, nil, Ref{}, b.collectionEffect)
+				sink := NewSink(b.pass.TypesInfo, &ast.BlockStmt{Lbrace: holder.lit.Pos(), List: []ast.Stmt{&ast.ExprStmt{X: holder.lit}}, Rbrace: holder.lit.End()}, nil)
+				sink.ReadBodies(b.bodyOf)
 				fn.PinSent = sink.LiteralPinSent(n.lit)
 			}
 		}
@@ -107,14 +107,9 @@ func (b *builder) record() {
 	b.recordSentinels()
 	b.recordContexts()
 	b.recordRows()
-	b.recordCollectionEffects()
-	b.recordCollectionCallbackEffects()
-	b.recordCollectionReceiverFields()
 	b.recordTexts()
-	b.recordCollectionCallbackObligations()
 	b.recordAssignedVars()
 	b.recordFieldsAndMaps()
-	b.recordTextInitializations()
 	b.recordCalledExported()
 	for _, file := range b.sources {
 		for _, spec := range file.Imports {

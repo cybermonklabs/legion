@@ -189,94 +189,93 @@ func (n *node) exported() bool {
 }
 
 type reader struct {
-	pass                 *analysis.Pass
-	prog                 *program.Program
-	nodes                map[*program.Func]*node
-	byObject             map[*types.Func]*node
-	byLit                map[*ast.FuncLit]*node
-	ranged               map[*ast.RangeStmt]*ast.CallExpr
-	rangeOf              map[*ast.CallExpr]*ast.RangeStmt
-	all                  []*node
-	named                map[string][]*node
-	codes                map[string]code
-	held, declares       map[*program.Func][]*program.Func
-	mappedTypes          map[string][]code
-	mappedVars           map[string][]code
-	refusalVars          map[string][]code
-	errorWriters         []string
-	fieldWrites          map[*types.Var][]fieldWrite
-	fieldOpen            map[*types.Var]bool
-	exportedFields       map[*types.Var]bool
-	tests                map[*node][]callerTest
-	problems             []finding
-	sinkTable            sinkTable
-	sinks                map[*node]*program.Sink
-	statuses             map[*node][]statusSite
-	forwards             map[*node][]forward
-	errorForwards        map[*node][]value
-	errorLeaves          map[*call][]value
-	notFound             []code
-	noRows               map[string]bool
-	replayed             map[string]bool
-	replayStores         map[token.Pos]bool
-	statusFollowing      map[*call]bool
-	walkStopped          map[string]bool
-	routeStopped         map[string][]string
-	answered             map[*node][]answeredRead
-	sameReadBy           map[*node][]answeredRead
-	excluded             map[string]bool
-	assigners            map[string][]*node
-	sentinels            map[string]sentinel
-	moduleTypes          map[string]*types.Named
-	moduleContext        bool
-	rowTypes             map[string]bool
-	oneRow               map[string]map[string]OneRowStop
-	sameRead             map[string]map[string]SameReadStop
-	built                map[string]map[string]string
-	code                 *builtCode
-	collectionBoundaries map[string]CollectionBoundary
-	keyer                *program.Keyer
-	callers              map[*node][]caller
-	reverse              map[*node][]caller
-	renderers            map[string][]*node
-	met                  map[*node]walkKind
-	packages             map[string]string
-	taken                map[string]bool
-	interfaces           *interfaceValues
-	convertedRun         map[*program.Func]bool
-	funcsRead            map[funcsKey]funcs
-	returnsRead          map[followKey][]value
-	handedRead           map[handedKey][]value
-	returnsReading       map[followKey]int
-	returnsGuess         map[followKey][]value
-	returnsLow           int
-	returnsGrew          bool
-	matches              map[*types.Named]bool
-	matchers             map[*node]*matcher
-	production           map[string]bool
-	attributed           map[paramKey]bool
-	converted            map[*program.Func][]string
-	declared             map[string][]string
-	layerTable           layerTable
-	seams                map[string]string
-	seamsMet             map[string]bool
-	seamStored           map[string]bool
-	seamSetters          map[string]map[*node]bool
-	mainWired            map[string]string
-	mainMet              map[string]bool
-	implementers         map[string][]string
-	implementersMet      map[string]bool
-	callbacks            map[string]Callback
-	storedNames          map[string]string
-	batchCallbacks       map[string]string
-	batchMet             map[string]bool
-	requestScopedTypes   map[string]string
-	paramStores          map[paramKey][]string
-	mappingReads         []mappingRead
-	mappingUnread        []mappingUnread
-	notFoundReads        map[string]string
-	noRowsRead           map[*node]bool
-	noRowsHeld           map[string]bool
+	pass               *analysis.Pass
+	prog               *program.Program
+	nodes              map[*program.Func]*node
+	byObject           map[*types.Func]*node
+	byLit              map[*ast.FuncLit]*node
+	ranged             map[*ast.RangeStmt]*ast.CallExpr
+	rangeOf            map[*ast.CallExpr]*ast.RangeStmt
+	all                []*node
+	named              map[string][]*node
+	codes              map[string]code
+	held, declares     map[*program.Func][]*program.Func
+	mappedTypes        map[string][]code
+	mappedVars         map[string][]code
+	refusalVars        map[string][]code
+	errorWriters       []string
+	fieldWrites        map[*types.Var][]fieldWrite
+	fieldOpen          map[*types.Var]bool
+	exportedFields     map[*types.Var]bool
+	tests              map[*node][]callerTest
+	problems           []finding
+	sinkTable          sinkTable
+	sinks              map[*node]*program.Sink
+	statuses           map[*node][]statusSite
+	forwards           map[*node][]forward
+	errorForwards      map[*node][]value
+	errorLeaves        map[*call][]value
+	notFound           []code
+	noRows             map[string]bool
+	replayed           map[string]bool
+	replayStores       map[token.Pos]bool
+	statusFollowing    map[*call]bool
+	walkStopped        map[string]bool
+	routeStopped       map[string][]string
+	answered           map[*node][]answeredRead
+	sameReadBy         map[*node][]answeredRead
+	excluded           map[string]bool
+	assigners          map[string][]*node
+	sentinels          map[string]sentinel
+	moduleTypes        map[string]*types.Named
+	moduleContext      bool
+	rowTypes           map[string]bool
+	oneRow             map[string]map[string]OneRowStop
+	sameRead           map[string]map[string]SameReadStop
+	built              map[string]map[string]string
+	code               *builtCode
+	keyer              *program.Keyer
+	callers            map[*node][]caller
+	reverse            map[*node][]caller
+	renderers          map[string][]*node
+	met                map[*node]walkKind
+	packages           map[string]string
+	taken              map[string]bool
+	interfaces         *interfaceValues
+	convertedRun       map[*program.Func]bool
+	funcsRead          map[funcsKey]funcs
+	returnsRead        map[followKey][]value
+	handedRead         map[handedKey][]value
+	returnsReading     map[followKey]int
+	returnsGuess       map[followKey][]value
+	returnsLow         int
+	returnsGrew        bool
+	matches            map[*types.Named]bool
+	matchers           map[*node]*matcher
+	production         map[string]bool
+	attributed         map[paramKey]bool
+	converted          map[*program.Func][]string
+	declared           map[string][]string
+	layerTable         layerTable
+	seams              map[string]string
+	seamsMet           map[string]bool
+	seamStored         map[string]bool
+	seamSetters        map[string]map[*node]bool
+	mainWired          map[string]string
+	mainMet            map[string]bool
+	implementers       map[string][]string
+	implementersMet    map[string]bool
+	callbacks          map[string]Callback
+	storedNames        map[string]string
+	batchCallbacks     map[string]string
+	batchMet           map[string]bool
+	requestScopedTypes map[string]string
+	paramStores        map[paramKey][]string
+	mappingReads       []mappingRead
+	mappingUnread      []mappingUnread
+	notFoundReads      map[string]string
+	noRowsRead         map[*node]bool
+	noRowsHeld         map[string]bool
 }
 
 func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, table Census) *reader {
@@ -291,8 +290,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		errorForwards: map[*node][]value{}, errorLeaves: map[*call][]value{}, answered: map[*node][]answeredRead{}, sameReadBy: map[*node][]answeredRead{},
 		statusFollowing: map[*call]bool{}, walkStopped: map[string]bool{}, routeStopped: map[string][]string{},
 		oneRow: table.OneRow, sameRead: table.SameRead, built: table.Built, keyer: program.NewKeyer(),
-		collectionBoundaries: table.CollectionBoundaries,
-		funcsRead:            map[funcsKey]funcs{}, returnsRead: map[followKey][]value{}, handedRead: map[handedKey][]value{},
+		funcsRead: map[funcsKey]funcs{}, returnsRead: map[followKey][]value{}, handedRead: map[handedKey][]value{},
 		returnsReading: map[followKey]int{}, returnsGuess: map[followKey][]value{}, matches: map[*types.Named]bool{},
 		attributed: map[paramKey]bool{}, converted: map[*program.Func][]string{}, declared: map[string][]string{},
 		seams: table.Seams, seamsMet: map[string]bool{}, seamStored: map[string]bool{}, seamSetters: map[string]map[*node]bool{},
@@ -689,22 +687,13 @@ func (r *reader) nodeOf(fn *types.Func) *node {
 		return nil
 	}
 	name := funcName(fn)
-	local := false
-	if recv := fn.Signature().Recv(); recv != nil {
-		if named := namedOf(recv.Type()); named != nil {
-			local = named.Obj().Parent() != fn.Pkg().Scope()
-		}
+	if found := r.prog.Func(fn.Pkg().Path(), name[strings.Index(name, ".")+1:]); found != nil {
+		return r.nodes[found]
 	}
-	if !local {
-		if found := r.prog.Func(fn.Pkg().Path(), name[strings.Index(name, ".")+1:]); found != nil {
-			return r.nodes[found]
-		}
+	if held := r.named[name]; len(held) > 0 {
+		return held[0]
 	}
-	n := &node{name: name, object: fn, renders: program.Rendering(fn)}
-	if r.byObject == nil {
-		r.byObject = map[*types.Func]*node{}
-	}
-	r.byObject[fn] = n
+	n := &node{name: name, renders: program.Rendering(fn)}
 	for param := range fn.Signature().Params().Variables() {
 		if namedKey(param.Type()) == "net/http.ResponseWriter" {
 			n.takesWriter = true

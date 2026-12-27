@@ -243,7 +243,7 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 			})
 		}
 	}
-	code := newBuiltCodeWithBoundaries(prog, table.CollectionBoundaries)
+	code := newBuiltCode(prog)
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
 		decls := slices.Collect(maps.Keys(stores[name]))
 		got := mainStoresCode(pass, code, decls)
@@ -278,7 +278,7 @@ func depsReadFaults(pass *analysis.Pass, prog *program.Program, api map[string]b
 			held[fn.Within] = append(held[fn.Within], fn)
 		}
 	}
-	code := newBuiltCodeWithBoundaries(prog, table.CollectionBoundaries)
+	code := newBuiltCode(prog)
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
 		var roots []*program.Func
 		unfollowed := false
@@ -376,25 +376,27 @@ func programReads(roots []*program.Func, held map[*program.Func][]*program.Func,
 		for fn.Function.Name == "" && fn.Declaring != nil {
 			fn = fn.Declaring
 		}
-		if fn.Function.Name == "" {
-			name := censusName(fn)
-			hash := ""
-			if fn.Function.Ordinal > 0 && fn.Package.Site(fn.Function.At).Path != "" {
-				hash = code.literalCode("", fn.Function.Code, fn.Function.Names, fn.Function.PinSent)
-			}
-			pins[name] = hash
-			continue
-		}
 		if fn.Function.Name != "" {
 			name := fn.Package.Path + "." + fn.Function.Name
-			hash := code.ownCode(name)
-			if text := code.funcs[name]; text != nil && (len(text.Built) > 0 || len(text.Sent) > 0 || len(text.PinSent) > 0) {
+			var hash string
+			switch text := code.funcs[name]; {
+			case databaseMethod(name):
+				hash = code.declaredCode(name)
+			case text != nil && (len(text.Built) > 0 || len(text.Sent) > 0 || len(text.PinSent) > 0):
 				hash = code.functionCode(name)
+			default:
+				hash = code.sendingCode(name)
 			}
 			pins[censusName(fn)] = hash
 		}
 	}
 	return pins
+}
+
+func databaseMethod(name string) bool {
+	cut := strings.LastIndex(name, ".")
+	isMethod := strings.Count(shortName(name), ".") == 2
+	return isMethod && (slices.Contains(statementMethods, name[cut+1:]) || slices.Contains(readReceivers, name[:cut]))
 }
 
 func pinsText(pins map[string]string) string {

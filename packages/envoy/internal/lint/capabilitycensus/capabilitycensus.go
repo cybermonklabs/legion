@@ -104,6 +104,14 @@
 //     shows yet (a live room appends it to doc_updates up to 50 ms after it takes it) is outside
 //     the check, and a close can settle it first; a call that waits for another process, as the
 //     results write waits a second for an owed block index, can answer otherwise.
+//   - Dependency pins do not prove collection storage, aliases, receivers or initializer effects.
+//     An unfollowed value is a named leaf that a BuiltReads reason must justify; tables without
+//     leaf lists, including DepsReads and UnreadWrites, do not report those values.
+//   - deriveRegistryLists builds registrySQL.credentialCompared and registrySQL.storedRewrites
+//     from registered build constants without pinning each registration. The former escapes every
+//     kind with store.QuoteLiterals; the latter requires registered kinds without a single quote.
+//   - init builds standingKinds from the registered standing kinds without pinning each kind.
+//     Every SQL use quotes the list with store.QuoteLiterals, so any kind remains a literal.
 //
 // The capability route itself writes nothing: the walk from its handler and from every judge
 // reports each statement off its read-only transaction that is no read, each lock and each

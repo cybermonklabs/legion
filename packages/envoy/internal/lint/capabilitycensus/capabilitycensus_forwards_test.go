@@ -102,7 +102,8 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 			"Census.Origins gives no reason"),
 		handler(built, 45, "POST /api/v2/forwards/limited", "api.builtLimited", "404 NOT_FOUND"),
 		reported(built, 45, checkStop, "api.builtLimited", "its built-statement stop 0000000000000000 cannot pin a statement it builds at run time, whose text takes "+
-			"the local count, which a result of a call gives in github.com/sjawhar/envoy/internal/dispatch/api.server.handleLimited, which no hash of code holds"),
+			"the call r.Header.Get in github.com/sjawhar/envoy/internal/dispatch/api.server.handleLimited; the local count, which a result of a call gives in "+
+			"github.com/sjawhar/envoy/internal/dispatch/api.server.handleLimited, which no hash of code holds"),
 		reported(built, 80, checkStop, "api.builtOther", "its same-read stop of the statement built at run time as d68c9a273211de6a leans on api.earlierTitle, "+
 			"which is neither the same read function nor a read whose statement the same code builds"),
 		reported("internal/dispatch/api/cancel.go", 17, checkMatrix, "api.answeringContext.Value", "POST /api/v2/forwards/cancel: api.answeringContext.Value "+

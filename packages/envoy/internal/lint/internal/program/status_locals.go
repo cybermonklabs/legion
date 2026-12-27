@@ -209,17 +209,9 @@ func (s *Sink) readLocals() {
 				return false
 			case *ast.AssignStmt:
 				for index, target := range x.Lhs {
-					if element, ok := ast.Unparen(target).(*ast.IndexExpr); ok {
-						if s.info.TypeOf(element.X) != nil && funcElement(s.info.TypeOf(element.X)) != nil {
-							if each := held(element.X); each != nil {
-								each.unread = true
-							}
-						}
-						if variable := collectionAlias(s.info, element.X); variable != nil && !packageLevel(variable) && nestedTextCollection(variable.Type()) {
-							if s.locals[variable] == nil {
-								s.locals[variable] = &assignments{}
-							}
-							s.locals[variable].unread = true
+					if element, ok := ast.Unparen(target).(*ast.IndexExpr); ok && s.info.TypeOf(element.X) != nil && funcElement(s.info.TypeOf(element.X)) != nil {
+						if each := held(element.X); each != nil {
+							each.unread = true
 						}
 					}
 					each := held(target)
@@ -247,22 +239,6 @@ func (s *Sink) readLocals() {
 					}
 				}
 			case *ast.RangeStmt:
-				if x.Tok == token.ASSIGN {
-					for _, target := range []ast.Expr{x.Key, x.Value} {
-						if target == nil {
-							continue
-						}
-						if _, direct := ast.Unparen(target).(*ast.Ident); direct {
-							continue
-						}
-						if variable := collectionAlias(s.info, target); variable != nil && !packageLevel(variable) && collectionStorage(variable.Type()) {
-							if s.locals[variable] == nil {
-								s.locals[variable] = &assignments{}
-							}
-							s.locals[variable].unread = true
-						}
-					}
-				}
 				if each := held(x.Key); each != nil {
 					each.unread = true
 				}

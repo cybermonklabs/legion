@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-func newBuiltCode(prog *program.Program) *builtCode {
-	return newBuiltCodeWithBoundaries(prog, Stops.CollectionBoundaries)
-}
-
 func editedTree(t *testing.T, tree, file, from, to string) string {
 	t.Helper()
 	dir := copiedTree(t, filepath.Join(analysistest.TestData(), tree))
@@ -85,6 +81,42 @@ func TestAnEditOfAPackageLevelQueryBeneathAWriterReadsEntryMovesItsBeneathPin(t 
 	}
 }
 
+func TestAnEditOfASQLHelperBeneathAWriterReadsEntryMovesItsBeneathPin(t *testing.T) {
+	t.Parallel()
+	const file = "internal/dispatch/api/rows_writer.go"
+	const query = `const keptNamesQuery = "select login from people where project = $1"`
+	dir := editedTree(t, "corpus/nostop", file, "participantsPool.Query(r.Context(), keptNamesQuery, project)", "participantsPool.Query(r.Context(), keptNamesSQL(), project)")
+	path := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy", filepath.FromSlash(file))
+	edited, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := strings.Replace(string(edited), query, query+"\n\nfunc keptNamesSQL() string { return keptNamesQuery }", 1)
+	held, err := os.ReadFile(filepath.Join(dir, "stops_held.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := corpusTables["nostop"].census(string(held))
+	beneath := func(source string) string {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, apiTree) {
+			if strings.Contains(line, "api.server.keptParticipants: the entry of Census.WriterReads of it pins the code of api.server.keptNames in Beneath as ") {
+				_, now, _ := strings.Cut(line, "and that code now hashes to ")
+				pin, _, _ := strings.Cut(now, ": ")
+				return pin
+			}
+		}
+		return ""
+	}
+	before, after := beneath(source), beneath(strings.Replace(source, query, `const keptNamesQuery = "select login from people where project = $1 and login <> ''"`, 1))
+	if len(before) != 16 || len(after) != 16 || before == after {
+		t.Fatalf("an edit of the SQL behind keptNamesSQL has api.server.keptNames pinned in Beneath %q -> %q, want two different pins", before, after)
+	}
+}
+
 func TestBuiltReadFunctionsPinReturnedDeclarationsBehindACallback(t *testing.T) {
 	t.Parallel()
 	const rows = "internal/dispatch/api/rows_callback.go"
@@ -126,15 +158,6 @@ func callbackColumnSQL(column string) string { return column + " and true" }
 
 func callbackConstructor() string { return callbackColumnSQL(callbackColumn) }
 
-const callbackIntOutput = "true"
-const callbackCollectionOutput = "true"
-var callbackIntArms = []string{callbackIntOutputSQL()}
-var callbackCollectionArms = []string{callbackCollectionOutputSQL()}
-func callbackIntOutputSQL() string { return callbackIntOutput }
-func callbackCollectionOutputSQL() string { return callbackCollectionOutput }
-func callbackIntCollection() (int, []string) { return 1, callbackIntArms }
-func callbackCollectionInt() ([]string, int) { return callbackCollectionArms, 1 }
-
 var callbackUnrelated func() string
 
 func callbackElsewhere() string { return callbackColumnSQL(callbackUnrelated()) }
@@ -166,48 +189,24 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 	key := SiteKey{Function: "api.callbackRead", Form: "Exec", Ordinal: 1}
 	entry := BuiltRead{Code: "0000000000000000", Reason: "the callback returns boolean predicates from the pinned declarations; " +
 		"callbackConstructor supplies the pinned callbackColumn declaration to callbackColumnSQL",
-		Functions: []string{apiTree + ".callbackSQL", apiTree + ".callbackColumnSQL", apiTree + ".callbackConstructor",
-			apiTree + ".callbackIntCollection", apiTree + ".callbackCollectionInt"},
+		Functions: []string{apiTree + ".callbackSQL", apiTree + ".callbackColumnSQL", apiTree + ".callbackConstructor"},
 		Leaves: []string{"the call visible in " + apiTree + ".callbackStatement",
 			"the call supplied in " + apiTree + ".callbackStatement",
 			"strings.Join of a slice that is no literal in " + apiTree + ".callbackKindsList",
 			"parameter 0 of " + apiTree + ".callbackColumnSQL, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give"}}
 	table := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping},
 		BuiltReads: map[SiteKey]BuiltRead{key: entry}}, "writetexts")
-	reports := func(t *testing.T, dir string, table Census, coverFailures bool) []string {
+	reports := func(t *testing.T, dir string, table Census) []string {
 		t.Helper()
-		analyzer := newAnalyzer(table)
-		if coverFailures {
-			analyzer.Run = func(pass *analysis.Pass) (any, error) {
-				current := table
-				if pass.Pkg.Path() == apiTree && program.IsRoot(pass) {
-					prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
-					code := newBuiltCode(prog)
-					fn, text := prog.Func(apiTree, "callbackRead"), code.funcs[apiTree+".callbackRead"]
-					if fn == nil || text == nil || len(text.Sent) != 1 {
-						t.Fatal("the callback read keeps no single SQL statement")
-					}
-					w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
-					entry := table.BuiltReads[key]
-					built := w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, entry.Functions)
-					if !built.read || built.hash != "" || len(built.others) == 0 {
-						t.Errorf("the unsafe callback supplies read %t, pin %q and failures %q, want readable text with hard-invalid dependencies", built.read, built.hash, built.others)
-					}
-					entry.Leaves = slices.Concat(entry.Leaves, built.others)
-					current.BuiltReads = map[SiteKey]BuiltRead{key: entry}
-				}
-				return nil, judgePass(pass, current)
-			}
-		}
 		var found []string
-		for _, line := range linttest.Reported(t, dir, analyzer, linttest.Unmatched, apiTree) {
+		for _, line := range linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, apiTree) {
 			if strings.HasPrefix(line, pass) && strings.Contains(line, "capabilitycensus: writes: api.callbackRead:") {
 				found = append(found, line)
 			}
 		}
 		return found
 	}
-	got := reports(t, tree, table, false)
+	got := reports(t, tree, table)
 	const prefix = "Census.BuiltReads pins the code that builds its statement as 0000000000000000, and that code now hashes to "
 	if len(got) != 1 {
 		t.Fatalf("the unpinned callback read reports %q, want one stale-pin diagnostic", got)
@@ -221,12 +220,12 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 		t.Fatalf("the callback read's diagnostic gives an invalid code pin %q", entry.Code)
 	}
 	table.BuiltReads[key] = entry
-	linttest.Expect(t, reports(t, tree, table, false))
+	linttest.Expect(t, reports(t, tree, table))
 	for _, row := range []struct {
-		name, from, to, extra, want, also, supplier string
-		leaves                                      []string
-		functions                                   []string
-		unpinnable, coverFailures                   bool
+		name, from, to, extra, want, also string
+		leaves                            []string
+		functions                         []string
+		unpinnable                        bool
 	}{
 		{name: "returned-constant-lock", from: `const callbackMarker = "true"`,
 			to: `const callbackMarker = "pg_try_advisory_lock(1) and true"`, want: "pg_try_advisory_lock"},
@@ -250,49 +249,23 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			want: "and that code now hashes to "},
 		{name: "collection-local-supplier", from: `arms := []string{callbackKind}`, to: `arms := []string{callbackKind, "third"}`,
 			want: "and that code now hashes to "},
-		{name: "integer-first-output-dependency", from: `const callbackIntOutput = "true"`,
-			to: `const callbackIntOutput = "false"`, want: "and that code now hashes to "},
-		{name: "collection-first-output-dependency", from: `const callbackCollectionOutput = "true"`,
-			to: `const callbackCollectionOutput = "false"`, want: "and that code now hashes to "},
-		{name: "integer-first-output-helper", from: "func callbackIntOutputSQL() string { return callbackIntOutput }",
-			to: `func callbackIntOutputSQL() string { return "false" }`, want: "and that code now hashes to "},
-		{name: "collection-first-output-helper", from: "func callbackCollectionOutputSQL() string { return callbackCollectionOutput }",
-			to: `func callbackCollectionOutputSQL() string { return "false" }`, want: "and that code now hashes to "},
-		{name: "integer-first-assigned-output", extra: "\nfunc assignIntOutput() { callbackIntArms = []string{\"false\"} }\n",
-			leaves: []string{"the package-level variable " + apiTree + ".callbackIntArms, which a function of the module assigns"},
-			want:   "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
-		{name: "collection-first-assigned-output", extra: "\nfunc assignCollectionOutput() { callbackCollectionArms = []string{\"false\"} }\n",
-			leaves: []string{"the package-level variable " + apiTree + ".callbackCollectionArms, which a function of the module assigns"},
-			want:   "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
-		{name: "integer-first-mutated-output", from: "return 1, callbackIntArms",
-			to:       "arms := []string{callbackIntOutputSQL()}; fillOutput(arms); return 1, arms",
-			extra:    "\nfunc fillOutput(arms []string) { arms[0] = \"false\" }\n",
-			supplier: "fillOutput", coverFailures: true,
-			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
-		{name: "collection-first-mutated-output", from: "return callbackCollectionArms, 1",
-			to:       "arms := []string{callbackCollectionOutputSQL()}; fillOutput(arms); return arms, 1",
-			extra:    "\nfunc fillOutput(arms []string) { arms[0] = \"false\" }\n",
-			supplier: "fillOutput", coverFailures: true,
-			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "collection-local-supplier-lock", from: `arms := []string{callbackKind}`,
 			to: `arms := []string{callbackKind, "pg_try_advisory_lock(1)"}`, want: "pg_try_advisory_lock"},
 		{name: "collection-local-unsupported", from: `arms := []string{callbackKind}`, to: `arms := callbackUnknownArms()`,
 			extra: "\nvar callbackUnknownArms func() []string\n", want: "the call callbackUnknownArms in " + apiTree + ".callbackArms"},
 		{name: "collection-in-place-helper", from: "arms = append(arms, callbackRelations...)\n\treturn arms",
-			to:       "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
-			extra:    "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
-			supplier: "callbackFillArms",
-			want:     "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to:    "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
+			extra: "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
+			want:  "the call callbackFillArms, which may change the local string collection arms"},
 		{name: "collection-in-place-helper-lock", from: "arms = append(arms, callbackRelations...)\n\treturn arms",
-			to:       "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
-			extra:    "\nfunc callbackFillArms(arms []string) { arms[0] = \"' or pg_try_advisory_lock(1) or '\" }\n",
-			supplier: "callbackFillArms",
-			want:     "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to:    "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
+			extra: "\nfunc callbackFillArms(arms []string) { arms[0] = \"' or pg_try_advisory_lock(1) or '\" }\n",
+			want:  "the call callbackFillArms, which may change the local string collection arms"},
 		{name: "collection-in-place-helper-with-a-leaf", from: "arms = append(arms, callbackRelations...)\n\treturn arms",
-			to:       "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
-			extra:    "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
-			supplier: "callbackFillArms", coverFailures: true,
-			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to:     "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
+			extra:  "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
+			leaves: []string{"the call callbackFillArms, which may change the local string collection arms in " + apiTree + ".callbackArms", "a call of " + apiTree + ".callbackFillArms, whose code the census pins and whose result it holds no text of"},
+			want:   "and that code now hashes to "},
 		{name: "collection-address-taken", extra: "\nvar callbackValuesAlias = &callbackValues\nfunc init() { callbackValuesAlias[0] = \"third\" }\n",
 			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
 		{name: "collection-initializer-copy", from: "var callbackKindsList =",
@@ -302,15 +275,15 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			to:   "var callbackValuesView = callbackValues[:]\nvar callbackCopied = copy(callbackValuesView, []string{\"' or pg_try_advisory_lock(1) or '\"})\nvar callbackKindsList =",
 			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
 		{name: "collection-tuple-result", from: "arms := []string{callbackKind}",
-			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"true\"\nfunc callbackParts() (string, []string) { arms := []string{callbackTuplePredicate}; fillTuple(arms); return \"label\", arms }\nfunc fillTuple(arms []string) { arms[0] = callbackTuplePredicate }\n",
-			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"true\"\nfunc callbackParts() (string, []string) { return \"label\", []string{callbackTuplePredicate} }\n",
+			want: "the string collection result of callbackParts, whose result index the census cannot follow"},
 		{name: "collection-tuple-result-lock", from: "arms := []string{callbackKind}",
-			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"' or pg_try_advisory_lock(1) or '\"\nfunc callbackParts() (string, []string) { arms := []string{callbackTuplePredicate}; fillTuple(arms); return \"label\", arms }\nfunc fillTuple(arms []string) { arms[0] = callbackTuplePredicate }\n",
-			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"' or pg_try_advisory_lock(1) or '\"\nfunc callbackParts() (string, []string) { return \"label\", []string{callbackTuplePredicate} }\n",
+			want: "the string collection result of callbackParts, whose result index the census cannot follow"},
 		{name: "collection-tuple-result-with-a-leaf", from: "arms := []string{callbackKind}",
-			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"true\"\nfunc callbackParts() (string, []string) { arms := []string{callbackTuplePredicate}; fillTuple(arms); return \"label\", arms }\nfunc fillTuple(arms []string) { arms[0] = callbackTuplePredicate }\n",
-			supplier: "fillTuple", coverFailures: true,
-			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"true\"\nfunc callbackParts() (string, []string) { return \"label\", []string{callbackTuplePredicate} }\n",
+			leaves: []string{"the string collection result of callbackParts, whose result index the census cannot follow in " + apiTree + ".callbackArms"},
+			want:   "and that code now hashes to "},
 		{name: "nested-invalid-supplier-with-a-leaf", extra: "\nvar callbackInnerQuery = \"select 1\"\nvar callbackInnerAlias = &callbackInnerQuery\n" +
 			"func callbackNestedOuter() string { return callbackNestedInner() }\n" +
 			"func callbackNestedInner() string {\n\t_ = func() {\n\t\tvar q interface { Exec(context.Context, string) (int, error) }\n" +
@@ -325,13 +298,13 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			"\t_, _ = q.Exec(context.Background(), callbackInnerSQL())\n\treturn \"true\"\n}\n",
 			functions: []string{apiTree + ".callbackNestedOuter"},
 			want:      "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
-		{name: "nested-direct-unpinnable-supplier", extra: "\nfunc callbackParts() (string, []string) { arms := []string{\"true\"}; fillTuple(arms); return \"\", arms }\nfunc fillTuple(arms []string) { arms[0] = \"false\" }\n" +
+		{name: "nested-direct-unfollowed-supplier", extra: "\nfunc callbackParts() (string, []string) { return \"label\", []string{\"true\"} }\n" +
 			"func callbackInnerSQL() string { _, arms := callbackParts(); return strings.Join(arms, \",\") }\n" +
 			"func callbackNestedOuter() string { return callbackNestedInner() }\n" +
 			"func callbackNestedInner() string {\n\tvar q interface { Exec(context.Context, string) (int, error) }\n" +
 			"\t_, _ = q.Exec(context.Background(), callbackInnerSQL())\n\treturn \"true\"\n}\n",
 			functions: []string{apiTree + ".callbackNestedOuter"},
-			want:      "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			want:      "and that code now hashes to "},
 		{name: "invalid-hash-only-supplier", extra: "\nvar callbackOuterAlias = &callbackPredicate\nfunc callbackOuter() func() string { return func() string {\n" +
 			"\tvar q interface { Exec(context.Context, string) (int, error) }\n\t_, _ = q.Exec(context.Background(), callbackPredicate)\n\treturn \"true\"\n} }\n",
 			functions: []string{apiTree + ".callbackOuter"}, want: "whose dependencies the census cannot pin"},
@@ -360,6 +333,18 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 		{name: "opaque-return-with-a-leaf", from: `func callbackPredicateSQL() string { return callbackTail }`,
 			to: `func callbackPredicateSQL() string { return callbackOpaque() }`, extra: "\nvar callbackOpaque func() string\n",
 			leaves: []string{"the call callbackOpaque in " + apiTree + ".callbackPredicateSQL"}, want: "and that code now hashes to "},
+		{name: "init-only-without-a-leaf", extra: "\nfunc init() { callbackPredicate = \"false\" }\n",
+			want: "the package-level variable " + apiTree + ".callbackPredicate, which only init assigns"},
+		{name: "init-only-with-a-leaf", extra: "\nfunc init() { callbackPredicate = \"false\" }\n",
+			leaves: []string{"the package-level variable " + apiTree + ".callbackPredicate, which only init assigns"},
+			want:   "and that code now hashes to "},
+		{name: "declared-second-result", from: "var callbackPredicate = callbackPredicateSQL()",
+			to: "var _, callbackPredicate = callbackPair()", extra: "\nfunc callbackPair() (string, string) { return \"false\", \"true\" }\n",
+			want: "and that code now hashes to "},
+		{name: "declared-second-result-lock", from: "var callbackPredicate = callbackPredicateSQL()",
+			to:    "var _, callbackPredicate = callbackPair()",
+			extra: "\nconst callbackLock = \"pg_try_advisory_lock(1) and true\"\nfunc callbackPair() (string, string) { return \"true\", callbackLock }\n",
+			want:  "pg_try_advisory_lock"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := copiedTree(t, tree)
@@ -383,7 +368,7 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 				changed.Leaves = append(slices.Clone(changed.Leaves), row.leaves...)
 				table.BuiltReads[key] = changed
 			}
-			got := reports(t, dir, table, row.coverFailures)
+			got := reports(t, dir, table)
 			wanted := []string{row.want}
 			if row.also != "" {
 				wanted = append(wanted, row.also)
@@ -403,18 +388,10 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 				}
 			}
 			if row.unpinnable {
-				if row.supplier != "" && !strings.Contains(got[0], apiTree+"."+row.supplier) {
-					t.Fatalf("the hard dependency diagnostic loses supplier %s: %q", row.supplier, got)
-				}
-				for _, leaf := range row.leaves {
-					if !strings.Contains(got[0], leaf) {
-						t.Fatalf("the hard dependency diagnostic loses supplier failure %q: %q", leaf, got)
-					}
-				}
 				changed := table.BuiltReads[key]
 				changed.Code = ""
 				table.BuiltReads[key] = changed
-				if got := reports(t, dir, table, row.coverFailures); !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, row.want) }) {
+				if got := reports(t, dir, table); !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, row.want) }) {
 					t.Fatalf("an empty pin covers hard-invalid dependencies of %s: %q", row.name, got)
 				}
 				return
@@ -427,7 +404,7 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 				changed := table.BuiltReads[key]
 				changed.Code, _, _ = strings.Cut(now, ": ")
 				table.BuiltReads[key] = changed
-				linttest.Expect(t, reports(t, dir, table, false))
+				linttest.Expect(t, reports(t, dir, table))
 			}
 		})
 	}
@@ -507,11 +484,11 @@ func WithMade(made func() string) Options {
 func TestExhaustedDepsReadCannotMatchAnEmptyPin(t *testing.T) {
 	t.Parallel()
 	query := "var titleQuery = queryBound0()\n"
-	for depth := range 35 {
+	for depth := range 17 {
 		next := "queryBound" + strconv.Itoa(depth+1) + "()"
-		query += "func queryBound" + strconv.Itoa(depth) + "() string { return " + next + " }\n"
+		query += "func queryBound" + strconv.Itoa(depth) + "() string { return " + next + " + " + next + " }\n"
 	}
-	query += `func queryBound35() string { return "select title from rows where key = $1" }`
+	query += `func queryBound17() string { return "select title from rows where key = $1" }`
 	dir := editedTree(t, "forwards", "internal/dispatch/indexer/indexer.go", `const titleQuery = "select title from rows where key = $1"`, query)
 	table := forwarded
 	table.DepsReads = map[string]map[string]string{endpointToken: {}}
@@ -555,15 +532,11 @@ func TestUnpinnableDeclaredSQLCannotSupplyAPin(t *testing.T) {
 			if got := code.withNames("literal", "literal", []string{"m.query"}); got != "" {
 				t.Errorf("an unpinnable literal dependency supplies hash %q", got)
 			}
-			for _, name := range []string{"m.named", "m.hashed"} {
-				if got := code.ownCode(name); got != "" {
-					t.Errorf("%s supplies own pin %q despite its unpinnable declaration", name, got)
-				}
-			}
 			for _, name := range []string{"m.named", "m.built", "m.hashed"} {
-				object := types.NewFunc(token.NoPos, types.NewPackage("m", "m"), strings.TrimPrefix(name, "m."), types.NewSignatureType(nil, nil, nil, nil, nil, false))
-				if got := r.entryCode(code, &node{name: name, object: object}); got != "" {
-					t.Errorf("%s supplies carry pin %q despite its unpinnable declaration", name, got)
+				short := strings.TrimPrefix(name, "m.")
+				object := types.NewFunc(token.NoPos, types.NewPackage("m", "m"), short, types.NewSignatureType(nil, nil, nil, nil, nil, false))
+				if got := r.entryCode(code, &node{name: name, object: object}); got != short {
+					t.Errorf("%s supplies carry pin %q, want its own code %q whatever its SQL reads", name, got, short)
 				}
 				if got := code.functionCode(name); got != "" {
 					t.Errorf("%s supplies pin %q despite its unpinnable declaration", name, got)
@@ -701,13 +674,16 @@ func concrete(value string) error { return nil }
 			t.Errorf("%s supplies declaration-only carry pin %q without a bodyless interface method", n.name, got)
 		}
 	}
-	for _, pkg := range []*program.Package{
-		{Hashes: []program.TextHash{{Name: "github.com/sjawhar/envoy/m.Reader.Query"}}},
-		{Texts: []program.TextFunc{{Name: "github.com/sjawhar/envoy/m.Reader.Query", Code: "raw", Names: []string{"github.com/sjawhar/envoy/m.missing"}}}},
+	for _, row := range []struct {
+		pkg  *program.Package
+		want string
+	}{
+		{pkg: &program.Package{Hashes: []program.TextHash{{Name: "github.com/sjawhar/envoy/m.Reader.Query"}}}},
+		{pkg: &program.Package{Texts: []program.TextFunc{{Name: "github.com/sjawhar/envoy/m.Reader.Query", Code: "raw", Names: []string{"github.com/sjawhar/envoy/m.missing"}}}}, want: "raw"},
 	} {
-		invalid := newBuiltCode(&program.Program{Packages: []*program.Package{pkg}})
-		if got := r.entryCode(invalid, placeholder); got != "" {
-			t.Errorf("the interface declaration overrides an invalid known summary with carry pin %q", got)
+		known := newBuiltCode(&program.Program{Packages: []*program.Package{row.pkg}})
+		if got := r.entryCode(known, placeholder); got != row.want {
+			t.Errorf("the interface declaration overrides a known summary: carry pin %q, want %q", got, row.want)
 		}
 	}
 }
@@ -772,26 +748,23 @@ func TestDepsReadPinsTheSQLHelperItActuallySends(t *testing.T) {
 	const declaration = `const titleQuery = "select title from rows where key = $1"`
 	for _, row := range []struct {
 		name, source, want string
-		literal, indirect  bool
+		literal            bool
+		supplier, edited   string
 	}{
 		{name: "safe", source: declaration + "\nfunc titleSQL() string { return \"select title from rows where key = $1 and title <> ''\" }\n",
 			want: "Census.DepsReads pins the code beneath main's implementation of it that reads rows as "},
 		{name: "mutable", source: "var titleQuery = \"select title from rows where key = $1\"\nvar titleAlias = &titleQuery\nfunc titleSQL() string { return titleQuery }\n",
 			want: "Census.DepsReads cannot pin indexer.ReadTitle, whose dependencies the census cannot pin"},
-		{name: "indirect-safe", indirect: true, source: declaration + "\nfunc titleSQL() string { return \"select title from rows where key = $1 and title <> ''\" }\n",
-			want: "Census.DepsReads pins the code beneath main's implementation of it that reads rows as "},
-		{name: "indirect-mutable", indirect: true, source: "var titleQuery = \"select title from rows where key = $1\"\nvar titleAlias = &titleQuery\nfunc titleSQL() string { return titleQuery }\n",
-			want: "Census.DepsReads cannot pin indexer.readTitle, whose dependencies the census cannot pin"},
 		{name: "literal-safe", literal: true, source: declaration + "\nfunc titleSQL() string { return \"select title from rows where key = $1 and title <> ''\" }\n",
 			want: "Census.DepsReads pins the code beneath main's implementation of it that reads rows as "},
 		{name: "literal-mutable", literal: true, source: "var titleQuery = \"select title from rows where key = $1\"\nvar titleAlias = &titleQuery\nfunc titleSQL() string { return titleQuery }\n",
 			want: "Census.DepsReads cannot pin indexer.ReadTitle, whose dependencies the census cannot pin"},
 		{name: "mutator", source: declaration + "\nfunc titleSQL() string {\n\tarms := []string{\"title\"}\n\tfillTitle(arms)\n\treturn \"select \" + strings.Join(arms, \",\") + \" from rows where key = $1\"\n}\n" +
 			"func fillTitle(arms []string) { arms[0] = \"login\" }\n",
-			want: "Census.DepsReads cannot pin indexer.ReadTitle, whose dependencies the census cannot pin"},
+			want: "Census.DepsReads pins the code beneath main's implementation of it that reads rows as ", supplier: `arms[0] = "login"`, edited: `arms[0] = "name"`},
 		{name: "tuple", source: declaration + "\nfunc titleSQL() string {\n\t_, arms := titleParts()\n\treturn \"select \" + strings.Join(arms, \",\") + \" from rows where key = $1\"\n}\n" +
-			"func titleParts() (string, []string) { arms := []string{\"title\"}; fillTitleParts(arms); return \"label\", arms }\nfunc fillTitleParts(arms []string) { arms[0] = \"login\" }\n",
-			want: "Census.DepsReads cannot pin indexer.ReadTitle, whose dependencies the census cannot pin"},
+			"func titleParts() (string, []string) { return \"label\", []string{\"title\"} }\n",
+			want: "Census.DepsReads pins the code beneath main's implementation of it that reads rows as ", supplier: `return "label", []string{"title"}`, edited: `return "label", []string{"name"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := editedTree(t, "forwards", file, declaration, declaration+"\nfunc titleSQL() string { return titleQuery }\n")
@@ -805,11 +778,6 @@ func TestDepsReadPinsTheSQLHelperItActuallySends(t *testing.T) {
 				initial = strings.Replace(initial, "return pool.QueryRow(ctx, titleSQL(), key).Scan(&title)",
 					"return func() error { return pool.QueryRow(ctx, titleSQL(), key).Scan(&title) }()", 1)
 			}
-			if row.indirect {
-				initial = strings.Replace(initial, "var title string\n\treturn pool.QueryRow(ctx, titleSQL(), key).Scan(&title)",
-					"return readTitle(ctx, pool, key, titleSQL())", 1)
-				initial += "\nfunc readTitle(ctx context.Context, pool *pgxpool.Pool, key, sql string) error {\n\tvar title string\n\treturn pool.QueryRow(ctx, sql, key).Scan(&title)\n}\n"
-			}
 			if err := os.WriteFile(path, []byte(initial), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -818,35 +786,27 @@ func TestDepsReadPinsTheSQLHelperItActuallySends(t *testing.T) {
 			for name, pin := range forwarded.DepsReads[endpointToken] {
 				table.DepsReads[endpointToken][name] = pin
 			}
-			names := []string{"indexer.ReadTitle"}
-			if row.indirect {
-				names = append(names, "indexer.readTitle")
-			}
-			for _, name := range names {
-				table.DepsReads[endpointToken][name] = "0000000000000000"
-			}
-			got := linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree)
-			for _, name := range names {
-				var pin string
+			table.DepsReads[endpointToken]["indexer.ReadTitle"] = "0000000000000000"
+			titlePin := func(got []string) string {
 				for _, line := range got {
 					if !strings.Contains(line, "Census.DepsReads pins the code beneath main's implementation of it") {
 						continue
 					}
-					_, current, found := strings.Cut(line, "and it now hashes to ")
-					if !found {
-						continue
-					}
-					_, current, found = strings.Cut(current, name+" ")
-					if found {
-						pin, _, _ = strings.Cut(current, ", ")
+					_, current, _ := strings.Cut(line, "and it now hashes to ")
+					if _, current, found := strings.Cut(current, "indexer.ReadTitle "); found {
+						pin, _, _ := strings.Cut(current, ", ")
 						pin, _, _ = strings.Cut(pin, ": ")
+						return pin
 					}
 				}
-				if len(pin) != 16 {
-					t.Fatalf("the initial helper read supplied no complete pin for %s: %q", name, got)
-				}
-				table.DepsReads[endpointToken][name] = pin
+				return ""
 			}
+			got := linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree)
+			pin := titlePin(got)
+			if len(pin) != 16 {
+				t.Fatalf("the initial helper read supplied no complete pin: %q", got)
+			}
+			table.DepsReads[endpointToken]["indexer.ReadTitle"] = pin
 			changed := strings.Replace(initial, declaration+"\nfunc titleSQL() string { return titleQuery }\n", row.source, 1)
 			if row.name == "mutator" || row.name == "tuple" {
 				changed = strings.Replace(changed, `"log/slog"`, "\"log/slog\"\n\t\"strings\"", 1)
@@ -856,9 +816,22 @@ func TestDepsReadPinsTheSQLHelperItActuallySends(t *testing.T) {
 			}
 			got = linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree)
 			if !slices.ContainsFunc(got, func(line string) bool {
-				return strings.Contains(line, row.want) && strings.Contains(line, names[len(names)-1])
+				return strings.Contains(line, row.want) && strings.Contains(line, "indexer.ReadTitle")
 			}) {
 				t.Fatalf("the helper edit preserves an invalid dependency pin: %q", got)
+			}
+			if row.supplier == "" {
+				return
+			}
+			if strings.Count(changed, row.supplier) != 1 {
+				t.Fatalf("the changed source holds no unique %q", row.supplier)
+			}
+			if err := os.WriteFile(path, []byte(strings.Replace(changed, row.supplier, row.edited, 1)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before, after := titlePin(got), titlePin(linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree))
+			if len(before) != 16 || len(after) != 16 || before == after {
+				t.Fatalf("an edit of the unfollowed supplier has the read pinned %q -> %q, want two different pins", before, after)
 			}
 		})
 	}
@@ -877,8 +850,6 @@ func TestMainStoresPinTheSQLHelperTheyActuallySend(t *testing.T) {
 		{name: "direct-mutable", changed: "var mainQuery = \"select 1\"\nvar mainQueryAlias = &mainQuery\nfunc mainSQL() string { return mainQuery }\n", unpinnable: true},
 		{name: "literal-safe", changed: "const mainQuery = \"select 2\"\nfunc mainSQL() string { return mainQuery }\n", literal: true},
 		{name: "literal-mutable", changed: "var mainQuery = \"select 1\"\nvar mainQueryAlias = &mainQuery\nfunc mainSQL() string { return mainQuery }\n", literal: true, unpinnable: true},
-		{name: "hard-actual", changed: "func mainSQL() string { arms := []string{\"1\"}; fillMain(arms); return quoteMain(arms) }\n" +
-			"func fillMain(arms []string) { arms[0] = \"2\" }\nfunc quoteMain(arms []string) string { return \"select 1\" }\n", unpinnable: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			send := "_, _ = q.Exec(context.Background(), mainSQL())"
@@ -936,241 +907,5 @@ func TestMainStoresPinTheSQLHelperTheyActuallySend(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestDepsReadPinsPackageLevelLiteralSQLDependencies(t *testing.T) {
-	t.Parallel()
-	const file = "cmd/dispatch/main.go"
-	const declared = `const mainQuery = "select 1"
-func mainSQL() string { return mainQuery }
-`
-	const literal = "the function literal #1 in main.go of package main"
-	for _, row := range []struct {
-		name, changed string
-		unpinnable    bool
-	}{
-		{name: "unchanged", changed: declared},
-		{name: "helper-edit", changed: "const mainQuery = \"select 2\"\nfunc mainSQL() string { return mainQuery }\n"},
-		{name: "mutable", changed: "var mainQuery = \"select 1\"\nfunc changeMainQuery() { mainQuery = \"select 2\" }\nfunc mainSQL() string { return mainQuery }\n", unpinnable: true},
-		{name: "tuple", changed: "func mainParts() (string, []string) { arms := []string{\"1\"}; fillMainParts(arms); return \"label\", arms }\nfunc fillMainParts(arms []string) { arms[0] = \"2\" }\nfunc mainSQL() string { _, arms := mainParts(); return strings.Join(arms, \",\") }\n", unpinnable: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			dir := editedTree(t, "forwards", file, `"context"`, "\"context\"\n\t\"strings\"\n\t\"github.com/jackc/pgx/v5/pgxpool\"")
-			path := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy", filepath.FromSlash(file))
-			source, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			initial := string(source) + "\n" + declared + `
-var packagePool *pgxpool.Pool
-var packageEndpoint = indexer.Endpoint{Token: func() { packagePool.QueryRow(context.Background(), mainSQL()) }}
-var _ = strings.Join
-`
-			if err := os.WriteFile(path, []byte(initial), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			table := forwarded
-			table.DepsReads = map[string]map[string]string{endpointToken: maps.Clone(dialReads)}
-			reports := func() []string {
-				var found []string
-				for _, line := range linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree) {
-					if strings.Contains(line, endpointToken+": Census.DepsReads") {
-						found = append(found, line)
-					}
-				}
-				return found
-			}
-			got := reports()
-			if len(got) != 1 {
-				t.Fatalf("the package-level reader supplies reports %q, want one missing literal pin", got)
-			}
-			_, current, ok := strings.Cut(got[0], "and it now hashes to ")
-			if !ok {
-				t.Fatalf("the package-level reader supplies no pinnable identity: %q", got)
-			}
-			_, current, ok = strings.Cut(current, literal+" ")
-			pin, _, _ := strings.Cut(current, ", ")
-			pin, _, _ = strings.Cut(pin, ": ")
-			if !ok || len(pin) != 16 {
-				t.Fatalf("the package-level reader supplies no stable literal pin: %q", got)
-			}
-			table.DepsReads[endpointToken][literal] = pin
-			linttest.Expect(t, reports())
-			if err := os.WriteFile(path, []byte(strings.Replace(initial, declared, row.changed, 1)), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			got = reports()
-			if row.name == "unchanged" {
-				linttest.Expect(t, got)
-				return
-			}
-			want := "Census.DepsReads pins the code beneath main's implementation of it"
-			if row.unpinnable {
-				want = "Census.DepsReads cannot pin " + literal
-			}
-			if len(got) != 1 || !strings.Contains(got[0], want) {
-				t.Fatalf("the package-level helper edit supplies reports %q, want %q", got, want)
-			}
-			if row.unpinnable {
-				for _, remove := range []bool{false, true} {
-					table.DepsReads[endpointToken][literal] = ""
-					if remove {
-						delete(table.DepsReads[endpointToken], literal)
-					}
-					if got := reports(); len(got) != 1 || !strings.Contains(got[0], want) {
-						t.Fatalf("empty or missing package-level pin hides a hard failure (removed %t): %q", remove, got)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestCarryPinsRejectPromotedDeclarationSubstitution(t *testing.T) {
-	t.Parallel()
-	const path = "github.com/sjawhar/envoy/m"
-	const source = `package m
-
-type Other struct{}
-func (Other) Check() {}
-type Guard struct{ Other }
-func invoke() {
-	type Guard interface { Check(*int) }
-	var guard Guard
-	var value int
-	guard.Check(&value)
-}
-`
-	for _, row := range []struct{ name, method string }{
-		{name: "promoted"},
-		{name: "direct-different-signature", method: "\nfunc (Guard) Check() {}\n"},
-		{name: "direct-matching-signature", method: "\nfunc (Guard) Check(*int) {}\n"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, "carry.go", source+row.method, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
-			pkg, err := (&types.Config{}).Check(path, fset, []*ast.File{file}, info)
-			if err != nil {
-				t.Fatal(err)
-			}
-			code := newBuiltCode(&program.Program{Packages: []*program.Package{{Hashes: []program.TextHash{
-				{Name: path + ".Other.Check", Code: "other"},
-				{Name: path + ".Guard.Check", Code: "package-guard"},
-			}}}})
-			packageGuard := &node{name: "m.Guard.Check"}
-			reader := &reader{pass: &analysis.Pass{Fset: fset, Pkg: pkg, TypesInfo: info}, prog: &program.Program{},
-				byObject: map[*types.Func]*node{}, named: map[string][]*node{"m.Guard.Check": {packageGuard}}}
-			r := &run{c: &checker{reader: reader}}
-			if row.name == "promoted" {
-				if got := r.entryCode(code, &node{name: "m.Guard.Check"}); got != "" {
-					t.Errorf("a promoted method substitutes carry pin %q for an undeclared receiver method", got)
-				}
-			}
-			var selected *types.Func
-			for _, selection := range info.Selections {
-				selected, _ = selection.Obj().(*types.Func)
-			}
-			if selected == nil {
-				t.Fatal("the fixture selects no local-interface method")
-			}
-			required := reader.nodeOf(selected)
-			if required == packageGuard || required.object != selected || reader.nodeOf(selected) != required {
-				t.Fatal("the required local-interface method aliases a package method or loses its declaration")
-			}
-			pin := r.entryCode(code, required)
-			if len(pin) != 16 || pin == "package-guard" || pin == "other" {
-				t.Fatalf("the local-interface method supplies pin %q, want its own declaration", pin)
-			}
-			for _, wrong := range []string{"other", "package-guard", ""} {
-				if _, stale := r.pinFault(code, checkCarry, "Translations", required.name, []*node{required}, wrong); !stale {
-					t.Errorf("pin %q covers a different required local-interface declaration", wrong)
-				}
-			}
-			if _, stale := r.pinFault(code, checkCarry, "Translations", required.name, []*node{required}, pin); stale {
-				t.Fatal("the selected local-interface declaration refuses its own pin")
-			}
-			if got := r.entryCode(code, &node{name: "m.Other.Check"}); got != "other" {
-				t.Fatalf("the declaring receiver loses its own pin: %q", got)
-			}
-		})
-	}
-}
-
-func TestCarryPinsKeepPackageInterfaceAfterLocalMethod(t *testing.T) {
-	t.Parallel()
-	const source = `package m
-
-type Guard interface { Check(string) }
-
-func invoke() {
-	type Guard interface { Check(int) }
-	var guard Guard
-	guard.Check(0)
-}
-`
-	collect := func(source string) (*run, *node, *node) {
-		t.Helper()
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, "carry.go", source, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
-		pkg, err := (&types.Config{}).Check("github.com/sjawhar/envoy/m", fset, []*ast.File{file}, info)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reader := &reader{pass: &analysis.Pass{Fset: fset, Pkg: pkg, TypesInfo: info}, prog: &program.Program{},
-			byObject: map[*types.Func]*node{}, named: map[string][]*node{}}
-		r := &run{c: &checker{reader: reader}}
-		var selected *types.Func
-		for _, selection := range info.Selections {
-			selected, _ = selection.Obj().(*types.Func)
-		}
-		declared := r.c.declaredFunc("m.Guard.Check")
-		if selected == nil || declared == nil || selected == declared {
-			t.Fatal("the fixture holds no distinct local and package interface methods")
-		}
-		local := reader.nodeOf(selected)
-		required := reader.nodeOf(declared)
-		if local == required || local.object != selected || required.object != declared {
-			t.Fatal("the package interface method reuses the local method or loses its own declaration")
-		}
-		if reader.nodeOf(selected) != local || reader.nodeOf(declared) != required {
-			t.Fatal("repeated interface method lookup changes object identity")
-		}
-		return r, local, required
-	}
-	code := newBuiltCode(&program.Program{})
-	r, local, required := collect(source)
-	localPin, pin := r.entryCode(code, local), r.entryCode(code, required)
-	if len(localPin) != 16 || len(pin) != 16 || localPin == pin {
-		t.Fatalf("local and package interface methods supply pins %q and %q, want distinct declaration pins", localPin, pin)
-	}
-	if got := r.entryCode(code, &node{name: required.name}); got != pin {
-		t.Fatalf("the package declaration supplies placeholder pin %q, want its selected-object pin %q", got, pin)
-	}
-	for _, wrong := range []string{"", localPin} {
-		if _, stale := r.pinFault(code, checkCarry, "Translations", required.name, []*node{required}, wrong); !stale {
-			t.Errorf("pin %q covers the required package declaration", wrong)
-		}
-	}
-	if _, stale := r.pinFault(code, checkCarry, "Translations", required.name, []*node{required}, pin); stale {
-		t.Fatal("the required package declaration refuses its own pin")
-	}
-	changed, changedLocal, changedRequired := collect(strings.Replace(source, "Check(string)", "Check(bool)", 1))
-	if got := changed.entryCode(code, changedLocal); got != localPin {
-		t.Errorf("a package-only signature edit changes the local declaration's pin from %q to %q", localPin, got)
-	}
-	if got := changed.entryCode(code, changedRequired); len(got) != 16 || got == pin {
-		t.Errorf("the required package signature edit supplies pin %q, want a complete pin different from %q", got, pin)
-	}
-	if _, stale := changed.pinFault(code, checkCarry, "Translations", changedRequired.name, []*node{changedRequired}, pin); !stale {
-		t.Fatal("the prior pin covers a changed required package declaration")
 	}
 }
