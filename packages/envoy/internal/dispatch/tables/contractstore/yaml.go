@@ -48,7 +48,7 @@ func (f *sourceFile) blocks() {
 			held = append(held, line[min(max(indent, 0), len(line)):])
 		}
 		body := strings.Join(held, "\n")
-		if (match[2] == "run" || clientCommand.MatchString(body)) && f.script(yamlText(body, start+1)) {
+		if (match[2] == "run" || clientCommand.MatchString(body)) && f.script(f.filled(body, start+1)) {
 			clear(lines[start:end])
 		}
 		index = end - 1
@@ -91,9 +91,7 @@ func (f *sourceFile) commands(lines []string) {
 	for decoder := yaml.NewDecoder(strings.NewReader(f.text)); ; {
 		var document yaml.Node
 		if err := decoder.Decode(&document); err != nil {
-			if !errors.Is(err, io.EOF) {
-				return
-			}
+			f.sealed = !errors.Is(err, io.EOF)
 			break
 		}
 		walk(&document)
@@ -112,7 +110,7 @@ func (f *sourceFile) commands(lines []string) {
 var (
 	composeFile  = regexp.MustCompile(`compose[^/]*\.ya?ml$`)
 	composeValue = regexp.MustCompile(`\$\$|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*`)
-	podValue     = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
+	podValue     = regexp.MustCompile(`\$\(([A-Z_][A-Z0-9_]*)\)`)
 	valueName    = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 )
 

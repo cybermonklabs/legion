@@ -57,6 +57,9 @@ func (t *sourceTree) gaps(judged Judged) []sourceGap {
 			}
 			continue
 		}
+		if file.sealed {
+			gaps = append(gaps, sourceGap{source: file.name, line: 1, reason: "a manifest that runs a database client and is no YAML"})
+		}
 		for _, text := range file.texts {
 			if text.part || len(file.other) != 0 && file.other[text.place()] {
 				continue
