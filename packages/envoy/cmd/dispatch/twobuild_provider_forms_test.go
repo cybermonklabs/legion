@@ -96,7 +96,10 @@ func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 				if err := builds.database.Pool.QueryRow(ctx, `select count(*) from events where id = any($1) and published_at is not null`, []int64{written[0].ID, written[1].ID}).Scan(&marked); err != nil || marked != 0 {
 					t.Fatalf("events marked before the crash = %d (%v), want zero", marked, err)
 				}
-				holder.kill(t)
+				if err := holder.Cmd.Process.Kill(); err != nil {
+					t.Fatalf("SIGKILL the first build after it stored both copies: %v", err)
+				}
+				holder.WaitExit(t, "SIGKILL after it stored both copies")
 				var terminated bool
 				if err := builds.database.Pool.QueryRow(ctx, `select pg_terminate_backend($1, 5000)`, markPID).Scan(&terminated); err != nil || !terminated {
 					t.Fatalf("terminate the dead writer's backend: %v, %v", terminated, err)
