@@ -81,6 +81,13 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
 		},
+		"record Postgres.WaitEndCauses": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
+				Ref:   StepRef{task: TaskID{issue: "TEST-1", generation: 1, id: "default"}, kind: PlaceStep},
+				Claim: "legion-test-test-1-implementer", Role: "implementer",
+			}})
+			return err
+		},
 		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
@@ -117,10 +124,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, _, err := pods.ClaimBySession(ctx, tx, "session-1")
 			return err
 		},
-		"store PodRecords.ClaimInReleaseBySession": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, _, err := pods.ClaimInReleaseBySession(ctx, tx, "session-1")
-			return err
-		},
 		"store Store.ClaimByBootTokenHash": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.ClaimByBootTokenHash(ctx, []byte("boot-token-hash"))
 			return err
@@ -135,10 +138,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"store Store.HoldSessions": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := st.HoldSessions(ctx, "TEST", "legion-test-test-1-implementer", []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "session-1"}})
-			return err
-		},
-		"store Store.RecordPodRelease": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "TEST", Issue: "TEST-1", Release: 1})
 			return err
 		},
 		"store Store.Pause": func(ctx context.Context, tx pgx.Tx) error {
@@ -192,10 +191,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
-			return err
-		},
-		"store PauseLetOutsTx": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.PauseLetOutsTx(ctx, tx, "TEST", 1, "implementer", time.Now())
 			return err
 		},
 		"store OpenPauseStopsTx": func(ctx context.Context, tx pgx.Tx) error {
@@ -269,6 +264,7 @@ var silentRefusals = []string{
 	"record Postgres.PutStanding",
 	"record Postgres.PutStandingNotingGatewayClass",
 	"record Postgres.PutSubmittedReview",
+	"record Postgres.PutTaskSteps",
 	"record Postgres.QueueAdmissionBlock",
 	"record Postgres.RecordLiveStartFailure",
 	"record Postgres.RecordOwnWriteAsker",
@@ -286,25 +282,18 @@ var silentRefusals = []string{
 	"record Postgres.StartSubmittedReview",
 	"record Postgres.StopTask",
 	"record Postgres.TakeSignOff",
+	"record Postgres.TaskRan",
 	"record Postgres.WithdrawDefect",
-	"store PodRecords.ArmPodBackstop",
 	"store PodRecords.RecordVolumeNotice",
 	"store PodRecords.VolumeNoticeCounts",
 	"store Store.AdvanceControllerPublication",
-	"store Store.CancelIssueRelease",
-	"store Store.CommitIssueRelease",
 	"store Store.ConfirmPodRelease",
-	"store Store.DeclineIssueRelease",
 	"store Store.DeclineLeftPodClose",
 	"store Store.DeclinePodReplacement",
-	"store Store.EndLivePausePodHold",
 	"store Store.EndPauseStop",
 	"store Store.EndPodHoldStreaks",
 	"store Store.HoldPodReplacement",
 	"store Store.FinishProjectRelease",
-	"store Store.IssueRelease",
-	"store Store.IssueReleaseCheck",
-	"store Store.IssueReleaseStop",
 	"store Store.IssueSuspension",
 	"store Store.MintControllerThen",
 	"store Store.PauseRefusesProjectRelease",
@@ -312,9 +301,7 @@ var silentRefusals = []string{
 	"store Store.RecordProjectRelease",
 	"store Store.ReleaseIdleIssue",
 	"store Store.ReleaseIdleIssueTx",
-	"store Store.ReleaseSuspendedClaim",
 	"store Store.Resume",
-	"store Store.SettleUnrecordedRelease",
 	"store Store.StartKeptPod",
 	"store Store.StartProjectRelease",
 	"store Store.TakeProject",
@@ -340,6 +327,7 @@ var silentEmpty = []string{
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
+	"record Postgres.MarkEndedUnmerged",
 	"record Postgres.OpenRuns",
 	"record Postgres.PhaseEntries",
 	"record Postgres.PhasesOf",
@@ -367,12 +355,10 @@ var silentEmpty = []string{
 	"record Postgres.TellArchitectsStalled",
 	"record Postgres.TreeLifecycles",
 	"store PodRecords.ClaimByToken",
-	"store PodRecords.ClaimInReleaseByToken",
 	"store Store.GrantClaim",
 	"store Store.IssuesClaims",
 	"store Store.IssuesClaimsTx",
 	"store Store.IssuesReleasedForWait",
-	"store Store.ScanConversations",
 }
 
 func methodCalls(pkg string, receiver any) map[string]readCall {
@@ -438,7 +424,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		for lane := range lanes {
 			t.Run(fmt.Sprintf("lane_%d", lane+1), func(t *testing.T) {
 				t.Parallel()
-				// A lane owns its database and tracer, so scope locks and trace counts do not overlap.
 				st, trace, calls := fenceReadCalls(t)
 				names := slices.Sorted(maps.Keys(calls))
 				reading := map[string]bool{}
