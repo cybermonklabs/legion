@@ -261,8 +261,8 @@ func TestHarnessConfigActors(t *testing.T) {
 	missing := t.TempDir() + "/missing-dsn"
 	token := writeFile(t, "token", "secret\n")
 	const stdio = "  stdio_actor: person:a@example.com\n"
-	callers := "  gateway:\n    listen: 127.0.0.1:0\n    callers:\n      - actor: person:a@example.com\n        token_file: " + token + "\n"
-	invalidCaller := callers + "      - actor: invalid\n        token_file: " + token + "\n"
+	callers := "  gateway:\n    listen: 127.0.0.1:0\n    callers:\n      first:\n        actor: person:a@example.com\n        token_file: " + token + "\n"
+	invalidCaller := callers + "      second:\n        actor: invalid\n        token_file: " + token + "\n"
 	const invalidOperator = stdio + "  operators: [a@example.com, Invalid@example.com]\n"
 	cases := []struct {
 		name   string
@@ -304,7 +304,7 @@ func TestReservedActorRefused(t *testing.T) {
 		{"stdio flag", "", "--stdio-actor", []string{"--stdio", "--stdio-actor", "service:unrecorded"}},
 		{"listener flag", "", "--caller", []string{"--listen", "127.0.0.1:0", "--caller", "service:unrecorded=" + token}},
 		{"stdio config", "  stdio_actor: service:unrecorded\n", "--stdio-actor", []string{"--stdio"}},
-		{"listener config", "  gateway:\n    listen: 127.0.0.1:0\n    callers:\n      - actor: service:unrecorded\n        token_file: " + token + "\n", "--caller", nil},
+		{"listener config", "  gateway:\n    listen: 127.0.0.1:0\n    callers:\n      first:\n        actor: service:unrecorded\n        token_file: " + token + "\n", "--caller", nil},
 		{"operators", "  stdio_actor: person:a@example.com\n  operators: ['service:unrecorded']\n", "--operator", []string{"--stdio"}},
 	} {
 		for _, command := range []string{"run", "gateway"} {

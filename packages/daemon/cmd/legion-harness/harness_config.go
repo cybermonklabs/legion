@@ -54,7 +54,7 @@ type harnessConfig struct {
 	Gateway struct {
 		Agent      string          `yaml:"agent"`
 		Listen     string          `yaml:"listen"`
-		Callers    []harnessCaller `yaml:"callers"`
+		Callers    map[string]harnessCaller `yaml:"callers"`
 		ExecutorID string          `yaml:"executor_id"`
 	} `yaml:"gateway"`
 	Extensions yaml.Node `yaml:"extensions"`
@@ -63,6 +63,7 @@ type harnessConfig struct {
 type harnessCaller struct {
 	Actor     string `yaml:"actor"`
 	TokenFile string `yaml:"token_file"`
+	ToolUser  string `yaml:"tool_user"`
 }
 
 func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gateway *harnessFlags) {
@@ -117,7 +118,10 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 
 func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessFlags) error {
 	if gateway != nil && !cmd.Flags().Changed("caller") {
-		gateway.callers = cfg.Gateway.Callers
+		gateway.callers = make([]harnessCaller, 0, len(cfg.Gateway.Callers))
+		for _, name := range slices.Sorted(maps.Keys(cfg.Gateway.Callers)) {
+			gateway.callers = append(gateway.callers, cfg.Gateway.Callers[name])
+		}
 	}
 	values := []struct {
 		flag   string
