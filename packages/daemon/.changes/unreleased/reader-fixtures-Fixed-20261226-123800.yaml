@@ -9,8 +9,6 @@ body: |-
   daemon states a negative control when it records a pass after a merge.
   Database fixtures start spare makers only when a matching-prefix clone requests a spare.
   Workspace-init template failures retain the cancellation cause beside the command error and output.
-  The warm pod launcher's test that no role starts before the daemon has the adoption's answer no
-  longer depends on which of two connections the fixture reads first.
 time: 2026-12-26T12:38:00Z
 custom:
     Issue: pr9239

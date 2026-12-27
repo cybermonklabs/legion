@@ -210,14 +210,20 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 		t.Errorf("the launch reads instructions from %q, want %q", spec.Prompt.DeploymentInstructionsPath, materialized)
 	}
 	if want := composedRootArchitect(t, cfg.StateDir); !slices.Equal(spec.Prompt.RolePromptPaths, want) {
-		t.Fatalf("role prompts = %q, want the composed root architect's parts %q", spec.Prompt.RolePromptPaths, want)
+		t.Errorf("role prompts = %q, want the root architect's composed parts, %q", spec.Prompt.RolePromptPaths, want)
+	}
+	shipped := t.TempDir()
+	if _, err := prompts.New(shipped); err != nil {
+		t.Fatalf("write the shipped prompts: %v", err)
 	}
 	for _, path := range spec.Prompt.RolePromptPaths {
-		if _, err := os.ReadFile(path); err != nil {
-			t.Errorf("read the composed role prompt %s: %v", path, err)
+		part := strings.TrimPrefix(path, cfg.StateDir)
+		want, err := os.ReadFile(filepath.Join(shipped, part))
+		if err != nil {
+			t.Fatalf("read the shipped prompt part %s: %v", part, err)
 		}
-		if !strings.HasPrefix(path, cfg.StateDir+string(filepath.Separator)) {
-			t.Errorf("the role prompt %s is outside the state directory", path)
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("the launched role prompt %s holds %q (%v), want the shipped part's %q", part, got, err, want)
 		}
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
