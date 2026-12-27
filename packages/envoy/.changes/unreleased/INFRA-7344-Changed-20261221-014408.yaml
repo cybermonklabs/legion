@@ -39,7 +39,9 @@ body: |-
   lists an item from its write's commit, before any copy is sent: a routed item from its rows, and a
   mention or a message to the session from the delivery intent its own write commits, until that
   delivery's receipt. A message stays listed after a Retry in another mode replaces its attempt,
-  until a later attempt's receipt. A `/` or `!` command that a person sent to the session itself as
+  until a later attempt's receipt. A message's reply routes refuse, with `400 INVALID_MESSAGE`, an
+  error in the exact words that Dispatch writes for a replaced attempt, so a session cannot keep a
+  message that failed on its list. A `/` or `!` command that a person sent to the session itself as
   a steer or an aside, outside a broadcast copy's thread, has the `command_outcome` `not_known`
   until its outcome is recorded. Any other Retry's delivery is listed once the listener takes it. A
   copy to a role adds no item to any session's answers, and the holder's taken attempt stays an item
