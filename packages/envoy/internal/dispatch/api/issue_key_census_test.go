@@ -370,6 +370,27 @@ func openKeyWindow(t *testing.T, served *server, key string, writes []string) *k
 	return window
 }
 
+func partitionsOf(t *testing.T, database *store.Store, tables []string) []string {
+	t.Helper()
+	if len(tables) == 0 {
+		return nil
+	}
+	rows, err := database.Pool.Query(context.Background(), `
+		select part.relname from pg_inherits i
+		join pg_class part on part.oid = i.inhrelid
+		join pg_class parent on parent.oid = i.inhparent
+		join pg_namespace n on n.oid = parent.relnamespace
+		where n.nspname = 'public' and parent.relname = any($1)`, tables)
+	if err != nil {
+		t.Fatalf("read the partitions of %v: %v", tables, err)
+	}
+	parts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the partitions of %v: %v", tables, err)
+	}
+	return parts
+}
+
 func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun string) []string {
 	t.Helper()
 	database := w.served.deps.Store
@@ -379,7 +400,7 @@ func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun s
 	awaitRelayAndOutboxIdle(t, database)
 	after := databaseFingerprint(t, database)
 	judgedBefore, judgedAfter := maps.Clone(w.before), maps.Clone(after)
-	for _, table := range w.writes {
+	for _, table := range append(slices.Clone(w.writes), partitionsOf(t, database, w.writes)...) {
 		delete(judgedBefore, table)
 		delete(judgedAfter, table)
 	}
@@ -899,7 +920,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		writing(answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
-			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending"),
+			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
 	)
 	return rows
 }
