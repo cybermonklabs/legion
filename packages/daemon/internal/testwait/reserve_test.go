@@ -148,7 +148,7 @@ func TestAReadyValueIsReceivedAfterItsEndHasPassed(t *testing.T) {
 
 const reserveCopy = "LEGION_TESTWAIT_RESERVE_COPY"
 
-var copyReserve = regexp.MustCompile(`(?m)^remaining reserve (\S+)$`)
+var copyReserve = regexp.MustCompile(`(?m)^remaining reserve (\S+) (\S+)$`)
 
 func TestRemainingUnderAShortBinaryBudgetKeepsAQuarterOfIt(t *testing.T) {
 	t.Parallel()
@@ -159,7 +159,8 @@ func TestRemainingUnderAShortBinaryBudgetKeepsAQuarterOfIt(t *testing.T) {
 		}
 		before := time.Now()
 		left := Remaining(t)
-		_, _ = fmt.Printf("remaining reserve %s\n", deadline.Sub(before.Add(left)))
+		after := time.Now()
+		_, _ = fmt.Printf("remaining reserve %s %s\n", deadline.Sub(after.Add(left)), deadline.Sub(before.Add(left)))
 		return
 	}
 	const timeout = 8 * time.Second
@@ -171,12 +172,16 @@ func TestRemainingUnderAShortBinaryBudgetKeepsAQuarterOfIt(t *testing.T) {
 	if match == nil {
 		t.Fatalf("the copy under -test.timeout %s printed no reserve:\n%s", timeout, out)
 	}
-	reserve, err := time.ParseDuration(match[1])
+	least, err := time.ParseDuration(match[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := timeout / 4; reserve < want || reserve > want+time.Second {
-		t.Errorf("under -test.timeout %s, Remaining leaves %s before the binary's deadline, want %s", timeout, reserve, want)
+	most, err := time.ParseDuration(match[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := timeout / 4; want < least || want > most {
+		t.Errorf("under -test.timeout %s, Remaining leaves between %s and %s before the binary's deadline, want %s", timeout, least, most, want)
 	}
 }
 
