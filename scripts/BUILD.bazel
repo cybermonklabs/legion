@@ -89,6 +89,7 @@ tool_harness_test(
     size = "small",
     src = "e2e/epoch-gate-two-daemons.sh",
     data = [
+        "//bazel/postgres:legion_schema",
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -100,6 +101,7 @@ tool_harness_test(
     env = {
         "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+        "LEGION_EPOCH_SCHEMA": "$(rlocationpath //bazel/postgres:legion_schema)",
     },
     services = ["postgres"],
     tools = [

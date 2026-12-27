@@ -408,9 +408,9 @@ func TestTheSeedFileAndTheEmbedKeyFileGetOneAnswer(t *testing.T) {
 // redeliver-webhooks reads NATS_NKEY_SEED_FILE once through Dispatch's settings table and hands
 // the seed to the bus: an empty file produces Dispatch's refusal with no path in anything the
 // subcommand writes, its log lines included, and a FIFO written once and closed connects as that
-// user without blocking on a second read.
+// user without blocking on a second read. It runs beside no other test, since the empty file's case
+// replaces the process's default logger.
 func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
-	// Not parallel: the empty seed file case reads the subcommand's log lines through the
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
 	database := storetest.Open(t)

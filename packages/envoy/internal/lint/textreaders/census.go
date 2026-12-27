@@ -259,6 +259,18 @@ var TextReaders = map[string]map[string]Entry{
 	"internal/store/stopped_interest_test.go": {
 		`msg="reaper deleted an interest it could not stop"`: storeTestLogger,
 	},
+	"loadtest/accesslog.go": {
+		`msg="dispatch: request"`: mainAddedIssueListLoadTest,
+	},
+	"loadtest/accesslog_issuelist_test.go": {
+		`msg="dispatch: request"`: mainAddedIssueListLoadTest,
+	},
+	"loadtest/accesslog_test.go": {
+		`msg="dispatch: request"`: mainAddedIssueListLoadTest,
+	},
+	"loadtest/issuelist_test.go": {
+		`msg="dispatch: request" method=GET`: mainAddedIssueListLoadTest,
+	},
 	"loadtest/opendocs_logging.go": {
 		`textPayload:"route=/ws/doc/{room}"`: {OlderBuilds, "openDocsLogFilter, the Cloud Logging filter of the open-docs series, which reads the request lines of the load test's " +
 			"Dispatch container log in either form, a build that writes text lines among them; it names the Cloud form beside the text form", 1},
@@ -293,6 +305,8 @@ var (
 		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}
 	mainAddedConfigMove = Entry{ChangesWithTheFormat, "main added it after a159b46f: the file is not in a159b46f's tree, " +
 		"and git log -S of the text over a159b46f..2367c40699b4 names 78c0322204, share POSIX shellQuote across Go and TS and quote executable paths (#8402), which git merge-base --is-ancestor finds on origin/main", 1}
+	mainAddedIssueListLoadTest = Entry{ChangesWithTheFormat, "main added it after a159b46f: the file is not in a159b46f's tree, " +
+		"and git log -S of the text over a159b46f..1a701dfbe2 names bd6b125e9f, the issue list within its read limits at ten times (#6938), which git merge-base --is-ancestor finds on origin/main", 1}
 	serverLatencyFixture = Entry{OwnLogger, "a parser's text fixtures: the test writes the request lines it feeds readLatencyLog and the serverLatency command (line, writeLatencyRequestLine) " +
 		"and changes one field of them (strings.Replace); it reads no server's output", 1}
 	routeCostFixture    = Entry{OwnLogger, "selects captured access lines in testdata/route-cost/dispatch.log and mutates text fields to exercise the report's accepted records and refusals; testdata/route-cost/README.md records the capture and selection", 1}

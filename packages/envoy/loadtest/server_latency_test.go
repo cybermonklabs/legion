@@ -409,6 +409,31 @@ func TestServerLatencyFailsOnMalformedRequestLinesInEachForm(t *testing.T) {
 		}
 	})
 
+	t.Run("an aborted request is a 5xx in each form", func(t *testing.T) {
+		aborted := func(line, value string) string {
+			if value == "" {
+				return line
+			}
+			if members, isJSON := strings.CutSuffix(line, "}"); isJSON {
+				return members + `,"aborted":` + value + "}"
+			}
+			return line + " aborted=" + value
+		}
+		for form, line := range map[string]string{"text": textValid, "cloud JSON": cloudValid, "slog JSON": slogJSONValid} {
+			for value, fiveXX := range map[string]int{"true": 1, "false": 0, "": 0} {
+				t.Run(fmt.Sprintf("%s with aborted %q", form, value), func(t *testing.T) {
+					got, err := readLatencyLog(strings.NewReader(aborted(line, value)), from, to)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if rl := got.routes[question]; got.inWindow != 1 || len(got.malformed) != 0 || rl == nil || rl.fiveXX != fiveXX {
+						t.Errorf("read %d in-window, malformed %+v, %+v; want one line with %d 5xx", got.inWindow, got.malformed, rl, fiveXX)
+					}
+				})
+			}
+		}
+	})
+
 	t.Run("valid forms and unrelated lines pass cleanly", func(t *testing.T) {
 		prevTokenText := `time=2026-01-01T00:00:01Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 path=/api/v1/references/questions`
 		prevTokenCloud := `{"time":"2026-01-01T00:00:01Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token","entry":2,"path":"/api/v1/references/questions"}`

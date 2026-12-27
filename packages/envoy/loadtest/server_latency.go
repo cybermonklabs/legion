@@ -32,17 +32,27 @@ type requestLine struct {
 	status    int
 	elapsedMs int64
 	dbMs      int64
+	aborted   bool
 }
 
-var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
+type requestLineField struct {
+	key      string
+	optional bool
+}
+
+var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
+	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true}}
 
 func parseRequestLine(read dispatchlog.Line, readErr error) (requestLine, error) {
 	var r requestLine
 	var missing []string
-	for _, key := range requestLineFields {
+	for _, field := range requestLineFields {
+		key := field.key
 		value, found := read.Field(key)
 		if !found {
-			missing = append(missing, key)
+			if !field.optional {
+				missing = append(missing, key)
+			}
 			continue
 		}
 		var err error
@@ -59,6 +69,8 @@ func parseRequestLine(read dispatchlog.Line, readErr error) (requestLine, error)
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "aborted":
+			r.aborted, err = parseAborted(value)
 		}
 		if err != nil {
 			if key == "time" {
@@ -95,7 +107,7 @@ func (rl *routeLatency) add(r requestLine) {
 		rl.status = map[int]int{}
 	}
 	rl.status[r.status]++
-	if r.status/100 == 5 {
+	if r.status/100 == 5 || r.aborted {
 		rl.fiveXX++
 	}
 	if r.status == 503 {

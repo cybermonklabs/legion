@@ -83,12 +83,19 @@ const ROLE_HOLDER_FIXTURE: Entry = {
   reads: 1,
 };
 
+const MAIN_ISSUE_LIST_LOAD_TEST_READS: Entry = {
+  class: CLASSES.changesWithTheFormat,
+  evidence:
+    "main added it after a159b46f: git log -S of the text over a159b46f..1a701dfbe2 names bd6b125e9f, the issue list within its read limits at ten times (#6938), which git merge-base --is-ancestor finds on origin/main",
+  reads: 1,
+};
+
 export const TEXT_READERS: Record<string, Record<string, Entry>> = {
   "packages/daemon/internal/daemon/composed_workflows_obsolete_holds_way_back_live_test.go": {
     "route=/api/v1/whoami": {
-      class: CLASSES.changesWithTheFormat,
+      class: CLASSES.olderBuilds,
       evidence:
-        "main added it after e4fb31751faf: the file is not in e4fb31751faf's tree, and git log -S of the text names 71281fa095, the workflow core keeping no obsolete hold (#11699), which git merge-base --is-ancestor finds on origin/main",
+        "the test reads the log of the pinned predecessor's server: it sets board.binary to the build under LEGION_E2E_COMPOSED_PREDECESSOR_DRIVER before it starts it, and that release writes text lines",
       reads: 1,
     },
   },
@@ -143,6 +150,28 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
         "the stream-subject-dropped CloudWatch metric filter over the log group of builds that write text lines, whose words read the bus's envoy nats line",
       reads: 1,
     },
+  },
+  "packages/envoy/loadtest/README.md": {
+    'msg="dispatch: request"': { ...MAIN_ISSUE_LIST_LOAD_TEST_READS, reads: 3 },
+    'msg=\\"dispatch: request\\"': MAIN_ISSUE_LIST_LOAD_TEST_READS,
+  },
+  "packages/envoy/loadtest/job/issue-list-run.sh": {
+    'msg="dispatch: request"': MAIN_ISSUE_LIST_LOAD_TEST_READS,
+    'msg=\\"dispatch: request\\"': { ...MAIN_ISSUE_LIST_LOAD_TEST_READS, reads: 5 },
+    '\\" method=': MAIN_ISSUE_LIST_LOAD_TEST_READS,
+    " method=GET ": MAIN_ISSUE_LIST_LOAD_TEST_READS,
+    " route=/api/v1/issues ": MAIN_ISSUE_LIST_LOAD_TEST_READS,
+    "path=/api/v1/issues/$kinds_": {
+      class: CLASSES.ownLogger,
+      evidence:
+        "the script assigns the path of its own write to a shell variable, beside the method; it reads no line",
+      reads: 2,
+    },
+  },
+  "packages/envoy/loadtest/job/lists-run.sh": {
+    'msg="dispatch: request"': MAIN_ISSUE_LIST_LOAD_TEST_READS,
+    "route=\\/api\\/v1\\/agents": MAIN_ISSUE_LIST_LOAD_TEST_READS,
+    "status=200": MAIN_ISSUE_LIST_LOAD_TEST_READS,
   },
   "packages/envoy/loadtest/open-docs-2026-11-30.json": {
     'textPayload:\\"route=/ws/doc/{room}\\"': {
