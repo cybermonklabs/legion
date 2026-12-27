@@ -1,0 +1,27 @@
+load(":defs.bzl", "built_test")
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "gazelle_files",
+    srcs = glob(["BUILD.bazel"]),
+    visibility = ["//:__pkg__"],
+)
+
+filegroup(
+    name = "go_sleeps",
+    srcs = glob(["go_sleeps.txt"], allow_empty = True),
+    visibility = ["//visibility:public"],
+)
+
+built_test(
+    name = "part_01_test",
+    size = "small",
+    targets = [
+        "//packages/envoy/internal/dispatch/docs:docs",
+    ],
+)
