@@ -3,32 +3,24 @@ package api
 import (
 	"bufio"
 	"cmp"
-	"context"
 	"encoding"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 const issueKeyCensusFile = "testdata/issue_key_census.txt"
@@ -49,12 +41,17 @@ var issueKeyPathAnswers = map[string]struct {
 }
 
 // The two tests below send each write that takes an issue key the next key of a project, which no
-// issue has yet, while another transaction holds that key's owner lock. Each write answers without
-// waiting for the lock and changes no table, but for the proof of a DPoP-signed request and the
-// tie of its session. A write that changes tables by design names them, and leaves the key in no
-// value there, but for the issue of the run context that POST /api/v2/going-runs records. One test
-// covers the wildcards of the routes' paths, test hooks' included, and the other the fields of
-// their bodies; together they cover the census.
+// issue has yet, while another transaction holds that key's owner lock, from before the request
+// until the work it leaves has ended. Each write answers without waiting for the lock. Its window
+// compares the fingerprint of every table (databaseFingerprint), which leaves out duty_holds and
+// the publish and claim bookkeeping columns of events, comment and message deliveries and delivery
+// intents; it compares dpop_proofs and session_owners by identity (jti and htu, session and login),
+// and a request may add only its own proof and its session's tie. A write that changes tables by
+// design names them, and leaves the key in no value there, but for the issue of the run context
+// that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
+// answered, and for the relay and the outbox; work they do not track is not judged. One test covers
+// the wildcards of the routes' paths, test hooks' included, and the other the fields of their
+// bodies; together they cover the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
 	t.Parallel()
 	issues := newUnbornIssues(t)
@@ -182,69 +179,6 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *te
 	issues.requireCensusCovered(t, false)
 }
 
-func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
-	database := tour.database
-	project := tour.project(t)
-	key := nextIssueKey(t, database, project)
-	issue := tour.issue(t)
-	plant := func(statement string, args ...any) func(*testing.T) *http.Request {
-		return func(t *testing.T) *http.Request {
-			t.Helper()
-			if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
-				t.Fatalf("plant %q: %v", statement, err)
-			}
-			return nil
-		}
-	}
-	event := func(payload string) func(*testing.T) *http.Request {
-		return plant(`insert into events (project_key, seq, type, actor, payload, notify)
-			select $1, coalesce(max(seq), 0) + 1, 'plant', '{}', $2::jsonb, false from events where project_key = $1`, project, payload)
-	}
-	claim := `{"claim": "` + claimTokenOf(key, "implementer") + `"}`
-	for _, window := range []struct {
-		name    string
-		repeats int
-		writes  []string
-		send    func(*testing.T) *http.Request
-		want    []string
-	}{
-		{name: "a window with no request", repeats: 3, send: func(*testing.T) *http.Request { return nil }},
-		{name: "a window with a GET", repeats: 3, send: func(t *testing.T) *http.Request {
-			t.Helper()
-			if read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice"); read.Code != http.StatusOK {
-				t.Fatalf("read %s: status=%d body=%s", issue.Key, read.Code, read.Body.String())
-			}
-			return nil
-		}},
-		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
-			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
-		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
-		{name: "a claim token in a table it writes", writes: []string{"events"}, send: event(claim), want: []string{"left in the tables it writes events.payload = "}},
-		{name: "a longer key in a table it writes", writes: []string{"events"}, send: event(`{"issue": "` + key + `0"}`)},
-		{name: "the key in a bytea value of a table it writes", writes: []string{"request_keys"}, send: plant(`insert into request_keys
-			(login, idempotency_key, request_digest, method, path, leased_at, status, response)
-			values ('alice', gen_random_uuid()::text, 'plant', 'POST', '/api/v2/plant', null, 200, convert_to($1, 'UTF8'))`,
-			`{"issue": "`+key+`"}`), want: []string{"request_keys.response = "}},
-	} {
-		t.Run(window.name, func(t *testing.T) {
-			for range max(window.repeats, 1) {
-				opened := openKeyWindow(t, tour.served, key, window.writes)
-				problems := strings.Join(opened.problems(t, window.send(t), "", ""), "; ")
-				if len(window.want) == 0 && problems != "" {
-					t.Fatalf("the census judged %s: %s, want nothing", window.name, problems)
-				}
-				for _, want := range window.want {
-					if !strings.Contains(problems, want) {
-						t.Fatalf("the census judged %s: %q, want %q in it", window.name, problems, want)
-					}
-				}
-			}
-		})
-	}
-}
-
 type unbornIssues struct {
 	tour    *routeTour
 	covered map[string]bool
@@ -258,41 +192,6 @@ func newUnbornIssues(t *testing.T) *unbornIssues {
 func (u *unbornIssues) key(t *testing.T, project string) string {
 	t.Helper()
 	return nextIssueKey(t, u.tour.database, project)
-}
-
-func nextIssueKey(t testing.TB, database *store.Store, project string) string {
-	t.Helper()
-	var next int64
-	if err := database.Pool.QueryRow(context.Background(), `select next_number from projects where key = $1`, project).Scan(&next); err != nil {
-		t.Fatalf("read %s's next issue number: %v", project, err)
-	}
-	for ; ; next++ {
-		key := fmt.Sprintf("%s-%d", project, next)
-		var taken bool
-		if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from issues where key = $1)`, key).Scan(&taken); err != nil {
-			t.Fatalf("read whether %s is an issue: %v", key, err)
-		}
-		if !taken {
-			return key
-		}
-	}
-}
-
-func answeredWhileHeld(t *testing.T, database *store.Store, deps Deps, key string, request *http.Request, what string) *httptest.ResponseRecorder {
-	t.Helper()
-	handler, pid := oneConnectionHandler(t, deps)
-	return answeredByWhileHeld(t, database, handler, pid, key, request, what)
-}
-
-func answeredByWhileHeld(t *testing.T, database *store.Store, handler http.Handler, pid uint32, key string, request *http.Request, what string) *httptest.ResponseRecorder {
-	t.Helper()
-	hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: key + "'s owner lock"}, store.IssueOwner(key))
-	answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, startResultRequest(handler, request))
-	hold.Release()
-	if !early {
-		t.Fatalf("%s queued behind %s, want its answer at once", what, hold.Name)
-	}
-	return answer
 }
 
 func (u *unbornIssues) reachingCaller(t *testing.T, caller tourCaller) tourCaller {
@@ -314,12 +213,12 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.name(), row.status)
 	}
-	window := openKeyWindow(t, served, unborn, row.writes)
+	call, handler, pid := oneConnectionServerOn(t, served.deps, served.deps.Store.Pool.Config())
+	window := openKeyWindow(t, unborn, row.writes, served, call)
+	defer window.close()
 	sending := u.tour.request(t, route, request, "")
 	what := row.name() + " naming " + unborn
-	call, handler, pid := oneConnectionServerOn(t, served.deps, served.deps.Store.Pool.Config())
-	window.calls = []*server{call}
-	answer := answeredByWhileHeld(t, u.tour.database, handler, pid, unborn, sending, what)
+	answer := answeredAtOnce(t, window.hold, handler, pid, sending, what)
 	var answered struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
@@ -336,177 +235,16 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
-	if problems := window.problems(t, sending, u.tour.expectedTie(request.As.Token), keptRun); len(problems) > 0 {
+	problems, after := window.problems(t, sending, u.tour.expectedTie(request.As.Token), keptRun)
+	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
 	if len(row.writes) == 0 {
 		return
 	}
-	if later := window.next.problems(t, nil, "", ""); len(later) > 0 {
+	if later, _ := window.since(after).problems(t, nil, "", ""); len(later) > 0 {
 		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
 	}
-}
-
-type keyWindow struct {
-	served *server
-	calls  []*server
-	key    keyNaming
-	writes []string
-	before map[string]string
-	proofs map[dpopProof]bool
-	owners map[string]bool
-	named  []string
-	next   *keyWindow
-}
-
-func openKeyWindow(t *testing.T, served *server, key string, writes []string) *keyWindow {
-	t.Helper()
-	database := served.deps.Store
-	awaitBackgroundWrites(t, served)
-	awaitRelayAndOutboxIdle(t, database)
-	window := &keyWindow{served: served, key: newKeyNaming(key), writes: writes}
-	window.before, window.proofs, window.owners = databaseFingerprint(t, database), dpopProofRows(t, database), sessionOwnerRows(t, database)
-	window.named = window.key.values(t, database, writes, "")
-	return window
-}
-
-func partitionsOf(t *testing.T, database *store.Store, tables []string) []string {
-	t.Helper()
-	if len(tables) == 0 {
-		return nil
-	}
-	rows, err := database.Pool.Query(context.Background(), `
-		select part.relname from pg_inherits i
-		join pg_class part on part.oid = i.inhrelid
-		join pg_class parent on parent.oid = i.inhparent
-		join pg_namespace n on n.oid = parent.relnamespace
-		where n.nspname = 'public' and parent.relname = any($1)`, tables)
-	if err != nil {
-		t.Fatalf("read the partitions of %v: %v", tables, err)
-	}
-	parts, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the partitions of %v: %v", tables, err)
-	}
-	return parts
-}
-
-func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun string) []string {
-	t.Helper()
-	database := w.served.deps.Store
-	for _, served := range append([]*server{w.served}, w.calls...) {
-		awaitBackgroundWrites(t, served)
-	}
-	awaitRelayAndOutboxIdle(t, database)
-	after := databaseFingerprint(t, database)
-	judgedBefore, judgedAfter := maps.Clone(w.before), maps.Clone(after)
-	for _, table := range append(slices.Clone(w.writes), partitionsOf(t, database, w.writes)...) {
-		delete(judgedBefore, table)
-		delete(judgedAfter, table)
-	}
-	var proof dpopProof
-	carried := false
-	if sending != nil {
-		proof, carried = dpopProofOf(t, sending)
-	}
-	proofsAfter, ownersAfter := dpopProofRows(t, database), sessionOwnerRows(t, database)
-	w.next = &keyWindow{served: w.served, calls: w.calls, key: w.key, before: after, proofs: proofsAfter, owners: ownersAfter}
-	problems := refusedWriteProblems(judgedBefore, judgedAfter, w.proofs, proofsAfter, w.owners, ownersAfter, proof, carried, tie)
-	held := map[string]int{}
-	for _, value := range w.named {
-		held[value]++
-	}
-	var left []string
-	for _, value := range w.key.values(t, database, w.writes, keptRun) {
-		if held[value] > 0 {
-			held[value]--
-			continue
-		}
-		left = append(left, value)
-	}
-	if len(left) > 0 {
-		problems = append(problems, "left in the tables it writes "+strings.Join(left, "; "))
-	}
-	if keptRun != "" {
-		var issue string
-		err := database.Pool.QueryRow(context.Background(), `select coalesce(context ->> 'issue', '') from going_runs where id::text = $1`, keptRun).Scan(&issue)
-		if err != nil || issue != w.key.key {
-			problems = append(problems, fmt.Sprintf("kept %q as the context.issue of its run %q (%v), want %s", issue, keptRun, err, w.key.key))
-		}
-	}
-	if len(problems) > 0 {
-		var changed []string
-		for _, table := range slices.Sorted(maps.Keys(after)) {
-			if w.before[table] != after[table] {
-				changed = append(changed, table)
-			}
-		}
-		problems = append(problems, fmt.Sprintf("the values naming %s in the tables it changed: %s", w.key.key,
-			strings.Join(w.key.values(t, database, changed, keptRun), "; ")))
-	}
-	return problems
-}
-
-type keyNaming struct {
-	key     string
-	pattern *regexp.Regexp
-}
-
-func newKeyNaming(key string) keyNaming {
-	return keyNaming{key: key, pattern: regexp.MustCompile(`(^|[^a-z0-9])` + regexp.QuoteMeta(strings.ToLower(key)) + `($|[^0-9])`)}
-}
-
-func (n keyNaming) in(text string) bool { return n.pattern.MatchString(strings.ToLower(text)) }
-
-func (n keyNaming) values(t *testing.T, database *store.Store, tables []string, keptRun string) []string {
-	t.Helper()
-	var named []string
-	for _, table := range tables {
-		rows, err := database.Pool.Query(context.Background(), "select t.*, $2::bool and to_jsonb(t) ->> 'id' = $1::text from "+
-			pgx.Identifier{"public", table}.Sanitize()+" t", keptRun, table == "going_runs")
-		if err != nil {
-			t.Fatalf("read %s: %v", table, err)
-		}
-		columns := rows.FieldDescriptions()
-		for rows.Next() {
-			row, err := rows.Values()
-			if err != nil {
-				t.Fatalf("read a row of %s: %v", table, err)
-			}
-			kept, _ := row[len(row)-1].(bool)
-			for index, value := range row[:len(row)-1] {
-				column := columns[index].Name
-				if fields, ok := value.(map[string]any); ok && kept && column == "context" {
-					fields = maps.Clone(fields)
-					delete(fields, "issue")
-					value = fields
-				}
-				if text, readable := readableText(value); readable && n.in(text) {
-					named = append(named, table+"."+column+" = "+text)
-				}
-			}
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read %s: %v", table, err)
-		}
-	}
-	slices.Sort(named)
-	return named
-}
-
-func readableText(value any) (string, bool) {
-	switch value := value.(type) {
-	case nil:
-		return "", false
-	case string:
-		return value, true
-	case []byte:
-		return string(value), utf8.Valid(value)
-	case map[string]any, []any:
-		encoded, err := json.Marshal(value)
-		return string(encoded), err == nil
-	}
-	return fmt.Sprint(value), true
 }
 
 func (u *unbornIssues) requireCensusCovered(t *testing.T, paths bool) {
