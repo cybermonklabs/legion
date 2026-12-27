@@ -5,10 +5,17 @@
 # step uses; the base's steps build envoy-dispatch alone from the base (run-step.sh
 # --dispatch-commit).
 #
-#   recipients-parity.sh --base REV --rate F --from-dir DIR [--to D] [--out DIR]
+#   recipients-parity.sh --base REV --rate F --from-dir DIR [--manifest FILE] [--to D] [--out DIR]
 #                        [--scratch-head | --base-only]
 #   recipients-parity.sh --base REV --rate F --compare-only [--to D] [--out DIR]
-#   recipients-parity.sh --base REV --rate F --latency writes,answers --deadline UNIX_S [--to D] [--out DIR]
+#   recipients-parity.sh --base REV --rate F --latency writes,answers --deadline UNIX_S [--manifest FILE]
+#                        [--to D] [--out DIR]
+#
+# --manifest: the manifest that replay-get and each replay step read (default
+# replay-2026-10-26.json, which a build that holds a retired fill's migration refuses: README.md,
+# "Finishing the seed's one-time fills"). The first replay under a LOADTEST_ROOT records its seed
+# dump's sha256 in $LOADTEST_ROOT/parity/seed, and a replay on another seed is refused there: kept
+# databases and latency evidence compare only on one seed.
 #
 # A run, for each build, the base's first: stack.sh setup, start, replay-get --from-dir DIR (the
 # replay's parts, streamed in beside the root) and replay-prepare; then one replay step,
@@ -94,7 +101,7 @@ unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
 export LOADTEST_REPLAY_ISSUE=${LOADTEST_REPLAY_ISSUE:-INFRA-639}
 
 [ $# -ge 1 ] || usage
-mode=evidence base_rev="" rate="" to="" to_given=false from_dir="" out="" figures="" deadline=""
+mode=evidence base_rev="" rate="" to="" to_given=false from_dir="" manifest="" out="" figures="" deadline=""
 set_mode() {
   [ "$mode" = evidence ] || die "$1 and --$mode do not go together"
   mode=${1#--}
@@ -116,6 +123,7 @@ while [ $# -gt 0 ]; do
       to_given=true
       ;;
     --from-dir) from_dir=$2 ;;
+    --manifest) manifest=$2 ;;
     --out) out=$2 ;;
     --latency)
       set_mode --latency
@@ -144,6 +152,7 @@ case $mode in
     ;;
 esac
 [ -z "$deadline" ] || [ "$mode" = latency ] || die "--deadline is for --latency alone"
+manifest=${manifest:-$here/replay-2026-10-26.json}
 
 base=$(git -C "$SRC" rev-parse --verify --quiet "$base_rev^{commit}") || die "--base '$base_rev' names no commit in $SRC"
 head=$(git -C "$SRC" rev-parse HEAD)
@@ -156,6 +165,19 @@ records=$ROOT/parity
 out=${out:-$records/results}
 mkdir -p -- "$records" "$out"
 out=$(cd -- "$out" && pwd -P)
+
+# hold_seed: refuse a replay on another seed than this root's parity runs hold, and record the first.
+hold_seed() {
+  local seed held
+  [ -f "$manifest" ] || die "--manifest: no file $manifest"
+  manifest=$(cd -- "$(dirname -- "$manifest")" && pwd -P)/$(basename -- "$manifest")
+  seed=$(jq -er '.seed.dump_sha256 | strings' "$manifest") || die "the manifest $manifest names no seed dump (.seed.dump_sha256)"
+  [ -f "$records/seed" ] || printf '%s\n' "$seed" >"$records/seed"
+  held=$(<"$records/seed")
+  [ "$held" = "$seed" ] ||
+    die "$records holds runs on seed dump $held, and $manifest names $seed: runs on two seeds do not compare, so use another LOADTEST_ROOT"
+}
+case $mode,$figures in compare-only,* | latency,answers) ;; *) hold_seed ;; esac
 
 # parity_psql DB PSQL_ARGS...: psql on database DB of the stack, unaligned, one value a line.
 parity_psql() {
@@ -233,7 +255,7 @@ prepare_build() {
   "${build[@]}" "$stack" start
   started=true
   drop_other_bases
-  "${build[@]}" "$stack" replay-get --from-dir "$from_dir"
+  "${build[@]}" "$stack" replay-get --manifest "$manifest" --from-dir "$from_dir"
   "${build[@]}" "$stack" replay-prepare
   TEMPLATE=dispatch_replay_$(jq -er '.dispatch_binary_sha256[0:16]' "$ROOT/bin/envoy-dispatch.json")
 }
@@ -295,7 +317,7 @@ next_step() {
 replay_step() {
   local name=$1
   shift
-  local args=(--replay --rate "$rate")
+  local args=(--replay --rate "$rate" --manifest "$manifest")
   [ -z "$to" ] || args+=(--to "$to")
   "$here/run-step.sh" "$name" "${args[@]}" "$@"
   STEP_DIR=$ROOT/runs/$name

@@ -3503,16 +3503,20 @@ head's own subjects to its rows.
 
 ```bash
 # From a checkout of the head, the replay's parts streamed into PARTS (the run, below):
-packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --from-dir PARTS [--to 5m]
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --manifest <finished-seed-manifest> --from-dir PARTS [--to 5m]
 # A negative control's scratch head, checked out in place of the head:
-packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --from-dir PARTS --scratch-head
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --manifest <finished-seed-manifest> --from-dir PARTS --scratch-head
 # The search for F: the base alone, on the sub-window:
-packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --from-dir PARTS --to 5m --base-only
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --manifest <finished-seed-manifest> --from-dir PARTS --to 5m --base-only
 # The comparison alone, on the kept databases and their steps, for a change to its SQL:
 packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --compare-only [--to 5m]
 # Obtain an unjudged figure, or measure a breached figure again (writes, answers, or both):
-packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --latency writes --deadline <Unix second>
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --latency writes --manifest <finished-seed-manifest> --deadline <Unix second>
 ```
+
+**The seed.** `--manifest` names the replay's manifest, for `replay-get` and for each replay step.
+A build that holds a retired fill's migration refuses the default, `replay-2026-10-26.json` (Finishing the seed's one-time fills, above).
+The first replay under a `LOADTEST_ROOT` records its seed dump's sha256 in `$LOADTEST_ROOT/parity/seed`, and a replay on another seed is refused there, since kept databases and latency evidence compare only on one seed.
 
 **The run.** Every command runs from the head's checkout, so both steps have the head's `loadgen`
 and its `-replay-outbox-wait`; the base's builds take `envoy-dispatch` alone from `--base`.
@@ -3523,7 +3527,7 @@ the root changes a database or a record between the script's reads and its drops
 order:
 
 1. For the base's build: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT=<base>`, `start`,
-   `replay-get --from-dir PARTS` and `replay-prepare`. After the first `start`, every database of a
+   `replay-get --manifest FILE --from-dir PARTS` and `replay-prepare`. After the first `start`, every database of a
    name the script makes (`parity_base_<sha12>_f<n>`, `parity_head_<sha12>_f<n>` and
    `parity_seed_check`, the seed check's copy) that has no record of its own naming `--base` is
    dropped with its record, its name quoted in the `drop`; a database of any other name stays. A

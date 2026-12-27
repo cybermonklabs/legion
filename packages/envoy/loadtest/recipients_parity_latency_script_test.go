@@ -305,6 +305,7 @@ func newParityLatencyScriptRig(t *testing.T) *parityLatencyScriptRig {
 		}
 		r.write(filepath.Join(r.harness, file), b, 0o755)
 	}
+	r.write(filepath.Join(r.harness, "replay-2026-10-26.json"), []byte(`{"seed":{"dump_sha256":"default-seed"}}`), 0o644)
 	r.write(filepath.Join(r.harness, "git"), []byte("#!/bin/sh\ncase \"$*\" in *HEAD*) printf '%040d\\n' 2 ;; *) printf '%040d\\n' 1 ;; esac\n"), 0o755)
 	r.write(filepath.Join(r.harness, "stack.sh"), []byte(`#!/usr/bin/env bash
 case $1 in
@@ -317,7 +318,8 @@ case $1 in
     mkdir -p "$LOADTEST_ROOT/bin"
     printf '{"dispatch_binary_sha256":"0123456789abcdef0123456789abcdef"}\n' >"$LOADTEST_ROOT/bin/envoy-dispatch.json"
     exit 0 ;;
-  start | replay-get | replay-prepare) exit 0 ;;
+  replay-get) printf '%s\n' "$*" >>"$LOADTEST_ROOT/manifest-args"; exit 0 ;;
+  start | replay-prepare) exit 0 ;;
   loadgen)
     if [ "$2" = server-latency ]; then
       shift 2
@@ -398,6 +400,7 @@ mkdir -p "$dir"
 printf '{"replay":{"outbox_wait":{"ended":"quiet"}}}\n' >"$dir/meta.json"
 printf '{"replay":{"saturated":false}}\n' >"$dir/summary.json"
 printf '%s\n' "$1" >>"$LOADTEST_ROOT/replay-calls"
+printf '%s\n' "$*" >>"$LOADTEST_ROOT/manifest-args"
 if [[ $1 == parity-lat-* ]]; then printf '0\n' >"$dir/run-exit-status"; fi
 `), 0o755)
 	r.write(filepath.Join(r.harness, "psql"), []byte(`#!/usr/bin/env bash
@@ -716,6 +719,33 @@ func TestRecipientsParityLatencyScriptRecoversAllOriginals(t *testing.T) {
 	figures := r.calls("parity/results/latency-figures.txt")
 	if !strings.Contains(string(figures), "writes\n") {
 		t.Fatalf("evidence-mode selection omitted original breach: %q", figures)
+	}
+}
+
+func TestRecipientsParityScriptReplaysOneSeedUnderARoot(t *testing.T) {
+	r := newParityLatencyScriptRig(t)
+	manifest := filepath.Join(t.TempDir(), "finished.json")
+	r.write(manifest, []byte(`{"seed":{"dump_sha256":"finished-seed"}}`), 0o644)
+	env := []string{"FAKE_PARITY_JSON=" + `{"latency":[{"family":"POST /api/v1/issues","base":null,"head":{"count":10,"p95_ms":20,"p99_ms":30},"verdict":"within"}]}`, "FAKE_EVIDENCE_POLLS=pass"}
+	if output, err := r.evidence(env, "1", "--manifest", manifest); err != nil {
+		t.Fatalf("a run on the given manifest: %v\n%s", err, output)
+	}
+	calls := strings.Split(strings.TrimSpace(string(r.calls("manifest-args"))), "\n")
+	if len(calls) != 4 {
+		t.Fatalf("the seed was fetched and replayed by %q, want a replay-get and a step for each build", calls)
+	}
+	for _, call := range calls {
+		if !strings.Contains(call, "--manifest "+manifest) {
+			t.Errorf("%q does not name the given manifest", call)
+		}
+	}
+
+	output, err := r.evidence(env, "1")
+	if err == nil || !strings.Contains(output, "finished-seed") || !strings.Contains(output, "default-seed") {
+		t.Fatalf("a run on another seed under the same root: err=%v, want a refusal that names both seeds\n%s", err, output)
+	}
+	if after := string(r.calls("manifest-args")); strings.Count(after, "\n") != 4 {
+		t.Fatalf("the refused run fetched or replayed a seed:\n%s", after)
 	}
 }
 
