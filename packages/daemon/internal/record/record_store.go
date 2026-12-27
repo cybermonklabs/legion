@@ -685,7 +685,7 @@ type Store interface {
 
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 
-	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error)
+	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error)
 
 	StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error)
 
@@ -697,6 +697,8 @@ type Store interface {
 
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, retry OutboxRetry) error
+
+	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 	// HoldOutbox holds a row under a lease an enqueue marked queued again too, and counts no
 	// attempt against it. A stale lease's hold is a no-op.
 	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
