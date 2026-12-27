@@ -134,13 +134,7 @@ func (scope loaderScopeAccess) document(id string) string {
 }
 
 func (scope loaderScopeAccess) accessTested(test string) string {
-	if scope.viewer == nil {
-		return `false`
-	}
-	if scope.every != "" {
-		return `(case when ` + scope.every + ` then false else ` + test + ` end)`
-	}
-	return test
+	return `false`
 }
 
 func (scope loaderScopeAccess) askHidden() string {
