@@ -305,6 +305,14 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	messageIDs := make([]string, len(recipients))
+	for position := range recipients {
+		messageIDs[position] = uuid.NewString()
+	}
+	active, err := store.EnterPostAttemptWrite(ctx, tx, messageIDs)
+	if err != nil {
+		return broadcastRead{}, nil, err
+	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
@@ -321,7 +329,7 @@ func (s *server) writeBroadcast(
 	var intentIDs []string
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
-		messageID := uuid.NewString()
+		messageID := messageIDs[position]
 		messageNode, err := planMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
 		if err != nil {
 			return broadcastRead{}, nil, err
@@ -357,16 +365,28 @@ func (s *server) writeBroadcast(
 				return err
 			}
 			graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
-			b.Queue("", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-				values ($1, 1, $2, $3, 'pending', now(), $4)
-				returning `+messageDeliveryColumns,
-				message.ID, delivery, recipient.sessionID, author,
-			).QueryRow(func(row pgx.Row) error {
+			readAttempt := func(row pgx.Row) error {
 				var err error
 				attempt, err = scanMessageDelivery(row)
 				return err
-			})
+			}
+			if active {
+				b.Queue("", `
+					insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id,
+					                                state, claimed_at, requested_by)
+					select $1, p.post_attempt, $2, p.comment_attempt, $3, $4, 'pending', now(), $5
+					from public.reserve_post_attempt($1, $2) p
+					returning `+messageDeliveryColumns,
+					message.ID, target, delivery, recipient.sessionID, author,
+				).QueryRow(readAttempt)
+			} else {
+				b.Queue("", `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
+					values ($1, 1, $2, $3, 'pending', now(), $4)
+					returning `+messageDeliveryColumns,
+					message.ID, delivery, recipient.sessionID, author,
+				).QueryRow(readAttempt)
+			}
 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
 				postKind:      model.IntentPostBroadcast,
 				postID:        message.ID,
