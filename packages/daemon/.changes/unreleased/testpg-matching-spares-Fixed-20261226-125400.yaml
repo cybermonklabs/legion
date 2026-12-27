@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'The daemon test database helper starts its spare clone makers only when a test requests a nonborrowed clone with the template prefix, so a run that requests only other prefixes makes no unused spare databases.'
-time: 2026-12-26T12:54:00Z
-custom:
-    Issue: testpg-matching-spares

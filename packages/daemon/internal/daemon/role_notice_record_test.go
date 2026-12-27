@@ -496,7 +496,7 @@ func TestARowOfAnEndedNoticeSendsOnlyAKeptPublishWhoseAnswerIsUnknown(t *testing
 		holding, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		architectClaimOn(t, holding, "LEGION-1", supervise.StateWorking, "ses_arch")
 		stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-		architectClaimOn(t, stopped, "LEGION-1", supervise.StateSuspended, "")
+		architectClaimOn(t, stopped, "LEGION-1", supervise.StateQueued, "")
 		listener := &wireListener{}
 		server := httptest.NewServer(listener)
 		t.Cleanup(server.Close)

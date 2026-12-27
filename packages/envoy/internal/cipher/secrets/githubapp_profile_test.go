@@ -693,8 +693,8 @@ func TestGitHubAppMintKeepsARateLimited422Upstream(t *testing.T) {
 }
 
 func TestGitHubAppMintStillRefusesWhenGitHubDoesNotRevoke(t *testing.T) {
+	t.Parallel()
 	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	key, err := testAppKey()
 	if err != nil {
 		t.Fatal(err)
@@ -707,7 +707,7 @@ func TestGitHubAppMintStillRefusesWhenGitHubDoesNotRevoke(t *testing.T) {
 		return status, answer
 	})
 	retry, _, _ := testRetry(atTheTop)
-	app := secrets.GitHubApp{Base: github.server.URL, HTTP: github.server.Client(), Retry: retry}
+	app := secrets.GitHubApp{Base: github.server.URL, HTTP: github.server.Client(), Retry: retry, Log: slog.New(slog.NewTextHandler(&logged, nil))}
 
 	release, err := app.Mint(t.Context(), secrets.MintRequest{Value: githubAppValue(t, "123456", key), GitHub: readScope("ada")})
 	if release.Value != "" || secrets.MintErrorClass(err) != "upstream" {
@@ -722,6 +722,11 @@ func TestGitHubAppMintStillRefusesWhenGitHubDoesNotRevoke(t *testing.T) {
 }
 
 func TestGitHubAppMintReadsARetriedRevokesRefusalAsRevoked(t *testing.T) {
+	t.Parallel()
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	wider := reply{status: http.StatusCreated, body: `{"token":"token-7","expires_at":"2026-11-14T13:00:00Z","permissions":{"contents":"write","metadata":"read"}}`}
 	revokedAndLost := reply{lost: true}
 	badCredentials := reply{status: http.StatusUnauthorized, body: `{"message":"Bad credentials"}`}
@@ -737,11 +742,12 @@ func TestGitHubAppMintReadsARetriedRevokesRefusalAsRevoked(t *testing.T) {
 		{"a 404 to the first DELETE", []reply{notFound}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var logged logtest.Buffer
-			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			retry, _, _ := testRetry(atTheBottom)
 			up := newScripted(t, append([]reply{installed, wider}, tc.revokes...)...)
-			release, err := mintGitHub(t.Context(), t, up, retry, nil)
+			app := secrets.GitHubApp{Base: up.server.URL, HTTP: up.server.Client(), Retry: retry, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+			release, err := app.Mint(t.Context(), secrets.MintRequest{Type: "github-app", Value: githubAppValue(t, "1", key), GitHub: readScope("acme")})
 			if release.Value != "" || secrets.MintErrorClass(err) != "upstream" || !strings.Contains(err.Error(), "a level past the request") {
 				t.Fatalf("Mint = %q, %v (class %s); want nothing released and class upstream naming the level", release.Value, err, secrets.MintErrorClass(err))
 			}

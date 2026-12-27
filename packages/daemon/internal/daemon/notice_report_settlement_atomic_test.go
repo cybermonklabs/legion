@@ -41,7 +41,7 @@ func TestANoticeReportSettlementIsAtomic(t *testing.T) {
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				state := supervise.StateWorking
 				if name == "stopped_tree" {
-					state = supervise.StateSuspended
+					state = supervise.StateQueued
 				}
 				architectClaim(t, sup, "LEGION-1", state)
 				at := time.Now().UTC().Truncate(time.Microsecond)

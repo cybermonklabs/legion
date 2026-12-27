@@ -222,14 +222,13 @@ const stateEventsPublishNoRoleMessage = "publishes the project's state events to
 var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindDispatchStatus:           "writes the issue's status on Dispatch (status); it publishes nothing to the listener",
 	record.OutboxKindDispatchMessage:          "posts a message on the Dispatch issue (message); it publishes nothing to the listener",
-	record.OutboxKindSupervise:                "starts, stops and retires the issue's roles through the runtime and the claim's machine (supervise); a task goes over the claim's own stream, not the listener's publish route",
+	record.OutboxKindSupervise:                "starts and stops the issue's roles through the runtime and the claim's machine (supervise); a task goes over the claim's own stream, not the listener's publish route",
 	record.OutboxKindGateSeed:                 "reads a design gate's approval from Dispatch and applies it as a fact (seedGate)",
 	record.OutboxKindPendingBasisSeed:         "reads the ancestor's approval request from Dispatch and applies it as a fact (seedPendingBasis)",
 	record.OutboxKindReparentSeed:             "reads a root's new Dispatch parent and applies it as a fact (seedReparent)",
 	record.OutboxKindLingerClose:              "closes a lingering tree (linger)",
 	record.OutboxKindIssueSuspend:             "suspends the issue's roles (suspendIssue)",
-	record.OutboxKindIssueBundle:              "checks the workspace of an idle release (checkIssueWorkspace)",
-	record.OutboxKindIssueRelease:             "releases the issue's pod (releaseIssue)",
+	record.OutboxKindIssueBundle:              "checks the issue's workspace (checkIssueWorkspace)",
 	record.OutboxKindWorkspaceRemove:          "removes a workspace (removeWorkspace)",
 	record.OutboxKindCheckWake:                "wakes the production check's role through its claim (checkWake)",
 	record.OutboxKindCheckLook:                "starts a look of the production check through its claim (checkLook)",
@@ -254,7 +253,7 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindStateAdmission:           stateEventsPublishNoRoleMessage,
 	record.OutboxKindStateBoot:                stateEventsPublishNoRoleMessage,
 	record.OutboxKindForwardMergeRead:         "reads Dispatch's answer to a forward merge and records it as a fact; it starts no turn and publishes nothing",
-	record.OutboxKindWaitDue:                  "hands a worker the task of its declared wait's time, or wakes its released pod for it, through the workflow and the claim's machine (waitDue); it publishes nothing to the listener",
+	record.OutboxKindWaitDue:                  "hands a worker the task of its declared wait's time through the workflow and the claim's machine (waitDue); it publishes nothing to the listener",
 	record.OutboxKindGoalCheckDue:             "applies the root's goal-check timer as a fact and arms its next check (goalCheckDue); the role message it queues is a notice row of its own",
 	record.OutboxKindAgentMessage:             "is a message for an agent whose claim the daemon released, and no executor publishes it (run has no case for it)",
 	record.OutboxKindCoreOutage:               "opens or closes the project's outage issue through Dispatch's outage route (coreOutage); it publishes nothing to the listener",
@@ -548,7 +547,7 @@ func updateAskFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (ro
 	runner, sup, pool := runnerIn(t, phase.Testing, "testing", notices, log)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
+		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}); err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}
 	rig := roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-tester",

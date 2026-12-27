@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -23,11 +21,11 @@ const (
 )
 
 const (
-	askPublishedLine = "outbox update ask published to the role topic"
-	askNoHolderLine  = "outbox update ask finished undelivered: no live session holds the role"
-	askLeftLine      = "outbox update ask finished without a publish: the claim no longer records its round"
-	askSuspendedLine = "outbox update ask finished without a publish: the daemon suspended the claim"
-	askAnsweredLine  = "outbox update ask finished without a publish: the role has answered its round"
+	askPublishedLine    = "outbox update ask published to the role topic"
+	askNoHolderLine     = "outbox update ask finished undelivered: no live session holds the role"
+	askLeftLine         = "outbox update ask finished without a publish: the claim no longer records its round"
+	askSessionEndedLine = "outbox update ask finished without a publish: the claim's session has ended"
+	askAnsweredLine     = "outbox update ask finished without a publish: the role has answered its round"
 )
 
 func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
@@ -35,7 +33,7 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
-			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued, UpdateRound: round}, ""); err != nil {
+			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued, UpdateRound: round}); err != nil {
 			t.Fatalf("create the %s's claim: %v", role, err)
 		}
 	}
@@ -183,10 +181,6 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	}
 }
 
-// An ask the message bus stream refuses (409 stream_refused, which only a listener that tells the
-// stream's refusal apart answers: a sealed stream, an ask past its maxima) is refused however often
-// it is sent, until an operator changes the stream, so the row ends with one ERROR line naming it,
-// its issue, its round, its role, its topic and the stream's refusal, and no published line.
 func TestPodUpdateAskTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish to the implementer's topic: listener returned 409 Conflict: %w",
@@ -199,72 +193,5 @@ func TestPodUpdateAskTheStreamRefusesEndsTheRow(t *testing.T) {
 		"role": string(claim.RoleImplementer), "topic": notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))})
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
 		t.Fatalf("the refused ask logged %v, want no published line", published)
-	}
-}
-
-type wakeCountingTrees struct {
-	outboxTrees
-	mu    sync.Mutex
-	takes int
-}
-
-func (w *wakeCountingTrees) TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error) {
-	w.mu.Lock()
-	w.takes++
-	w.mu.Unlock()
-	return w.outboxTrees.TakeDeliveryWake(ctx, project, issue, token, role, generation, at, mark)
-}
-
-func (w *wakeCountingTrees) taken() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.takes
-}
-
-func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	rig.drain(t)
-	if got := rig.machine.Claim(); !got.Released() {
-		t.Fatalf("the claim after the release = %s by %s, want it released", got.State, got.SuspendedBy)
-	}
-	if err := rig.machine.Handle(ctx, supervise.PodUpdateOpen{Claim: rig.token, Round: askedRound, Reasons: "image"}); err != nil {
-		t.Fatalf("record the round on the released claim: %v", err)
-	}
-	trees := &wakeCountingTrees{outboxTrees: rig.runner.trees}
-	rig.runner.trees = trees
-	publisher := &outboxPublisher{}
-	rig.runner.notices = publisher
-	logs := &syncBuffer{}
-	rig.runner.log = jsonLogger(logs)
-	resumes := len(rig.rt.CallsOf("Resume"))
-
-	row := leasedOutboxRow(t, rig.runner.pool, rig.runner.records,
-		mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
-	if err := rig.runner.execute(ctx, row); err != nil {
-		t.Fatalf("the ask to a released role = %v, want the row finished", err)
-	}
-
-	lines := loggedLines(t, logs.String(), `"msg":"`+askSuspendedLine+`"`)
-	if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["row"] != float64(row.ID) ||
-		lines[0]["round"] != askedRound || lines[0]["claim"] != string(rig.token) {
-		t.Errorf("lines %q = %v in\n%s\nwant one Info line naming row %d, its round and the claim %s", askSuspendedLine, lines, logs.String(), row.ID, rig.token)
-	}
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Errorf("the ask published %+v, want no publish: a publish to a role with no holder raises a role wake", published)
-	}
-	if n := trees.taken(); n != 0 {
-		t.Errorf("the ask took %d pod wakes, want none: a released pod is not brought back to be asked", n)
-	}
-	if n := len(rig.rt.CallsOf("Resume")) - resumes; n != 0 {
-		t.Errorf("the ask resumed %d processes, want none", n)
-	}
-	if got := rig.machine.Claim(); !got.Released() || got.UpdateTaskedAt != nil {
-		t.Errorf("the claim after the ask = %s by %s, asked at %v; want it still released and not asked", got.State, got.SuspendedBy, got.UpdateTaskedAt)
-	}
-	if _, _, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, rig.token); err != nil || open {
-		t.Errorf("the role's open resume after the ask = %t, %v; want none", open, err)
 	}
 }

@@ -363,7 +363,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if !owed {
 		return false, 0
 	}
-	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole)
+	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.ownerRuns(tree.coming))
 	if err != nil {
 		return false, 0
 	}
@@ -371,14 +371,10 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Lingers(), held) {
 		return false, 0
 	}
-	wake, err := r.runner.claimWakeOf(r.ctx, architect)
-	if err != nil {
-		r.fatalf("read the wake of %s for a seek: %v", architect, err)
-	}
-	if wake.resume || wake.parked {
+	if r.runner.claimLaunchOf(architect).parked {
 		return false, 0
 	}
-	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
+	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.ownerRuns(tree.coming)); earlier != 0 {
 		return false, earlier
 	}
 	return true, 0

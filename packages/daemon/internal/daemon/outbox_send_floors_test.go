@@ -25,9 +25,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -110,7 +112,7 @@ func runKeptRoleSendFloorEnds(t *testing.T) {
 					if _, _, err := createPinnedForTest(t, rig.runner.supervisor, t.Context(), supervise.Claim{
 						Token: mustClaimToken(t, issue, role), Project: "legion", Tree: issue, Issue: issue, Role: role,
 						State: supervise.StateWorking, Session: "ses-" + string(role), LastReady: base.Add(30 * time.Minute),
-					}, ""); err != nil {
+					}); err != nil {
 						t.Fatal(err)
 					}
 					drainAtTime(t, rig.runner, bound, "the old bound after LastReady changed")
@@ -121,7 +123,17 @@ func runKeptRoleSendFloorEnds(t *testing.T) {
 					clock := &heldClock{at: base}
 					rig.runner.supervisor.deps.Clock = clock
 					rig.runner.supervisor.deps.WakePace = parkedFor(clock, parkedTurn)
-					machine := recordedReleasedClaim(t, rig.runner, role)
+					machine := recordedQueuedClaim(t, rig.runner, role)
+					token := machine.Claim().Token
+					rig.runner.supervisor.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+					if err := machine.Handle(t.Context(), supervise.RequestSpawn{Claim: token}); err != nil && !wait.OnlyRoutine(err) {
+						t.Fatalf("start the claim: %v", err)
+					}
+					if held := machine.View(); held.State != supervise.StateLaunching || held.Locator != nil ||
+						held.WakeWaiting == nil || held.WakeWaiting.Kind != supervise.WakeLaunch {
+						t.Fatalf("the claim is %s recording %+v with wake %+v, want its launch parked by wake pacing",
+							held.State, held.Locator, held.WakeWaiting)
+					}
 					clock.advance(time.Hour)
 					rig.runner.now = clock.Now
 					if err := rig.runner.RunOnce(t.Context()); err != nil {
@@ -302,8 +314,8 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 		}
 		subArch := mustClaimToken(t, "LEGION-2", claim.RoleArchitect)
 		subMachine, _ := sup.Machine(subArch)
-		if err := subMachine.Handle(t.Context(), supervise.RequestStop{Claim: subArch, By: supervise.SuspendedByOperator}); err != nil {
-			t.Fatalf("retire sub-architect: %v", err)
+		if err := subMachine.Handle(t.Context(), supervise.RequestStop{Claim: subArch, By: supervise.AskedByOperator}); err != nil {
+			t.Fatalf("stop sub-architect: %v", err)
 		}
 		subMachine.Wait()
 		drainAtTime(t, runner, base.Add(10*time.Minute), "route transition to StoppedBy architect")
@@ -833,7 +845,7 @@ func runStaleLeaseNoticeSettlements(t *testing.T) {
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 			Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 			State: supervise.StateReady, Session: "ses_arch", Generation: 3,
-		}, ""); err != nil {
+		}); err != nil {
 			t.Fatalf("create the architect claim: %v", err)
 		}
 		publisher := &holderPublisher{}
@@ -899,7 +911,7 @@ func runStaleLeaseNoticeSettlements(t *testing.T) {
 		records := record.NewStore()
 		noticeTree(t, pool, records, true)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-		architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+		architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 		publisher := &holderPublisher{}
 		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 			supervisor: sup, project: "legion", now: time.Now}

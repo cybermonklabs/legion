@@ -48,8 +48,8 @@ generated.
   `JsonBodyOf`, `RequestBody`, `FormBody`, `Query`, `Body`, `Result`. These are how a route
   method reads its own shapes **out of** the generated document; each is a projection of
   `paths`, and none declares a field.
-- **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `DeliveryLiveVerdict`,
-  `EventsHandlers`, `AgentHandlers`, `LiveSocket`, `PendingLoad`, the three `*Subscription`s,
+- **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `EventsHandlers`,
+  `AgentHandlers`, `LiveSocket`, `PendingLoad`, the three `*Subscription`s,
   `Subscription`, `LiveSocketPill`. The socket's own state machine, not a wire shape. The frames
   it carries are hand-written too, in `@legion/contracts`, for the reason below.
 - **`event-feed.ts`'s `EventPages`, `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`,
@@ -83,7 +83,7 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   `DeliveryLive*` and `EventsLive*` families). They travel `GET /ws/live`, which is no row of the
   route table the document is emitted from, and `packages/contracts/fixtures/live/` with the Go
   diff (`delivery_live_diff_test.go`) already holds them against the server.
-- **The Going SSE frames** of `GET /api/v1/going/requests/{id}/stream`. A frame union is not an
+- **The Going SSE frames** of `GET /api/v2/going-requests/{id}/stream`. A frame union is not an
   OpenAPI response, and `packages/contracts/src/going.ts` holds them.
 - **`DispatchEvent` and the event payloads.** Go's `model.Event.Payload` is bytes, so the
   document can only say `payload: unknown`; `DispatchEvent` is the union over the same bytes,

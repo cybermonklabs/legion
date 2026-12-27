@@ -29,7 +29,7 @@ func TestAParkedDecisionSettlementAndGenerationClearUseOneLockOrder(t *testing.T
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, supervisor: sup, project: "legion", now: time.Now}
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	ref := "dispatch://LEGION-1/spec"

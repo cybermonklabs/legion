@@ -5,26 +5,34 @@ publish request, saved beside the request that drew it. The requests carry
 `Authorization: Bearer`, a role topic (`notifications.role.<token>`), `message`, `payload`,
 `dedupe_key`, `keep: false` (`true` for the keep-failure fixtures) and `handoff: false`, and no `source_session`.
 
-The fixtures come from live listeners: 14 answers the listener at
-`1917c68c619e8ead89046ff83011df4e392d5810` gives that request, the physical and relay-room 413s of
-the listener at `69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, the `receipt_timeout` 504 of
-the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's
-receipt, `200-holder`, `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` of the
-listener at `e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`, which answers a role publish's first 200
-with the forward it stored, that forward's holder epoch (`holder_epoch`) included, and a lapsed
-holder's 404 with the epoch of the claim it names and the moment of the grant that wrote that
-claim (`claimed_at`), and three answers of the listener at
-`c06b521035b1ffa82e1833a7d34dd1851adacfe4`, the commit each of their fixtures also names as its
-`base`: its 409 `stream_refused` and its two 503s of a keep that failed on the bus. That is 24
-answers except `400-forward-refused`, which the route never gives it (below).
-Each is the answer as the listener gave it, saved by the capture program
+The captured-answer rules require 25 answers: 14 from the confirming listener at
+`1917c68c619e8ead89046ff83011df4e392d5810`, the physical and relay-room 413s from
+`69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, the `receipt_timeout` 504 from the older listener at
+`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt,
+`200-holder`, `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` from the listener at
+`e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`, which answers a role publish's first 200 with the forward it stored,
+that forward's holder epoch (`holder_epoch`) included, and a lapsed holder's 404 with the epoch
+of the claim it names and the moment of the grant that wrote that claim (`claimed_at`).
+Three answers come from `c06b521035b1ffa82e1833a7d34dd1851adacfe4`, the commit each fixture also
+names as its `base`: its 409 `stream_refused` and its two 503s of a keep that failed on the bus.
+`403-reserved-key` comes from the listener at `10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b`, which,
+under `ENVOY_LEGION_KEY_POLICY=enforce`, refuses a publish whose `dedupe_key` begins `legion-`
+from every caller but the Legion daemon's own broker token.
+They cover each answer the route can give this request (the files and functions
+`capturedAnswerRules` names), except `400-forward-refused`, which the route never gives it (below).
+Each fixture must be the answer as its recorded listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
 `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
 each fixture's topic, message, payload and dedupe key through `notify.HTTPPublisher.Publish` and
 checks that the request it sends holds every key of the saved request, each with the same bytes,
 and no other. `TestPublishAnswersTheHolderTheListenerForwardedTo`
 (`../../publish_request_test.go`) replays each fixture's response through a stand-in listener to
-check how `notify.HTTPPublisher.Publish` reads every answer.
+check how `notify.HTTPPublisher.Publish` reads every answer, as the rule's `reading` says.
+Each of the two runs a subtest named by each id of `capturedAnswerRules`
+(`../../publish_answers_test.go`), which reads the fixture of that id: an answer of the list
+without its fixture fails both, and no test reads a fixture of an id the list does not hold.
+`TestCallerKeyReservedKeyAnswerIsTheCapturedFixture` (`packages/envoy/cmd/listener`) holds the
+listener to the fixture of `403-reserved-key`.
 `TestTheSizeAnswerFixturesCannotStandInForEachOther` exchanges the two captured size responses
 and requires each rule to reject the other's diagnostic, although both have status 413 and name
 the maximum payload.
@@ -92,6 +100,7 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `404-lapsed-gone` | A holder whose session record `DELETE /v1/sessions/<id>` removed, in a project that says it answers and whose registry names it, as for `404-unclaimed`. |
 | `403-capability` | A payload whose `delivery.mode` is `steer`, which the holder, registered with no capability, does not advertise. |
 | `403-publish-denied` | A holder whose agent subject the listener's NATS user may not publish (`permissions.publish.deny`). |
+| `403-reserved-key` | A listener beside the main one, on its NATS server, started with `ENVOY_LEGION_KEY_POLICY=enforce` and the main listener's `ENVOY_API_TOKEN`, and sent the daemon's role publish to `ACME-9001`'s live holder with that shared bearer: the request's `dedupe_key` is the notice row's `legion-outbox:` key, which begins `legion-`, and its bearer is not the Legion daemon's own broker token. The listener answers 403 with `expected: ["dedupe_key"]` and no `reason` or `code`, which `Publish` reads as a plain refusal, to be retried. |
 | `413-forward-too-large` | A payload of 1.5 MiB: the body is read whole, and the message with its physical publish headers is past NATS's `max_payload` of 1 MiB. The diagnostic must say `its headers included`, not name the relay frame. |
 | `413-forward-relay-room` | The first task byte refused in a bisection of real publishes to `ses_capture_holder`, which holds `ACME-9001`'s role. The forward fits physically but exceeds the relay room; its diagnostic must say `which reaches a session in a relay frame of`. The adjacent smaller input must return 200 to the same live holder, without a duplicate verdict. |
 | `400-forward-refused` | Not in the list: no session can hold an id whose agent subject is invalid, so the route never gives that answer to this request. A live holder's session record copied under the session id `ses_capture..dotted`, whose agent subject has an empty token, was refused by `nats kv put` (`nats: error: nats: invalid key`: nats.go refuses `..` in a key, as the listener's own reads do), and `nats pub --jetstream '$KV.envoy_sessions.ses_capture..dotted'` was answered `nats: error: nats: no responders available for request`: the NATS server captures no such subject in the bucket's stream, so it stores no such record. |
@@ -125,41 +134,44 @@ documentation address `192.0.2.1` (RFC 5737) that `421-host`'s request sends as 
 
 ## Running capture.sh
 
-Run it in a build Job, never in an issue pod: it compiles the listener, and runs listeners and up
-to five NATS servers.
+Run it in a build Job, never in an issue pod: it compiles the listener, and for `403-reserved-key`
+the listener's tests, and runs listeners and up to five NATS servers.
 Use a clean committed capture-input checkout containing this tooling, not a dirty working copy:
-`git status` must show no change under `packages/daemon` or `packages/envoy`.
+`git status` must show no change under `packages/daemon` or `packages/envoy` but to a fixture of
+this directory (below).
 The listener SHA is independent of that checkout's HEAD: the two size answers must use exactly
 `69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, while `base` records the actual capture-input HEAD.
 Do not repin or regenerate the other historical fixtures with that listener.
-In a build Job, set `CAPTURE_OUT` to a directory the Job collects on success and failure.
-Give each command a separate `CAPTURE_WORK` beneath it so the native logs are collected too.
+The script writes each fixture into this directory of the checkout, where the tests that judge it
+read it, so a run leaves its fixtures there as changes of the working copy.
+In a build Job, collect them
+(`git status --porcelain -- packages/daemon/internal/notify/testdata/publish`) on success and
+failure, and give each command a separate `CAPTURE_WORK` beneath the Job's collected directory so
+the native logs are collected too.
 
-To capture and import only the two size answers, with scratch, caches and outputs under an
-existing `TMPDIR` outside the checkout:
+To capture only the two size answers, with scratch and caches under an existing `TMPDIR` outside
+the checkout:
 
 ```sh
 : "${TMPDIR:?set TMPDIR to the build Job scratch directory}"
 export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod" GOPATH="$TMPDIR/go"
 export CAPTURE_RUN='job/<capture-job>'
-export CAPTURE_OUT="$(mktemp -d "$TMPDIR/publish-capture.XXXXXX")"
-CAPTURE_WORK="$CAPTURE_OUT/sizes" packages/daemon/internal/notify/testdata/publish/capture.sh \
+CAPTURE_WORK="$(mktemp -d "$TMPDIR/publish-capture.XXXXXX")" \
+  packages/daemon/internal/notify/testdata/publish/capture.sh \
   69d535656cbbd4b0138e0e5fd0f265ccd727a8bf \
   413-forward-too-large 413-forward-relay-room
-cp "$CAPTURE_OUT/413-forward-too-large.json" \
-  "$CAPTURE_OUT/413-forward-too-large.request.json.gz" \
-  "$CAPTURE_OUT/413-forward-relay-room.json" \
-  "$CAPTURE_OUT/413-forward-relay-room.request.json.gz" \
-  packages/daemon/internal/notify/testdata/publish/
 ```
 
 The fixtures for `409-stream-refused`, `503-keep-failed` and `503-keep-failed-maybe-stored`
 need a producer whose listener writes those answers.
 The reader-only publisher checkout cannot produce them; it only reads the saved fixtures.
-Use a clean checkout of exactly `c06b521035b1ffa82e1833a7d34dd1851adacfe4`, the producer recorded in all three fixtures, or a clean checkout of `main` after the listener change merges.
+Use a clean checkout of exactly `c06b521035b1ffa82e1833a7d34dd1851adacfe4`, the producer recorded
+in all three fixtures, or a clean checkout of `main` after the listener change merges.
 The listener and capture program must both come from that producer commit.
 `capture.sh` makes these answers only when they are named, so the run above makes none of them.
-Run the following from the recorded producer's repository root in a builds Job, with `READER_CHECKOUT` set to the checkout that will read the fixtures:
+The recorded producer's script writes to `CAPTURE_OUT`.
+Run the following from that producer's repository root in a builds Job, with `READER_CHECKOUT`
+set to the checkout that will read the fixtures:
 
 ```sh
 : "${READER_CHECKOUT:?set it to the checkout that reads the captured fixtures}"
@@ -168,34 +180,49 @@ bash packages/daemon/internal/notify/testdata/publish/capture.sh c06b521035b1ffa
 cp "$CAPTURE_OUT/409-stream-refused.json" "$CAPTURE_OUT/503-keep-failed.json" "$CAPTURE_OUT/503-keep-failed-maybe-stored.json" "$READER_CHECKOUT/packages/daemon/internal/notify/testdata/publish/"
 ```
 
-For a producer on `main` after the listener change merges, run the same command from that clean checkout and replace the listener argument with that checkout's commit.
-The three JSON files go in `CAPTURE_OUT`; these requests need no separate gzipped body.
-Each fixture records the actual producer: `listener` is the listener commit, `base` the capture-program commit, and `command` the command run.
-When reproducing the recorded producer's fixtures, normalize only the top-level `run` to `job/<capture-job>` and require every other field to match.
-When comparing a newer listener's captures, exclude only `listener`, `base`, `command` and `run`; keep every captured request and response field and byte string.
-`TestHTTPPublisherTellsTheConfirmedSendAnswersApart` reads them as `captured_409-stream-refused`, `captured_503-keep-failed` and `captured_503-keep-failed-maybe-stored`.
-`claimAnsweredStreamRefused` of `packages/pi-shared/src/legion-claim-core.test.ts` reads `409-stream-refused` too, as the producer listener's 409 to a role claim whose write the stream refused, which the claim boot reads by its code.
+For a producer on `main` after the listener change merges, run its script from that clean
+checkout with its own commit as the listener argument.
+The script documented here writes into `packages/daemon/internal/notify/testdata/publish`,
+where its behavioral tests read each new fixture; copy the three JSON files from there into
+the reader checkout.
+These requests need no separate gzipped body.
+Each fixture records the actual producer: `listener` is the listener commit, `base` the
+capture-program commit, and `command` the command run.
+When reproducing the recorded producer's fixtures, normalize only the top-level `run` to
+`job/<capture-job>` and require every other field to match.
+When comparing a newer listener's captures, exclude only `listener`, `base`, `command` and
+`run`; keep every captured request and response field and byte string.
+`TestHTTPPublisherTellsTheConfirmedSendAnswersApart` reads them as `captured_409-stream-refused`,
+`captured_503-keep-failed` and `captured_503-keep-failed-maybe-stored`.
+`claimAnsweredStreamRefused` of `packages/pi-shared/src/legion-claim-core.test.ts` reads
+`409-stream-refused` too, as the producer listener's 409 to a role claim whose write the stream
+refused, which the claim boot reads by its code.
 A missing capture fails the row and prints the capture command; it never skips.
-Without `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, the no-source-session rule answers the kept daemon request 404 before it can reach NATS.
+Without `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, the no-source-session rule answers the
+kept daemon request 404 before it can reach NATS.
 
-It takes the commit of the listener, and answer ids where it makes only those; with none it
-attempts every answer of a listener that confirms a role message before it answers, which is
-every answer but `504-receipt-timeout` and the three answers that require the producer above,
-each of which it makes only when it is named.
-Against the confirming listener at `1917c68` the relay-room search is a mismatch: its physical 413
-lacks `its headers included`, so the search stops at its upper input (below), and the run still
-makes every later answer it was given before it exits 1.
-That listener's `413-forward-too-large` is captured with its older diagnostic, not the committed
-one, so name the ids of each run, as the commands here do.
-To recapture another answer, name only that answer and the listener its fixture names;
+The script takes the listener's commit and optional answer ids.
+With none it attempts every confirming-listener answer except the three same-producer answers;
+`504-receipt-timeout`, `403-reserved-key` and those three are attempted only when named.
+Each fixture of a command names the listener commit it was given, and no test the script runs
+holds a fixture to the listener its rule pins, so name only the answers whose rule pins that
+commit, or the producer their fixture records.
+Against the confirming listener the relay-room search stops at its upper input, whose physical
+413 lacks `its headers included` (below), and the run still makes every later answer it was given
+before it exits 1; `413-forward-too-large` passes there, since no test the script runs reads a
+rule's `errorHas`.
+To recapture a historical answer, name only that answer and its recorded listener;
 `504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`, and `200-holder`,
 `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` use
 `e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`.
+`403-reserved-key` uses `10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b`, a listener that reads
+`ENVOY_LEGION_KEY_POLICY`: one that does not answers its publish 200, and the run exits 1.
 It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of its own,
 and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
 `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
-the listeners at `1917c68` and `d05a4bb`), and, at the
-checkout's own commit, the capture program; it
+the listeners at `1917c68` and `d05a4bb`), and, at the checkout's own commit, the capture program,
+the notify package's test binary (`go test -c`) and, for `403-reserved-key`, the test binary
+of `packages/envoy/cmd/listener`; it
 fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
 `scripts/fetch-ci-tool.sh`.
 Every listener and NATS server it starts listens on loopback alone.
@@ -225,7 +252,8 @@ Readonly exported variables and exported functions can remain.
 This does not guarantee an empty environment.
 Its output goes to `logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
 failed provisioning stops the run with that output, in which the command names the server by its
-host and port alone. A commit whose tree holds no `fixturebuckets`, such as each listener above,
+host and port alone. A commit whose tree holds no `fixturebuckets`, such as each listener commit
+above but `403-reserved-key`'s and the same-commit producer's,
 built a listener that creates its own buckets: the script builds no such command for it and starts
 its listeners on bare servers, as when these fixtures were captured. It never builds the command
 from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read
@@ -238,9 +266,6 @@ Its environment:
 
 - `CAPTURE_RUN` (required): what each fixture's `run` holds, a placeholder for the run that made
   it, such as `job/<capture-job>`, which names no host and no private name.
-- `CAPTURE_OUT`: where the fixtures go, `fixtures/` in `CAPTURE_WORK` when unset. Keep it outside
-  `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
-  fixtures into this directory after the run, as above.
 - `CAPTURE_WORK`: its scratch, where every process's log stays, a new `mktemp -d` when unset.
   Set it beneath the Job's collected directory, outside the checkout, separately for each command.
 
@@ -259,21 +284,40 @@ The script sends the request once the watch has printed its first record, and st
 
 Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the script's command
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the
-value of `CAPTURE_RUN`. The capture program is built from the checkout's
-`packages/daemon`, whose `go.mod` replaces `github.com/sjawhar/envoy` with `../envoy`, so the
-script refuses to start, before it builds anything, when `git status` shows a change under
-`packages/daemon` or `packages/envoy`: `base` would then not be the code that sent the request.
+value of `CAPTURE_RUN`. The capture program and the notify test binary are built from the
+checkout's `packages/daemon`, whose `go.mod` replaces `github.com/sjawhar/envoy` with `../envoy`,
+and the listener test binary from its `packages/envoy`, so the script refuses to start, before it
+builds anything, when `git status` shows a change under `packages/daemon` or `packages/envoy`:
+`base` would then not be the code that sent the request. It does not count a fixture of this
+directory (`<id>.json`, `<id>.request.json.gz`), which a run writes and no binary is built from, so
+a command can follow another, or a failed one, in the same checkout.
 
-Before each capture the script removes that answer's fixture and gzipped body from `CAPTURE_OUT`,
-so a capture that writes no fixture leaves none behind. Each fixture it writes is checked to be
-valid JSON naming that answer id and the status the id opens with (`404-lapsed-gone`, 404). The
-script exits 0 when every fixture was captured; 1 when one did not decode, answered another status
-than its id's, a capture wrote none, or the relay-room search met an answer it cannot use (below),
-after it has written every fixture it could (a listener that answers `400-forward-refused`, an
-answer the list does not hold, is one); 2 when it refuses to start: no listener commit, no
-`CAPTURE_RUN`, or a change under `packages/daemon` or `packages/envoy`; and, when a step of the run
-fails, such as a server that does not start within its bound, 1 where the script stops the run
-itself, else the status of the command that failed.
+Before each capture the script removes that answer's fixture and gzipped body from this
+directory, the committed ones included, so a capture that writes no fixture leaves none to judge.
+Each fixture it writes there must name that answer id and the status the id opens with
+(`404-lapsed-gone`, 404).
+It is also judged by the tests that read it, each test binary run from its package's directory,
+as `go test` runs it, with `-test.v`, its output in `logs/<id>.judged.log` in `CAPTURE_WORK`:
+
+- the notify package's test binary, built from the checkout, runs
+  `-test.run '^(TestPublishSendsTheCapturedRequest|TestPublishAnswersTheHolderTheListenerForwardedTo)$/^<id>$'`;
+- for `403-reserved-key`, the test binary of `packages/envoy/cmd/listener`, built from the same
+  checkout, then runs `-test.run '^TestCallerKeyReservedKeyAnswerIsTheCapturedFixture$'`.
+
+The fixture passes only where each binary exits 0 and prints the `--- PASS` line of each test and
+of each subtest of the id, so a test renamed, or an id with no subtest, as an answer
+`capturedAnswerRules` does not hold, fails it.
+The two notify tests check the request the fixture saved and how `Publish` or `PublishKept`
+reads its answer, as the rule's `reading` says; neither holds the fixture to its rule's listener,
+status, `fields` or `errorHas`, which `TestTheSizeAnswerFixturesCannotStandInForEachOther` alone
+reads, for the two size answers.
+The script's separate status check and those behavioral tests must all pass.
+The script exits 0 when every fixture passed; 1 when one did not, a capture wrote none, or the
+relay-room search met an answer it cannot use (below), after it has written every fixture it could
+(a listener that answers `400-forward-refused`, an answer the list does not hold, is one); 2 when
+it refuses to start: no listener commit, no `CAPTURE_RUN`, or a change under `packages/daemon` or
+`packages/envoy`; and, when a step of the run fails, such as a server that does not start within
+its bound, 1 where the script stops the run itself, else the status of the command that failed.
 
 ### Relay-room sizing evidence
 
@@ -299,18 +343,24 @@ Every probe and the final capture uses a fresh six-digit row.
 Reusing a successful key can return the confirmed forward's 200 before a new forward-size check;
 changing the key's width would change the forward and its physical headers.
 Probe fixtures, gzipped bodies and capture logs stay under `CAPTURE_WORK/relay-band.XXXXXX`,
-never directly in `CAPTURE_OUT`.
+never in this directory.
 That directory's `inputs.tsv` records each row and requested task size before publishing;
 `answers.tsv` records its returned status and request-body SHA-256.
 `boundary.tsv` names the adjacent sizes, their raw probe directories and the fresh final row.
 Retain this directory and the process logs as capture evidence.
-Only the two final JSON fixtures and their gzipped request bodies are imported.
+Only the two final JSON fixtures and their gzipped request bodies are written into this directory.
 The existing Bazel `notify_test` data glob includes both JSON fixtures and gzipped bodies.
 
-After an import, run these separately from `packages/daemon`:
+Before committing a run's fixtures, run these separately from `packages/daemon`:
 
 ```sh
 go test -count=1 -v -run '^TestPublishSendsTheCapturedRequest$' ./internal/notify/
 go test -count=1 -v -run '^TestPublishAnswersTheHolderTheListenerForwardedTo$' ./internal/notify/
 go test -count=1 -v -run '^TestTheSizeAnswerFixturesCannotStandInForEachOther$' ./internal/notify/
+```
+
+and, for `403-reserved-key`, this from the repository root:
+
+```sh
+go -C packages/envoy test -count=1 -race -v -run '^TestCallerKeyReservedKeyAnswerIsTheCapturedFixture$' ./cmd/listener/
 ```
