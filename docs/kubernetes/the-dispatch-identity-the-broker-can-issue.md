@@ -55,6 +55,12 @@ An issued token carries these claims and no others:
   Dispatch carries it on the credential it builds, and refuses that token the answer, the approval, the decline and the hand-on to another person of its person's ask, and the close without an answer of an approval request another session asked for, `403 PERSON_POD_TOKEN`.
   Every other token carries none.
 
+- `legion_owner` — `legion-<project token>` on the token of a session whose name a project's Legion daemon holds, where the project token is the project's key in lower case with every other character than a letter or a digit dropped.
+  The broker writes it when it mints the token, from the exchange entry of whoever holds the name, which must fix the session `legion-daemon:<its own project>`: the account that registered the pod's session, the machine that registered the pane's, or the daemon that asks for a registered session's token.
+  The project comes from that entry and never from the request, so a session that any other account or machine registered carries none.
+  It is a claim of its own beside an actor's `owner`, because a broker release that knows only `owner` refuses that claim without a binding generation.
+  Introspection answers it inside `authority` alone.
+
 - `credential_id` — the launcher credential the exchange minted for a machine presenting its Google identity token, which that machine enrols its session under.
   That credential names the machine's fleet and no person, whatever the fleet's entry says, so the sessions it enrols read the secrets that service owns and no person's.
   A token traded from a person's own Google identity token, a person's sign-in on a machine, carries the launcher credential that sign-in holds, keyed by the person, the machine's account and the box key (`google.PersonSubject`): an ordinary trade mints, moves or extends that credential and names it (`personCredential`), and a read trade names the one the sign-in already holds and mints, moves and extends none (`signInCredential`).
@@ -217,7 +223,7 @@ Neither a pair, a handover nor an admission takes or reaches a fixed or reserved
 
 A resource server reads such a token back with `POST /v1/oauth/introspect` (`packages/envoy/internal/cipher/api/handlers_introspect.go`).
 It authenticates with its own Kubernetes service-account token, or, on a machine that holds no Kubernetes token, with that machine's own Google identity token, of an account the broker lists in `BROKER_API_ACCOUNTS` (`<caller>=system:serviceaccount:<namespace>:<name>`, or `<caller>=google:<service account email>`).
-The answer carries `active` and, for a live token, those claims but `introspectors`, `exp`, `client_id` and `jkt` (`Introspection`, `packages/envoy/internal/cipher/oauth/introspect.go`).
+The answer carries `active` and, for a live token, those claims but `introspectors` and `legion_owner`, `exp`, `client_id`, `jkt` and `authority` (`Introspection`, `packages/envoy/internal/cipher/oauth/introspect.go`).
 A token whose entry `BROKER_EXCHANGE_INTROSPECTORS` binds (`<account>=<API account>[,<API account>…]`, each account written as `BROKER_API_ACCOUNTS` writes one) is live to the accounts it names alone: to every other listed caller the answer is `{"active":false}`, as for a token the broker never issued, and the broker logs `broker: introspection answered a token bound to other accounts as not live` at WARN, naming the caller's account, the accounts the token is bound to and its session, never the token.
 So two Dispatches that share one broker each read back their own deployment's tokens alone, which nothing else in a token decides: a token names no Dispatch, and its holder signs the URL its DPoP proof names.
 List each resource server that reads the entry's tokens, since a Dispatch and the Envoy listener its sessions call each introspect them.
@@ -260,3 +266,32 @@ A request for any other row receives `403 DEPLOYS_ONLY_TOKEN`, including a repla
 Other routes and `GET /ws/live` refuse it with `403 DEPLOYS_ONLY_TOKEN`.
 The Envoy listener answers a deploy entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesDeploys`), and so does a Dispatch of a build that predates it.
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and the daemon hands none out.
+
+## A token's authority
+
+The answer of a trade and the answer of an introspection both carry `authority`, one JSON object that says what the token may do.
+A session cannot introspect its own token, and it needs the object to send to a role: the subject of a role send ends in the context id, a digest of the session's id and of every member of this object but `approve_only`, and the broker's NATS auth service grants that one subject to that session.
+Both sides read the same bytes (`oauthwire.Authority`), which come from the claims that the token was minted with, so a later change of a setting or of a registration moves neither until the next trade.
+
+```json
+{"scope":"named","read_only":false,"approve_only":false,"projects":["EXAMPLE"],"owner":"legion-example","binding_generation":0}
+```
+
+- `scope` — the token's `project_scope` without a narrowing: `named` for `read-named` and for a delegated token, `person` for `read-person` and for `consented`, `none` for `read-none`.
+  It is not the `scope` at the top of the answer, which is OAuth's.
+
+- `read_only` — whether the token holds the OAuth scope `read`.
+
+- `approve_only` — whether it holds `approve` without `person`.
+
+- `projects` — the token's projects, each once, in the order of their bytes, and `[]` for none.
+
+- `owner` — `legion_owner` where the token carries it, the binding's owner for an actor, and `theorem-session` for a person's pod.
+  It is left out for every other token, and never empty.
+
+- `binding_generation` — the generation of an actor's binding, and 0 for every other token.
+
+The members stand in this order with no white space, and a reader refuses an unknown member, a missing one and any other text (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
+The Go client keeps the object with the token that came with it, so a renewed token brings its own, and only a caller that uses it (`Token.Authority`, `packages/envoy/internal/cipherclient`) sees that refusal.
+A placeholder's answer carries none, nor does a machine login's own token, which no exchange decided.
+A broker of an earlier release answers none, and its sessions can send to no role until it is upgraded.

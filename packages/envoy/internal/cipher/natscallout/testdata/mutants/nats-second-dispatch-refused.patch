@@ -1,0 +1,15 @@
+# nats-second-dispatch-refused: the settings refuse a second dispatch entry with one machine id, so an auth service that lists Dispatch's old and new account does not start.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTwoAccountsOfOneDispatchLoadAndEachGetsItsRights
+# must fail: TestTwoAccountsOfOneDispatchEachSendAndHearTheirAnswer
+--- a/packages/envoy/internal/cipher/config/nats_services.go
++++ b/packages/envoy/internal/cipher/config/nats_services.go
+@@ -131,7 +131,7 @@
+ 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
+ 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
+ 		}
+-		if entry.Kind == NATSDaemon && entry.MachineID != "" {
++		if (entry.Kind == NATSDaemon || entry.Kind == NATSDispatch) && entry.MachineID != "" {
+ 			if other, twice := daemons[entry.MachineID]; twice {
+ 				return nil, fmt.Errorf("%s names the daemon identity %q in both %q and %q; a role send names its sender by that identity alone, so each account would send as the other: give each its own", NATSServicesVariable, entry.MachineID, other, text)
+ 			}

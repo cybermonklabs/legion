@@ -3,11 +3,11 @@
 # must fail: TestEveryAdmittedKindRefusesTheRoleLeaseKeys
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -256,7 +256,9 @@
+@@ -148,7 +148,9 @@
  		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
  		return grant
  	case config.NATSDaemon:
--		return natsgrant.Daemon()
+-		return withServiceSends(natsgrant.Daemon(), natsgrant.RoleDaemon, entry.MachineID)
 +		grant := natsgrant.Daemon()
 +		grant.Publish = append(grant.Publish, "$KV.envoy_role_leases.hold.barrier")
 +		return grant

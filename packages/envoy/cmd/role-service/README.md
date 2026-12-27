@@ -1,0 +1,163 @@
+# Role service
+
+`envoy-role-service` takes role sends over NATS and passes each on to one Envoy listener.
+It stores nothing: it has no JetStream call, no database and no file of its own.
+`packages/envoy/ARCHITECTURE.md` says what it is for and what crosses its boundary.
+`--help` prints its settings.
+
+## Settings
+
+The service reads only these settings.
+A bad value ends the start with exit code 2 and names the setting.
+
+| Setting | Default | Rule |
+| --- | --- | --- |
+| `NATS_URLS` | Required | The NATS servers, comma-separated. A server URL that holds a user name or a password is refused. |
+| `NATS_SERVICE_TOKEN_FILE` | Unset | The file of the service's own identity token. It is read again at each connect, so its writer may replace it, and it may appear after the start. |
+| `NATS_SERVICE_GOOGLE_AUDIENCE` | Unset | The audience of the service's Google identity token. Set this or the file, not both. |
+| `ENVOY_ALLOW_REMOTE_NATS` | Unset | `1` allows a NATS server on another machine. |
+| `ENVOY_ROLE_LISTEN_ADDR` | `:9040` | The `host:port` of the HTTP routes. |
+| `ENVOY_ROLE_TRUSTED_SCOPES` | `[]` | The scope of each service that sends as itself, as a JSON array ("A service that sends as itself"). |
+
+### A service that sends as itself
+
+A Dispatch or a Legion daemon sends here only where two settings name it with one identity:
+
+- `BROKER_NATS_SERVICES` of the auth service has its entry, `dispatch/<machine id>/…` or `daemon/<identity>/…`, which lets it publish on `envoy.roles.v1.send.<kind>.<identity>`.
+  The identity is one subject token, so it holds no dot.
+
+- `ENVOY_ROLE_TRUSTED_SCOPES` of this service has a row with its `kind`, that `identity` and its `scope`, and nothing else.
+  The scope has each member of the example below, in any order, and an `owner` only where there is one.
+  Each send must state the same scope.
+  A daemon's scope names its one project, because the listener refuses any other from a daemon; Dispatch's is `all` with no projects.
+
+For the daemon of project `INFRA`, with the identity `legion-infra`:
+
+```sh
+# The auth service
+BROKER_NATS_SERVICES='daemon/legion-infra/*=system:serviceaccount:legion:legion-daemon'
+# The role service
+ENVOY_ROLE_TRUSTED_SCOPES='[{"kind":"daemon","identity":"legion-infra","scope":{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0}}]'
+```
+
+Each missing half looks different:
+
+- Without the identity in the entry (`daemon/-/*=…`), the NATS server refuses the publish.
+  The daemon's NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
+  With no entry at all, the auth service refuses the daemon's connection.
+
+- Without the row, or with another scope in it, this service answers error `403`, `the authority of daemon legion-infra does not match its verified context or configured scope`, and logs `role send refused` with that text.
+
+A row of kind `operator` is valid, but no entry of the auth service lets an operator publish a send.
+A session and a listener have no row: each proves its scope by the context id in its subject.
+
+## Connection
+
+The service connects to NATS as the CONNECT user `role-service`, with its token as the password.
+It connects in the background and again after each loss, and renews the connection before its token expires.
+A send that runs while the connection is made again can lose the listener's answer, and is then answered as one that got none.
+It needs no listener to start, and the two can start in either order.
+
+## Sends
+
+The request and the answer are `RoleSendRequest` and `RoleSendAnswer` of `packages/envoy/listenerwire/native`.
+The service refuses, before it hands anything over:
+
+- a request that it cannot read, an envelope whose topic is not the request's role, and a source that belongs to another publisher (error `400`);
+
+- a `publication_id` that is not the envelope's `dedupe_key` (error `400`).
+  From a `dispatch` caller it takes `bus.KeptAttemptMsgID` of that key, the role and an attempt of 2 or more too, which is Dispatch's repeat of a message whose kept copy expired;
+
+- an authority that does not match the subject, and the source `dispatch` from another caller (error `403`);
+
+- a session that names another session as the source (`refused`, `sender_mismatch`);
+
+- a caller that may not send, and a listener that delegates nobody (`refused`, `forbidden_caller`);
+
+- a send whose hand-over is larger than the NATS server's maximum payload (`refused`, `too_large`).
+
+An error is a NATS message with the headers `Nats-Service-Error-Code` and `Nats-Service-Error`.
+The answer goes only to a subject under the caller's own reply prefix, which ends in `roles`: `_INBOX_envoy.<kind>.<identity>[.<context>].roles.`.
+A request with any other reply subject gets no answer, and no listener is asked.
+The caller's inbox beside that prefix is refused too, because what reads it may take any message for the confirmation of a write.
+`projects` in a request decides nothing.
+
+The listener's answer becomes the send's answer:
+
+| Listener | Send answer |
+| --- | --- |
+| `200` | `delivered`, with the stored message's `event_id`, and the session that the listener names: the role's holder, or the stopped agent whose Legion daemon took the message. The listener names none that the caller may not see |
+| `202` | `stored`, with the stored message's `event_id`: the message is kept for the role's next holder |
+| `200` or `202` for another sender's message under the same id | `refused`, `key_taken` |
+| `404` | `refused`: `no_source_session` where a kept copy could tell nobody that it expired, else `unclaimed` or `holder_lapsed` with the holder |
+| `409` to a `connected_only` send | `refused`, `session_stopped` |
+| `413` | `refused`, `too_large` |
+| `403` for the message's delivery mode | `refused`, `forbidden_mode` |
+| `403` for a private project | `refused`, `forbidden_caller` |
+| `429` | `unavailable`, `sender_rate_limited`, with the listener's wait |
+| `503` with the code `maybe_stored` | `unavailable`, `maybe_stored` |
+| Any other `5xx`, and a publish that NATS denied the listener | `unavailable` |
+| An acceptance that names no message, or that a send answer cannot carry | `unavailable`, `maybe_stored` |
+| Any other refusal | an error with the listener's status and text |
+
+The service waits `native.RolePassWait` for that answer, so a caller waits longer.
+No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
+With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
+
+## HTTP routes
+
+- `GET /healthz`: 200 while the process runs.
+
+- `GET /readyz`: 200 while the service is connected to NATS, else 503, and 503 once it stops.
+  It does not look for a listener.
+
+- `GET /metrics`: the metrics below, in the Prometheus text format.
+
+## Metrics
+
+`envoy_role_service_ready` is 1 while `/readyz` answers 200, else 0.
+
+`envoy_role_service_sends_total` counts each send once, by `outcome` and `reason`.
+Every pair below reads 0 from the start, and there is no other pair: no text from a caller or a listener becomes a label.
+`delivered` and `stored` have an empty reason.
+The service sets the reason where it decides the send, so it says more than the `reason` in the caller's answer.
+The log line of a send has the same `outcome` and `reason`, and the listener's log line has the same `publication_id`.
+
+| `outcome`, `reason` | Meaning | What an operator does |
+| --- | --- | --- |
+| `unavailable`, `no_listener` | No listener takes hand-overs. | Look for a listener whose `envoy_listener_role_pass_subscribed` is 1. Where it is 0, that listener's log says why (`role pass not subscribed` or `role pass refused`). |
+| `unavailable`, `no_answer` | No answer came in `native.RolePassWait`, or the connection was lost meanwhile. | Find the `publication_id` in the listeners' logs. Check the listener that took it, and NATS. |
+| `unavailable`, `no_connection` | This service lost NATS before it handed the send over. | Check the NATS server and this service's log. |
+| `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |
+| `unavailable`, `unreadable_answer` | A listener answered what this release cannot read or pass on. | Compare the releases of the two. |
+| `unavailable`, `sender_rate_limited` | One sender spent its limit at the listener. | Find the `caller` in the log. The service itself needs nothing. |
+| `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, or NATS did not answer it. | Read which in the listener's log line. A few at a listener's restart are normal. |
+| `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write. | Check JetStream. The callers repeat the send under the same id. |
+| `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. |
+| `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |
+| `error`, `authority` | The stated scope is not the caller's. | For a Dispatch or a daemon, correct its row in `ENVOY_ROLE_TRUSTED_SCOPES`. For a session, correct its program. |
+| `error`, `invalid_request` | The request, its envelope, its id or its source is wrong. | Correct the caller's program. The log's `error` says what is wrong. |
+| `error`, `foreign_reply` | The reply subject is not the caller's own, so nothing was answered. | Find the subject in the log, and look at that caller: a wrong program, or an attempt to make this service publish elsewhere. |
+| `error`, `listener_refused` | The listener refused with a status that the send answer has no reason for. | Read `listener_status` and `error` in the log. |
+| `refused`, `unclaimed`, `holder_lapsed` or `session_stopped` | The role has no live holder, and nothing was kept. | Nothing here. Start the agent if the role should have one. |
+| `refused`, `no_source_session` | The role has no holder, and the message names no session that could hear that it expired. | Nothing here. The caller may name its session. |
+| `refused`, `forbidden_caller` | The caller may not send, or not to this private project. | Correct the caller's scope if it should send. |
+| `refused`, `sender_mismatch` | A session named another session as the source. | Look at that session's program. |
+| `refused`, `forbidden_mode` | The holder does not take the message's delivery mode. | Nothing here. |
+| `refused`, `too_large` | The message does not fit. | Nothing here. The caller sends less. |
+| `refused`, `key_taken` | Another sender's message has this id. | Nothing here. The caller uses a new id. |
+
+## Logs
+
+Logs are JSON on standard error.
+Each send that reaches the hand-over's checks writes one line `role send`, with `publication_id`, `caller_kind`, `caller`, `outcome`, `reason` and `elapsed`.
+Its `handover` is `answered` (with `listener_status`), `no_listener`, `no_answer`, `unreadable_answer`, or `none` where nothing was handed over.
+A send that the service turned away before that writes one line `role send refused`, with the same fields but the last two.
+No line holds an envelope or a token.
+
+## Stop
+
+SIGTERM or SIGINT turns `/readyz` to 503 and ends the subscription, so another process of the service takes the next send.
+Each send that runs gets its answer, which takes at most `native.RolePassWait`.
+The process then exits 0, at most two seconds later than that, so give it a stop limit of 15 seconds or more.
+A second signal ends it at once.

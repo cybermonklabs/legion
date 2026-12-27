@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `contextId` takes the session and one `EnvoyContextAuthority`, whose `owner` and
+  `binding_generation` are required, and hashes the seven-element array
+  `["envoy-context-v1", sid, scope, read_only, projects, owner, binding_generation]`, so a
+  session's context id covers each of them. No owner is the empty string and no binding is 0.
+time: 2026-12-27T16:51:00Z
+custom:
+  Issue: INFRA-9913

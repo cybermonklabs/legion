@@ -1,0 +1,490 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func accepted() func(native.RolePassRequest) *native.RolePassAnswer {
+	return answersWith(http.StatusOK, listenerwire.PublishResponse{Envelope: storedMessage(), Holder: "ses_holder", HolderState: "live"})
+}
+
+func storedMessage() listenerwire.Envelope {
+	return listenerwire.Envelope{EventID: "event-stored", Source: "agent", SourceSession: sender}
+}
+
+func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	newRig(t, url)
+	var next atomic.Pointer[native.RolePassAnswer]
+	newStandIn(t, url, func(native.RolePassRequest) *native.RolePassAnswer { return next.Load() })
+	session := newSession(t, url, sender, named("INFRA"))
+	refused := func(reason string) answered {
+		return answered{RoleSendAnswer: native.RoleSendAnswer{Outcome: native.RoleSendOutcomeRefused, Reason: reason}}
+	}
+	unavailable := func(reason string, retry uint64) answered {
+		return answered{RoleSendAnswer: native.RoleSendAnswer{Outcome: native.RoleSendOutcomeUnavailable, Reason: reason, RetryAfterMS: retry}}
+	}
+	delivered := func(holder *native.RoleSendHolder) answered {
+		return answered{RoleSendAnswer: native.RoleSendAnswer{Outcome: native.RoleSendOutcomeDelivered, EventID: "event-stored", Holder: holder}}
+	}
+	stored := answered{RoleSendAnswer: native.RoleSendAnswer{Outcome: native.RoleSendOutcomeStored, EventID: "event-stored"}}
+	epoch := int64(7)
+	withEpoch, taken := storedMessage(), listenerwire.Envelope{EventID: "event-other", Topic: "notifications.role.INFRA.reviewer"}
+	withEpoch.HolderEpoch = &epoch
+	lapsed := refused(native.RoleSendRefusalHolderLapsed)
+	lapsed.Holder = &native.RoleSendHolder{Session: "ses_holder", Process: "process-a", HolderEpoch: 7, HolderState: "unresponsive"}
+	for i, row := range []struct {
+		name          string
+		status        int
+		body          any
+		retryAfterMS  uint64
+		connectedOnly bool
+		fields        map[string]any
+		want          answered
+	}{
+		{name: "delivered", status: 200, body: listenerwire.PublishResponse{Envelope: withEpoch, Holder: "ses_holder", HolderState: "live"},
+			want: delivered(&native.RoleSendHolder{Session: "ses_holder", HolderEpoch: 7, HolderState: "live"})},
+		{name: "repeat of a delivered message", status: 200, body: listenerwire.PublishResponse{Envelope: storedMessage(), Duplicate: true, Holder: "ses_holder"}, want: delivered(&native.RoleSendHolder{Session: "ses_holder"})},
+		{name: "delivered to a holder that the listener hides", status: 200, body: listenerwire.PublishResponse{Envelope: storedMessage()}, want: delivered(nil)},
+		{name: "handed to a Legion daemon", status: 200, body: listenerwire.PublishResponse{Envelope: storedMessage(), Recipient: "ses_stopped"}, want: delivered(&native.RoleSendHolder{Session: "ses_stopped"})},
+		{name: "kept", status: 202, body: listenerwire.PublishResponse{Envelope: storedMessage(), Kept: true, Holder: "ses_holder"}, want: stored},
+		{name: "delivered under a key that another sender's message has", status: 200, body: listenerwire.PublishResponse{Envelope: taken, Duplicate: true}, want: refused(native.RoleSendRefusalKeyTaken)},
+		{name: "kept under a key that another sender's message has", status: 202, body: listenerwire.PublishResponse{Envelope: taken, Duplicate: true, Kept: true}, want: refused(native.RoleSendRefusalKeyTaken)},
+		{name: "acceptance that names no message", status: 200, body: map[string]any{}, want: unavailable(native.RoleUnavailableMaybeStored, 1000)},
+		{name: "no holder", status: 404, body: listenerwire.RoleRefusal{Error: "no holder", Reason: "unclaimed"}, want: refused(native.RoleSendRefusalUnclaimed)},
+		{name: "lapsed holder", status: 404, body: listenerwire.RoleRefusal{Error: "lapsed", Reason: "holder_lapsed", Holder: "ses_holder", HolderEpoch: 7, HolderState: "unresponsive", ClientInstanceID: "process-a"}, want: lapsed},
+		{name: "no source session", status: 404, body: listenerwire.RoleRefusal{Error: "no holder; nothing was kept", Reason: "unclaimed"}, fields: map[string]any{"source_session": nil},
+			want: refused(native.RoleSendRefusalNoSourceSession)},
+		{name: "no source session, connected only", status: 404, connectedOnly: true, body: listenerwire.RoleRefusal{Error: "no holder", Reason: "unclaimed"}, fields: map[string]any{"source_session": nil},
+			want: refused(native.RoleSendRefusalUnclaimed)},
+		{name: "stopped session", status: 409, connectedOnly: true, body: listenerwire.APIError{Error: "role INFRA.reviewer has no live holder"}, want: refused(native.RoleSendRefusalSessionStopped)},
+		{name: "too large", status: 413, body: listenerwire.APIError{Error: "too large"}, want: refused(native.RoleSendRefusalTooLarge)},
+		{name: "delivery mode", status: 403, body: listenerwire.CapabilityRefusal{Error: "takes no aside", Reason: "capability", Holder: "ses_holder"}, want: refused(native.RoleSendRefusalForbiddenMode)},
+		{name: "private project", status: 403, body: listenerwire.EdgeRefusal{Error: "a private project", Reason: "topic_not_in_project"}, want: refused(native.RoleSendRefusalForbiddenCaller)},
+		{name: "sender's budget", status: 429, retryAfterMS: 12000, body: listenerwire.SenderRateLimited{Error: "limited", Reason: "sender_rate_limited", RetryAfterSeconds: 12},
+			want: unavailable(native.RoleUnavailableSenderRateLimited, 12000)},
+		{name: "maybe stored", status: 503, retryAfterMS: 1000, body: listenerwire.APIError{Error: "not acknowledged", Code: listenerwire.CodeMaybeStored}, want: unavailable(native.RoleUnavailableMaybeStored, 1000)},
+		{name: "bus unavailable", status: 503, retryAfterMS: 1000, body: listenerwire.APIError{Error: "the bus did not answer"}, want: unavailable("", 1000)},
+		{name: "not stored in the window", status: 504, body: listenerwire.RoleSendFailure{Error: "not stored within 4s", Reason: "delivery_failed", Attempts: 3}, want: unavailable("", 1000)},
+		{name: "unreadable claim", status: 500, body: listenerwire.APIError{Error: "the claim record is unreadable"}, want: unavailable("", 1000)},
+		{name: "denied publish", status: 403, body: listenerwire.APIError{Error: listenerwire.PublishDeniedPrefix + ": denied"}, want: unavailable("", 1000)},
+		{name: "invalid request", status: 400, body: listenerwire.APIError{Error: "message is required", Expected: []string{"message"}}, want: answered{code: "400", text: "message is required"}},
+		{name: "another refusal with no reason", status: 403, body: listenerwire.APIError{Error: "only the daemon may use this key"}, want: answered{code: "403", text: "only the daemon may use this key"}},
+		{name: "key of another message", status: 409, body: listenerwire.APIError{Error: "use a new key"}, want: answered{code: "409", text: "use a new key"}},
+		{name: "refusal with no text", status: 400, body: map[string]any{}, want: answered{code: "400", text: "Bad Request"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			listenerAnswers := answersWith(row.status, row.body)(native.RolePassRequest{})
+			listenerAnswers.RetryAfterMS = row.retryAfterMS
+			next.Store(listenerAnswers)
+			request := sendOf(t, fmt.Sprintf("publish.answer-%d", i), named("INFRA"), row.fields)
+			if row.connectedOnly {
+				request.DeliveryMode = native.RoleDeliveryConnectedOnly
+			}
+			if row.want.code == "" {
+				row.want.PublicationID = request.PublicationID
+			}
+			require.Equal(t, row.want, session.send(t, request))
+		})
+	}
+}
+
+func TestTheHandOverCarriesTheSendAndItsVerifiedCaller(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	newRig(t, url)
+	listener := newStandIn(t, url, accepted())
+	scope, ceiling := named("INFRA"), everyProject()
+	delegated := native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sender, Session: sender, Process: "process-a", Scope: scope}
+	contextID, err := native.ListenerContextID("listener-a", ceiling)
+	require.NoError(t, err)
+	fromListener := sendOf(t, "publish.delegated", scope, nil)
+	fromListener.Authority = native.RoleRequestAuthority{Ceiling: &ceiling, Delegated: &delegated}
+	direct := sendOf(t, "publish.direct", scope, map[string]any{"payload": "a <b> & \n second line"})
+	direct.DeliveryMode = native.RoleDeliveryConnectedOnly
+	again := sendOf(t, "publish.kept", everyProject(), map[string]any{"source": "dispatch", "source_session": nil})
+	again.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
+	for _, row := range []struct {
+		name    string
+		caller  *caller
+		request native.RoleSendRequest
+		want    native.VerifiedDelegatedCaller
+	}{
+		{"session", newSession(t, url, sender, scope), direct, native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sender, Session: sender, Scope: scope}},
+		{"listener for a session", newCaller(t, url, native.RoleCallerListener, "listener-a", contextID), fromListener, delegated},
+		{"daemon", newCaller(t, url, native.RoleCallerDaemon, "daemon-a", ""), sendOf(t, "legion-outbox:1", scope, nil), native.VerifiedDelegatedCaller{Kind: native.RoleCallerDaemon, Identity: "daemon-a", Scope: scope}},
+		{"Dispatch's second attempt", newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", ""), again, native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a", Scope: everyProject()}},
+	} {
+		require.Equal(t, native.RoleSendOutcomeDelivered, row.caller.send(t, row.request).Outcome, row.name)
+		require.Equal(t, native.RolePassRequest{
+			PublicationID: row.request.PublicationID, Envelope: row.request.Envelope, DeliveryMode: row.request.DeliveryMode, Caller: row.want,
+		}, testwait.Receive(t, "the hand-over", listener.passes), row.name)
+	}
+}
+
+func TestASendThatIsNotItsCallersOwnReachesNoListener(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	newRig(t, url)
+	listener := newStandIn(t, url, accepted())
+	scope, readOnly, owned, bound, ceiling := named("INFRA"), named("INFRA"), named("INFRA"), named("INFRA"), everyProject()
+	readOnly.ReadOnly, owned.Owner, bound.BindingGeneration = true, "legion-infra", 1
+	session := newSession(t, url, sender, scope)
+	reader := newSession(t, url, sender, readOnly)
+	daemon := newCaller(t, url, native.RoleCallerDaemon, "daemon-a", "")
+	contextID, err := native.ListenerContextID("listener-a", ceiling)
+	require.NoError(t, err)
+	alone := sendOf(t, "listener-alone", scope, nil)
+	alone.Authority = native.RoleRequestAuthority{Ceiling: &ceiling}
+	otherRole := sendOf(t, "other-role", scope, nil)
+	otherRole.Role = "implementer"
+	attempt := sendOf(t, "publish.kept", scope, nil)
+	attempt.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
+	for _, row := range []struct {
+		name         string
+		caller       *caller
+		request      native.RoleSendRequest
+		code, reason string
+	}{
+		{"scope that the subject does not prove", session, sendOf(t, "forged-scope", named("INFRA", "SECRET"), nil), "403", ""},
+		{"right to write that the subject does not prove", reader, sendOf(t, "forged-write", scope, nil), "403", ""},
+		{"owner that the subject does not prove", session, sendOf(t, "forged-owner", owned, nil), "403", ""},
+		{"binding that the subject does not prove", session, sendOf(t, "forged-binding", bound, nil), "403", ""},
+		{"session with every project", session, sendOf(t, "forged-all", everyProject(), nil), "403", ""},
+		{"service with another scope than its configured one", daemon, sendOf(t, "forged-service", everyProject(), nil), "403", ""},
+		{"service that no row names", newCaller(t, url, native.RoleCallerDaemon, "daemon-b", ""), sendOf(t, "unlisted", scope, nil), "403", ""},
+		{"source dispatch from a session", session, sendOf(t, "source-dispatch", scope, map[string]any{"source": "dispatch"}), "403", ""},
+		{"source github", session, sendOf(t, "source-github", scope, map[string]any{"source": "github"}), "400", ""},
+		{"topic of another role", session, otherRole, "400", ""},
+		{"topic of no role", session, sendOf(t, "team-topic", scope, map[string]any{"topic": "notifications.team.a"}), "400", ""},
+		{"id that is not the envelope's key", session, attempt, "400", ""},
+		{"another session as the source", session, sendOf(t, "source-session", scope, map[string]any{"source_session": "ses_other"}), "", native.RoleSendRefusalSenderMismatch},
+		{"scope that may only read", reader, sendOf(t, "read-only", readOnly, nil), "", native.RoleSendRefusalForbiddenCaller},
+		{"listener for nobody", newCaller(t, url, native.RoleCallerListener, "listener-a", contextID), alone, "", native.RoleSendRefusalForbiddenCaller},
+	} {
+		answer := row.caller.send(t, row.request)
+		require.Equal(t, row.code, answer.code, "%s: %+v", row.name, answer)
+		require.Equal(t, row.reason, answer.Reason, "%s: %+v", row.name, answer)
+	}
+	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "own", scope, nil)).Outcome)
+	require.EqualValues(t, 1, listener.count.Load(), "only the caller's own send was handed over")
+}
+
+func TestAnAnswerGoesOnlyToTheCallersOwnReplySubject(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	newRig(t, url)
+	listener := newStandIn(t, url, accepted())
+	scope, ceiling := named("INFRA"), everyProject()
+	contextID, err := native.ListenerContextID("listener-a", ceiling)
+	require.NoError(t, err)
+	of := func(authority native.RoleRequestAuthority) func(id string) []byte {
+		return func(id string) []byte {
+			request := sendOf(t, id, scope, nil)
+			request.Authority = authority
+			return encoded(t, request)
+		}
+	}
+	delegated := native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sender, Session: sender, Process: "process-a", Scope: scope}
+	conn := testnats.Connect(t, url)
+	var foreign []*nats.Subscription
+	for i, row := range []struct {
+		caller  *caller
+		request func(id string) []byte
+	}{
+		{newSession(t, url, sender, scope), of(native.RoleRequestAuthority{Scope: &scope})},
+		{newCaller(t, url, native.RoleCallerListener, "listener-a", contextID), of(native.RoleRequestAuthority{Ceiling: &ceiling, Delegated: &delegated})},
+		{newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", ""), of(native.RoleRequestAuthority{Scope: &ceiling})},
+		{newCaller(t, url, native.RoleCallerDaemon, "daemon-a", ""), of(native.RoleRequestAuthority{Scope: &scope})},
+		{newCaller(t, url, native.RoleCallerOperator, "operator-a", ""), of(native.RoleRequestAuthority{Scope: &scope})},
+	} {
+		inbox, found := strings.CutSuffix(row.caller.replies, ".roles")
+		require.True(t, found, row.caller.replies)
+		for _, reply := range []string{fmt.Sprintf("elsewhere.%d", i), inbox + ".a"} {
+			answers, err := conn.SubscribeSync(reply)
+			require.NoError(t, err)
+			foreign = append(foreign, answers)
+			require.NoError(t, conn.PublishMsg(&nats.Msg{Subject: row.caller.subject, Reply: reply, Data: row.request("foreign")}))
+		}
+		require.NoError(t, conn.Flush())
+		own := fmt.Sprintf("own-%d", i)
+		answer, err := row.caller.ask(t, row.request(own))
+		require.NoError(t, err)
+		require.Equal(t, native.RoleSendOutcomeDelivered, answer.Outcome, "%s: %+v", row.caller.subject, answer)
+		require.Equal(t, own, testwait.Receive(t, "the hand-over", listener.passes).PublicationID, row.caller.subject)
+	}
+	require.NoError(t, conn.Flush())
+	for _, answers := range foreign {
+		pending, _, err := answers.Pending()
+		require.NoError(t, err)
+		require.Zero(t, pending, answers.Subject)
+	}
+}
+
+func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
+	t.Parallel()
+	const key, role = "publish.post-1", "INFRA.reviewer"
+	kinds := []string{native.RoleCallerSession, native.RoleCallerDaemon, native.RoleCallerDispatch, native.RoleCallerOperator}
+	second := bus.KeptAttemptMsgID(key, role, 2)
+	first := strings.TrimSuffix(second, "2")
+	for _, row := range []struct {
+		name, id string
+		takes    []string
+	}{
+		{"the dedupe key", key, kinds},
+		{"attempt 2", second, []string{native.RoleCallerDispatch}},
+		{"attempt 3", bus.KeptAttemptMsgID(key, role, 3), []string{native.RoleCallerDispatch}},
+		{"attempt 1 in that form", first + "1", nil},
+		{"attempt 1 as it is stored", bus.KeptAttemptMsgID(key, role, 1), nil},
+		{"attempt 02", first + "02", nil},
+		{"attempt +2", first + "+2", nil},
+		{"another role's attempt", bus.KeptAttemptMsgID(key, "INFRA.implementer", 2), nil},
+		{"another key's attempt", bus.KeptAttemptMsgID("publish.post-2", role, 2), nil},
+		{"another key", "publish.post-2", nil},
+	} {
+		for _, kind := range kinds {
+			request := sendOf(t, key, everyProject(), map[string]any{"source_session": nil})
+			request.PublicationID = row.id
+			verified := native.VerifiedDelegatedCaller{Kind: kind, Identity: "a", Scope: everyProject()}
+			_, _, err := checkEnvelope(Caller{Verified: verified}, request)
+			var takes bool
+			for _, taken := range row.takes {
+				takes = takes || taken == kind
+			}
+			if takes {
+				require.NoError(t, err, "%s from %s", row.name, kind)
+				continue
+			}
+			var refusal *RequestError
+			require.ErrorAs(t, err, &refusal, "%s from %s", row.name, kind)
+			require.Equal(t, http.StatusBadRequest, refusal.Status)
+			require.Contains(t, refusal.Message, "publication_id must equal the envelope's dedupe_key")
+		}
+	}
+}
+
+func TestAProjectThatTheMessageNamesDecidesNothing(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	newRig(t, url)
+	listener := newStandIn(t, url, accepted())
+	session := newSession(t, url, sender, named("INFRA"))
+	plain := sendOf(t, "publish.projects", named("INFRA"), nil)
+	foreign := plain
+	foreign.Projects = []string{"INFRA", "SECRET"}
+	require.Equal(t, session.send(t, plain), session.send(t, foreign))
+	require.Equal(t, testwait.Receive(t, "the first hand-over", listener.passes), testwait.Receive(t, "the second hand-over", listener.passes))
+}
+
+func TestNoListenerIsAnsweredAtOnce(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	r := newRigWaiting(t, url, 24*time.Hour)
+	answer := newSession(t, url, sender, named("INFRA")).send(t, sendOf(t, "publish.alone", named("INFRA"), nil))
+	require.Equal(t, answered{RoleSendAnswer: native.RoleSendAnswer{PublicationID: "publish.alone", Outcome: native.RoleSendOutcomeUnavailable, RetryAfterMS: native.RoleUnavailableRetryMS}}, answer)
+	require.Contains(t, r.logs.String(), `"handover":"no_listener"`)
+}
+
+func TestASendThatGetsNoAnswerMayBeStoredAndItsRepeatStoresNothingMore(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: "STORED", Subjects: []string{"stored"}, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	first := true
+	newStandIn(t, url, func(request native.RolePassRequest) *native.RolePassAnswer {
+		if _, err := js.Publish("stored", request.Envelope, nats.MsgId(request.PublicationID)); err != nil {
+			t.Errorf("store the hand-over: %v", err)
+		}
+		if first {
+			first = false
+			return nil
+		}
+		return answersWith(http.StatusAccepted, listenerwire.PublishResponse{Envelope: storedMessage(), Kept: true})(request)
+	})
+	session, request := newSession(t, url, sender, named("INFRA")), sendOf(t, "publish.silent", named("INFRA"), nil)
+	impatient := newRigWaiting(t, url, 100*time.Millisecond)
+	answer := session.send(t, request)
+	require.Equal(t, native.RoleSendOutcomeUnavailable, answer.Outcome)
+	require.Equal(t, native.RoleUnavailableMaybeStored, answer.Reason)
+	require.EqualValues(t, native.RoleUnavailableRetryMS, answer.RetryAfterMS)
+	require.Contains(t, impatient.logs.String(), `"handover":"no_answer"`)
+	require.NoError(t, impatient.endpoint.Stop(testwait.Context(t)))
+	newRigWaiting(t, url, 24*time.Hour)
+	require.Equal(t, native.RoleSendOutcomeStored, session.send(t, request).Outcome)
+	info, err := js.StreamInfo("STORED")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.State.Msgs)
+}
+
+func silentFor(id string) func(native.RolePassRequest) *native.RolePassAnswer {
+	answer := accepted()
+	return func(request native.RolePassRequest) *native.RolePassAnswer {
+		if strings.HasPrefix(request.PublicationID, id) {
+			return nil
+		}
+		return answer(request)
+	}
+}
+
+func TestASilentListenerHoldsUpNoOtherSend(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	newRigWaiting(t, url, 24*time.Hour)
+	listener := newStandIn(t, url, silentFor("publish.silent"))
+	session := newSession(t, url, sender, named("INFRA"))
+	silent := session.begin(t, sendOf(t, "publish.silent", named("INFRA"), nil))
+	require.Equal(t, "publish.silent", testwait.Receive(t, "the first hand-over", listener.passes).PublicationID)
+	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "publish.second", named("INFRA"), nil)).Outcome)
+	require.Empty(t, silent)
+}
+
+func TestASendPastTheBoundIsAnsweredAtOnce(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	newRigWaiting(t, url, 24*time.Hour)
+	listener := newStandIn(t, url, silentFor("publish.silent"))
+	session := newSession(t, url, sender, named("INFRA"))
+	for i := range maxSends {
+		session.begin(t, sendOf(t, fmt.Sprintf("publish.silent-%d", i), named("INFRA"), nil))
+	}
+	for range maxSends {
+		testwait.Receive(t, "a hand-over", listener.passes)
+	}
+	answer := session.send(t, sendOf(t, "publish.over", named("INFRA"), nil))
+	require.Equal(t, answered{RoleSendAnswer: native.RoleSendAnswer{PublicationID: "publish.over", Outcome: native.RoleSendOutcomeUnavailable, RetryAfterMS: native.RoleUnavailableRetryMS}}, answer)
+	require.Empty(t, listener.passes)
+}
+
+func TestAStopAnswersTheSendThatRunsAndTakesNoOther(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	r := newRigWaiting(t, url, 24*time.Hour)
+	release := make(chan struct{})
+	answer := accepted()
+	listener := newStandIn(t, url, func(request native.RolePassRequest) *native.RolePassAnswer {
+		<-release
+		return answer(request)
+	})
+	session := newSession(t, url, sender, named("INFRA"))
+	running := session.begin(t, sendOf(t, "publish.running", named("INFRA"), nil))
+	testwait.Receive(t, "the hand-over", listener.passes)
+	stopped := make(chan error, 1)
+	go func() { stopped <- r.endpoint.Stop(testwait.Context(t)) }()
+	testwait.Eventually(t, "the endpoint to take no send", func() bool {
+		_, err := session.ask(t, encoded(t, sendOf(t, "publish.late", named("INFRA"), nil)))
+		return err == nats.ErrNoResponders
+	})
+	require.Empty(t, stopped, "the stop waits for the send that runs")
+	close(release)
+	require.Equal(t, native.RoleSendOutcomeDelivered, testwait.Receive(t, "the running send's answer", running).Outcome)
+	require.NoError(t, testwait.Receive(t, "the stop", stopped))
+}
+
+type lateRequest struct {
+	micro.Request
+	subject, reply string
+	data           []byte
+}
+
+func (r lateRequest) Subject() string { return r.subject }
+func (r lateRequest) Reply() string   { return r.reply }
+func (r lateRequest) Data() []byte    { return r.data }
+
+func TestASendThatArrivesDuringAStopIsUnavailable(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	r := newRig(t, url)
+	listener := newStandIn(t, url, accepted())
+	session := newSession(t, url, sender, named("INFRA"))
+	require.NoError(t, r.endpoint.Stop(testwait.Context(t)))
+	reply := session.conn.NewInbox()
+	answers, err := session.conn.SubscribeSync(reply)
+	require.NoError(t, err)
+	require.NoError(t, session.conn.Flush())
+	r.endpoint.take(lateRequest{subject: session.subject, reply: reply, data: encoded(t, sendOf(t, "publish.late", named("INFRA"), nil))})
+	message, err := answers.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err)
+	answer, err := native.DecodeRoleSendAnswer(message.Data)
+	require.NoError(t, err)
+	require.Equal(t, native.RoleSendAnswer{PublicationID: "publish.late", Outcome: native.RoleSendOutcomeUnavailable, RetryAfterMS: native.RoleUnavailableRetryMS}, answer)
+	require.Empty(t, listener.passes)
+}
+
+func TestAStopEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	r := newRigWaiting(t, url, 24*time.Hour)
+	listener := newStandIn(t, url, silentFor("publish.silent"))
+	newSession(t, url, sender, named("INFRA")).begin(t, sendOf(t, "publish.silent", named("INFRA"), nil))
+	testwait.Receive(t, "the hand-over", listener.passes)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, r.endpoint.Stop(ctx), context.Canceled)
+}
+
+func TestASendThatFitsOnlyTheFirstHopIsTooLarge(t *testing.T) {
+	t.Parallel()
+	const limit = 8192
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", limit), []string{"-js"}, true)
+	newRig(t, url)
+	listener := newStandIn(t, url, accepted())
+	id := "ses_" + strings.Repeat("a", 100)
+	session := newSession(t, url, id, named("INFRA"))
+	request := func(payload int) native.RoleSendRequest {
+		return sendOf(t, "publish.size", named("INFRA"), map[string]any{"source_session": id, "payload": strings.Repeat("<", payload)})
+	}
+	scope := named("INFRA")
+	passSize := func(send native.RoleSendRequest) int {
+		body, err := native.EncodeRolePassRequest(native.RolePassRequest{PublicationID: send.PublicationID, Envelope: send.Envelope, DeliveryMode: send.DeliveryMode,
+			Caller: native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: id, Session: id, Scope: scope}})
+		require.NoError(t, err)
+		return len(body)
+	}
+	fits := request(0)
+	fits.Envelope = bytes.Replace(fits.Envelope, []byte(`"payload":""`), []byte(`"payload":"`+strings.Repeat("x", limit-passSize(fits))+`"`), 1)
+	require.Equal(t, limit, passSize(fits))
+	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, fits).Outcome)
+	over := fits
+	over.Envelope = bytes.Replace(fits.Envelope, []byte(`"payload":"`), []byte(`"payload":"x`), 1)
+	require.LessOrEqual(t, len(encoded(t, over)), limit, "the first hop takes the send")
+	answer := session.send(t, over)
+	require.Equal(t, native.RoleSendOutcomeRefused, answer.Outcome)
+	require.Equal(t, native.RoleSendRefusalTooLarge, answer.Reason)
+	require.EqualValues(t, 1, listener.count.Load())
+}
+
+func TestEachSendIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	r := newRig(t, url)
+	newStandIn(t, url, accepted())
+	session := newSession(t, url, sender, named("INFRA"))
+	session.send(t, sendOf(t, "publish.passed", named("INFRA"), nil))
+	session.send(t, sendOf(t, "publish.forged", everyProject(), nil))
+	logs := r.logs.String()
+	require.Equal(t, 1, strings.Count(logs, "publish.passed"), logs)
+	require.Equal(t, 1, strings.Count(logs, "publish.forged"), logs)
+	for _, field := range []string{`"handover":"answered"`, `"listener_status":200`, `"caller":"` + sender + `"`, `"outcome":"delivered","reason":""`, `"outcome":"error","reason":"authority"`} {
+		require.Contains(t, logs, field)
+	}
+}

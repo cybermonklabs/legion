@@ -1,6 +1,7 @@
 package oauthwire
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -18,28 +19,30 @@ const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
 const DispatchJudge = "dispatch-judge"
 
 const (
-	ClientID                       = "agent-secrets-helper"
-	Scope                          = "machine"
-	ScopeDispatch                  = "dispatch"
-	ScopeRead                      = "read"
-	ScopeApprove                   = "approve"
-	ScopePerson                    = "person"
-	ScopeResults                   = "results"
-	ScopeDeploys                   = "deploys"
-	ScopeP0                        = "p0"
-	ScopeSettings                  = "settings"
-	ScopeIssueCreate               = "issue-create"
-	ScopeLegionStatus              = "legion-status"
-	LegionDaemonSessionPrefix      = "legion-daemon:"
-	PersonPodSessionPrefix         = "pod/"
-	ExtraCredentialID              = "credential_id"
-	ExtraCredentialExpiresAt       = "credential_expires_at"
-	ExtraApproveRequest            = "approve_request"
-	ApproveRequestPending          = "pending"
-	ApproveRequestApproved         = "approved"
-	ApproveRequestRefused          = "refused"
-	ApproveRequestExpired          = "expired"
-	ExtraDispatchScopes            = "dispatch_scopes"
+	ClientID                  = "agent-secrets-helper"
+	Scope                     = "machine"
+	ScopeDispatch             = "dispatch"
+	ScopeRead                 = "read"
+	ScopeApprove              = "approve"
+	ScopePerson               = "person"
+	ScopeResults              = "results"
+	ScopeDeploys              = "deploys"
+	ScopeP0                   = "p0"
+	ScopeSettings             = "settings"
+	ScopeIssueCreate          = "issue-create"
+	ScopeLegionStatus         = "legion-status"
+	LegionDaemonSessionPrefix = "legion-daemon:"
+	PersonPodSessionPrefix    = "pod/"
+	ExtraCredentialID         = "credential_id"
+	ExtraCredentialExpiresAt  = "credential_expires_at"
+	ExtraApproveRequest       = "approve_request"
+	ApproveRequestPending     = "pending"
+	ApproveRequestApproved    = "approved"
+	ApproveRequestRefused     = "refused"
+	ApproveRequestExpired     = "expired"
+	ExtraDispatchScopes       = "dispatch_scopes"
+	// ExtraAuthority is the member of a trade's answer that holds its token's authority (Authority).
+	ExtraAuthority                 = "authority"
 	ExchangeClientID               = "dispatch-token-exchange"
 	FormSession                    = "session"
 	FormLauncherCredential         = "launcher_credential"
@@ -506,6 +509,10 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
+	// Authority is the token's authority in the one text of native.EncodeTokenAnswer, the same bytes
+	// that the answer of the token's trade carried. It is absent for a machine login's own token,
+	// which no exchange decided, and in every answer of a broker built before the member.
+	Authority json.RawMessage `json:"authority,omitempty"`
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

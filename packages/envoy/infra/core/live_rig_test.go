@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -242,7 +243,6 @@ type rigServiceEntry struct {
 	kind, entry, user, inbox string
 }
 
-// rigServices are an entry of every kind the auth service admits, each its own account.
 var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
@@ -262,9 +262,9 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 }
 
-// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
@@ -471,7 +471,8 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 			answer = map[string]any{
 				"active": true, "session": s.id, "person": "person@example.com",
 				"client_id": sessionClientID, "project_scope": sessionProjectScope,
-				"jkt": base64.RawURLEncoding.EncodeToString(sum), "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
+				"authority": native.TokenAnswer{Scope: sessionProjectScope},
+				"jkt":       base64.RawURLEncoding.EncodeToString(sum), "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")

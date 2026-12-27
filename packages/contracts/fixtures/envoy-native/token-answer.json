@@ -1,0 +1,388 @@
+{
+  "answers": [
+    {
+      "name": "two projects, whose context for ses_a is the one context.json gives",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0
+      },
+      "sid": "ses_a",
+      "ctx": "d29c748dd494c2769a94ed49346886d121d701816db0453b303b75a0f6738e42"
+    },
+    {
+      "name": "the same answer's context for another session",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0
+      },
+      "sid": "ses_b",
+      "ctx": "28029b67ede7578a94c8ce0c0f96783579869f16a90ee1040b451461b7f6ce64"
+    },
+    {
+      "name": "read only, a context of its own",
+      "answer": "{\"scope\":\"projects\",\"read_only\":true,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": true,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0
+      },
+      "sid": "ses_a",
+      "ctx": "6045b21fb77b9c1d21fa4ecffb452c6e39b90f8fe2dc64ad4b2508ff769887cf"
+    },
+    {
+      "name": "approve only, the context of the same answer without it, since approve_only is no input of a context id",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":true,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": true,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0
+      },
+      "sid": "ses_a",
+      "ctx": "d29c748dd494c2769a94ed49346886d121d701816db0453b303b75a0f6738e42"
+    },
+    {
+      "name": "a token of no project, an empty list",
+      "answer": "{\"scope\":\"all\",\"read_only\":true,\"approve_only\":false,\"projects\":[],\"binding_generation\":0}",
+      "decoded": {
+        "scope": "all",
+        "read_only": true,
+        "approve_only": false,
+        "projects": [],
+        "binding_generation": 0
+      },
+      "sid": "ses_a",
+      "ctx": "a0deb76488b97b5734ef44543dc637c0c3b5c9aac5b3c9d105ae8d21dcb2be03"
+    },
+    {
+      "name": "a scope holding a quote and a backslash, written as JSON.stringify writes them",
+      "answer": "{\"scope\":\"relay\\\"v\\\\2\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "decoded": {
+        "scope": "relay\"v\\2",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0
+      }
+    },
+    {
+      "name": "the longest scope and project key, a digit sorting before a letter",
+      "answer": "{\"scope\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"A1\",\"ABCDEFGHIJ\"],\"binding_generation\":0}",
+      "decoded": {
+        "scope": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["A1", "ABCDEFGHIJ"],
+        "binding_generation": 0
+      }
+    },
+    {
+      "name": "owner legion-infra and generation 0, whose context for ses_a is the one context.json gives",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":\"legion-infra\",\"binding_generation\":0}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "owner": "legion-infra",
+        "binding_generation": 0
+      },
+      "sid": "ses_a",
+      "ctx": "12135bb9e42a3f3d46338b99346e3377cb679734df568f4ac28ac5bb067659ad"
+    },
+    {
+      "name": "owner theorem-session and generation 1, a context of its own",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":\"theorem-session\",\"binding_generation\":1}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "owner": "theorem-session",
+        "binding_generation": 1
+      },
+      "sid": "ses_a",
+      "ctx": "3705fbe181145743f6c0672e5f1d6ca747b291e5c64ad1991c7c5e4ab0f590bf"
+    },
+    {
+      "name": "a 64-byte owner and generation 9007199254740991, the largest each takes",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":\"a-012345678901234567890123456789012345678901234567890123456789zz\",\"binding_generation\":9007199254740991}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "owner": "a-012345678901234567890123456789012345678901234567890123456789zz",
+        "binding_generation": 9007199254740991
+      },
+      "sid": "ses_a",
+      "ctx": "8e9be87507d7153f0123c4bdeeee97bdbb9bb09c0f7dbc5e3173ce41b49f9693"
+    },
+    {
+      "name": "no binding_generation, as an answer written before the field was",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "an owner member whose value is the empty string",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":\"\",\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a 65-byte owner",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":\"a-012345678901234567890123456789012345678901234567890123456789zza\",\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "an owner with an upper-case letter",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":\"Legion-infra\",\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "an owner with an underscore",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":\"legion_infra\",\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "an owner written as null",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":null,\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation -1",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":-1}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation -0",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":-0}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation 1.0",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":1.0}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation 1e0",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":1e0}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation 01",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":01}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation as the JSON string 0",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":\"0\"}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation 9007199254740992",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":9007199254740992}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation written as null",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":null}",
+      "refused": true
+    },
+    {
+      "name": "the key Owner with an upper-case O",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"Owner\":\"legion-infra\",\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "owner twice",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"owner\":\"legion-infra\",\"owner\":\"legion-infra\",\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "binding_generation before owner",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"owner\":\"legion-infra\"}",
+      "refused": true
+    },
+    {
+      "name": "owner before projects",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"owner\":\"legion-infra\",\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "no scope",
+      "answer": "{\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "no read_only",
+      "answer": "{\"scope\":\"projects\",\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "no approve_only, as an answer written before the field was",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "no projects",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "an empty scope",
+      "answer": "{\"scope\":\"\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a scope past 64 bytes",
+      "answer": "{\"scope\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a scope written as null",
+      "answer": "{\"scope\":null,\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a scope written as a number",
+      "answer": "{\"scope\":1,\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a scope of two words",
+      "answer": "{\"scope\":\"person approve\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a scope holding a control character",
+      "answer": "{\"scope\":\"all\\u0007\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a scope holding an escaped lone surrogate",
+      "answer": "{\"scope\":\"\\ud83d\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a scope written with an escape the encoder does not write",
+      "answer": "{\"scope\":\"\\u0070rojects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "read_only written as text",
+      "answer": "{\"scope\":\"projects\",\"read_only\":\"false\",\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "read_only written as null",
+      "answer": "{\"scope\":\"projects\",\"read_only\":null,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "read_only written as 0",
+      "answer": "{\"scope\":\"projects\",\"read_only\":0,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "approve_only written as text",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":\"true\",\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "projects written as null",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":null,\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "projects that are no list",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":\"INFRA\",\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "projects out of bytewise order",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"LEGION\",\"INFRA\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a project named twice",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a lowercase project",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"infra\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "the project-less token as a project",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"_\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a project key past ten characters",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRASTRUCT\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "an empty project",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a project written as a number",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[1],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "a project written as null",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[null],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "an unknown field",
+      "answer": "{\"protocol\":1,\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "the admission profile's name and version, which are no part of the authority",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "scope twice",
+      "answer": "{\"scope\":\"all\",\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "the fields in another order",
+      "answer": "{\"read_only\":false,\"scope\":\"projects\",\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "white space in the project list",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\", \"LEGION\"],\"binding_generation\":0}",
+      "refused": true
+    },
+    {
+      "name": "not an object",
+      "answer": "[\"native\",\"1\",\"projects\",false,false,[\"INFRA\",\"LEGION\"]]",
+      "refused": true
+    },
+    {
+      "name": "not JSON",
+      "answer": "native 1 projects",
+      "refused": true
+    }
+  ]
+}

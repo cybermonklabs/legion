@@ -1,0 +1,22 @@
+# nats-role-send-unnamed-daemon: a daemon entry that names no identity gets a role send subject too, so the grant of every deployed daemon changes.
+# package: ./internal/cipher/natscallout/
+# must fail: TestADaemonOfNoIdentityKeepsItsGrant
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -1,6 +1,7 @@
+ package natscallout
+ 
+ import (
++	"cmp"
+ 	"context"
+ 	"encoding/base64"
+ 	"encoding/json"
+@@ -148,7 +149,7 @@
+ 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
+ 		return grant
+ 	case config.NATSDaemon:
+-		return withServiceSends(natsgrant.Daemon(), natsgrant.RoleDaemon, entry.MachineID)
++		return withServiceSends(natsgrant.Daemon(), natsgrant.RoleDaemon, cmp.Or(entry.MachineID, "daemon"))
+ 	case config.NATSMeasure:
+ 		return natsgrant.Measure()
+ 	case config.NATSJSRead:
