@@ -292,9 +292,11 @@ An agent in one of Legion's own pods (the daemon's controllers and workers) repl
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
 holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret that
 `SLACK_POST_SECRET_NAME` names, the app's bot token (`xoxb-…`), through the broker's own client
-(`agent-secrets <secret> --reason … --wait 0s -- <poster>`), which puts it in the environment of
-the one process that calls Slack's `chat.postMessage`, never the session's. The operator sets the
-variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
+(`agent-secrets <secret>=SLACK_POST_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in
+`SLACK_POST_BOT_TOKEN` of the one process that calls Slack's `chat.postMessage`, never the
+session's. That `NAME=VARIABLE` form needs `agent-secrets` from cybermonklabs/legion#6752 on: an
+older client asks the broker for the whole word, and the tool reports that nothing was posted.
+The operator sets the variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
 `SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
 `runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
 `agent` and `--requesters` naming the service the daemon's pods prove, such as
