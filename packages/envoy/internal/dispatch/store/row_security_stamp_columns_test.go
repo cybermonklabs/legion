@@ -664,8 +664,9 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 			retained := !entry.TargetOnly && (entry.Writer || slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) &&
 				slices.Contains([]string{entry.KeyColumn(), "owner", entry.PartiesColumn(), "writer_decides", "writer_origin"}, column)
 			writerRecord := entry.Writer && slices.Contains([]string{"writer_project", "writer_person", "writer_recorded"}, column)
-			if !retained && !writerRecord {
-				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection nor its writing credential", table, column)
+			recipientDecision := entry.Recipient != "" && slices.Contains([]string{"recipient_project", "recipient_person", "recipient_decided"}, column)
+			if !retained && !writerRecord && !recipientDecision {
+				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it", table, column)
 			}
 		}
 	}
@@ -679,6 +680,7 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	setSessionHistory(t, database, "-infinity")
 	seedStampSources(t, database)
 	for _, removed := range []struct{ holds, table, column string }{
 		{"parent", "handoffs", "issue_key"},

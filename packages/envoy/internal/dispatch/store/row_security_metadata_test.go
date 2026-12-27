@@ -139,9 +139,9 @@ func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	changeRow(t, database, `insert into messages (issue_key, author, body) values
-		('ALPHA-1', '{"kind":"user","id":"carol"}', 'parent placement'),
-		(null, '{"kind":"user","id":"carol"}', 'known absent project')`)
+	changeRow(t, database, `insert into messages (issue_key, target, author, body) values
+		('ALPHA-1', null, '{"kind":"user","id":"carol"}', 'parent placement'),
+		(null, 'person:carol', '{"kind":"user","id":"carol"}', 'known absent project')`)
 	rows, err := database.Pool.Query(ctx, `select body, writer_decides, writer_project_known, writer_project from messages order by body`)
 	if err != nil {
 		t.Fatal(err)

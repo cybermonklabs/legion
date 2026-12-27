@@ -320,6 +320,9 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	if entry.Writer {
 		names = append(names, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
 	}
+	if entry.Recipient != "" {
+		names = append(names, "recipient_person", "recipient_decided")
+	}
 	if slices.Contains([]string{"asks", "comments", "messages"}, table) {
 		names = append(names, "previous_project_key", "previous_parties")
 	}

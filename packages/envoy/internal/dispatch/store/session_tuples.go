@@ -161,7 +161,7 @@ func stepSessionTuplesIn(ctx context.Context, tx pgx.Tx, session string, place s
 	last := selected[len(selected)-1]
 	place.done += changed.RowsAffected()
 	if _, err := tx.Exec(ctx, `update public.session_tuple_marks set place=$2, after_kind=$3, after_at=$4, after_seq=$5,
-		done=$6, changed_at=now() where session_id=$1`, session, place.list, last.kind, last.at, last.seq, place.done); err != nil {
+		done=$6 where session_id=$1`, session, place.list, last.kind, last.at, last.seq, place.done); err != nil {
 		return SessionTuplesState{}, err
 	}
 	return SessionTuplesState{Marked: true, Done: place.done, Updated: int(changed.RowsAffected())}, nil

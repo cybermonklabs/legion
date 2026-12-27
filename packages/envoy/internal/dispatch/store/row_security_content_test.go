@@ -340,13 +340,7 @@ func TestContentServerRowsExposeNoUnauthorizedData(t *testing.T) {
 				return err
 			}
 			for _, name := range []string{"search_items", "going_run_grants", "doc_settlements_pending", "podview_metric_cache"} {
-				var count int
-				if err := tx.QueryRow(ctx, "select count(*) from public."+name).Scan(&count); err != nil {
-					return err
-				}
-				if count != 0 {
-					t.Errorf("request role with viewer %+v reads %d server rows from %s", viewer, count, name)
-				}
+				requireClosedToRequest(t, tx, name)
 			}
 		}
 		return nil
@@ -415,33 +409,6 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 			t.Fatalf("%s: targets = %v (%v), want [ALPHA]", statement, targets, err)
 		}
 	}
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'source')`, source, rowSecurityFile)
-	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, 'session:recipient', 'btw', 'recipient')`, source)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, replies_to_quote)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"BETA"}', 'reply', $3, 'source')`, reply, rowSecurityFile, source)
-	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'person:dave', 1, 'btw', 'sent')`, reply)
-	changeRow(t, database, `insert into events (artifact_id, type, actor, payload, notify, seq)
-		values ($1, 'comment.created', '{"kind":"user","id":"carol","project":"BETA"}', jsonb_build_object('id', $2::text), false, 1)`, rowSecurityFile, reply)
-	want := func(live string) {
-		t.Helper()
-		contentWant(t, database, `select project_key from comment_mentions`, live)
-		contentWant(t, database, `select target_project_keys::text from comments where id = '`+reply+`'`, "{ALPHA}")
-		contentWant(t, database, `select target_project_keys::text from comment_deliveries`, "{ALPHA}")
-		contentWant(t, database, `select target_project_keys::text from events where type = 'comment.created'`, "{ALPHA}")
-	}
-	want("ALPHA")
-	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, source)
-	want("BETA")
-}
-
-func TestMigratedCommentQuotesKeepSourceProtectionAfterCredentialEdit(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedRowSecurityFile(t, database)
-	const source = "11111111-1111-4111-8111-111111111111"
-	const reply = "22222222-2222-4222-8222-222222222222"
 	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
 		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'source')`, source, rowSecurityFile)
 	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
@@ -716,11 +683,11 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 		"public.session_clause_visible(text,jsonb,boolean)",
 		"public.session_content_visible(text,jsonb)",
 	} {
-		var definition string
+		var definition, parallel string
 		var definer bool
 		var config []string
-		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef(oid), prosecdef, coalesce(proconfig, '{}')
-			from pg_proc where oid = $1::regprocedure`, function).Scan(&definition, &definer, &config); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef(oid), prosecdef, coalesce(proconfig, '{}'), proparallel::text
+			from pg_proc where oid = $1::regprocedure`, function).Scan(&definition, &definer, &config, &parallel); err != nil {
 			t.Fatal(err)
 		}
 		for _, legacy := range []string{"session_projects", "session_reached_projects", "route_roster_session_projects", "session_projects_filled"} {
@@ -730,6 +697,9 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 		}
 		if !definer || !slices.Contains(config, "search_path=pg_catalog, public, pg_temp") {
 			t.Errorf("%s definer=%t settings=%v, want bounded owner metadata access", function, definer, config)
+		}
+		if parallel != "u" {
+			t.Errorf("%s parallel safety=%q, want main's unsafe property", function, parallel)
 		}
 	}
 	for _, trigger := range []string{

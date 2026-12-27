@@ -283,19 +283,33 @@ func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T)
 	id := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	for _, version := range []string{"v1", "v2"} {
-		for _, post := range []struct {
-			path, field, words string
-		}{
-			{"/comments", "body", "A comment on the conversation's file."},
-			{"/asks", "question", "A question on the conversation's file?"},
-		} {
-			path := "/api/" + version + "/artifacts/" + id + post.path
-			response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{post.field: post.words}, "alice")
-			created := createdID(t, response)
-			read := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-			if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), created) || !strings.Contains(read.Body.String(), post.words) {
-				t.Errorf("GET %s after creating %s: status=%d body=%s, want the file's new post", path, created, read.Code, read.Body)
+	for _, path := range []string{"/comments", "/asks"} {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+path, map[string]any{"body": "Nice", "question": "Nice?"}, "alice")
+		if response.Code != http.StatusBadRequest || responseCode(t, response) != "ARTIFACT_AGENT_OWNED" {
+			t.Errorf("POST %s on a session's file: status=%d body=%s, want 400 ARTIFACT_AGENT_OWNED", path, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestAnAgentsFileTakesAndListsNoCommentOrAsk(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	seedMember(t, database, deps, "bob", "full", "")
+	uploaded := multipartRequest(t, handler, "/api/v1/agents/"+agentSession+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", []byte("png"), "alice")
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	file := "/artifacts/" + decodeBody[artifactUploadResponse](t, uploaded).Artifact.ID
+	for _, login := range []string{"alice", "bob"} {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			for _, post := range []struct{ path, field string }{{"/comments", "body"}, {"/asks", "question"}} {
+				for method, body := range map[string]any{http.MethodGet: nil, http.MethodPost: map[string]any{post.field: "Nice?"}} {
+					response := dispatchRequest(t, handler, method, version+file+post.path, body, login)
+					if response.Code != http.StatusBadRequest || responseCode(t, response) != "ARTIFACT_AGENT_OWNED" {
+						t.Errorf("%s %s%s of alice's file as %s: status=%d body=%s, want 400 ARTIFACT_AGENT_OWNED",
+							method, version, post.path, login, response.Code, response.Body.String())
+					}
+				}
 			}
 		}
 	}

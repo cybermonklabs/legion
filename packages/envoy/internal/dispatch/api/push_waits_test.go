@@ -181,7 +181,9 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		map[string]string{"snoozed_until": until.Format(time.RFC3339)}, "bob", http.StatusOK)
 	check("snoozed", ask, "")
 	clock.Advance(time.Hour)
-	check("snooze ends without a write", ask, "bob")
+	seedExec(t, database, "end the snooze by the database's clock too, which the unified Inbox reads",
+		`update user_ask_snooze set snoozed_until = now() where ask_id = $1`, ask)
+	check("snooze ends without an event", ask, "bob")
 
 	reopened := makeIssue(project, "Reopen this release", "alice")
 	reopenedAsk := createIssueAsk(t, handler, reopened.Key, "Can we release now?")

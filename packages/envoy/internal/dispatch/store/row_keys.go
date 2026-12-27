@@ -448,7 +448,12 @@ func (l RowSecurityList) writerKeys(name string) string {
 	if name == "session_titles" {
 		function = "dispatch_title_writer_keys"
 	}
-	return "public." + function + "((" + actor + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text)"
+	keys := "public." + function + "((" + actor + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text"
+	if table.Recipient != "" {
+		keys += ", t.recipient_decided, t.recipient_project, t.recipient_person"
+	}
+	keys += ", t.writer_origin"
+	return keys + ")"
 }
 
 func (l RowSecurityList) targetRows(name string, copied bool) (string, error) {

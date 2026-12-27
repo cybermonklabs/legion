@@ -17,7 +17,7 @@ create table public.session_tuple_marks (
   after_at timestamptz,
   after_seq bigint,
   done bigint not null default 0,
-  changed_at timestamptz not null default now()
+  made_at timestamptz not null default now()
 );
 revoke all on public.session_tuple_marks from public, dispatch_app;
 alter table public.session_tuple_marks enable row level security;

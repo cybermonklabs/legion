@@ -197,6 +197,9 @@ func holdMeaningVectorPartitions(ctx context.Context, tx pgx.Tx) (bool, error) {
 }
 
 func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table string) error {
+	if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
+		return err
+	}
 	if held, err := holdMeaningVectorPartitions(ctx, tx); err != nil || !held {
 		return err
 	}

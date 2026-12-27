@@ -342,6 +342,9 @@ func rowSecurityStoredColumns(classes RowSecurityList, name string) []RowSecurit
 			RowSecurityColumn{"writer_recorded", "boolean"}, RowSecurityColumn{"writer_decides", "boolean"},
 			RowSecurityColumn{"writer_project_known", "boolean"}, RowSecurityColumn{"writer_origin", "text"},
 			RowSecurityColumn{"recipient_project", "text"})
+		if table.Recipient != "" {
+			columns = append(columns, recipientDecisionColumns...)
+		}
 	}
 	if table.Reader {
 		columns = append(columns, RowSecurityColumn{"copied_reader_people", "text[]"})
@@ -377,6 +380,9 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 	var sql strings.Builder
 	fmt.Fprintf(&sql, "alter table only %s enable row level security;\n", relation)
 	fmt.Fprintf(&sql, "create policy %s on %s to dispatch_app using (%s) with check (%s);\n", RowSecurityPolicyName, relation, predicate, predicate)
+	if predicate == "false" {
+		fmt.Fprintf(&sql, "revoke select, insert, update, delete on %s from dispatch_app;\n", relation)
+	}
 	fmt.Fprintf(&sql, "create policy dispatch_other_roles on %s using (not (select public.dispatch_request_role()));\n", relation)
 	if policy, evidence := goingEvidenceReadPolicy(name); evidence {
 		fmt.Fprintf(&sql, "create policy %s on %s as restrictive for SELECT to dispatch_app using (%s);\n", policy.Name, relation, policy.Using)
@@ -463,6 +469,10 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
+	writerKeys, err := writerKeysSQL(classes)
+	if err != nil {
+		return nil, err
+	}
 	for table, columns := range contentWriterColumns {
 		for _, column := range columns {
 			statements.Columns[table] += fmt.Sprintf("alter table public.%s add column %s %s;\n", table, column.Name, column.Type)
@@ -495,8 +505,8 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 		remaining.WriteString(statements.Columns[table])
 	}
 	add("20261225192430_content_columns_other", "Nullable protection columns precede every content stamper.", remaining.String())
-	migrations = append(migrations, RowSecurityMigration{Name: "20261225193612_content_row_security",
-		Up: contentStampsHeader + statements.Stamps + goingLocks})
+	migrations = append(migrations, RowSecurityMigration{Name: "20261225193554_content_writer_keys", Up: writerKeys},
+		RowSecurityMigration{Name: "20261225193612_content_row_security", Up: contentStampsHeader + statements.Stamps + goingLocks})
 	isolated(statements.Policies, false)
 	remaining.Reset()
 	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {

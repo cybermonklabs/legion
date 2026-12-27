@@ -216,6 +216,11 @@ func (l RowSecurityList) semanticChange(name string) string {
 	if table.Writer {
 		columns = append(columns, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
 	}
+	if table.Recipient != "" {
+		for _, column := range recipientDecisionColumns {
+			columns = append(columns, column.Name)
+		}
+	}
 	if name == "asks" || name == "comments" || name == "messages" {
 		columns = append(columns, "previous_project_key", "previous_parties")
 	}

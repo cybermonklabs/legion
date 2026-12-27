@@ -45,6 +45,7 @@ create table public.pull_request_items (
 );
 alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
 create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role()));
 
 create table public.pull_request_item_heads (
@@ -61,6 +62,7 @@ create index pull_request_item_heads_repo_ref on public.pull_request_item_heads 
 create index pull_request_item_heads_read_via_ref on public.pull_request_item_heads (read_via, head_ref) where read_via <> '' and head_ref <> '';
 alter table only public.pull_request_item_heads enable row level security;
 create policy dispatch_row_security on public.pull_request_item_heads to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on public.pull_request_item_heads from dispatch_app;
 create policy dispatch_other_roles on public.pull_request_item_heads using (not (select public.dispatch_request_role()));
 
 ` + itemClaimMarksSQL() + `

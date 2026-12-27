@@ -401,12 +401,17 @@ func (a checkMaintenanceAccess) restores(before checkMaintenanceAccess) bool {
 
 func readCheckMaintenanceAccess(t *testing.T, database Queryer) map[string]checkMaintenanceAccess {
 	t.Helper()
-	read := map[string]checkMaintenanceAccess{}
-	for _, function := range []string{
+	return readFunctionAccess(t, database, []string{
 		"check_states_owe_ci_attesters(text[])",
 		"merge_window_workflow_rows()",
 		"check_states_owe_ci_role_holders()",
-	} {
+	})
+}
+
+func readFunctionAccess(t *testing.T, database Queryer, functions []string) map[string]checkMaintenanceAccess {
+	t.Helper()
+	read := map[string]checkMaintenanceAccess{}
+	for _, function := range functions {
 		var access checkMaintenanceAccess
 		if err := database.QueryRow(t.Context(), `select p.prosecdef, coalesce(p.proconfig::text, 'null'), coalesce(p.proacl::text, 'null'),
 				(select coalesce(string_agg(item::text, ',' order by item::text), '')
@@ -453,13 +458,7 @@ func writeContentCheckRequest(t *testing.T, tx pgx.Tx, statement string) error {
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("request write affected %d rows, want one", tag.RowsAffected())
 	}
-	var visible int
-	if err := tx.QueryRow(t.Context(), `select count(*) from check_states_owed`).Scan(&visible); err != nil {
-		return err
-	}
-	if visible != 0 {
-		return fmt.Errorf("request reads %d server check obligations, want none", visible)
-	}
+	requireClosedToRequest(t, tx, "check_states_owed")
 	if err := tx.QueryRow(t.Context(), `select current_user`).Scan(&role); err != nil {
 		return err
 	}

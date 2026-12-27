@@ -118,7 +118,7 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedRowsWithOwners"}, Verb: "update", Table: "name", Tables: []string{"comments"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties"}},
 	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedRowsWithOwners"}, Verb: "update", Table: "name", Tables: []string{"comments"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties", "copied_reader_people"}},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
-	{Function: Function{"internal/dispatch/store/meaning_vectors_private.go", "store.dropMeaningVectorPartitionStep"}, Verb: "delete from", Table: "partition"},
+	{Function: Function{"internal/dispatch/store/meaning_vectors_private.go", "store.emptyMeaningVectorPartition"}, Verb: "delete from", Table: "partition"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},

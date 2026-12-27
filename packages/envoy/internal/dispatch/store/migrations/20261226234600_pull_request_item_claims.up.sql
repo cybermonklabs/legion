@@ -35,6 +35,7 @@ create table public.pull_request_items (
 );
 alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
 create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role()));
 
 create table public.pull_request_item_heads (
@@ -51,6 +52,7 @@ create index pull_request_item_heads_repo_ref on public.pull_request_item_heads 
 create index pull_request_item_heads_read_via_ref on public.pull_request_item_heads (read_via, head_ref) where read_via <> '' and head_ref <> '';
 alter table only public.pull_request_item_heads enable row level security;
 create policy dispatch_row_security on public.pull_request_item_heads to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on public.pull_request_item_heads from dispatch_app;
 create policy dispatch_other_roles on public.pull_request_item_heads using (not (select public.dispatch_request_role()));
 
 create table public.pull_request_item_claim_marks (
@@ -906,7 +908,11 @@ alter table "public"."pull_request_item_heads" add column if not exists "target_
 alter table "public"."pull_request_items" add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
 create or replace function public.ci_check_runs_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.ci_check_runs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.ci_check_runs%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -982,7 +988,11 @@ $$;
 revoke all on function public.ci_check_runs_row_security_stamp() from public;
 create or replace function public.ci_check_suites_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.ci_check_suites; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.ci_check_suites%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1058,7 +1068,11 @@ $$;
 revoke all on function public.ci_check_suites_row_security_stamp() from public;
 create or replace function public.ci_commit_statuses_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.ci_commit_statuses; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.ci_commit_statuses%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1134,7 +1148,11 @@ $$;
 revoke all on function public.ci_commit_statuses_row_security_stamp() from public;
 create or replace function public.ci_merged_head_runs_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.ci_merged_head_runs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.ci_merged_head_runs%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1206,7 +1224,11 @@ $$;
 revoke all on function public.ci_merged_head_runs_row_security_stamp() from public;
 create or replace function public.ci_workflow_jobs_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.ci_workflow_jobs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.ci_workflow_jobs%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1282,7 +1304,11 @@ $$;
 revoke all on function public.ci_workflow_jobs_row_security_stamp() from public;
 create or replace function public.ci_workflow_runs_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.ci_workflow_runs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.ci_workflow_runs%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1358,7 +1384,11 @@ $$;
 revoke all on function public.ci_workflow_runs_row_security_stamp() from public;
 create or replace function public.delivery_changes_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.delivery_changes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.delivery_changes%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_5_values text[] := '{}'::text[];
@@ -1459,7 +1489,11 @@ $$;
 revoke all on function public.delivery_changes_row_security_stamp() from public;
 create or replace function public.delivery_pull_requests_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.delivery_pull_requests; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.delivery_pull_requests%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1508,7 +1542,11 @@ $$;
 revoke all on function public.delivery_pull_requests_row_security_stamp() from public;
 create or replace function public.delivery_run_jobs_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.delivery_run_jobs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.delivery_run_jobs%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1554,7 +1592,11 @@ $$;
 revoke all on function public.delivery_run_jobs_row_security_stamp() from public;
 create or replace function public.delivery_run_warnings_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.delivery_run_warnings; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.delivery_run_warnings%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1600,7 +1642,11 @@ $$;
 revoke all on function public.delivery_run_warnings_row_security_stamp() from public;
 create or replace function public.delivery_runs_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.delivery_runs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.delivery_runs%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1672,7 +1718,11 @@ $$;
 revoke all on function public.delivery_runs_row_security_stamp() from public;
 create or replace function public.deploys_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.deploys; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.deploys%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1718,7 +1768,11 @@ $$;
 revoke all on function public.deploys_row_security_stamp() from public;
 create or replace function public.merge_bot_outcomes_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.merge_bot_outcomes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.merge_bot_outcomes%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -1790,7 +1844,11 @@ $$;
 revoke all on function public.merge_bot_outcomes_row_security_stamp() from public;
 create or replace function public.merge_bot_pull_request_claims_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.merge_bot_pull_request_claims; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.merge_bot_pull_request_claims%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_3_values text[] := '{}'::text[];
@@ -1870,7 +1928,11 @@ $$;
 revoke all on function public.merge_bot_pull_request_claims_row_security_stamp() from public;
 create or replace function public.merge_bot_staging_left_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.merge_bot_staging_left; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.merge_bot_staging_left%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_3_values text[] := '{}'::text[];
@@ -1950,7 +2012,11 @@ $$;
 revoke all on function public.merge_bot_staging_left_row_security_stamp() from public;
 create or replace function public.merge_bot_tells_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.merge_bot_tells; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.merge_bot_tells%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2022,7 +2088,11 @@ $$;
 revoke all on function public.merge_bot_tells_row_security_stamp() from public;
 create or replace function public.merge_bot_tree_checks_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.merge_bot_tree_checks; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.merge_bot_tree_checks%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2188,7 +2258,11 @@ $$;
 revoke all on function public.merge_bot_tree_checks_row_security_stamp() from public;
 create or replace function public.merge_window_events_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.merge_window_events; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.merge_window_events%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2260,7 +2334,11 @@ $$;
 revoke all on function public.merge_window_events_row_security_stamp() from public;
 create or replace function public.merge_window_label_writes_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.merge_window_label_writes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.merge_window_label_writes%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2332,7 +2410,11 @@ $$;
 revoke all on function public.merge_window_label_writes_row_security_stamp() from public;
 create or replace function public.pull_request_event_window_checks_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_event_window_checks; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_event_window_checks%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2404,7 +2486,11 @@ $$;
 revoke all on function public.pull_request_event_window_checks_row_security_stamp() from public;
 create or replace function public.pull_request_former_heads_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_former_heads; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_former_heads%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2476,7 +2562,11 @@ $$;
 revoke all on function public.pull_request_former_heads_row_security_stamp() from public;
 create or replace function public.pull_request_heads_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_heads; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_heads%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2525,7 +2615,11 @@ $$;
 revoke all on function public.pull_request_heads_row_security_stamp() from public;
 create or replace function public.pull_request_item_heads_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_item_heads; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_item_heads%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2571,7 +2665,11 @@ $$;
 revoke all on function public.pull_request_item_heads_row_security_stamp() from public;
 create or replace function public.pull_request_items_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_items; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_items%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2612,7 +2710,11 @@ $$;
 revoke all on function public.pull_request_items_row_security_stamp() from public;
 create or replace function public.pull_request_link_reads_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_link_reads; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_link_reads%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2684,7 +2786,11 @@ $$;
 revoke all on function public.pull_request_link_reads_row_security_stamp() from public;
 create or replace function public.pull_request_reads_owed_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_reads_owed; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_reads_owed%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2756,7 +2862,11 @@ $$;
 revoke all on function public.pull_request_reads_owed_row_security_stamp() from public;
 create or replace function public.pull_request_reviews_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_reviews; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_reviews%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2828,7 +2938,11 @@ $$;
 revoke all on function public.pull_request_reviews_row_security_stamp() from public;
 create or replace function public.pull_request_window_checks_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_window_checks; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_window_checks%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2900,7 +3014,11 @@ $$;
 revoke all on function public.pull_request_window_checks_row_security_stamp() from public;
 create or replace function public.pull_request_window_facts_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_window_facts; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_window_facts%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -2972,7 +3090,11 @@ $$;
 revoke all on function public.pull_request_window_facts_row_security_stamp() from public;
 create or replace function public.pull_request_window_files_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.pull_request_window_files; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.pull_request_window_files%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
@@ -3187,7 +3309,7 @@ else
   if old.target_project_keys is null and new.target_project_keys is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
-if (started is null or 'delivery_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'delivery_runs' = any(started)) then
 if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo or new.head_sha is distinct from old.head_sha or new.read_via is distinct from old.read_via) then
   perform 1 from public.delivery_runs t, (select (new).*) p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) order by t.repo, t.run_id for update of t;
 end if;
@@ -3229,7 +3351,7 @@ update public.ci_commit_statuses t set "target_project_keys" = t."target_project
 	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) or (p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha
 	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number and former.head_sha = t.head_sha)));
 end if;
-if (started is null or 'ci_merged_head_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'ci_merged_head_runs' = any(started)) then
 update public.ci_merged_head_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.pull_request and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'ci_merged_head_runs' = any(started)) then
@@ -3255,31 +3377,31 @@ update public.ci_workflow_runs t set "target_project_keys" = t."target_project_k
 	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) or (p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha
 	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number and former.head_sha = t.head_sha)));
 end if;
-if (started is null or 'delivery_changes' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'delivery_changes' = any(started)) then
 update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref;
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'delivery_changes' = any(started)) then
 update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref;
 end if;
-if (started is null or 'merge_bot_outcomes' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_outcomes' = any(started)) then
 update public.merge_bot_outcomes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_outcomes' = any(started)) then
 update public.merge_bot_outcomes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'merge_bot_pull_request_claims' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_pull_request_claims' = any(started)) then
 update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_pull_request_claims' = any(started)) then
 update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'merge_bot_staging_left' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_staging_left' = any(started)) then
 update public.merge_bot_staging_left t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_staging_left' = any(started)) then
 update public.merge_bot_staging_left t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'merge_bot_tells' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_tells' = any(started)) then
 update public.merge_bot_tells t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_tells' = any(started)) then
@@ -3299,61 +3421,61 @@ update public.merge_bot_tree_checks t set "target_project_keys" = t."target_proj
 	from jsonb_array_elements(case when jsonb_typeof(t.members) = 'array' then t.members else '[]'::jsonb end) member
 	where case when (member ->> 'number') ~ '^[0-9]{1,18}$' then (member ->> 'number')::bigint = p.number else false end)) or (p.number = t.number and lower(p.repo) = lower(t.repo));
 end if;
-if (started is null or 'merge_window_events' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_window_events' = any(started)) then
 update public.merge_window_events t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_window_events' = any(started)) then
 update public.merge_window_events t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'merge_window_label_writes' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_window_label_writes' = any(started)) then
 update public.merge_window_label_writes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_window_label_writes' = any(started)) then
 update public.merge_window_label_writes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'pull_request_event_window_checks' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_event_window_checks' = any(started)) then
 update public.pull_request_event_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_event_window_checks' = any(started)) then
 update public.pull_request_event_window_checks t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'pull_request_former_heads' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_former_heads' = any(started)) then
 update public.pull_request_former_heads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_former_heads' = any(started)) then
 update public.pull_request_former_heads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'pull_request_link_reads' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_link_reads' = any(started)) then
 update public.pull_request_link_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_link_reads' = any(started)) then
 update public.pull_request_link_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'pull_request_reads_owed' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_reads_owed' = any(started)) then
 update public.pull_request_reads_owed t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_reads_owed' = any(started)) then
 update public.pull_request_reads_owed t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'pull_request_reviews' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_reviews' = any(started)) then
 update public.pull_request_reviews t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_reviews' = any(started)) then
 update public.pull_request_reviews t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'pull_request_window_checks' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_window_checks' = any(started)) then
 update public.pull_request_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_window_checks' = any(started)) then
 update public.pull_request_window_checks t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'pull_request_window_facts' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_window_facts' = any(started)) then
 update public.pull_request_window_facts t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_window_facts' = any(started)) then
 update public.pull_request_window_facts t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
-if (started is null or 'pull_request_window_files' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_window_files' = any(started)) then
 update public.pull_request_window_files t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_window_files' = any(started)) then

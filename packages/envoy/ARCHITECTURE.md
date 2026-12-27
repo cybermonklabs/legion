@@ -200,7 +200,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Delivery attribution, merge-bot markers and queue snapshots have one current storage contract and bidirectional database compatibility writes while an earlier build can serve.
   Compatibility retains queue entry order and staging member-prefix meaning; obsolete tables remain until the contraction release proves equality and that no deployed build needs them.
   Only migrations, the triggers that keep both copies equal and the owner-run comparison before the removal read or write those tables.
-  A migration refuses a database whose deploy attributions the release before never copied.
+  A migration copies the deploy attributions that stood before `delivery_pull_requests` had columns for them.
   Aggregate readers retain their existing caller restrictions and omit inaccessible pull request identities.
   Repository count residuals require a separately approved reader population.
   Both session-group tables are server-only; a declared owner read inspects complete membership and lists a group only when every member session is visible.
@@ -293,6 +293,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Switching a project private or a person restricted (`internal/dispatch/access`) requires `store.CheckRowSecurityKeys` to match the full public catalog—relations, runtime partitions, columns, validated checks, composite foreign keys, policies, masking views and completed fills—against the source-versioned PostgreSQL 18 catalog expectation, refusing any absent or partial state.
   It also refuses while a mark is open for a row whose keys are still to be repaired.
   A mark that no repair can verify stays open and keeps refusing, because it shows records that disagree, and its count is in the refusal.
+  So while a key fill is unfinished or a key constraint is not validated, no project is private and no member is limited.
+  The rest of the server relies on that: a full member may read a row that has no keys yet, and no read, copy or save looks after a limited member who would miss it.
   Runtime partition creation (`internal/dispatch/store`'s `EnsureTextTreePartition`) installs canonical application policies on each new `text_trees` leaf whenever the root has them, rejecting policy drift before attachment.
   `EnsureMeaningVectorPartitions` gives each partition of `meaning_vectors` the policies that the table has at that time, and repairs the partitions that stand on every pass, because an earlier release can make one without them while a rollout runs.
   The read login holds no right on a partition of either table, because a partition made before a policy change keeps the old policies until that pass.

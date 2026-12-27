@@ -81,10 +81,11 @@ func (p partitionedProject) prepare(t *testing.T, revision int, state string) {
 		values ($1, $2, $3, 'alice@example.test', now())`, p.key, revision, state)
 }
 
+// step detaches the partition, or moves two of its rows.
 func (p partitionedProject) step(t *testing.T) {
 	t.Helper()
 	if err := pgx.BeginFunc(t.Context(), p.db.Pool, func(tx pgx.Tx) error {
-		_, err := dropMeaningVectorPartitionStep(t.Context(), tx, p.key)
+		_, err := dropMeaningVectorPartitionStep(t.Context(), tx, p.key, 2)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -201,7 +202,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 	listed.holdsKey(t, "listed by the job before the preparation", false)
 	listed.requireVectors(t, "listed by the job before the preparation", inDefault, "", "")
 
-	cancelled := seedPartitionedProject(t, db, "MVCANCEL", meaningVectorMoveBatch+20)
+	cancelled := seedPartitionedProject(t, db, "MVCANCEL", 6)
 	cancelled.jobs(t)
 	cancelled.prepare(t, 1, "preparing")
 	cancelled.step(t)

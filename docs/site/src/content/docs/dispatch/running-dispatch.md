@@ -1418,10 +1418,6 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-An upgrade can skip the release that copies stored deploy attributions to `delivery_pull_requests`.
-If some are then not copied, migration `20261226224918_deploy_attributions_copied` fails, says how many pull requests it found, and changes nothing.
-Start the release before the one that has this migration on the same database, or run its `envoy-dispatch migrate`, then start the new release again.
-
 With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 A step-off server's `/readyz` names each one's migration until it is built.

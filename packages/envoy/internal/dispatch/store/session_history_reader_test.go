@@ -11,19 +11,19 @@ const sessionHistoryVersion = 20261225193553
 
 const (
 	sessionReaderPerson = "public.dispatch_session_reader_person(text, timestamptz, boolean)"
-	messageWriterKeys   = "public.dispatch_writer_keys(jsonb, text, text, boolean, text, text)"
+	recipientKeys       = "public.dispatch_recipient_keys(text, boolean)"
 	sessionStamp        = "public.agent_sessions_row_security_stamp()"
 )
 
-type sessionHistoryEdit struct{ function, mechanism, instead string }
+type functionEdit struct{ function, mechanism, instead string }
 
-var sessionHistoryControls = map[string]sessionHistoryEdit{
+var sessionHistoryControls = map[string]functionEdit{
 	"gate": {sessionReaderPerson, `from public.session_history_complete`,
 		`from (values ('-infinity'::timestamptz)) always (complete_from)`},
 	"time":            {sessionReaderPerson, `first_at >= complete_from`, `true`},
 	"boundary":        {sessionReaderPerson, `first_at >= complete_from`, `first_at > complete_from`},
 	"seen-before":     {sessionReaderPerson, `not seen_before`, `true`},
-	"recipient":       {messageWriterKeys, `public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before)`, `held.person`},
+	"recipient":       {recipientKeys, `public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before)`, `held.person`},
 	"session-parties": {sessionStamp, `public.dispatch_session_reader_person(t.person, t.first_at, t.seen_before)`, `t.person`},
 }
 
@@ -38,20 +38,25 @@ func openSessionHistoryStore(t *testing.T) (*Store, *Pool) {
 		if !known {
 			t.Fatalf("-session-history-control=%s names no mechanism", *sessionHistoryControl)
 		}
-		var definition string
-		if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef($1::text::regprocedure)`, edit.function).Scan(&definition); err != nil {
-			t.Fatalf("read %s: %v", edit.function, err)
-		}
-		if !strings.Contains(definition, edit.mechanism) {
-			t.Fatalf("-session-history-control=%s: %s does not hold the text it takes out: %s", *sessionHistoryControl, edit.function, edit.mechanism)
-		}
-		changeRow(t, database, strings.ReplaceAll(definition, edit.mechanism, edit.instead))
+		editStoredFunction(t, database, "-session-history-control="+*sessionHistoryControl, edit)
 	}
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
 	return database, request
+}
+
+func editStoredFunction(t *testing.T, database *Store, control string, edit functionEdit) {
+	t.Helper()
+	var definition string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef($1::text::regprocedure)`, edit.function).Scan(&definition); err != nil {
+		t.Fatalf("read %s: %v", edit.function, err)
+	}
+	if !strings.Contains(definition, edit.mechanism) {
+		t.Fatalf("%s: %s does not hold the text it takes out: %s", control, edit.function, edit.mechanism)
+	}
+	changeRow(t, database, strings.ReplaceAll(definition, edit.mechanism, edit.instead))
 }
 
 func setSessionHistory(t *testing.T, database *Store, completeFrom string) {
@@ -126,7 +131,7 @@ func TestASessionsPersonIsAStoredReaderOnlyOnceItsHistoryIsComplete(t *testing.T
 			setSessionHistory(t, database, row.completeFrom)
 			changeRow(t, database, `insert into agent_sessions (id, person, first_at, seen_before) values ($1, $2, $3::timestamptz, $4)`,
 				row.name, row.person, row.firstAt, row.seenBefore)
-			message := sendMessage(t, request, Viewer{Person: "frank"}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
+			message := sendMessage(t, request, Viewer{Person: "frank", Open: true}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
 
 			sessionParties, messageParties := `{}`, `{person:frank}`
 			if row.reads {
@@ -174,12 +179,12 @@ func TestAMessageKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
 		readers []rowReader
 	}{
 		{
-			name: "from the credential of another person than its author", viewer: Viewer{Person: "grace"},
+			name: "from the credential of another person than its author", viewer: Viewer{Person: "grace", Open: true},
 			author: `{"kind":"user","id":"frank"}`, target: "session:recipient", parties: `{person:frank,person:grace}`,
 			readers: []rowReader{{person: "frank", reads: true}, {person: "grace", reads: true}, {person: "carol"}, {person: "dave", full: true, reads: true}},
 		},
 		{
-			name: "in a thread", viewer: Viewer{Person: "grace"}, answers: root,
+			name: "in a thread", viewer: Viewer{Person: "grace", Open: true}, answers: root,
 			author: `{"kind":"user","id":"grace"}`, target: "session:recipient", parties: `{person:erin,person:frank,person:grace}`,
 			readers: []rowReader{{person: "erin", reads: true}, {person: "frank", reads: true}, {person: "grace", reads: true}, {person: "carol"}},
 		},

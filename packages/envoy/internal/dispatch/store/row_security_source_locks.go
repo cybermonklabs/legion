@@ -76,15 +76,16 @@ func (t RowSecurityTable) passesKeys() bool {
 	return t.Keyed() && (!t.Unkeyed || t.TargetOnly) && !t.View && t.PartitionOf == "" && len(t.CustomKeyColumns) == 0
 }
 
-// liveEdges are the edges by which a change of parent's keys stamps the rows of child again, each condition once.
+// liveEdges are the edges by which a change of parent's keys, or their first ones, stamps the rows of child again, each
+// condition once.
 func (l RowSecurityList) liveEdges(parent, child string) []RowSecurityParent {
 	above, below := l[parent], l[child]
-	if above.FixedKeys != "" || !above.passesKeys() || !below.Keyed() || below.View || below.PartitionOf != "" || len(below.CustomKeyColumns) != 0 {
+	if !above.passesKeys() || !below.Keyed() || below.View || below.PartitionOf != "" || len(below.CustomKeyColumns) != 0 {
 		return nil
 	}
 	var edges []RowSecurityParent
 	for _, edge := range below.edges() {
-		if edge.Table != parent || edge.Copy || above.TargetOnly && !edge.Second ||
+		if edge.Table != parent || edge.Copy || above.FixedKeys != "" && !edge.Late || above.TargetOnly && !edge.Second ||
 			slices.ContainsFunc(edges, func(held RowSecurityParent) bool { return held.On == edge.On }) {
 			continue
 		}

@@ -89,6 +89,9 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261227064932_graph_source_locks", func() (string, error) { return RowSecurityGraphLocksSQL(RowSecurityClasses) }, func() (string, error) {
 			return "drop function " + graphSourceLockIdentity + ";\n", nil
 		}},
+		{"20261227140000_content_key_lookups", func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) }, func() (string, error) {
+			return RowSecurityKeyLookupDownSQL(), nil
+		}},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -147,32 +150,61 @@ func matchContentMigration(t *testing.T, path, rendered string) {
 		t.Fatal(err)
 	}
 	if string(held) != rendered {
-		t.Errorf("%s differs from its renderer; regenerate with -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security", path)
+		writer, _, _ := strings.Cut(t.Name(), "/")
+		t.Errorf("%s differs from its renderer; regenerate with -run '^%s$' -update-content-row-security", path, writer)
 	}
 }
 
 func matchRetainedSearchMigrations(t *testing.T) {
 	t.Helper()
-	marksPath := "migrations/20261226000501_retained_comment_marks.up.sql"
-	marks, err := migrationFiles.ReadFile(marksPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sql := string(marks)
-	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
-		sql = removeGenericUnfilledTrigger(sql, name)
-	}
-	matchContentMigration(t, marksPath, sql)
-	for _, direction := range []string{"up", "down"} {
-		path := "migrations/20261226000503_retained_search_maintenance." + direction + ".sql"
-		held, err := migrationFiles.ReadFile(path)
+	readMigration := func(path string) string {
+		t.Helper()
+		var held []byte
+		var err error
+		if *updateContentRowSecurity {
+			held, err = os.ReadFile(path)
+		} else {
+			held, err = migrationFiles.ReadFile(path)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		sql := string(held)
-		classes := RowSecurityClasses
+		return string(held)
+	}
+	marksPath := "migrations/20261226000501_retained_comment_marks.up.sql"
+	marksSQL := readMigration(marksPath)
+	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
+		marksSQL = removeGenericUnfilledTrigger(marksSQL, name)
+	}
+	const marksBoundary = "revoke all on function public.comment_list_mark(text, uuid, uuid) from public;"
+	marksEnd := strings.Index(marksSQL, marksBoundary)
+	if marksEnd < 0 {
+		t.Fatalf("%s has no comment_list_mark boundary", marksPath)
+	}
+	marksSwap, err := RowSecurityRetainedCommentMarksSwapSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marksSQL = marksSQL[:marksEnd+len(marksBoundary)] + "\n" + marksSwap
+	matchContentMigration(t, marksPath, marksSQL)
+
+	marksDownSQL, err := RowSecurityRetainedCommentMarksDownSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/20261226000501_retained_comment_marks.down.sql", marksDownSQL)
+
+	for _, direction := range []string{"up", "down"} {
+		path := "migrations/20261226000503_retained_search_maintenance." + direction + ".sql"
+		sql := readMigration(path)
+		classes := contentRetainedSearchRegistry()
+		var swap string
 		if direction == "up" {
 			sql = removeGenericUnfilledTrigger(sql, "search_term_queue")
+			swap, err = RowSecurityRetainedSearchSwapSQL()
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		if direction == "down" {
 			classes = cloneRowSecurityClasses(liveMigrationRegistry)
@@ -181,6 +213,10 @@ func matchRetainedSearchMigrations(t *testing.T) {
 				t.Fatal(err)
 			}
 			sql = replaceContentMigrationBlock(t, sql, "create or replace function public.search_term_queue_row_security_stamp()", "alter table public.search_term_queue enable trigger zz_row_security_stamp;", stamp)
+			swap, err = RowSecurityRetainedSearchDownSwapSQL()
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		stamp, err := classes.stampSQL("search_coverage_issues")
 		if err != nil {
@@ -190,7 +226,7 @@ func matchRetainedSearchMigrations(t *testing.T) {
 		if start < 0 {
 			t.Fatalf("%s has no coverage stamper", path)
 		}
-		sql = sql[:start] + stamp
+		sql = sql[:start] + stamp + swap
 		matchContentMigration(t, path, sql)
 	}
 }
@@ -436,7 +472,7 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 	migrations := shippedMigrations(t)
 	ladder := newDownFileLadder(t, migrations)
 	for index, migration := range migrations {
-		if migration.Version < 20261226000502 || migration.Version > 20261226000504 || migration.DownName == "" {
+		if migration.Version < 20261226000501 || migration.Version > 20261226000504 || migration.DownName == "" {
 			continue
 		}
 		t.Run(fmt.Sprint(migration.Version), func(t *testing.T) {

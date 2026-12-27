@@ -127,7 +127,7 @@ func (s *server) withRawItemViewer(ctx context.Context, q store.Queryer, read fu
 }
 
 func requireRawItemViewer(lazy *lazyViewer) error {
-	if lazy == nil || !lazy.read.Load() || lazy.held || lazy.viewer.All || lazy.caller.Kind == "" || lazy.caller.ID == "" {
+	if lazy == nil || !lazy.read.Load() || lazy.held || lazy.viewer.All {
 		return errors.New("item candidate has no resolved raw request viewer")
 	}
 	return lazy.err

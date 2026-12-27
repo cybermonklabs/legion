@@ -9,9 +9,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -71,35 +69,17 @@ func TestDeliveryStorageCutoverKeepsBothBuildsRows(t *testing.T) {
 	exec(`insert into merge_bot_staging_claims(repo,claimed_at,half_cursor_at,half_cursor_id,half_cursor_ordinal)
 		values($1,$2,$3,'00000000-0000-4000-8000-000000000010',1)`, repo, t0, t1)
 	exec(`insert into merge_bot_tree_claims(repo,claimed_at) values($1,$2)`, repo, t0)
-	const copied = 20261226224918
-	recorded := func() (held bool) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `select exists (select from schema_migrations where version=$1)`, copied).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		return held
-	}
-	var refused *pgconn.PgError
-	if err := database.Migrate(ctx); !errors.As(err, &refused) || refused.Code != pgerrcode.ObjectNotInPrerequisiteState ||
-		!strings.Contains(refused.Message, "start the Dispatch release before this one") {
-		t.Fatalf("migrate with an attribution nobody copied = %v; want the refusal that names the release to start", err)
-	}
-	var kept bool
-	if err := pool.QueryRow(ctx, `select a.merge_sha='old-merge' and a.deploy_id=9801 and pr.deploy_id is null
-		from pull_request_deploys a join delivery_pull_requests pr on lower(pr.repo)=a.repo and pr.number=a.number`).Scan(&kept); err != nil || !kept || recorded() {
-		t.Fatalf("after the refusal: attribution kept = %t (%v), version recorded = %t; want it kept and not recorded", kept, err, recorded())
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
 	}
 	fill := func(want int64) {
 		t.Helper()
 		var n int64
 		if err := pool.QueryRow(ctx, `select delivery_fill_deploys(500)`).Scan(&n); err != nil || n != want {
-			t.Fatalf("the earlier release's attribution fill = %d, %v; want %d", n, err, want)
+			t.Fatalf("the attribution fill = %d, %v; want %d", n, err, want)
 		}
 	}
-	fill(1)
-	if err := database.Migrate(ctx); err != nil || !recorded() {
-		t.Fatalf("migrate once the earlier release copied the attribution = %v, recorded = %t", err, recorded())
-	}
+	fill(0)
 	checkDeploy := func(number int, id int64, sha string, at time.Time) {
 		t.Helper()
 		var equal bool

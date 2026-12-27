@@ -27,6 +27,7 @@ create table public.github_repository_observations (
 create index github_repository_observations_repository_id on public.github_repository_observations (repository_id);
 alter table public.github_repository_observations enable row level security;
 create policy dispatch_row_security on public.github_repository_observations to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on public.github_repository_observations from dispatch_app;
 create policy dispatch_other_roles on public.github_repository_observations using (not (select public.dispatch_request_role()));
 
 create table public.github_repository_identity_cursor (
@@ -37,4 +38,5 @@ create table public.github_repository_identity_cursor (
 insert into public.github_repository_identity_cursor (singleton) values (true);
 alter table public.github_repository_identity_cursor enable row level security;
 create policy dispatch_row_security on public.github_repository_identity_cursor to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on public.github_repository_identity_cursor from dispatch_app;
 create policy dispatch_other_roles on public.github_repository_identity_cursor using (not (select public.dispatch_request_role()));

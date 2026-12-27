@@ -235,7 +235,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"default partition and queues repairs, not item rows",
 	},
 	"internal/dispatch/store/meaning_vectors_private.go": {
-		"dropMeaningVectorPartitionStep": "none, and none to take: it moves vector rows to the default partition and queues repairs, not item rows",
+		"emptyMeaningVectorPartition": "none, and none to take: it moves vector rows to the default partition and queues repairs, not item rows",
 	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,

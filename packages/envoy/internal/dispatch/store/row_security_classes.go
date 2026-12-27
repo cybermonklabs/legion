@@ -44,6 +44,11 @@ type RowSecurityParent struct {
 	Required string
 	// Column selects a scalar project column for a stored replacement snapshot.
 	Column string
+	// Late says that a row can be written before the parent's row, whose insert then passes its keys on.
+	// A session needs no such mark, because each row can name a session before it is recorded.
+	Late bool
+	// LateWhen is the SQL condition on the parent's row alone, p, that limits Late. An empty one limits nothing.
+	LateWhen string
 }
 
 // RowSecurityTable is one relation's entry in RowSecurityClasses.
@@ -116,7 +121,8 @@ type RowSecurityTable struct {
 	ParentGuard         bool
 	sessionTuplesBefore bool
 	// FixedKeys says why no write, request or background, changes a row's keys after its first ones. Such a row passes
-	// nothing to the rows that name it, and a stamp takes no lock that only orders it with a change of those keys.
+	// its keys on at its insert alone, along the edges that are Late, and a stamp takes no lock that only orders it with
+	// a change of those keys.
 	FixedKeys string
 	// GenericPlanStamp sets plan_cache_mode = force_generic_plan on the stamp only where a measurement requires it.
 	GenericPlanStamp bool
@@ -129,6 +135,9 @@ type RowSecurityTable struct {
 	// LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 	// one come after the rest, by name.
 	LockOrder int
+	// OrdersRestamp says that a propagation takes the table's rows in their KeyOrder before it stamps them again, although
+	// they pass keys to no other rows: another writer takes several of them without a lock on the row they take keys from.
+	OrdersRestamp bool
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.
@@ -247,6 +256,10 @@ type from = []RowSecurityParent
 
 func rowOf(table, on string) RowSecurityParent { return RowSecurityParent{Table: table, On: on} }
 
+func lateRowOf(table, on string) RowSecurityParent {
+	return RowSecurityParent{Table: table, On: on, Late: true}
+}
+
 func requiredRowOf(table, on, required string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Required: required}
 }
@@ -334,37 +347,62 @@ func windowOwnerOf(column string) from {
 	}
 }
 
-func itemRowsOf(kind, id string) from {
+// lateItems are the tables of the items that a row can name before they are written, whether it can name their blocks
+// then too, and the condition on a node, p, that it can name before the node is written.
+type lateItems struct {
+	tables []string
+	blocks bool
+	nodes  string
+}
+
+// itemRowsOf is the row that a kind and an id name, or the row that holds the block they name.
+func itemRowsOf(kind, id string, late lateItems) from {
+	edge := func(table, on string, isLate bool) RowSecurityParent {
+		return RowSecurityParent{Table: table, On: on, Late: isLate && slices.Contains(late.tables, table)}
+	}
+	item := func(table, on string) RowSecurityParent { return edge(table, on, true) }
+	holder := func(table, on string) RowSecurityParent { return edge(table, on, late.blocks) }
 	block := fmt.Sprintf("t.%s in ('block', 'comment_block', 'ask_block', 'message_block')", kind)
 	postOfBlock := func(post string) string {
 		return fmt.Sprintf("%s and t.%s like '%s/%%' and p.id::text = split_part(split_part(t.%[2]s, '#', 1), '/', 2)", block, id, post)
 	}
 	return from{
-		rowOf("issues", fmt.Sprintf("t.%s = 'issue' and p.key = t.%s", kind, id)),
-		rowOf("artifacts", fmt.Sprintf("t.%s in ('artifact', 'document') and (p.ref_key = t.%[2]s or p.id::text = t.%[2]s)", kind, id)),
-		rowOf("artifacts", fmt.Sprintf("%s and p.ref_key = split_part(t.%s, '#', 1)", block, id)),
-		rowOf("comments", fmt.Sprintf("t.%s = 'comment' and p.id::text = t.%s", kind, id)),
-		rowOf("comments", postOfBlock("comment")),
-		rowOf("asks", fmt.Sprintf("t.%s = 'ask' and p.id::text = t.%s", kind, id)),
-		rowOf("asks", postOfBlock("ask")),
-		rowOf("messages", fmt.Sprintf("t.%s = 'message' and p.id::text = t.%s", kind, id)),
-		rowOf("messages", postOfBlock("message")),
-		rowOf("check_results", fmt.Sprintf("t.%s = 'result' and p.id::text = t.%s", kind, id)),
-		rowOf("components", fmt.Sprintf("t.%s = 'component' and p.project_key || '/' || p.id = t.%s", kind, id)),
-		rowOf("handoffs", fmt.Sprintf("t.%s = 'handoff' and p.id::text = t.%s", kind, id)),
-		rowOf("projects", fmt.Sprintf("t.%s = 'project' and p.key = t.%s", kind, id)),
-		rowOf("agent_sessions", fmt.Sprintf("t.%s = 'session' and p.id = t.%s", kind, id)),
+		item("issues", fmt.Sprintf("t.%s = 'issue' and p.key = t.%s", kind, id)),
+		item("artifacts", fmt.Sprintf("t.%s in ('artifact', 'document') and (p.ref_key = t.%[2]s or p.id::text = t.%[2]s)", kind, id)),
+		holder("artifacts", fmt.Sprintf("%s and p.ref_key = split_part(t.%s, '#', 1)", block, id)),
+		item("comments", fmt.Sprintf("t.%s = 'comment' and p.id::text = t.%s", kind, id)),
+		holder("comments", postOfBlock("comment")),
+		item("asks", fmt.Sprintf("t.%s = 'ask' and p.id::text = t.%s", kind, id)),
+		holder("asks", postOfBlock("ask")),
+		item("messages", fmt.Sprintf("t.%s = 'message' and p.id::text = t.%s", kind, id)),
+		holder("messages", postOfBlock("message")),
+		item("check_results", fmt.Sprintf("t.%s = 'result' and p.id::text = t.%s", kind, id)),
+		item("components", fmt.Sprintf("t.%s = 'component' and p.project_key || '/' || p.id = t.%s", kind, id)),
+		item("handoffs", fmt.Sprintf("t.%s = 'handoff' and p.id::text = t.%s", kind, id)),
+		item("projects", fmt.Sprintf("t.%s = 'project' and p.key = t.%s", kind, id)),
+		item("agent_sessions", fmt.Sprintf("t.%s = 'session' and p.id = t.%s", kind, id)),
 	}
 }
 
-func itemNamed(kind, id string) from {
-	return append(itemRowsOf(kind, id), rowOf("graph_nodes", fmt.Sprintf(
-		"p.kind = case t.%[1]s when 'lens_block' then 'block' else t.%[1]s end and p.id = t.%[2]s", kind, id)))
+func itemNamed(kind, id string) from { return itemNamedAfter(kind, id, lateItems{}) }
+
+// itemLinked is itemNamed for a link that a text makes. A text can name an issue, a document, a component or a kind of lens
+// by an address that nothing has yet, and the server draws the id of every other item.
+func itemLinked(kind, id string) from {
+	return itemNamedAfter(kind, id, lateItems{tables: []string{"issues", "artifacts", "components"}, blocks: true, nodes: "p.kind = 'lens_kind'"})
 }
 
-var nodeItemOf = append(itemRowsOf("kind", "id"),
-	rowOf("projects", "p.key = t.project_key"),
-	rowOf("projects", "t.kind = 'role' and p.key = upper(substring(t.id from '^legion-([a-z][a-z0-9]{1,9})-.'))"),
+func itemNamedAfter(kind, id string, late lateItems) from {
+	node := rowOf("graph_nodes", fmt.Sprintf("p.kind = case t.%[1]s when 'lens_block' then 'block' else t.%[1]s end and p.id = t.%[2]s", kind, id))
+	node.Late, node.LateWhen = late.nodes != "", late.nodes
+	return append(itemRowsOf(kind, id, late), node)
+}
+
+// The store's lock order writes the node of an item before the item's row. A role, and a request that names a project, can
+// have a node before the project exists.
+var nodeItemOf = append(itemRowsOf("kind", "id", lateItems{tables: []string{"issues", "artifacts", "comments", "asks", "messages"}}),
+	lateRowOf("projects", "p.key = t.project_key"),
+	lateRowOf("projects", "t.kind = 'role' and p.key = upper(substring(t.id from '^legion-([a-z][a-z0-9]{1,9})-.'))"),
 )
 
 const deploymentOwned = `'deployment'`
@@ -448,7 +486,7 @@ var RowSecurityClasses = RowSecurityList{
 	"artifact_version_counts":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_version_forms":         {Class: RowSecurityOwned, Parents: from{rowOf("artifact_versions", `p.id = t.version_id`)}, Unkeyed: true},
 	"artifact_versions":              {Class: RowSecurityOwned, Parents: from{projectDocumentOf("artifact_id")}, Owner: `(select 'session:' || file.session_id from public.artifacts file where file.id = t.artifact_id)`, Writer: true, WriterActor: "t.authors -> -1", KeyOrder: []string{"id"}, LockOrder: 200},
-	"artifacts":                      {Class: RowSecurityOwned, Key: "subject_project", Parents: from{rowOf("projects", `p.key = t.project_key`), rowOf("artifact_versions", `t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)`)}, Owner: `'session:' || t.session_id`, Writer: true, WriterActor: "t.created_by", KeyOrder: []string{"id"}, LockOrder: 300},
+	"artifacts":                      {Class: RowSecurityOwned, Key: "subject_project", Parents: from{rowOf("projects", `p.key = t.project_key`), lateRowOf("artifact_versions", `t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)`)}, Owner: `'session:' || t.session_id`, Writer: true, WriterActor: "t.created_by", KeyOrder: []string{"id"}, LockOrder: 300},
 	"ask_block_state":                {Class: RowSecurityOwned, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"ask_block_texts":                {Class: RowSecurityOwned, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"ask_blocks":                     {Class: RowSecurityOwned, Parents: from{askOf("ask_id")}, Unkeyed: true},
@@ -495,7 +533,7 @@ var RowSecurityClasses = RowSecurityList{
 	"document_indexed_versions":      {Class: RowSecurityOwned, Parents: from{copiedRowOf(rowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`))}, Unkeyed: true},
 	"document_search":                {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"embedding_window_states":        {Class: RowSecurityLink, Parents: windowOwnerOf("owner_key"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("owner_key")), EachTarget: true},
-	"embeddings":                     {Class: RowSecurityLink, Parents: windowOwnerOf("id"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("id")), EachTarget: true},
+	"embeddings":                     {Class: RowSecurityLink, Parents: windowOwnerOf("id"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("id")), EachTarget: true, KeyOrder: []string{"kind", "id"}, LockOrder: 13000, OrdersRestamp: true},
 	"going_events":                   {Class: RowSecurityLink, Parents: from{requiredRowOf("going_requests", `p.id = t.request_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_requests", `p.id = t.request_id`)}), EachTarget: true},
 	"going_plan_landings":            {Class: RowSecurityLink, Parents: from{requiredRowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`, "true")}, Targets: from{secondProjectOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)), copiedRowOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)), copiedRowOf(secondProjectOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)))}, EachTarget: true, CopyChanges: []string{"run_id", "plan", "row"}},
 	"going_plan_rows":                {Class: RowSecurityLink, Parents: from{requiredRowOf("going_plans", `p.run_id = t.run_id and p.plan = t.plan`, "true")}, Targets: secondProjectsOf(from{rowOf("going_plans", `p.run_id = t.run_id and p.plan = t.plan`)}), EachTarget: true, KeyOrder: []string{"run_id", "plan", "row"}, LockOrder: 1600},
@@ -547,13 +585,13 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_tuples":                {Class: RowSecurityLink, Parents: from{rowOf("workflow_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: actorOwner("who"), Targets: append(from{rowOf("workflow_nodes", `p.kind = t.to_kind and p.id = t.to_id`), rowOf("handoffs", `t.to_kind = 'handoff' and p.id::text = t.to_id`)}, itemNamed("to_kind", "to_id")...), Changes: from{rowOf("workflow_nodes", `p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue'`)}, EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 11000, GenericPlanStamp: true, GenericPlanPropagation: true},
 
 	"agent_sessions":                   {Class: RowSecurityOwned, Owner: `'session:' || t.id`, KeyOrder: []string{"id"}, LockOrder: 100},
-	"ask_block_refs":                   {Class: RowSecurityLink, Parents: from{askOf("ask_id")}, Targets: itemNamed("to_kind", "to_id"), Unkeyed: true, LockOrder: 9200, GenericPlanStamp: true},
-	"block_refs":                       {Class: RowSecurityLink, Parents: from{documentOf("artifact_id")}, Targets: itemNamed("to_kind", "to_id"), Unkeyed: true, LockOrder: 9300, GenericPlanStamp: true},
+	"ask_block_refs":                   {Class: RowSecurityLink, Parents: from{askOf("ask_id")}, Targets: itemLinked("to_kind", "to_id"), Unkeyed: true, LockOrder: 9200, GenericPlanStamp: true},
+	"block_refs":                       {Class: RowSecurityLink, Parents: from{documentOf("artifact_id")}, Targets: itemLinked("to_kind", "to_id"), Unkeyed: true, LockOrder: 9300, GenericPlanStamp: true},
 	"broadcasts":                       {Class: RowSecurityLink, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Targets: copiedRowsOf(from{rowOf("messages", `p.broadcast_id = t.id`), secondProjectOf(rowOf("messages", `p.broadcast_id = t.id`))}), EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 1900},
 	"check_result_retractions":         {Class: RowSecurityLink, Parents: from{requiredRowOf("check_results", `p.id = t.result_id`, "true")}, Targets: from{secondProjectOf(rowOf("check_results", `p.id = t.result_id`))}, EachTarget: true},
 	"check_results":                    {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{issueOf("check_issue_key"), documentOf("check_artifact_id")}, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 600},
 	"ci_merged_head_runs":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pull_request")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
-	"comment_block_refs":               {Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: itemNamed("to_kind", "to_id"), Unkeyed: true, LockOrder: 9400, GenericPlanStamp: true},
+	"comment_block_refs":               {Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: itemLinked("to_kind", "to_id"), Unkeyed: true, LockOrder: 9400, GenericPlanStamp: true},
 	"comment_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(commentOf("comment_id"))}, Targets: from{copiedRowOf(secondProjectOf(commentOf("comment_id")))}, EachTarget: true, KeyOrder: []string{"comment_id", "target", "attempt"}, LockOrder: 2100},
 	"comments":                         {Class: RowSecurityLink, Parents: from{issueOf("issue_key"), projectDocumentOf("artifact_id")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Targets: copiedRowsOf(from{rowOf("comments", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = coalesce(t.answers, t.reply_to)`), secondProjectOf(rowOf("comments", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = coalesce(t.answers, t.reply_to)`)), rowOf("asks", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.ask_id`)}), EachTarget: true, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the comment it answers, so an earlier comment is taken before the replies that take its keys", LockOrder: 500, GenericPlanStamp: true, GenericPlanPropagation: true},
 	"delivery_intents":                 {Class: RowSecurityLink, Parents: copiedRowsOf(postOf), Targets: copiedRowsOf(secondProjectsOf(postOf)), EachTarget: true},
@@ -561,8 +599,8 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_run_jobs":                {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"delivery_run_warnings":            {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"delivery_runs":                    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pr_number")}, EachTarget: true, Unkeyed: true, TargetOnly: true, KeyOrder: []string{"repo", "run_id"}, LockOrder: 2500},
-	"events":                           {Class: RowSecurityLink, Key: "subject_project", Parents: copiedRowsOf(from{rowOf("issues", `t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key'`), rowOf("projects", `p.key = t.project_key`), issueOf("issue_key"), projectDocumentOf("artifact_id"), rowOf("artifact_versions", `t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.number::text = t.payload ->> 'version'`), rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`)}), Owner: actorOwner("actor"), Writer: true, Targets: copiedRowsOf(from{secondProjectOf(rowOf("comments", `t.type like 'comment.%' and p.id::text = t.payload ->> 'id'`)), secondProjectOf(rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`))}), Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 1100, GenericPlanStamp: true},
-	"graph_tuples":                     {Class: RowSecurityLink, Parents: from{rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`), rowOf("agent_sessions", `t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)`), copiedRowOf(rowOf("graph_nodes", `t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id`))}, Owner: actorOwner("who"), Targets: append(itemNamed("to_kind", "to_id"), copiedRowOf(secondProjectOf(rowOf("graph_nodes", `p.kind = t.from_kind and p.id = t.from_id`)))), EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 12000, GenericPlanStamp: true},
+	"events":                           {Class: RowSecurityLink, Key: "subject_project", Parents: copiedRowsOf(from{rowOf("issues", `t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key'`), rowOf("issues", `t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue'`), rowOf("projects", `p.key = t.project_key`), issueOf("issue_key"), projectDocumentOf("artifact_id"), rowOf("artifact_versions", `t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.number::text = t.payload ->> 'version'`), rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`)}), Owner: actorOwner("actor"), Writer: true, Targets: copiedRowsOf(from{secondProjectOf(rowOf("comments", `t.type like 'comment.%' and p.id::text = t.payload ->> 'id'`)), secondProjectOf(rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`))}), Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 1100, GenericPlanStamp: true},
+	"graph_tuples":                     {Class: RowSecurityLink, Parents: from{rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`), rowOf("agent_sessions", `t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)`), copiedRowOf(rowOf("graph_nodes", `t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id`))}, Owner: actorOwner("who"), Targets: append(itemLinked("to_kind", "to_id"), copiedRowOf(secondProjectOf(rowOf("graph_nodes", `p.kind = t.from_kind and p.id = t.from_id`)))), EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 12000, GenericPlanStamp: true},
 	"issue_links":                      {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{issueOf("target_key")}, Unkeyed: true, Surface: "content"},
 	"merge_bot_outcomes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number"), rowOf("issues", `p.key = t.body_issue_key`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
@@ -572,7 +610,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_events":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"merge_window_label_writes":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"merge_window_stack_lending":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
-	"message_block_refs":               {Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: itemNamed("to_kind", "to_id"), Unkeyed: true, LockOrder: 9500, GenericPlanStamp: true},
+	"message_block_refs":               {Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: itemLinked("to_kind", "to_id"), Unkeyed: true, LockOrder: 9500, GenericPlanStamp: true},
 	"message_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(messageOf("message_id"))}, Targets: from{copiedRowOf(secondProjectOf(messageOf("message_id")))}, EachTarget: true, KeyOrder: []string{"message_id", "attempt"}, LockOrder: 2000},
 	"messages":                         {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`))}), EachTarget: true, Changes: from{rowOf("broadcasts", `p.id = t.broadcast_id`)}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
 	"priority_tuples":                  {Class: RowSecurityLink, Parents: from{rowOf("issues", `t.from_kind = 'issue' and p.key = t.from_id`), rowOf("priority_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: deploymentOwned, Targets: from{rowOf("issues", `t.to_kind = 'issue' and p.key = t.to_id`), rowOf("priority_nodes", `p.kind = t.to_kind and p.id = t.to_id`)}, EachTarget: true, Unkeyed: true, GenericPlanStamp: true},
@@ -586,7 +624,7 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_window_checks":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"pull_request_window_files":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
-	"refs":                             {Class: RowSecurityLink, Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: itemNamed("to_kind", "to_id"), EachTarget: true, Unkeyed: true, LockOrder: 9100, GenericPlanStamp: true},
+	"refs":                             {Class: RowSecurityLink, Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: itemLinked("to_kind", "to_id"), EachTarget: true, Unkeyed: true, LockOrder: 9100, GenericPlanStamp: true},
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, itemNamed("suggested_kind", "suggested_id")...), EachTarget: true},

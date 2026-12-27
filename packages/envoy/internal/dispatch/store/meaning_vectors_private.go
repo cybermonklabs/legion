@@ -38,12 +38,12 @@ func (s *Store) finishMeaningVectorDrop(ctx context.Context, key string) error {
 }
 
 func (s *Store) dropMeaningVectorPartition(ctx context.Context, key string,
-	step func(ctx context.Context, tx pgx.Tx, key string) (dropped bool, err error)) error {
+	step func(ctx context.Context, tx pgx.Tx, key string, batch int) (dropped bool, err error)) error {
 	for {
 		var dropped bool
 		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			var err error
-			dropped, err = step(ctx, tx, key)
+			dropped, err = step(ctx, tx, key, meaningVectorMoveBatch)
 			return err
 		})
 		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
@@ -79,7 +79,7 @@ func heldMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string) (par
 	return part, err
 }
 
-func dropMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string) (dropped bool, err error) {
+func dropMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string, batch int) (dropped bool, err error) {
 	part, err := heldMeaningVectorPartition(ctx, tx, key)
 	switch {
 	case err != nil:
@@ -92,21 +92,21 @@ func dropMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string) 
 		_, err := tx.Exec(ctx, `alter table public.meaning_vectors detach partition `+pgx.Identifier{"public", part.table}.Sanitize())
 		return false, err
 	}
-	return emptyMeaningVectorPartition(ctx, tx, part.table)
+	return emptyMeaningVectorPartition(ctx, tx, part.table, batch)
 }
 
-func finishMeaningVectorDropStep(ctx context.Context, tx pgx.Tx, key string) (dropped bool, err error) {
+func finishMeaningVectorDropStep(ctx context.Context, tx pgx.Tx, key string, batch int) (dropped bool, err error) {
 	part, err := heldMeaningVectorPartition(ctx, tx, key)
 	if err != nil || part.unnamed || !part.stands || part.attached {
 		return err == nil, err
 	}
-	return emptyMeaningVectorPartition(ctx, tx, part.table)
+	return emptyMeaningVectorPartition(ctx, tx, part.table, batch)
 }
 
-// emptyMeaningVectorPartition moves some rows of a detached partition to meaning_vectors, where a row written since
+// emptyMeaningVectorPartition moves at most batch rows of a detached partition to meaning_vectors, where a row written since
 // the detach wins, and drops the partition once it has none. The repair that each row's owner is owed removes a row
 // whose source went while the partition was detached.
-func emptyMeaningVectorPartition(ctx context.Context, tx pgx.Tx, table string) (dropped bool, err error) {
+func emptyMeaningVectorPartition(ctx context.Context, tx pgx.Tx, table string, batch int) (dropped bool, err error) {
 	partition := pgx.Identifier{"public", table}.Sanitize()
 	var moved int
 	if err := tx.QueryRow(ctx, `with moved as (
@@ -119,7 +119,7 @@ func emptyMeaningVectorPartition(ctx context.Context, tx pgx.Tx, table string) (
 			insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 			select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied
 		)
-		select count(*) from moved`, meaningVectorMoveBatch).Scan(&moved); err != nil {
+		select count(*) from moved`, batch).Scan(&moved); err != nil {
 		return false, err
 	}
 	if moved != 0 {

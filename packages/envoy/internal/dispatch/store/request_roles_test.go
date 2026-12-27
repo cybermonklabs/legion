@@ -205,17 +205,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 				where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v')
 					and not exists (select from pg_catalog.pg_depend d
 						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
-					and has_table_privilege($1, c.oid, p.privilege) is distinct from
-						case c.relname
-							when 'key_fill_control' then false
-							when 'pull_request_item_claim_marks' then false
-							when 'question_document_removals' then p.privilege = 'SELECT'
-							when 'search_term_queue_sources' then false
-							when 'session_history_complete' then false
-							when 'session_tuple_marks' then false
-							when 'text_trees_legacy' then false
-							else true
-						end
+					and has_table_privilege($1, c.oid, p.privilege) = `+closedToRequests+`
 				union all
 				select c.relname::text || '/USAGE'
 				from pg_catalog.pg_class c

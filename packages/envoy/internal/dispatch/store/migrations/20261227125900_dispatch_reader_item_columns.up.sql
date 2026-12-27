@@ -16,7 +16,7 @@ begin
     on public.pull_request_item_heads to dispatch_reader;
   grant select (id, repo, number, writer_xid, created_at, head_sha, head_ref, read_via, own_issue_keys, own_unread)
     on public.pull_request_item_claim_marks to dispatch_reader;
-  grant select (session_id, place, after_kind, after_at, after_seq, done, changed_at)
+  grant select (session_id, place, after_kind, after_at, after_seq, done, made_at)
     on public.session_tuple_marks to dispatch_reader;
 end
 $$;

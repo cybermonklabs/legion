@@ -1,5 +1,5 @@
 kind: Changed
-body: Dispatch no longer copies stored deploy attributions when it starts or migrates, and its readiness no longer waits for that copy, since the release before this one makes it. An upgrade that skipped that release is refused by a migration that names the count and the release to start first, and it changes nothing. The old delivery tables and the triggers that keep them equal stay for an earlier release.
+body: A migration copies the stored deploy attributions to `delivery_pull_requests`, so a database of an earlier release starts directly on this one. The old delivery tables and the triggers that keep them equal stay for an earlier release.
 time: 2026-12-26T22:55:00Z
 custom:
   Issue: INFRA-10022

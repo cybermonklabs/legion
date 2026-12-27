@@ -21,16 +21,18 @@ var graphRowSecurityTables = []string{
 const graphTuplesBlockOwnerIndex = `create index if not exists graph_tuples_block_owner on public.graph_tuples (split_part(to_id, '#', 1) collate "C")
 	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block')`
 
-const graphBlockOwnerIndexes = graphTuplesBlockOwnerIndex + `;
+const graphLookupIndexes = graphTuplesBlockOwnerIndex + `;
 create index if not exists graph_nodes_block_owner on public.graph_nodes (split_part(id, '#', 1) collate "C")
 	where kind in ('block', 'comment_block', 'ask_block', 'message_block');
 create index if not exists refs_from_block_owner on public.refs (split_part(from_id, '#', 1) collate "C")
 	where from_kind in ('block', 'comment_block', 'ask_block', 'message_block');
 create index if not exists workflow_tuples_block_owner on public.workflow_tuples (split_part(to_id, '#', 1) collate "C")
-	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block')`
+	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block');
+create index if not exists graph_nodes_role_project on public.graph_nodes (upper(substring(id from '^legion-([a-z][a-z0-9]{1,9})-.')))
+	where kind = 'role'`
 
 func graphPropagationClasses() RowSecurityList {
-	classes := contentSQLRegistry()
+	classes := contentFinalRegistry()
 	for _, name := range graphRowSecurityTables {
 		table := classes[name]
 		table.Unkeyed, table.Activated = false, true
@@ -104,6 +106,9 @@ func propagationLookupsIn(source, body string) ([]propagationLookup, error) {
 	branches := []string{inserted, rest}
 	if !branched {
 		branches = []string{"", body}
+		if strings.Contains(body, "\nif tg_op = 'INSERT' then\n") {
+			branches = []string{body, ""}
+		}
 	}
 	for index, branch := range branches {
 		for _, found := range propagationLookupText.FindAllString(branch, -1) {
@@ -265,18 +270,27 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 		classes RowSecurityList
 		tables  []string
 	}{
-		{name: "content", classes: contentSQLRegistry()},
+		{name: "content", classes: contentFinalRegistry()},
 		{name: "graph", classes: graphPropagationClasses(), tables: graphRowSecurityTables},
 	} {
 		t.Run(registry.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			installPropagation(t, database, registry.classes, registry.tables...)
+			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner or the role.
 			if registry.name == "graph" {
-				changeRow(t, database, graphBlockOwnerIndexes)
+				changeRow(t, database, graphLookupIndexes)
 				plantTuples(t, database)
+				changeRow(t, database, `alter table graph_nodes disable trigger user;
+					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+						select kind, prefix || n || suffix, kind, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0
+						from generate_series(1, 500) n, (values ('role', 'legion-p', '-lead'), ('issue', 'NODE-', ''), ('artifact', 'NODE-1/', ''),
+							('document', 'NODE-2/', ''), ('ask', 'ask-', ''), ('comment', 'comment-', ''), ('message', 'message-', ''), ('result', 'result-', ''),
+							('component', 'NODE/', ''), ('handoff', 'handoff-', ''), ('lens_kind', 'lens-', ''), ('block', 'NODE-1/', '#b'),
+							('ask_block', 'ask/', '#b'), ('comment_block', 'comment/', '#b'), ('message_block', 'message/', '#b')) named(kind, prefix, suffix);
+					alter table graph_nodes enable trigger user;
+					analyze graph_nodes`)
 			}
-			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner.
 			changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
 				select kind, prefix || gen_random_uuid() || '#b', 'x', 'x' from generate_series(1, 500),
 					(values ('document_block', ''), ('comment_block', 'comment/'), ('ask_part', 'ask/'), ('message_block', 'message/')) windows(kind, prefix);
@@ -289,8 +303,8 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 				})
 			}
 			for _, lookup := range lookups {
-				if reason := registry.classes[lookup.source].FixedKeys; reason != "" && lookup.alias == "t" {
-					t.Errorf("%s passes its keys on, although its keys are fixed: %s", lookup.source, reason)
+				if reason := registry.classes[lookup.source].FixedKeys; reason != "" && lookup.alias == "t" && !lookup.insert {
+					t.Errorf("%s passes a change of its keys on, although its keys are fixed: %s", lookup.source, reason)
 				}
 				for _, problem := range planner.problems(t, lookup) {
 					t.Errorf("%s\ndoes not search an index with the changed row: %s", lookup, problem)
@@ -308,7 +322,9 @@ func TestAPropagationUpdatesEachChildTableOnce(t *testing.T) {
 		classes RowSecurityList
 		tables  []string
 	}{
-		{name: "content", classes: contentSQLRegistry()},
+		{name: "content-stage0", classes: beforeSessionTuples(contentSQLRegistry())},
+		{name: "content-stage1", classes: contentRetainedCommentMarksRegistry()},
+		{name: "content", classes: contentFinalRegistry()},
 		{name: "graph", classes: graphPropagationClasses(), tables: graphRowSecurityTables},
 	} {
 		t.Run(registry.name, func(t *testing.T) {
@@ -364,7 +380,7 @@ func TestAPropagationMergesOnlyTheUpdatesThatNameTheSameRows(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			body, err := RowSecurityList{
 				"steps":   {Class: RowSecurityOwned, Owner: deploymentOwned, LockOrder: 100, Changes: from{rowOf("answers", row.changes)}},
-				"answers": {Class: RowSecurityLink, EachTarget: true, Targets: from{rowOf("steps", "p.id = t.step_id and p.login = t.step_login")}},
+				"answers": {Class: RowSecurityLink, EachTarget: true, KeyOrder: []string{"id"}, Targets: from{rowOf("steps", "p.id = t.step_id and p.login = t.step_login")}},
 			}.propagateSQL("steps", []string{"answers", "steps"})
 			if err != nil {
 				t.Fatal(err)
@@ -440,7 +456,7 @@ func TestAPropagationTakesAnUpperRowOnlyWhereOneOfItsEdgesCanReachIt(t *testing.
 func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), graphPropagationClasses()
-	changeRow(t, database, graphBlockOwnerIndexes)
+	changeRow(t, database, graphLookupIndexes)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
 	for _, update := range []struct {
@@ -496,6 +512,7 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 	database := openTestStore(t)
 	changeRow(t, database, `drop index if exists public.graph_tuples_block_owner`)
 	changeRow(t, database, `drop index public.user_ask_snooze_ask`)
+	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
 	for _, row := range []struct {
 		name, source, child, on string

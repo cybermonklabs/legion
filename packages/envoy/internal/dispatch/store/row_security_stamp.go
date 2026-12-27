@@ -64,7 +64,14 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		if owner != "" {
 			writer = strings.ReplaceAll(writer, "("+table.Owner+")::text", "("+owner+")::text")
 		}
-		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nend if;\nt := new;\nselect * into recorded_writer from %s;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n  new.recipient_project := recorded_writer.recipient_project;\nend if;\n", actor, actor, actor, writer)
+		decision, recipient := "", "  new.recipient_project := recorded_writer.recipient_project;\n"
+		if table.Recipient != "" {
+			recipient = ""
+			if decision, err = table.recipientDecisionSQL(); err != nil {
+				return "", err
+			}
+		}
+		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nselect * into recorded_writer from %s;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, recipient)
 	}
 	if name == "asks" || name == "comments" || name == "messages" {
 		fmt.Fprintf(&body, "if replacing then new.previous_project_key := old.%s; new.previous_parties := old.parties; end if;\n", table.KeyColumn())
@@ -104,7 +111,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (%s)%s then\n  new.copied_parties := %s;\n  new.copied_owner_required := exists (select from (%s) copied);\nend if;\nt := new;\n", replacement, capture, ownerIntersection(ownerRows), ownerRows)
 	}
 	if name == "message_deliveries" || name == "comment_deliveries" {
-		body.WriteString("if new.error is not null then\n  if tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author then\n    new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce(public.dispatch_viewer_project(), new.error_author->>'project', (select held.project_key from public.agent_sessions held where new.error_author->>'kind' = 'session' and held.id = new.error_author->>'id' and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');\n    t := new;\n  end if;\nend if;\n")
+		body.WriteString("if new.error is not null then\n  if tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author then\n    new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(public.dispatch_viewer_project(), new.error_author->>'project')), (select held.project_key from public.agent_sessions held where new.error_author->>'kind' = 'session' and held.id = new.error_author->>'id' and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');\n    t := new;\n  end if;\nend if;\n")
 	}
 	var retained strings.Builder
 	if !table.TargetOnly && (table.Writer || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) {
@@ -132,7 +139,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		return "", err
 	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare t public.%s; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name)
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name)
 	renderedBody.WriteString(cache.declarations())
 	renderedBody.WriteString("\nbegin\n")
 	written := body.String()
@@ -300,7 +307,8 @@ func changedColumns(columns []string) string {
 }
 
 // replacedColumns are the columns whose change makes a write a replacement, which records its credential. Beside the
-// row's content, they hold what a writer's placement is read from, or the row would keep its former writer's keys.
+// row's content, they hold what a writer's placement is read from, or the row would keep its former writer's keys. The
+// recipient's decided keys are no part of them: the stamp puts back a write of those, so it replaces nothing.
 func (l RowSecurityList) replacedColumns(name string) ([]string, error) {
 	table, replaced := l[name], slices.Clone(replacedContent[name])
 	if !table.Writer || table.TargetOnly {
@@ -315,7 +323,7 @@ func (l RowSecurityList) replacedColumns(name string) ([]string, error) {
 		return nil, err
 	}
 	for _, column := range columns {
-		if !slices.Contains(replaced, column) {
+		if !slices.Contains(replaced, column) && !recordsRecipientDecision(table, column) {
 			replaced = append(replaced, column)
 		}
 	}
