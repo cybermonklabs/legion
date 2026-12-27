@@ -418,14 +418,14 @@ func (l HeadListing) of(head contracts.CIHead) error {
 }
 
 // RecordHeadRuns folds a whole listing of one head into its requested record, each run ranked as RecordRuns ranks it,
-// and marks the record's run list whole (State.RunsWhole), also for a listing of no run. Where a record of the head under
-// any case spelling had an incomplete run list, or remembers one (OtherRecords.Partial) that the listing makes known, the
-// listing goes into each of them that has not overflowed, with the workflow facts and job attempts the others hold;
-// records of other spellings are otherwise unchanged. A run that the listing leaves out is not retired. Each record is one
-// compare-and-swap. It reports whether any record changed; an error after a write leaves that write in place. One
+// and marks the record's run list whole (State.RunsWhole), also for a listing of no run. It folds the same listing into
+// each record that the bucket holds of the head under another spelling of the repository's name, except one that
+// overflowed, with the workflow facts and job attempts the others hold. A run that the listing leaves out is not retired.
+// Each record is one compare-and-swap, and a record whose run list was incomplete is written after those that were whole.
+// It reports whether any record changed; an error after a write leaves that write in place. One
 // RecordWait bounds the key scan, leader reads and writes together. A listing of another head is refused before any read
-// or write. A record under another spelling that cannot be read, or has no room for the listing, is passed over, and
-// leaves the head's settlements incomplete (headReport).
+// or write. A record under another spelling that cannot be read is passed over, and one with no room for the
+// listing is stopped; either leaves the head's settlements incomplete (headReport).
 func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing HeadListing) (bool, error) {
 	if err := listing.of(head); err != nil {
 		return false, err
@@ -497,9 +497,6 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 		if err := writeAsked(); err != nil {
 			return changed, err
 		}
-		if !slices.ContainsFunc(records, func(st State) bool { return !st.RunsWhole || !st.Others.known(stillUnknown).equal(st.Others) }) {
-			return changed, nil
-		}
 	}
 	slices.SortStableFunc(records, func(a, b State) int { return boolOrder(b.RunsWhole, a.RunsWhole) })
 	var refused error
@@ -527,7 +524,7 @@ func (s *Store) writeSibling(ctx context.Context, head contracts.CIHead, found S
 	var otherHead error
 	wrote, err := s.updateHeld(ctx, found.Owner, found.Repo, found.Number, found.SHA, "", func(st *State) bool {
 		otherHead = namesHead(Key(found.Owner, found.Repo, found.Number, found.SHA), *st, head)
-		return otherHead == nil && !st.Overflowed && (found.RunsWhole || !st.RunsWhole) && fold(st)
+		return otherHead == nil && !st.Overflowed && fold(st)
 	})
 	return wrote, cmp.Or(err, otherHead)
 }

@@ -1846,7 +1846,7 @@ func TestAHeadWithARecordThatCannotBeReadIsNeverReportedComplete(t *testing.T) {
 				r.expire(damaged)
 				r.store.maxAge.Store(time.Hour.Milliseconds())
 				r.store.mu.Lock()
-				r.store.unread[strings.ToLower(damaged)][damaged] = time.Now().Add(-2 * time.Hour).UnixMilli()
+				r.store.unread[strings.ToLower(damaged)][damaged] = r.fake.Now().Add(-2 * time.Hour).UnixMilli()
 				r.store.mu.Unlock()
 				r.store.sweepExpired()
 			}
@@ -2895,8 +2895,8 @@ func TestASettlementIsMarkedOnlyInARecordItStillFits(t *testing.T) {
 		}
 	})
 	t.Run("grown as its settlement goes out", func(t *testing.T) {
-		if published, size, left := settle(t, room, true); published != 1 || size > maxEvidenceBytes || left.SettledEmitted || !left.Overflowed {
-			t.Fatalf("the record holds %d bytes of %d after %d settlements, settled %t, overflowed %t, want it stopped within its bound",
+		if published, size, left := settle(t, room, true); published != 1 || size > maxEvidenceBytes || left.SettledEmitted || !left.Overflowed || left.Claim == nil {
+			t.Fatalf("the record holds %d bytes of %d after %d settlements, settled %t, overflowed %t, want it stopped within its bound with its claim",
 				size, maxEvidenceBytes, published, left.SettledEmitted, left.Overflowed)
 		}
 	})
@@ -2945,8 +2945,14 @@ func TestAFullRecordOfAnEarlierBuildIsNeverOverfilled(t *testing.T) {
 				largest = max(largest, len(entry.Value()))
 			}
 			r.pub.beforePublish = measure
-			for range 4 {
+			for i := range 4 {
 				r.settle(h)
+				measure()
+				added := passedAppRun(h)
+				added.CheckName, added.CheckRunID = "added", uint64(900+i)
+				if err := r.store.Record(t.Context(), added); !errors.Is(err, bus.ErrTooLarge) {
+					t.Fatalf("a run past the record's evidence budget: %v, want it refused", err)
+				}
 				measure()
 			}
 			left := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
@@ -2989,6 +2995,34 @@ func TestAClaimTakesNoRoomFromEvidence(t *testing.T) {
 	publish()
 	if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); r.pub.count() != 1 || !after.SettledEmitted || size(after) > maxEvidenceBytes {
 		t.Fatalf("the record whose evidence fits published %d settlements and stands settled %t at %d bytes", r.pub.count(), after.SettledEmitted, size(after))
+	}
+}
+func TestAFullRecordOfAnEarlierBuildKeepsItsCommitStatuses(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	r.settle(h)
+	r.put(h, func(st *State) {
+		st.Statuses = map[string]Status{"deploy": {Context: "deploy", State: "failure", Description: strings.Repeat("x", 4000)}}
+		raw, err := encodeRecord(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := st.Checks["test"]
+		run.URL = strings.Repeat("x", maxRecordBytes-500-len(raw))
+		st.Checks["test"] = run
+	})
+	added := passedAppRun(h)
+	added.CheckName, added.CheckRunID = "added", 900
+	if err := r.store.Record(t.Context(), added); !errors.Is(err, bus.ErrTooLarge) {
+		t.Fatalf("a run past the record's evidence budget: %v, want it refused", err)
+	}
+	if left := getState(t, r.store, h.owner, h.repo, h.number, h.sha); !left.Overflowed || left.Statuses["deploy"].State != "failure" {
+		t.Fatalf("the record stands stopped %t with statuses %+v, want it stopped with its failed status", left.Overflowed, left.Statuses)
+	}
+	published := r.pub.count()
+	if r.settle(h) != published {
+		t.Fatal("the head settled again without its failed status")
 	}
 }
 func TestTheMarksOfAFullRecordFit(t *testing.T) {
@@ -3193,6 +3227,56 @@ func TestAVerifiedRecordThatSettlesAgainIsHeldToItsBound(t *testing.T) {
 	}
 }
 
+func TestAHalfWrittenListingAnswersOnlyTheRecordItReached(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gone bool
+		want RunCounts
+	}{
+		{"while the record it did not reach stays", false, RunCounts{Unresolved: 3}},
+		{"once that record is gone before any review", true, RunCounts{Passed: 2, Failed: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			r.record(passedAppRun(h))
+			r.put(h, func(st *State) { st.RunsWhole = false })
+			other, _ := siblingOf(t, r, nil)
+			r.settle(h)
+			r.settle(h)
+			doubted := getState(t, r.store, other.Owner, other.Repo, other.Number, other.SHA)
+			if doubted.Others == nil || !slices.Equal(doubted.Others.Partial, []string{h.key()}) {
+				t.Fatalf("the other record keeps %+v of the requested one, want it remembered as incomplete", doubted.Others)
+			}
+			failed := passedAppRun(h)
+			failed.CheckRunID, failed.AppID, failed.Conclusion = 101, "57789", "failure"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r.store.casHook = func(key string) {
+				if key == h.key() {
+					cancel()
+				}
+			}
+			listing := HeadListing{Runs: []contracts.CIObservation{passedAppRun(h), failed, appRun(h, "lint", 103, "success")}}
+			changed, err := (&Writer{store: r.store}).RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, listing)
+			r.store.casHook = nil
+			reached, own := getState(t, r.store, other.Owner, other.Repo, other.Number, other.SHA), getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if !changed || !errors.Is(err, context.Canceled) || !reached.RunsWhole || reached.Checks["lint"].CheckRunID != 103 || own.RunsWhole || own.Checks["lint"].CheckRunID != 0 {
+				t.Fatalf("the listing changed %t, %v, reached %+v and left %+v, want it whole in the other record alone", changed, err, reached, own)
+			}
+			if tc.gone {
+				r.expireRecord(own)
+			}
+			for range 2 {
+				r.settle(head{other.Owner, other.Repo, other.Number, other.SHA})
+			}
+			sum, settled := latestSettlements(t, r.pub)[other.Owner+"/"+other.Repo]
+			if !settled || !reflect.DeepEqual(sum.RunCounts, &tc.want) {
+				t.Fatalf("the record that the listing reached settled as %+v, want %+v", sum.RunCounts, tc.want)
+			}
+		})
+	}
+}
 func TestTheExpiryOfAnIncompleteRecordIsNotedAtOnce(t *testing.T) {
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}

@@ -265,7 +265,11 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 	if err != nil {
 		return boundWrite{}, err
 	}
-	if held := len(st.Statuses); held > 0 {
+	record, err := encodeRecord(&st)
+	if err != nil {
+		return boundWrite{}, err
+	}
+	if held := len(st.Statuses); held > 0 && evidenceRefusal(key, st, len(record)) == nil {
 		buf, err := fit(true)
 		if err == nil {
 			if buf != nil {

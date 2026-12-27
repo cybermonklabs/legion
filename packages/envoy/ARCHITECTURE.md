@@ -37,12 +37,12 @@ The three share one module, which pins their dependency versions, and one image;
   That evidence stays apart from the fields that earlier builds, the hash and the readiness rule read, and joins every later report as a present record would: a kept queued or running run still holds the head, also after a restart, and a kept run that no present record holds is unresolved until one holds it again or the projection replaces it.
   The loss of a record therefore settles nothing by itself; where that record was damaged, incomplete or overflowed, its runs were never all known, so the head's own census becomes incomplete.
   A record without room for that evidence overflows, as one past any other bound does, and nothing is dropped to make it fit.
-  No write leaves a record past 384 KiB (`maxRecordBytes`).
+  No write grows a record past 384 KiB (`maxRecordBytes`).
   A head's evidence, its record without the claim, verification and stop marks, is held to a KiB less (`maxEvidenceBytes`), so that those marks always fit beside it.
-  An earlier build may have left a record between the two: its head stops at its next claim, review or evidence, and where not even the stop fits, the write is refused and the record stays as it was.
+  An earlier build may have left a record between the two: its head stops at its next claim, review or evidence with all it held, its commit statuses included, and where not even the stop fits, the write is refused and the record stays as it was.
   A refused write stops the head only at the record it was refused for, since a newer record may fit: the stop is part of that write, or compares the whole record that was read.
   The summary loop makes no pass until its copy of the bucket has loaded, nor while that copy is too stale to serve, since a head read beside records that are not in it would be reported without them.
-  Incomplete records cannot take the carried-head shortcut; an existing successful full-head reconciler listing, with the head's completed suites, goes into every record of a head that has an incomplete one, or that remembers one whose runs were never all known, the incomplete ones last, so a write that fails leaves the listing owed.
+  Incomplete records cannot take the carried-head shortcut; an existing successful full-head reconciler listing, with the head's completed suites, goes into the record it was asked for and every other record of the head that has not overflowed, the incomplete ones last, so a write that fails leaves the listing owed.
   Each record that listing completes says so (`State.Listed`): a record made anew under the same key does not, so another record's doubt about the lost one stands until a listing answers it.
   A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement or when the incomplete member is an unmarked case alias.
   Dispatch's legacy CI polling answers that request; after `ci-lane serve` stops the polling, nothing restores the listing, and the head's settlements stay incomplete.
@@ -112,6 +112,10 @@ The three share one module, which pins their dependency versions, and one image;
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
+
+- A results read discovers whole-read requests before persisting them in one conditional batch.
+  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
+  Dry-run, read-only and at-cut reads add no refresh writes.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.

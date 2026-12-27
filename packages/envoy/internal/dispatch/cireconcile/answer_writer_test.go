@@ -18,6 +18,10 @@ type answerWriter struct {
 	created            map[string]time.Time
 	failReadAfterWrite bool
 	failNextRead       bool
+	failLookAfterWrite bool
+	failNextLook       bool
+	duringFailedLook   func()
+	headRunsErr        error
 	afterLook          func()
 	lookArmed          bool
 	clears             int
@@ -69,8 +73,14 @@ func (w *answerWriter) HasRecord(ctx context.Context, owner, repo, number, sha s
 
 func (w *answerWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cistore.HeadListing) (bool, error) {
 	changed, err := w.Writer.RecordHeadRuns(ctx, head, listing)
+	if err == nil && w.headRunsErr != nil {
+		err, w.headRunsErr = w.headRunsErr, nil
+	}
 	if w.failReadAfterWrite {
 		w.failReadAfterWrite, w.failNextRead = false, true
+	}
+	if w.failLookAfterWrite {
+		w.failLookAfterWrite, w.failNextLook = false, true
 	}
 	if w.afterLook != nil {
 		w.lookArmed = true
@@ -80,6 +90,14 @@ func (w *answerWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead
 }
 
 func (w *answerWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+	if w.failNextLook {
+		w.failNextLook = false
+		if hook := w.duringFailedLook; hook != nil {
+			w.duringFailedLook = nil
+			hook()
+		}
+		return cistore.Carriage{}, errors.New("the test fails the look into the bucket after the writes")
+	}
 	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
 	if hook := w.afterLook; hook != nil && w.lookArmed {
 		w.afterLook, w.lookArmed = nil, false

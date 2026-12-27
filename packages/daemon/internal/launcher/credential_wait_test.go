@@ -235,6 +235,30 @@ func TestCredentialRefreshUpdatesOnlyTheConfiguredGitHubDirectory(t *testing.T) 
 	g.stop(1)
 }
 
+//nolint:paralleltest // t.Chdir changes the process-wide working directory.
+func TestCredentialRefreshWithoutARootLeavesTheWorkingDirectoryUntouched(t *testing.T) {
+	root := t.TempDir()
+	decoy := filepath.Join(root, "tester", "gh")
+	writeHosts(t, decoy, "ghs_decoy", "review")
+	before := filesUnder(t, root)
+	t.Chdir(root)
+	m := manager{role: "tester"}
+	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh-without-root", GH: map[string]string{
+		"sjawhar/hosts.yml": ghconfig.Hosts("ghs_after_refresh"),
+	}}
+	answer := m.refreshGitHub(refresh)
+	if answer.OK || answer.Error == "" || answer.ID != refresh.ID {
+		t.Errorf("credential refresh without a root = %+v, want a refusal", answer)
+	}
+	if after := filesUnder(t, root); !maps.Equal(after, before) {
+		t.Error("credential refresh without a root changed the working directory's files")
+	}
+	refresh.GH = nil
+	if answer := m.refreshGitHub(refresh); !answer.OK || answer.Error != "" {
+		t.Errorf("empty credential refresh = %+v, want an unchanged no-op", answer)
+	}
+}
+
 func TestAStopEndsTheWaitOfItsGenerationsStartForItsCredential(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)

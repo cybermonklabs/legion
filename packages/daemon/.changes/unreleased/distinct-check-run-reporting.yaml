@@ -16,8 +16,6 @@ body: |-
   is kept by name and qualifies each later readable report of the head.
   A settlement without readable details still reads as unknown, and the runs it does
   not account for come back as unresolved with the next readable one.
-  A launcher given a GitHub directory refreshes credentials there, where it checks
-  them; the shipped launcher sets none.
   Historical session fixtures copy their completed event and output-chunk history
   in bounded batches before the driver starts, preserving checkpoint coverage and
   released session metadata without per-event database round trips.
