@@ -3,6 +3,7 @@ package outbox
 import (
 	"encoding/json"
 	"log/slog"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -18,6 +19,9 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 	}
 	if send.intentKey != "" {
 		routed.DedupeKey = send.intentKey
+	}
+	if send.dest.followsThread {
+		routed.Payload = followerFrame(routed.Payload)
 	}
 	return routed
 }
@@ -90,4 +94,11 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	encoded, _ := json.Marshal(event)
 	item.Payload = string(encoded)
 	return item
+}
+
+// followerFrame is an event's frame as the copy sent to a follower of its comment's thread carries
+// it: the frame, a JSON object with at least one member (envelope, standInEnvelope), and
+// follows_thread, from which the recipient's card says why it got the comment.
+func followerFrame(frame string) string {
+	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
 }

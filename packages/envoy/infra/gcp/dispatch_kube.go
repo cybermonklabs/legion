@@ -886,6 +886,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{job}))
 	}
 
+	if s.broker.serviceAccount != "" {
+		appContainer.Env = append(appEnv, valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
+	}
 	appContainer.Lifecycle = sleepPreStop(s.preStopSeconds)
 	appContainer.LivenessProbe = answersProbe(8766, 10, 3)
 	var ready *corev1.ProbeArgs

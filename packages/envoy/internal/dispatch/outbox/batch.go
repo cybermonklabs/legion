@@ -89,6 +89,9 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// followsThread is whether this copy of a comment event goes to a session because it follows
+	// the comment's thread, which the copy says (followerFrame).
+	followsThread bool
 }
 
 const ownerTopicKey = "owner"
