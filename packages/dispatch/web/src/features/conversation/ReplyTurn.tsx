@@ -10,7 +10,7 @@ import type { PostDeletion } from "../refs/post-marks";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { Avatar } from "./Avatar";
-import { type GuidanceSurface, resendable } from "./delivery";
+import { resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
 import {
@@ -48,7 +48,6 @@ export interface ReplyDelivery {
     readonly onRetry: (delivery: MessageDeliveryMode) => void;
     readonly retrying: boolean;
   };
-  readonly surface: GuidanceSurface;
   readonly targetName: AgentPart;
 }
 
@@ -133,7 +132,7 @@ export function ReplyTurn({
             <DeliveryStatus
               answeredBy={delivery.answeredBy}
               deliveries={delivery.attempts}
-              guidance={retry === undefined ? undefined : delivery.surface}
+              retryable={retry !== undefined}
               targetName={delivery.targetName}
             />
             {retry === undefined ? null : (
@@ -142,7 +141,6 @@ export function ReplyTurn({
                 latest={delivery.attempts.at(-1)}
                 onRetry={retry.onRetry}
                 retrying={retry.retrying}
-                surface={delivery.surface}
                 targetName={delivery.targetName}
               />
             )}

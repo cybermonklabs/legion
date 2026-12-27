@@ -27,7 +27,6 @@ type commentRelay struct {
 	read                 model.CommentDelivery
 	actor                model.Actor
 	superseded           bool
-	carried              bool
 	queuesUnknownSession bool
 	target               ResolvedMention
 	recorded             model.CommentDelivery
@@ -49,7 +48,6 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	}
 	created, err := c.s.loadCommentCreatedEvent(ctx, c.s.deps.Store.Pool, comment)
 	if errors.Is(err, pgx.ErrNoRows) {
-		c.carried = true
 		created, err = c.s.carriedCreatedEvent(ctx, c.s.deps.Store.Pool, comment)
 	}
 	if err != nil {
@@ -117,16 +115,10 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}, nil
 	}
 
-	var deliveredLater, laterStands, newerOtherMode, mentionGone, documentGone, commentDeleted bool
+	var deliveredLater, mentionGone, documentGone, commentDeleted bool
 	var firstOfPair *string
 	if err := tx.QueryRow(ctx, `
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
-		       not `+model.MentionAttemptStandsSQL("d")+`,
-		       exists (
-		           select 1 from comment_deliveries later
-		           where later.comment_id = d.comment_id and later.target = d.target and later.attempt > d.attempt
-		             and later.state <> 'failed' and later.delivery <> d.delivery
-		       ),
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
@@ -138,8 +130,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(
-		&deliveredLater, &laterStands, &newerOtherMode, &mentionGone, &documentGone, &commentDeleted,
-		&c.queuesUnknownSession, &firstOfPair,
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &c.queuesUnknownSession, &firstOfPair,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -172,11 +163,8 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = undeliverableMentionGone
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
-	case deliveredLater && !c.queuesUnknownSession, c.carried && laterStands:
+	case deliveredLater:
 		state.refuseReason = mentionSupersededError
-		c.superseded = true
-	case newerOtherMode:
-		state.refuseReason = supersededByModeChangeText
 		c.superseded = true
 	}
 	return state, nil
@@ -213,11 +201,11 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		target, resolveError = c.s.commentMentionResolution(ctx,
 			ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
 	}
-	if stands, err := c.newerAttemptInAnotherModeStands(ctx); err != nil {
+	if delivered, err := c.deliveredLater(ctx); err != nil {
 		return resolvedDelivery{}, nil, err
-	} else if stands {
+	} else if delivered {
 		c.superseded = true
-		failure := supersededByModeChangeText
+		failure := mentionSupersededError
 		return resolvedDelivery{}, &relaySettle{
 			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
@@ -301,17 +289,16 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	return c.send, nil, nil
 }
 
-func (c *commentRelay) newerAttemptInAnotherModeStands(ctx context.Context) (bool, error) {
-	var stands bool
+func (c *commentRelay) deliveredLater(ctx context.Context) (bool, error) {
+	var delivered bool
 	if err := c.s.deps.Store.Pool.QueryRow(ctx, `
-		select exists (
-			select 1 from comment_deliveries
-			where comment_id = $1 and target = $2 and attempt > $3 and state <> 'failed' and delivery <> $4
-		)
-	`, c.intent.PostID, c.intent.Target, c.intent.Attempt, c.read.Delivery).Scan(&stands); err != nil {
-		return false, fmt.Errorf("read whether a newer attempt of comment %s stands in another mode: %w", c.intent.PostID, err)
+		select `+model.MentionAttemptDeliveredLaterSQL("d")+`
+		from comment_deliveries d
+		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
+	`, c.intent.PostID, c.intent.Target, c.intent.Attempt).Scan(&delivered); err != nil {
+		return false, fmt.Errorf("read whether a later attempt delivered comment %s: %w", c.intent.PostID, err)
 	}
-	return stands, nil
+	return delivered, nil
 }
 
 func (c *commentRelay) undoStopped(ctx context.Context) error {

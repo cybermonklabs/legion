@@ -298,7 +298,7 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
   }
 });
 
-test("a reply sent from the pane reaches the thread, and an Agent reply with no command goes as Send", async ({
+test("a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -358,7 +358,7 @@ test("a reply sent from the pane reaches the thread, and an Agent reply with no 
         );
         return (sent?.deliveries ?? []).map(({ delivery, target }) => ({ delivery, target }));
       })
-      .toEqual([{ delivery: "steer", target: `session:${THREAD_SESSION.session_id}` }]);
+      .toEqual([{ delivery: "aside", target: `session:${THREAD_SESSION.session_id}` }]);
   } finally {
     await alice.close();
   }

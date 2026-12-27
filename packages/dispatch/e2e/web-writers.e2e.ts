@@ -56,6 +56,8 @@ import {
 } from "./issue-page-threads";
 import { firstWritePerKey, keptWrites, watchWrites } from "./keyed-writes";
 import { isMessageRoute, messageRouteRequests } from "./message-routes";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
@@ -369,7 +371,7 @@ test("New thread in the Threads view is a comment that mentions its agent in the
 });
 
 // SLOW(>=2s): three surfaces load cold, one after the other, and each sends a reply.
-test("a reply in a message-form thread whose first post only an edit gave a mention names nobody, from a conversation card, the Threads view and the outline", async ({
+test("a reply in the thread of an old message whose mention only an edit gave names nobody, from a conversation card, the Threads view and the outline", async ({
   browser,
 }) => {
   await setLiveSessions([AGENT]);
@@ -380,6 +382,7 @@ test("a reply in a message-form thread whose first post only an edit gave a ment
     { body: "Is the rollout green?" },
     { login: "alice" }
   );
+  await sql(`UPDATE comments SET moved = true WHERE id = ${sqlLiteral(root.id)}`);
   await editComment(
     root.id,
     { body: `Is the rollout green? [Kestrel](dispatch://agent/${AGENT.session_id})` },
@@ -553,7 +556,7 @@ async function expectRetried(
   page: Page,
   id: string,
   control: Locator,
-  mode: "btw" | "steer"
+  mode: "aside" | "btw" | "steer"
 ): Promise<void> {
   const asked = page.waitForRequest(
     (request) =>
@@ -646,8 +649,8 @@ test("Retry from a conversation card makes a new attempt of the comment in the m
     await expectRetried(
       page,
       id,
-      deliveries.getByRole("button", { name: "Use BTW instead" }),
-      "btw"
+      deliveries.getByRole("button", { name: "Use Aside instead" }),
+      "aside"
     );
     expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
   } finally {

@@ -101,7 +101,7 @@ const (
 
 // A message alice sent to a role on the release before this one, carried to the comment side with
 // no owner, whose first attempt then reached session s-role and so gave it that owner
-// (mirror_move_owner), and which s-role answered, is one conversation of s-role's: GET
+// (message_thread_takes_session), and which s-role answered, is one conversation of s-role's: GET
 // /api/v1/agents/s-role/comments lists it once and unread, alice's Inbox lists it once as an
 // Agent row holding the unread reply, and her Agents badge counts that one reply. The three reads
 // take the same roots, so the badge and the list agree with the conversation. Production change
@@ -241,14 +241,14 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	})
 	var begun string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into comments (direct_session_id, author, body, created_at, send_key_form)
-		values ('s1', '{"kind":"user","id":"alice"}', 'A question this release sent.', now() - interval '1 minute', 'message')
+		insert into comments (direct_session_id, author, body, created_at)
+		values ('s1', '{"kind":"user","id":"alice"}', 'A question this release sent.', now() - interval '1 minute')
 		returning id::text`).Scan(&begun); err != nil {
 		t.Fatalf("write this release's direct post: %v", err)
 	}
 	execAll(t, database, "answer and dismiss this release's conversation",
-		[]any{`insert into comments (direct_session_id, reply_to, author, body, send_key_form)
-		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.', 'message')`, begun},
+		[]any{`insert into comments (direct_session_id, reply_to, author, body)
+		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.')`, begun},
 		[]any{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, begun},
 	)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database})

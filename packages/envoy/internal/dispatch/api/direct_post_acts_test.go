@@ -696,85 +696,103 @@ func TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister(t *testing.
 	}
 }
 
-// TestARetryInAnotherModeOpensANewAttemptAndADelivery: a Retry in another mode of a comment
-// attempt left pending follows a message's rule: the stranded attempt fails superseded, and a new
-// attempt opens in the asked mode and is sent under the key of the post, its target and that mode;
-// a Retry in the attempt's own mode resumes it under its own key. Rows: a direct post, a broadcast
-// copy, which is a direct post too, an issue comment's mention, and a targeted issue message the
-// release before wrote, carried, whose key is the message's (<id>:<mode>). A Retry that resumed
-// the stranded attempt in its old mode, or keyed the new attempt by the mention's first mode,
-// fails.
-func TestARetryInAnotherModeOpensANewAttemptAndADelivery(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+//
+// TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn: a Retry, by a person or by a session, in the mode
+// of the first attempt or in another, opens an attempt with the next number and is sent under that
+// attempt's key, whose mode is the one the comment recorded on the mention. It does so over an
+// attempt recorded failed, which may have landed, and over one that still waits, which it leaves as
+// it was and which nothing sends once the Retry was delivered. Rows: an issue comment's mention, a
+// direct post, a broadcast copy, which is a direct post too, and an old message, written by a base
+// process. A Retry that took the waiting attempt over, or keyed its attempt by the message, by the
+// mode it goes in or without its number, fails.
+func TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
+	target := "session:" + directSession
 	for _, row := range []struct {
-		name   string
-		post   func(t *testing.T, text string) (post, target string)
-		keyFor func(post, target, mode string) string
+		name string
+		post func(t *testing.T, text string) string
 	}{
-		{"a direct post", func(t *testing.T, text string) (string, string) {
-			return rig.post(t, "v1", directSession, text), "session:" + directSession
-		}, model.CommentMentionIdempotencyKey},
-		{"a broadcast copy", func(t *testing.T, text string) (string, string) {
+		{"an issue comment's mention", func(t *testing.T, text string) string {
+			comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
+				"body": text, "mentions": []map[string]any{{"target": target, "delivery": "steer"}},
+			}))
+			awaitIntentsSettled(t, rig.database, comment.ID)
+			return comment.ID
+		}},
+		{"a direct post", func(t *testing.T, text string) string { return rig.post(t, "v1", directSession, text) }},
+		{"a broadcast copy", func(t *testing.T, text string) string {
 			created := decodeBody[broadcastResponse](t, postBroadcast(t, rig.handler, map[string]any{
 				"body": text, "delivery": "steer", "session_ids": []string{directSession},
 			}, "alice"))
 			copyID := awaitBroadcastDeliveries(t, rig.handler, created.ID).Recipients[0].Message.ID
 			awaitIntentsSettled(t, rig.database, copyID)
-			return copyID, "session:" + directSession
-		}, model.CommentMentionIdempotencyKey},
-		{"an issue comment's mention", func(t *testing.T, text string) (string, string) {
-			comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
-				"body": text, "mentions": []map[string]any{{"target": "session:" + directSession, "delivery": "steer"}},
-			}))
-			awaitIntentsSettled(t, rig.database, comment.ID)
-			return comment.ID, "session:" + directSession
-		}, model.CommentMentionIdempotencyKey},
-		{"a carried targeted issue message", func(t *testing.T, text string) (string, string) {
-			var id string
-			if err := rig.database.Pool.QueryRow(context.Background(), `
-				insert into messages (issue_key, author, body, target) values ($1, '{"kind":"user","id":"alice"}', $2, $3)
-				returning id::text`, rig.issue, text, "session:"+directSession).Scan(&id); err != nil {
-				t.Fatalf("write a base issue message: %v", err)
-			}
-			seedExec(t, rig.database, "write the attempt of the base issue message", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
-				values ($1, 1, 'steer', $2, 'sent', 'envelope-carried', '{"kind":"user","id":"alice"}')`, id, directSession)
-			return id, "session:" + directSession
-		}, func(post, _, mode string) string { return model.MessageIdempotencyKey(post, mode) }},
+			return copyID
+		}},
+		{"an old message", func(t *testing.T, text string) string {
+			return rig.carriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, target, directSession, "sent", text)
+		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			text := directText("A post retried in another mode: " + row.name)
-			post, target := row.post(t, text)
-			seedExec(t, rig.database, "strand attempt 1", `
-				update comment_deliveries set state = 'pending', envelope_id = null, claimed_at = now() - interval '2 minutes'
-				where comment_id = $1 and attempt = 1`, post)
-			mark := rig.listened.mark()
-			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/comments/"+post+"/deliveries",
-				map[string]any{"target": target, "delivery": "btw"}, "alice")
-			if response.Code != http.StatusCreated {
-				t.Fatalf("the Retry in btw: status=%d body=%s", response.Code, response.Body.String())
+		for _, by := range []string{"a person", "a session"} {
+			for _, first := range []string{"failed", "waiting"} {
+				t.Run(row.name+", retried by "+by+", its first attempt "+first, func(t *testing.T) {
+					text := directText(row.name + " retried by " + by)
+					post := row.post(t, text)
+					if first == "failed" {
+						seedExec(t, rig.database, "record attempt 1 as a send whose answer was lost", `
+							update comment_deliveries set state = 'failed', envelope_id = null, error = $2
+							where comment_id = $1 and attempt = 1`, post, receiptTimeoutText)
+					} else {
+						seedExec(t, rig.database, "leave attempt 1 waiting, its claim free", `
+							update comment_deliveries set state = 'pending', envelope_id = null, claimed_at = now() - interval '2 minutes'
+							where comment_id = $1 and attempt = 1`, post)
+						strandIntentsForARetry(t, rig.database, post)
+					}
+					mark := rig.listened.mark()
+					var want []string
+					for index, mode := range []string{"steer", "btw"} {
+						input := map[string]any{"target": target, "delivery": mode}
+						var response *httptest.ResponseRecorder
+						if by == "a person" {
+							response = dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/comments/"+post+"/deliveries", input, "alice")
+						} else {
+							input["actor"] = sessionActorOf(directSession)
+							response = bearerRequest(t, rig.handler, http.MethodPost, "/api/v2/comments/"+post+"/deliveries", input)
+						}
+						if response.Code != http.StatusCreated {
+							t.Fatalf("the Retry in %s: status=%d body=%s", mode, response.Code, response.Body.String())
+						}
+						number := index + 2
+						if opened := decodeBody[model.CommentDelivery](t, response); opened.Attempt != number || opened.Delivery != mode {
+							t.Fatalf("the Retry in %s answered attempt %d in %s, want attempt %d in %s", mode, opened.Attempt, opened.Delivery, number, mode)
+						}
+						if state := awaitAttemptSettled(t, rig.database, post, target, number); state != model.DeliveryStateSent {
+							t.Fatalf("the Retry's attempt %d settled %s, want sent", number, state)
+						}
+						want = append(want, fmt.Sprintf("%s:%s:steer:%d", post, target, number))
+					}
+					if first == "waiting" {
+						if err := rig.served.settleSupersededMentions(t.Context()); err != nil {
+							t.Fatalf("settle the attempts a later one delivered: %v", err)
+						}
+						if attempts := settledCommentDeliveries(t, rig.database, post); attempts[0].State != model.DeliveryStateFailed ||
+							deref(attempts[0].Error) != mentionSupersededError {
+							t.Errorf("attempt 1 = %+v, want it failed as one a later attempt delivered in its place", attempts[0])
+						}
+					}
+					var keys []string
+					for _, send := range rig.listened.since(mark) {
+						if send.path == "/v1/messages/send" && send.message == text {
+							keys = append(keys, send.idempotencyKey)
+						}
+					}
+					if !slices.Equal(keys, want) {
+						t.Errorf("the listener took sends under %q, want the two Retries' alone, %q", keys, want)
+					}
+				})
 			}
-			opened := decodeBody[model.CommentDelivery](t, response)
-			awaitIntentsSettled(t, rig.database, post)
-			if opened.Attempt != 2 || opened.Delivery != "btw" {
-				t.Errorf("the Retry answered %+v, want attempt 2 in btw", opened)
-			}
-			attempts := settledCommentDeliveries(t, rig.database, post)
-			if len(attempts) != 2 || attempts[0].State != model.DeliveryStateFailed || deref(attempts[0].Error) != supersededByModeChangeText ||
-				attempts[1].Delivery != "btw" || attempts[1].State != model.DeliveryStateSent {
-				t.Errorf("the attempts = %+v, want attempt 1 failed superseded and attempt 2 sent in btw", attempts)
-			}
-			var keys []string
-			for _, send := range rig.listened.since(mark) {
-				if send.path == "/v1/messages/send" && send.message == text {
-					keys = append(keys, send.idempotencyKey)
-				}
-			}
-			if want := []string{row.keyFor(post, target, "btw")}; !slices.Equal(keys, want) {
-				t.Errorf("the Retry's sends went under %v, want %v", keys, want)
-			}
-		})
+		}
 	}
 }
 

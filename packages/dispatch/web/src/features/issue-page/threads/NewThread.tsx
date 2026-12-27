@@ -2,10 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
-import type { CommentWithTrees } from "../../../api/types";
+import type { CommentWithTrees, MessageDeliveryMode } from "../../../api/types";
 import { SearchBox } from "../../../components/SearchBox";
 import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { plainDelivery } from "../../conversation/delivery";
 import { useCachedAgentText } from "../../refs/AgentName";
 import { useAgentRows } from "../../refs/agent-registry";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
@@ -17,6 +18,7 @@ import { MessageBox } from "./MessageBox";
 
 interface Party {
   readonly option: MentionOption;
+  readonly delivery: MessageDeliveryMode;
 }
 
 export function NewThread({
@@ -39,8 +41,11 @@ export function NewThread({
       ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
       : [];
     return [
-      ...mentionOptions(live.agents, text).map((option) => ({ option })),
-      ...stopped.map((option) => ({ option })),
+      ...mentionOptions(live.agents, text).map((option) => ({
+        delivery: plainDelivery([option.capabilities]),
+        option,
+      })),
+      ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
   }, [collaborators.data, live.agents, live.current, settled, text]);
   const party = parties.find((one) => one.option.target === chosen);
@@ -110,7 +115,11 @@ export function NewThread({
           party={
             party === undefined
               ? undefined
-              : { target: party.option.target, title: party.option.title }
+              : {
+                  delivery: party.delivery,
+                  target: party.option.target,
+                  title: party.option.title,
+                }
           }
           autoFocus
           issueKey={issueKey}

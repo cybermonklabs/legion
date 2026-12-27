@@ -1630,11 +1630,11 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
     main.getByText("2 of 5 matching selected", { exact: true }),
     "two rows' checkboxes"
   ).toBeVisible();
-  await composer.getByRole("textbox", { name: "Broadcast message" }).fill("/btw Report status.");
   await expect(
     composer.getByRole("heading", { name: "Broadcast to 2 of 2 selected" }),
     "the composer's count"
   ).toBeVisible();
+  await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
   await composer.getByRole("button", { name: "Send to 2" }).click();
   await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
   await expect

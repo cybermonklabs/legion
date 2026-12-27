@@ -657,6 +657,7 @@
 ["TestAMessageEventCarriesALongBodyInPartAndSaysSo"]	300
 ["TestAMessageOverTheReadLimitInChromesFramesClosesTheSocket"]	300
 ["TestAMessageReplyNamesTheBlockItAnswers"]	300
+["TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent"]	300
 ["TestAMessageToARoleWhoseHolderIsGoneStillFails"]	300
 ["TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply"]	300
 ["TestAMintGivesP0OnlyWhereItsMakerNamesIt"]	300
@@ -764,6 +765,9 @@
 ["TestAPatchForARunThatChangesNoFieldNamesNoChange"]	300
 ["TestAPatchSetsChangesAndClearsTheDueDate"]	300
 ["TestAPatchThatWaitedNeverMovesUpdatedAtBackward"]	300
+["TestAPendingMentionsResendRechecksCapabilityAgainstCurrentRegistration"]	300
+["TestAPendingRoleMentionsResendKeepsTheCreateTimeHolder"]	300
+["TestAPendingUnresolvedMentionsResendKeepsTheOriginalError"]	300
 ["TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn"]	300
 ["TestAPersonCanReopenAClosedChildAndItsParent"]	300
 ["TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee"]	300
@@ -1125,12 +1129,14 @@
 ["TestARetiredDocumentsChecksPreventNoRisk"]	300
 ["TestARetractedPassDoesNotStand"]	300
 ["TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion"]	300
-["TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt"]	300
 ["TestARetryIsAnsweredWhileTheListenerIsDown"]	300
+["TestARetryOfAMentionThatLandedIsDeliveredAgain"]	300
 ["TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt"]	300
+["TestARetryOfAMessageThatLandedIsDeliveredAgain"]	300
 ["TestARetryOfAPersonsCommandByAnyoneElseIsListedAsACommand"]	300
 ["TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing"]	300
 ["TestARetryOfAStrandedSendResumesItsAttempt"]	300
+["TestARetryOfAnUrgentAttemptCarriesNoUrgency"]	300
 ["TestARetryQueuedBehindADeleteOpensNoAttemptOfTheDeletedPost"]	300
 ["TestARetryQueuedBehindAnEditSendsTheEditedText"]	300
 ["TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy"]	300
@@ -2161,7 +2167,6 @@
 ["TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree"]	300
 ["TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree"]	300
 ["TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing"]	300
-["TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard"]	300
 ["TestBrokerTokenRefusalsEachHaveTheirOwnCode"]	300
 ["TestBrowserTypingDuringAHeldEditKeepsOnlyItsOwnText"]	300
 ["TestBrowserTypingNextToAHeldEditKeepsItsText"]	300
@@ -2278,7 +2283,6 @@
 ["TestCommentHistoryListsEachReplacedBodyNewestFirst"]	300
 ["TestCommentMentionExpectsReplyFollowsTheComment"]	300
 ["TestCommentMentionReadProjectionIncludesReplyChain"]	300
-["TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry"]	300
 ["TestCommentMentionsArrayStillServed"]	300
 ["TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn"]	300
 ["TestCommentPartySetRefusals"]	300
@@ -3317,9 +3321,6 @@
 ["TestPatchIssueRankSerializesConcurrentMovesIntoSameGap"]	300
 ["TestPatchIssueReassignsClearsAndLeavesAssigneeAlone"]	300
 ["TestPatchMovingStatusAndAssigneeNamesBothMovesLogins"]	300
-["TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration"]	300
-["TestPendingRoleMentionRetryKeepsTheCreateTimeHolder"]	300
-["TestPendingUnresolvedMentionRetryKeepsTheOriginalError"]	300
 ["TestPerKindMeaningWalksKeepExactSortReach"]	300
 ["TestPerUserAgentStateRejectsMalformedAndFutureCutoffs"]	300
 ["TestPerUserAgentStateRoundTripsAndIsIsolated"]	300
@@ -3571,7 +3572,6 @@
 ["TestResumeWithRevsGetsOnlyWhatChanged"]	300
 ["TestRetireDocument"]	300
 ["TestRetractedBlockAskSurvivesTheNextDocumentSettlement"]	300
-["TestRetryInAnotherModeSupersedesTheStrandedAttempt"]	300
 ["TestRevokedCookieIsRejectedAcrossDispatchSurfaces"]	300
 ["TestRevokingAReadOnlyPersonalTokenEndsIt"]	300
 ["TestRewriteAndDefineShareTheirDeploymentsPace"]	300
@@ -3711,7 +3711,6 @@
 ["TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly"]	300
 ["TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions"]	300
 ["TestSendThatFailedBeforeLandingStillDeliversOnRetry"]	300
-["TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry"]	300
 ["TestSendWaitReturnsWhenItsSubscriptionStops"]	300
 ["TestServerProcessesHonorsExplicitPageBounds"]	300
 ["TestServerProcessesListsOnlyLiveRowsOldestFirst"]	300
@@ -3776,9 +3775,8 @@
 ["TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent"]	300
 ["TestStatusWriteRefusesAParentThatMovesAtEveryAttempt"]	300
 ["TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked"]	300
-["TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheReply"]	300
-["TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice"]	300
-["TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply"]	300
+["TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply"]	300
+["TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply"]	300
 ["TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt"]	300
 ["TestSuggestionAcceptAppliesLiveDocument"]	300
 ["TestSuggestionAcceptChecksClosureBeforeApplyingReplacement"]	300
@@ -4250,6 +4248,7 @@
 ["TestTheReferencesRoutesAnswerEachExcerptState"]	300
 ["TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings"]	300
 ["TestTheRefusalListsTwentyAndCountsTheRest"]	300
+["TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile"]	300
 ["TestTheRelaysFirstStartDoesNotReadTheWholeEventLog"]	300
 ["TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen"]	300
 ["TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen"]	300

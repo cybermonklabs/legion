@@ -132,11 +132,11 @@ begin
   with made as (
   insert into public.comments (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
                                broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
-                               replies_to_quote, replies_to_occurrence, moved, send_key_form)
+                               replies_to_quote, replies_to_occurrence, moved)
   select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(h.head, m.id),
          public.message_thread_session(h.head), public.message_thread_role(h.head), m.broadcast_id, m.broadcast_position,
          pg_catalog.regexp_replace(m.replies_to_block, '^message/', 'comment/'), m.edited_at, m.deleted_at, m.deleted_by,
-         m.replies_to_quote, m.replies_to_occurrence, true, 'message'
+         m.replies_to_quote, m.replies_to_occurrence, true
   from public.messages m cross join lateral (select public.message_thread_head(m.id) as head) h
   where m.id = any (v_ids)
   order by m.in_reply_to is not null, m.created_at, m.id

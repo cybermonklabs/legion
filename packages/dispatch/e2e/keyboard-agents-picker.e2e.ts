@@ -363,7 +363,7 @@ test.describe("agents page", () => {
       await row.getByRole("button", { name: "Retry" }).click();
       expect((await retried).postDataJSON()).toEqual({
         body: `${plannerMention} Yes`,
-        delivery: "steer",
+        delivery: "aside",
       });
     } finally {
       await context.close();
@@ -415,7 +415,7 @@ test.describe("agents page", () => {
       const first = keyedWrite(await sent);
       const again = keyedWrite(await retried);
       expect(first).toEqual({
-        input: { body: "Status please", delivery: "steer" },
+        input: { body: "Status please", delivery: "aside" },
         key: expect.any(String),
       });
       expect(again).toEqual({ input: first.input, key: expect.any(String) });
@@ -800,17 +800,17 @@ test.describe("agents page", () => {
       const key = expect.any(String);
       expect(firstSends).toEqual([
         {
-          input: { body: `${plannerMention} first`, delivery: "steer" },
+          input: { body: `${plannerMention} first`, delivery: "aside" },
           key,
           path: comments,
         },
         {
-          input: { body: `${plannerMention} second`, delivery: "steer" },
+          input: { body: `${plannerMention} second`, delivery: "aside" },
           key,
           path: comments,
         },
         {
-          input: { body: "third", delivery: "steer" },
+          input: { body: "third", delivery: "aside" },
           key,
           path: direct,
         },

@@ -3,6 +3,7 @@ import type { QueryKey } from "@tanstack/react-query";
 import type { Actor, DeliveryCapability, DisplayTree } from "../../api/types";
 import type { RecordMarkPlacement } from "../doc/editor";
 import type { DeletablePost } from "../refs/post-marks";
+import { type DeliveredPost, newestDelivery } from "./delivery";
 
 export type ComposerOwner =
   | { readonly kind: "issue"; readonly issueKey: string }
@@ -67,23 +68,35 @@ export function replyParentOf(
 
 interface Mentioning {
   readonly mentions?: readonly { readonly added_at?: string; readonly target: string }[] | null;
-  readonly send_key_form?: "comment" | "message" | null;
+  readonly moved?: boolean;
 }
 
 /**
- * The parties a reply to `post` goes to. A post in the message form goes by the mentions it was
- * written with, since an edit never gave a message a target; any other comment by all it has now.
+ * The parties a reply to `post` goes to, `head` the first post of its thread. In the thread of a
+ * post that was a message they are the mentions `post` was written with, since an edit never gave a
+ * message a target; in any other, all it has now.
  */
-export function replyTargets(post: Mentioning): readonly string[] {
+export function replyTargets(post: Mentioning, head: Mentioning = post): readonly string[] {
   return (post.mentions ?? []).flatMap((mention) =>
-    post.send_key_form === "message" && mention.added_at !== undefined ? [] : [mention.target]
+    head.moved === true && mention.added_at !== undefined ? [] : [mention.target]
   );
 }
 
-/** Whom a reply in the thread of `root` goes to when it names nobody. */
-export function agentThreadOf(root: Mentioning): ReplyTarget["thread"] {
+/** The thread with `target` that holds `posts`, in the mode of the newest delivery to it. */
+export function threadWith(
+  target: string,
+  posts: readonly DeliveredPost[]
+): NonNullable<ReplyTarget["thread"]> {
+  return { delivery: newestDelivery(posts, target) ?? "steer", target };
+}
+
+/** Whom a reply in the thread of `root`, which holds `posts`, goes to when it names nobody. */
+export function agentThreadOf(
+  root: Mentioning,
+  posts: readonly DeliveredPost[]
+): ReplyTarget["thread"] {
   const [target, ...others] = replyTargets(root);
-  return target === undefined || others.length > 0 ? undefined : { delivery: "steer", target };
+  return target === undefined || others.length > 0 ? undefined : threadWith(target, posts);
 }
 
 export type ListedReplies = ReadonlyMap<string, ListedReply>;

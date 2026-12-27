@@ -189,7 +189,7 @@ func baseRecordedKeptAttempt(t *testing.T, rig *directPostRig) string {
 // TestReleaseOneTakesWhatEachGuardSkipLeaves: at each comment-side site the guard's copy skips,
 // release 1's own sender takes the row the guard's copy leaves: the direct post's row or intent,
 // which release 1's sender sends; at the comment Retry's read of pending attempts, the attempt a
-// base message Retry's intent names, which release 1's Retry takes once no base process is live;
+// base message Retry's intent names, beside which release 1's Retry opens one of its own;
 // and at the kept-role expiry pass, the attempt still queued under the end of a kept copy a base
 // process recorded, which release 1's settle of such an end reads (store.KeptAttemptQueuedSQL). And
 // release 1's whole outbox tick and sweep send no statement that names a message table. It fails
@@ -225,14 +225,14 @@ func TestReleaseOneTakesWhatEachGuardSkipLeaves(t *testing.T) {
 					}
 					slices.Sort(kinds)
 					if want := []string{model.IntentPostComment, model.IntentPostMessage}; !slices.Equal(kinds, want) {
-						t.Errorf("release 1's Retry left the attempt with intents %v, want %v: with no base process live it takes the attempt", kinds, want)
+						t.Errorf("release 1's Retry left the post with intents %v, want %v: the waiting attempt's and its own", kinds, want)
 					}
 					var attempts int
 					if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from comment_deliveries where comment_id = $1`, left).Scan(&attempts); err != nil {
 						t.Fatalf("count the attempts: %v", err)
 					}
-					if attempts != 1 {
-						t.Errorf("release 1's Retry left %d attempts, want the one it took", attempts)
+					if attempts != 2 {
+						t.Errorf("release 1's Retry left %d attempts, want the waiting one and its own", attempts)
 					}
 				}
 			case "keptCommentAttempts":

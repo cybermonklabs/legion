@@ -68,7 +68,7 @@ import {
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, guidanceSurface, MODE_LABELS } from "../conversation/delivery";
+import { attemptsToSession, deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
@@ -113,13 +113,12 @@ import { type NeedsYouBySession, sessionTallies } from "./ask-tally";
 import { deliveryAttempts, replyRetry } from "./attempts";
 import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
-import { compositionPlan, useBroadcastComposition } from "./broadcast-composition";
+import { compositionDelivery, useBroadcastComposition } from "./broadcast-composition";
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import {
   agentReplyTo,
   answeredId,
-  attemptsToSession,
   type PostDocument,
   retryTargetOf,
   rowPosts,
@@ -253,7 +252,6 @@ function AgentExchangeReply({
               answeredBy: answer?.author,
               attempts: deliveryAttempts(attempts, rowTarget(agent)),
               retry: replyRetry({ judged: capabilities }, retry),
-              surface: guidanceSurface(reply),
               targetName: rowTarget(agent),
             }
       }
@@ -270,7 +268,12 @@ function AgentExchangeReply({
               edited: parent.edited_at,
               excerpt: parent.body,
               excerptTree: parent.body_tree,
-              source: textSourceOf("comment", parent.id, parent.issue_key, parent.question_document),
+              source: textSourceOf(
+                "comment",
+                parent.id,
+                parent.issue_key,
+                parent.question_document
+              ),
               to: postLink(parent, document),
             }
       }
@@ -348,7 +351,6 @@ function AgentTargetedMessage({
       onRetry={retry.mutate}
       replyDisabled={replyDisabled}
       retrying={retry.isPending}
-      surface={guidanceSurface(read)}
       targetName={rowTarget(agent)}
       thread={
         replies.length === 0 ? null : (
@@ -1559,14 +1561,14 @@ export function AgentsPage(): ReactNode {
   // Selection is what the human ticked, not what the filters currently show: narrowing the
   // list after ticking a row must not quietly drop that row from the send. Every selected
   // session is named in the composer, so nothing is hidden either way.
-  // The draft (message, whose command picks the mode), the selection and a restored request are
-  // page state, in one owner (`useBroadcastComposition`). Restore draft, on a send the server
-  // refused, puts them
+  // The draft (message and mode), the selection and a restored request are page state, in one
+  // owner (`useBroadcastComposition`). Restore draft, on a send the server refused, puts them
   // back; any message or selection here was started after Send cleared both, so Restore draft
   // refuses rather than replace it - the same test the queue uses to hold off opening a broadcast
   // while another is begun.
   const composition = useBroadcastComposition();
   const { draft, selected, setSelected } = composition;
+  const delivery = compositionDelivery(composition, agents);
   const composing = draft.trim() !== "" || selected.size > 0;
   const queue = useBroadcastQueue(composing);
   const restoreRefusal = composing
@@ -1914,12 +1916,14 @@ export function AgentsPage(): ReactNode {
               agents={agents}
               body={draft}
               chosenOpen={chosenOpen}
+              delivery={delivery}
               fieldRef={composition.field}
               mode={{
                 composed: composedBroadcast(
-                  { ...composition, ...compositionPlan(composition) },
+                  { ...composition, delivery },
                   { agents, current, refilling }
                 ),
+                defaulted: composition.delivery === null,
                 kind: "broadcast",
                 onSend: (send) => {
                   queue.enqueue(send);
@@ -1927,6 +1931,7 @@ export function AgentsPage(): ReactNode {
                 },
               }}
               onBody={composition.setDraft}
+              onDelivery={composition.setDelivery}
               onChosenOpen={setChosenOpen}
               onDeselect={(sessionID) => select(sessionID, false)}
               pageFoot

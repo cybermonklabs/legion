@@ -202,7 +202,7 @@ tell_architect() {
   local session response
   architect_ready "$1"
   session=$(architect_session "$1") || fail "the daemon names no architect session of $1"
-  response=$(person send-to-agent --session "$session" --delivery aside --body-file - <<<"$2" 2>&1) ||
+  response=$(person comment --session "$session" --delivery aside --body-file - <<<"$2" 2>&1) ||
     fail "the person's message to $1's architect was refused: $response"
   note "the person told $1's architect ($session): ${2:0:200}"
 }

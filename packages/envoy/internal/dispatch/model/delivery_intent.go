@@ -46,8 +46,8 @@ type DeliveryIntent struct {
 	ConnectedOnly bool
 	// DedupeID is the idempotency key the send carries, the one every sender of the intent's
 	// attempt row sends it under: CommentMentionIdempotencyKey for a mention, and the message's id
-	// and mode for a message or a broadcast's copy. A Retry's attempt repeats the key of the
-	// attempt before it, so two intents can carry one.
+	// and mode for a message or a broadcast's copy. A message's Retry in the mode of an earlier
+	// attempt repeats that attempt's key, so two intents of a message can carry one.
 	DedupeID string
 	// State is where the relay has the intent (IntentPending and the settled states).
 	State string

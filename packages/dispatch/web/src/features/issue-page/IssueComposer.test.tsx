@@ -18,6 +18,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
+  CommentDelivery,
   CommentWithTrees,
   IssueAskRow,
   IssueCollaboratorAgent,
@@ -677,14 +678,14 @@ test("a Reply on a person's comment after one on an agent's takes the agent's me
   expect(draft).toBe("");
 });
 
-test("a Reply in a message-form thread whose first post only an edit gave a mention names nobody", async () => {
+test("a Reply in the thread of an old message whose mention only an edit gave names nobody", async () => {
   const user = userEvent.setup();
   const createComment = stub(
     spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Thanks"))
   );
   reads.comments.push(
     commentRecord("comment-3", ALICE, "Run the relay checks", {
-      send_key_form: "message",
+      moved: true,
       mentions: [
         {
           added_at: "2026-10-12T00:30:00Z",
@@ -721,7 +722,7 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
   );
   reads.comments.push(
     commentRecord("comment-3", ALICE, "Run the relay checks", {
-      send_key_form: "message",
+      moved: true,
       mentions: [
         { delivery: "steer", session_id: PLANNER.id, target },
         {
@@ -755,6 +756,57 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
     reply_to: "comment-3",
   });
 });
+
+// If this test fails because it is brittle, delete it.
+test.each([
+  ["btw", ["aside", "btw", "steer"], "btw"],
+  ["aside", ["aside", "btw", "steer"], "aside"],
+  ["steer", ["aside", "btw"], "btw"],
+] as const)(
+  "a plain reply on the issue page after a %s to a session taking %j goes as %s",
+  async (last, capabilities, delivery) => {
+    const user = userEvent.setup();
+    const target = `session:${PLANNER.id}`;
+    const createComment = stub(
+      spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Ship it."))
+    );
+    reads.comments.push(
+      commentRecord("comment-3", ALICE, "Run the relay checks", {
+        mentions: [{ delivery: "aside", session_id: PLANNER.id, target }],
+      }),
+      commentRecord("comment-4", ALICE, "The slow ones too", {
+        deliveries: [
+          {
+            created_at: "2026-10-12T01:00:00Z",
+            delivery: last,
+            session_id: PLANNER.id,
+            target,
+          } as CommentDelivery,
+        ],
+        reply_to: "comment-3",
+      })
+    );
+    const root = outline();
+    const page = renderPage(
+      {},
+      {
+        ...root,
+        children: [...root.children, commentNode("comment-3", ALICE, "Run the relay checks")],
+      }
+    );
+    await listen(page.client, [plannerAgent({ capabilities: [...capabilities] })]);
+    await page.press(user, "comment-3", "r");
+    await waitFor(() => expect(writeField()).toHaveFocus());
+    await user.keyboard("Ship it.{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      delivery,
+      mentions: [{ target }],
+      reply_to: "comment-3",
+    });
+  }
+);
 
 test("ending a reply to an agent's comment takes the agent's mention out of the box", async () => {
   const user = userEvent.setup();

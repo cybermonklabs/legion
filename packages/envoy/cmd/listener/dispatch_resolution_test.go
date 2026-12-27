@@ -1076,7 +1076,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("decode the stored copy %s: %v", stored.Data, err)
 		}
 		if queued.Topic != subject || queued.Source != "dispatch" ||
-			queued.DedupeKey != contracts.AgentSendDedupeKey(tc.session, model.CommentMentionIdempotencyKey(message.ID, "session:"+tc.session, rigDeliveryMode)) ||
+			queued.DedupeKey != contracts.AgentSendDedupeKey(tc.session, model.CommentMentionIdempotencyKey(message.ID, "session:"+tc.session, rigDeliveryMode, 1)) ||
 			queued.PayloadSummary != "Pick the release back up." || !strings.Contains(queued.Payload, message.ID) {
 			t.Fatalf("the stored copy = %#v, want message %s from dispatch under its send's key, its frame as payload", queued, message.ID)
 		}

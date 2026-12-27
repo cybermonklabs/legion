@@ -521,11 +521,14 @@ function replyTargetOf(
     comment === undefined || comment.ask_id !== null
       ? undefined
       : (comments ?? []).find((one) => one.id === (comment.reply_to ?? comment.id));
-  const thread = head === undefined ? undefined : agentThreadOf(head);
+  const thread =
+    head === undefined
+      ? undefined
+      : agentThreadOf(head, [head, ...(comments ?? []).filter((one) => one.reply_to === head.id)]);
   if (thread !== undefined) return { ...base, parentKind: "comment", thread };
   const author = comment?.author ?? item.author;
   const targets =
-    author.kind === "session" ? [`session:${author.id}`] : replyTargets(comment ?? {});
+    author.kind === "session" ? [`session:${author.id}`] : replyTargets(comment ?? {}, head);
   const mentions = [...new Set(targets)].map((target) => {
     const sessionId = sessionOfAddress(target);
     const session: Actor =

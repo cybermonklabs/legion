@@ -222,10 +222,8 @@ func TestReleaseOneSendsWhatABaseProcessOpenedAtOnce(t *testing.T) {
 
 // TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey: a base message Retry of a carried
 // message publishes once under the message's key, and no build publishes the attempt under the
-// mention's key; a release-1 Retry, in the same mode, of a
-// base attempt while the base serves is published once, by release 1, under one key; and a base
-// message Retry that resumes, in the same mode, a pending attempt release 1 opened leaves it
-// published once under one key.
+// mention's key; and a release-1 Retry, in the same mode, of a base message while the base serves is
+// published once, by release 1, under the key of the mention's attempt 2.
 func TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -244,8 +242,6 @@ func TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey(t *testing.T) {
 
 	taken := releaseOneDirectMessage(t, base, s, "A base attempt release 1 retries.", "steer", nil)
 	requireReleaseOneDeliveredOnce(t, roll, taken, s, releaseOneOnTime, "the base attempt")
-	resumed := releaseOneDirectMessage(t, base, s, "A pending attempt release 1 opens and the base resumes.", "steer", nil)
-	requireReleaseOneDeliveredOnce(t, roll, resumed, s, releaseOneOnTime, "the message whose retry the base resumes")
 	// Release 1 relays a carried post's comment-kind intent only as the outbox's holder (its intent
 	// pass runs under the publisher's hold), and the guard keeps the base off such an intent: the
 	// base hands the publisher to release 1 and serves on beside it.
@@ -255,16 +251,8 @@ func TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey(t *testing.T) {
 	count = len(roll.listener.sendsOf(taken, ""))
 	requireReleaseOneStatus(t, "release 1's Retry of the base attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+taken+"/deliveries",
 		map[string]any{"delivery": "steer", "target": "session:" + s}, asReleaseOnePerson()), http.StatusCreated)
-	requireReleaseOneRetryOnce(t, roll, taken, count, releaseOneHeadSender, taken+":steer", "release 1's Retry of a base attempt")
+	requireReleaseOneRetryOnce(t, roll, taken, count, releaseOneHeadSender, taken+":session:"+s+":steer:2", "release 1's Retry of a base attempt")
 
-	count = len(roll.listener.sendsOf(resumed, ""))
-	hold := roll.listener.hold(func(sender, key string) bool { return strings.HasPrefix(key, resumed) })
-	requireReleaseOneStatus(t, "release 1's Retry that opens a pending attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+resumed+"/deliveries",
-		map[string]any{"delivery": "steer", "target": "session:" + s}, asReleaseOnePerson()), http.StatusCreated)
-	requireReleaseOneStatus(t, "the base's message Retry that resumes it", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+resumed+"/deliveries",
-		map[string]any{"delivery": "steer"}, asReleaseOnePerson()), http.StatusCreated)
-	hold.Release()
-	requireReleaseOneRetryOnce(t, roll, resumed, count, "", resumed+":steer", "the base's Retry of release 1's pending attempt")
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
@@ -791,34 +779,4 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 		return records, !slices.Contains(records, listenerwire.DispatchPostComment)
 	})
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
-type releaseOneIntent struct {
-	ID      string `json:"id"`
-	Kind    string `json:"post_kind"`
-	Attempt int    `json:"attempt"`
-	State   string `json:"state"`
-	Key     string `json:"dedupe_id"`
-}
-
-// releaseOneRoleTopic counts, by key, the publishes a core subscriber to a role's topic receives:
-// every publish, a repeat under one key that a stream's duplicate window drops included.
-type releaseOneRoleTopic struct {
-	mu      sync.Mutex
-	keys    map[string]int
-	sources map[string][]string
-	errors  []string
-	stream  string
-}
-
-func (r *releaseOneRoleTopic) of(post string) map[string]int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	of := map[string]int{}
-	for key, count := range r.keys {
-		if strings.HasPrefix(key, post+":") {
-			of[key] = count
-		}
-	}
-	return of
 }

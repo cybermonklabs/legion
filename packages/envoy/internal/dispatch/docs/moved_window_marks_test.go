@@ -234,8 +234,8 @@ func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 	base("a new", 11)
 	posts["a direct post of this release"] = movedID(21)
 	movedExec(t, database.Pool, `
-		insert into comments (id, direct_session_id, author, body, send_key_form)
-		values ($1, 's', '{"kind":"user","id":"alice"}', 'Hidden.', 'message')`, movedID(21))
+		insert into comments (id, direct_session_id, author, body)
+		values ($1, 's', '{"kind":"user","id":"alice"}', 'Hidden.')`, movedID(21))
 
 	process := newMovedWindowsProcess(t, database)
 	require := func(when string) {

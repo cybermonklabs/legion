@@ -4,7 +4,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
-import type { CommentWithTrees } from "../../../api/types";
+import type { CommentWithTrees, DeliveryCapability } from "../../../api/types";
 import {
   heldField,
   heldOrDisabled,
@@ -41,6 +41,7 @@ import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 
 export interface ThreadParty {
+  readonly delivery: DeliveryCapability;
   readonly target: string;
   readonly title: string;
 }
@@ -48,11 +49,6 @@ export interface ThreadParty {
 interface CommentPress {
   readonly body: string;
   readonly input: CreateCommentInput;
-}
-
-function commentInput(body: string, target: string): CreateCommentInput {
-  const plan = deliveryPlan(body, "steer");
-  return { body: plan.body, delivery: plan.delivery ?? "steer", mentions: [{ target }] };
 }
 
 function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow | undefined {
@@ -121,19 +117,30 @@ export function MessageBox({
     placeQuote(blocks, (quoted) => unsent.write(name, { body: quoted, replacement: "" }))
   );
   const words = body.trimStart().startsWith("/") ? body.trim() : body;
-  const plan = deliveryPlan(words, "steer");
+  const plainMode = party?.delivery ?? "steer";
+  const plan = deliveryPlan(words, plainMode);
   const empty =
     ownWords(body).trim() === "" ||
     commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand) !== undefined;
-  const notices = resolveOutboundDelivery(
-    plan,
-    recipient === undefined || party === undefined || takesNoMessage
-      ? []
-      : [{ capabilities, target: party.target, title: party.title }]
-  );
+  const notices = resolveOutboundDelivery(plan, {
+    body: words,
+    heldPicked: undefined,
+    owner: { issueKey, kind: "issue" },
+    parties: { named: true },
+    plainMode,
+    replyTo: null,
+    targetOptions:
+      recipient === undefined || party === undefined || takesNoMessage
+        ? []
+        : [{ capabilities, target: party.target, title: party.title }],
+    threadMode: undefined,
+  });
   const send = () => {
     if (empty || sendHeld() || target === undefined) return;
-    write.mutate({ body, input: commentInput(words, target) });
+    write.mutate({
+      body,
+      input: { body: plan.body, delivery: plan.delivery, mentions: [{ target }] },
+    });
   };
   return (
     <form
@@ -185,7 +192,10 @@ export function MessageBox({
             deafOutlineMessage={undefined}
             failedTone={pageFailedText}
             hasOutlineAnswers={false}
+            mutedTone={pageMutedText}
             outboundMode={notices.outboundMode}
+            plainMode={plainMode}
+            plainNotice={notices.plainNotice}
             unsupported={notices.unsupported}
             unsupportedOptions={notices.unsupportedOptions}
             words={COMPOSER_WORDS.delivery}

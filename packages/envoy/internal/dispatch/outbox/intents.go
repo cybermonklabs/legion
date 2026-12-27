@@ -98,18 +98,20 @@ func scanIntentRow(row pgx.CollectableRow) (model.DeliveryIntent, error) {
 }
 
 // newerPendingIntentOf is D2's newest rule over the delivery_intents row named row: a newer
-// pending intent of the same (post_kind, post_id, target, dedupe_id) exists, so this one is held
-// behind it. The batch reads it to leave an older attempt out of its event's destinations
+// pending comment intent of the same (post_id, target) exists, or, for a message or a broadcast
+// copy that a build before release 1 sent, one of the same post_kind and dedupe_id, so this one is
+// held behind it. A Retry of an old message is a comment intent, and holds the message's own. The
+// batch reads it to leave an older attempt out of its event's destinations
 // (loadEventIntents), and the pass to skip it (loadDuePassIntents) and to let an earlier intent
 // it holds hold back no lane (earlierUnreadIntentSQL); each reads it here so none can come to a
 // different answer.
 func newerPendingIntentOf(row string) string {
 	return `exists (
 		      select 1 from delivery_intents newer
-		      where newer.post_kind = ` + row + `.post_kind
+		      where newer.post_kind in ('comment', ` + row + `.post_kind)
 		        and newer.post_id = ` + row + `.post_id
 		        and newer.target = ` + row + `.target
-		        and newer.dedupe_id = ` + row + `.dedupe_id
+		        and (newer.post_kind = 'comment' or newer.dedupe_id = ` + row + `.dedupe_id)
 		        and newer.state = 'pending'
 		        and newer.attempt > ` + row + `.attempt
 		  )`
@@ -180,7 +182,7 @@ func intentPastBoundOf(row string) string {
 }
 
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
-// and whether a newer pending intent shares the same (post_kind, post_id, target, dedupe_id).
+// and whether a newer pending intent holds each back (newerPendingIntentOf).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
 // row (pending or settled), so destinations.hasIntents distinguishes new-build events from
 // old-build events with no intents.
@@ -557,8 +559,8 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 //     database's clock is read whatever its back-off, its event's state, D2's newest rule or the
 //     intents ahead of it in its lane, and carries PastBound: the relay settles it failed with no
 //     send, and the lane's later intents go on behind it;
-//   - D2's newest rule: skips any other intent while a newer pending intent of the same
-//     (post_kind, post_id, target, dedupe_id) exists;
+//   - D2's newest rule: skips any other intent while a newer pending intent holds it back
+//     (newerPendingIntentOf);
 //   - the owner's order across passes and across events recorded published out of their order:
 //     skips any other intent while an earlier pending intent of its owner and target, inside its
 //     bound, is one this read leaves out - one waiting out a back-off, or, when relayOnly is

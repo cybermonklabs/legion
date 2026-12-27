@@ -401,9 +401,9 @@ export const SHELL_INPUT_CAPABILITY = "shell-input";
  * session may take either as its own turn. They differ in one thing: a sent message is with a
  * session that is running now, and a queued one waits in the consumer of a session the listener
  * knows and that is not running, which gets it when it runs again, within the
- * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it. `failed` is everything else, and only a
- * failed attempt may be retried: a queued attempt is already stored, so a repeat would store a
- * second copy.
+ * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it. `failed` is everything else, and the
+ * dashboard offers a Retry in an attempt's own mode on a failed one alone: a queued attempt is
+ * already stored, so a Retry would store a second copy.
  */
 export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] as const;
 
@@ -589,18 +589,18 @@ export function answerNotKept(status: number, replayed: boolean, body: unknown):
 export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
- * How long a repeated delivery is recognised, in milliseconds: the window behind the dashboard's
- * promise that a same-mode Retry "won't deliver it twice". This comment is where that promise is
- * stated; every other place that relies on it points here.
+ * How long a repeated delivery is recognised, in milliseconds: the window in which a sender's
+ * resend of one delivery attempt reaches its recipient once.
  *
- * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
- * mention's by comment, target and the mode the comment recorded on that mention
- * (`<comment>:<target>:<the mention's mode>`, whatever mode each attempt went in), the same for
- * every attempt, and the listener makes that key, scoped to the recipient
- * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
- * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
- * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * Dispatch keys a comment mention's send by comment, target and the mode the comment recorded on
+ * that mention (`<comment>:<target>:<the mention's mode>`, whatever mode an attempt goes in), with
+ * the attempt's number after it from the second attempt on. An attempt that a build before
+ * release 1 opened of a message keeps the message's key, `<message>:<mode>`. The listener makes the
+ * key, scoped to the recipient (`agent.<session>.<key>`), the envelope's `dedupe_key`. When
+ * Dispatch sends an attempt again because it did not learn what became of the first send, the
+ * resend repeats that frame's dedupe key, and only that: the listener mints a new `event_id` for
+ * every send. A Retry, by a person or a session, opens an attempt of its own under a key of its
+ * own, so nothing below drops it. Two things recognise a repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
  * listener's routes, whatever the key's form, and of every key that names its event
  * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
@@ -615,34 +615,25 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * - Each host hands its agent at most one frame per such key inside this window, through
  *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`, which catches a repeat the
  *   stream's own window no longer holds. A frame the host answered with an error instead (a BTW
- *   whose side turn failed) was never handed over, so the host releases its key and a same-mode
- *   re-send of it reaches the agent.
+ *   whose side turn failed) was never handed over, so the host releases its key.
  *
- * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
- * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
+ * It fails in two places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
+ * that keeps nothing else and restarts after the first frame landed has forgotten it, and a resend
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new
  * process. pi-envoy and claude-envoy, from the releases that carry
  * `@legion/envoy-client/delivery-ledger`, also keep a ledger of the frames their session was handed (pi-envoy in the session's
  * transcript, claude-envoy in a file per session id) and drop a repeat it holds after a restart,
  * for 72 hours and up to 20,000 frames; only a crash between the hand-over and the ledger write
- * still lets that Retry through. Older plugins still forget, and the dashboard cannot tell which
- * one a session runs. The stream stores a re-send of an attempt the session answered with an
- * error no more than any other repeat, so a session the listener pushes to never receives it, and
- * its attempt reads as a duplicate. The dashboard therefore offers no same-mode Retry for such an
- * attempt and points at a mode change, which is a new key for a targeted message - a comment
- * mention's mode change repeats the mention's one key, so it delivers nothing once an attempt of
- * that mention reached the session; sending that Retry under a new key is
- * LEGION-431. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
- * past it, so a re-send of a key it was handed before that many later ones reaches the agent
- * again. The limit is two and a half times what the whole stream stored in
+ * still lets that resend through. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys,
+ * forgetting the oldest past it, so a re-send of a key it was handed before that many later ones
+ * reaches the agent again. The limit is two and a half times what the whole stream stored in
  * one window when it was set, so a host reaches it only once traffic grows past that or a
  * producer floods a topic it follows.
  *
- * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
+ * Past the window neither remembers the key, and a resend is a second delivery. A repeat
  * under a key of the caller's own form is recognised by the stream alone, so after this window it
- * is stored and delivered again. The dashboard makes the promise only inside the window, and names
- * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
+ * is stored and delivered again.
  * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
  * uses for both the stream's duplicate window and its retention.
  *
@@ -650,7 +641,7 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
  * than that lets a GitHub redelivery be stored, and handed to a host, twice.
  *
- * This window bounds a *delivery* retry, not a repeated *write*: a write's `Idempotency-Key`
+ * This window bounds a *delivery's* resend, not a repeated *write*: a write's `Idempotency-Key`
  * (`IDEMPOTENCY_KEY_HEADER`) is recognised for `IDEMPOTENCY_KEY_TTL_MS`, however late within
  * that the repeat arrives.
  */
@@ -662,13 +653,11 @@ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_
 /**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
- * the recipient — which is what makes re-sending in another mode a genuine second delivery, and
- * what the dashboard keys that wording on (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
+ * the recipient, and a Retry may show it the post a second time. Generated into Go as
  * `contracts.ReceiptTimeoutCause`, so the string the server writes and the string the dashboard
- * recognises are one literal.
+ * reads are one literal.
  *
- * It is the CAUSE only: the advice that follows from it expires with
- * `DELIVERY_DUPLICATE_WINDOW_MS`, so it is composed at render time and never stored.
+ * It is the CAUSE only: the dashboard composes the words about a Retry as it renders.
  */
 export const RECEIPT_TIMEOUT_CAUSE =
   "The listener didn't answer within the send window; the message may already have been delivered.";
@@ -687,9 +676,8 @@ export const DELETED_POST_DELIVERY_ERROR = "ended by the post's delete";
  * says the message may be stored (`maybe_stored`): the listener published it and the message bus
  * never acknowledged the publish, so it may already have reached the recipient, as a receipt
  * timeout may. It is a cause of its own so the attempt's record names what happened - the listener
- * answered, and could not confirm the store - and the dashboard words it as such while giving it
- * the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated
- * into Go as `contracts.StoreUnconfirmedCause`.
+ * answered, and could not confirm the store. Generated into Go as
+ * `contracts.StoreUnconfirmedCause`.
  *
  * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
  */
@@ -702,22 +690,13 @@ export const STORE_UNCONFIRMED_CAUSE =
  * (the expiry notice's `forward_unconfirmed`): the stream may hold that forward, so the holder may
  * already have the message, as a receipt timeout's recipient may. Dispatch settles such an
  * attempt `failed` with it (`model.KeptDeliveryExpiredError` in
- * packages/envoy/internal/dispatch/model), and the dashboard gives it the receipt timeout's
- * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
+ * packages/envoy/internal/dispatch/model). Generated into Go as
  * `contracts.KeptForwardUnconfirmedCause`.
  *
  * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
  */
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
-
-/** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. */
-export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
-  RECEIPT_TIMEOUT_CAUSE,
-  STORE_UNCONFIRMED_CAUSE,
-  KEPT_FORWARD_UNCONFIRMED_CAUSE,
-];
 
 /** The kinds a search result and a write suggestion are one of. The route table carries `kind`
  *  as a plain string, and this is the closed list it means. */

@@ -29,10 +29,9 @@ func agentThreadDismissal(t *testing.T, database *store.Store, login, rootID str
 }
 
 const writeAgentReplyInsert = `
-		insert into comments (direct_session_id, reply_to, answers, author, body, created_at, send_key_form)
+		insert into comments (direct_session_id, reply_to, answers, author, body, created_at)
 		select parent.direct_session_id, coalesce(parent.reply_to, parent.id), parent.id,
-		       jsonb_build_object('kind', $2::text, 'id', $3::text), 'Written at ' || $4::text, $4::text::timestamptz,
-		       'message'
+		       jsonb_build_object('kind', $2::text, 'id', $3::text), 'Written at ' || $4::text, $4::text::timestamptz
 		from comments parent where parent.id = $1
 		returning id::text`
 

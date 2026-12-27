@@ -296,7 +296,7 @@ function outcomeOf(session: string): string {
   return row?.textContent ?? "(no outcome drawn)";
 }
 
-test("three recipients get the Issue picker and send one comment in the mode a leading /aside picks", async () => {
+test("three recipients get the Issue picker and send one comment in the mode picked", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
   const listIssues = mockIssueList();
@@ -312,10 +312,10 @@ test("three recipients get the Issue picker and send one comment in the mode a l
     expect(picker.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await pickIssue(user);
     expect(field).toHaveFocus();
-    expect(
-      screen.queryByRole("button", { name: pickNamed("Delivery mode") })
-    ).not.toBeInTheDocument();
-    await write(user, "Broadcast message", "/aside Status, please.");
+    await user.click(screen.getByRole("button", { name: pickNamed("Delivery mode") }));
+    const modes = await screen.findByRole("listbox", { name: "Delivery mode options" });
+    await user.click(within(modes).getByRole("option", { name: "Aside" }));
+    await write(user, "Broadcast message", "Status, please.");
     await user.click(screen.getByRole("button", { name: "Send to 3" }));
 
     const held = await screen.findByRole("button", { name: "Sending…" });
@@ -481,7 +481,7 @@ test.each([
         await user.clear(screen.getByRole("textbox", { name: boxName }));
       }
       const prose = `${fence}md\n[@Planner](dispatch://agent/planner-session) [@Other](dispatch://agent/code-only)\n${fence}\n\n- Status, please.`;
-      await write(user, boxName, delivery === "steer" ? prose : `/${delivery} ${prose}`);
+      await write(user, boxName, delivery === "aside" ? `/aside ${prose}` : prose);
       await user.click(screen.getByRole("button", { name: count === 1 ? "Send" : "Send to 2" }));
 
       await screen.findByRole("region", { name: "Where your message went" });
@@ -2590,67 +2590,83 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
   }
 });
 
+const asideOnly = {
+  ...planner,
+  capabilities: ["aside"],
+  session_id: "aside-session",
+  title: "Aside only",
+} satisfies Agent;
+
 const MODE_RECIPIENTS: Readonly<Record<string, Agent>> = {
+  "session:ses_aside": asideOnly,
   "session:ses_first": planner,
-  "session:ses_second": reviewer,
 };
 
 for (const row of COMPOSER_MODES.filter((one) => one.composer.startsWith("Inbox compose"))) {
-  test(`${row.composer}: "${row.body}" is stored as "${row.storedBody}" and sent as ${row.mode}`, async () => {
+  test(`${row.composer}, ${row.mentions.join(" and ")}: "${row.body}" is stored as "${row.storedBody}" and sent as ${row.mode}`, async () => {
     const user = userEvent.setup();
-    const dialog = renderDialog();
+    const [target = ""] = row.mentions;
+    const agent = MODE_RECIPIENTS[target];
+    if (agent === undefined) throw new Error(`the table names an unknown recipient ${target}`);
+    const dialog = renderDialog([planner, asideOnly]);
+    const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
+      () => new Promise<never>(() => {})
+    );
+    try {
+      await pickRecipients(user, [agent.title]);
+      await write(user, "Comment", row.body);
+      expect(screen.queryByText(/^Sending as /)?.textContent).toBe(
+        row.noticed ? "Sending as Aside: Aside only does not advertise Send." : undefined
+      );
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(1));
+      expect(createDirectPost.mock.calls[0]?.slice(0, 2)).toEqual([
+        agent.session_id,
+        { body: row.storedBody, delivery: row.mode },
+      ]);
+    } finally {
+      createDirectPost.mockRestore();
+      dialog.restore();
+    }
+  });
+}
+
+// If this test fails because it is brittle, delete it.
+test.each([false, true])(
+  "a command in front of a text to two recipients is text, and the box's own mode sends it (on an issue: %p)",
+  async (onIssue) => {
+    const user = userEvent.setup();
+    const dialog = renderDialog([planner, reviewer]);
     const listIssues = mockIssueList();
     const out = () => new Promise<never>(() => {});
-    const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(out);
     const createBroadcast = spyOn(api, "createBroadcast").mockImplementation(out);
     const createComment = spyOn(api, "createComment").mockImplementation(out);
-    const recipients = row.mentions.map((target) => {
-      const agent = MODE_RECIPIENTS[target];
-      if (agent === undefined) throw new Error(`the table names an unknown recipient ${target}`);
-      return agent;
-    });
-    const sessions = recipients.map((agent) => agent.session_id);
+    const sessions = [planner.session_id, reviewer.session_id];
     try {
-      await pickRecipients(
-        user,
-        recipients.map((agent) => agent.title)
-      );
-      if (row.composer.endsWith("an issue")) await pickIssue(user);
-      const one = recipients.length === 1;
-      const box = screen.getByRole("textbox", { name: one ? "Comment" : "Broadcast message" });
-      await user.clear(box);
-      await write(user, one ? "Comment" : "Broadcast message", row.body);
-      await user.click(
-        screen.getByRole("button", { name: one ? "Send" : `Send to ${recipients.length}` })
-      );
-      if (one) {
-        await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(1));
-        expect(createDirectPost.mock.calls[0]?.[0]).toBe(sessions[0]);
-        expect(createDirectPost.mock.calls[0]?.[1]).toMatchObject({
-          body: row.storedBody,
-          delivery: row.mode,
-        });
-      } else if (row.composer.endsWith("an issue")) {
+      await pickRecipients(user, ["Planner", "Reviewer"]);
+      if (onIssue) await pickIssue(user);
+      await write(user, "Broadcast message", "/aside Status?");
+      await user.click(screen.getByRole("button", { name: "Send to 2" }));
+      if (onIssue) {
         await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
         expect(createComment.mock.calls[0]?.[1]).toEqual({
-          body: row.storedBody,
-          delivery: row.mode,
+          body: "/aside Status?",
+          delivery: "btw",
           mentions: sessions.map((id) => ({ target: `session:${id}` })),
         });
       } else {
         await waitFor(() => expect(createBroadcast).toHaveBeenCalledTimes(1));
         expect(createBroadcast.mock.calls[0]?.[0]).toEqual({
-          body: row.storedBody,
-          delivery: row.mode,
+          body: "/aside Status?",
+          delivery: "btw",
           session_ids: sessions,
         });
       }
     } finally {
       listIssues.mockRestore();
-      createDirectPost.mockRestore();
       createBroadcast.mockRestore();
       createComment.mockRestore();
       dialog.restore();
     }
-  });
-}
+  }
+);

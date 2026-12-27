@@ -12,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 
 import { deliveryAttempts } from "../agents/attempts";
 import type { PostDeletion } from "../refs/post-marks";
-import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
+import { duplicateText, retryGuidance } from "./delivery";
 import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
 
 function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessageAttempt {
@@ -41,7 +41,6 @@ function card(props: {
         deliveries={props.attempts}
         header={null}
         onRetry={props.onRetry ?? (() => {})}
-        surface="card"
         targetName={props.targetName ?? "planner"}
         turnID="turn-1"
       />
@@ -71,8 +70,9 @@ test("Retry re-sends a steer attempt as a steer, and the mode changes stay avail
   );
   try {
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(screen.getByRole("button", { name: "Use Aside instead" }));
     await user.click(screen.getByRole("button", { name: "Use BTW instead" }));
-    expect(sent).toEqual(["steer", "btw"]);
+    expect(sent).toEqual(["steer", "aside", "btw"]);
   } finally {
     view.unmount();
   }
@@ -84,6 +84,26 @@ test("Retry is disabled with a visible reason when the recipient dropped the att
   );
   try {
     expect(screen.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("planner does not support Aside.")).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("another mode the recipient does not take is held with its reason, and the rest are free", () => {
+  const view = render(
+    card({ attempts: [attempt({ delivery: "steer" })], capabilities: ["btw", "steer"] })
+  );
+  try {
+    expect(
+      screen
+        .getAllByRole("button")
+        .map((button) => [button.textContent, button.getAttribute("aria-disabled")])
+    ).toEqual([
+      ["Retry", null],
+      ["Use Aside instead", "true"],
+      ["Use BTW instead", null],
+    ]);
     expect(screen.getByText("planner does not support Aside.")).toBeTruthy();
   } finally {
     view.unmount();
@@ -153,102 +173,60 @@ test("a delivery a stop withdrew says so in place of taken as a turn", () => {
   }
 });
 
-test("a failed attempt inside the duplicate window promises a safe retry and offers it", () => {
-  const failure = `${NO_LIVE_SESSION} s1`;
-  const view = render(card({ attempts: [attempt({ error: failure })] }));
-  try {
-    expect(
-      screen.getByText(`Failed: ${failure}. ${safeRetryGuidance("card", failure)}`)
-    ).toBeTruthy();
-    expect(screen.queryByText(/sending in a different mode/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  } finally {
-    view.unmount();
+test.each([
+  ["that found no session", `${NO_LIVE_SESSION} s1`, `${NO_LIVE_SESSION} s1.`],
+  ["whose receipt timed out", RECEIPT_TIMEOUT_CAUSE, RECEIPT_TIMEOUT_CAUSE],
+  ["whose store was not confirmed", STORE_UNCONFIRMED_CAUSE, STORE_UNCONFIRMED_CAUSE],
+  [
+    "whose kept copy's forward was not confirmed",
+    KEPT_FORWARD_UNCONFIRMED_CAUSE,
+    KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  ],
+])(
+  "a failed attempt %s names its cause, says what a Retry is, and offers each",
+  (_name, error, cause) => {
+    const view = render(card({ attempts: [attempt({ error })] }));
+    try {
+      expect(screen.getByText(`Failed: ${cause} ${retryGuidance}`)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
-test("a receipt timeout is told what a mode change would do", () => {
-  const view = render(card({ attempts: [attempt({ error: RECEIPT_TIMEOUT_CAUSE })] }));
-  try {
-    expect(
-      screen.getByText(
-        `Failed: ${RECEIPT_TIMEOUT_CAUSE} ${safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)}`
-      )
-    ).toBeTruthy();
-    expect(screen.getByText(/sending in a different mode delivers it again/)).toBeTruthy();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a send whose store the listener could not confirm is named as such and told what a mode change would do", () => {
-  const view = render(card({ attempts: [attempt({ error: STORE_UNCONFIRMED_CAUSE })] }));
-  try {
-    expect(
-      screen.getByText(
-        `Failed: ${STORE_UNCONFIRMED_CAUSE} ${safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)}`
-      )
-    ).toBeTruthy();
-    expect(screen.getByText(/could not confirm it was stored/)).toBeTruthy();
-    expect(screen.queryByText(/didn't answer within the send window/)).not.toBeInTheDocument();
-    expect(screen.getByText(/sending in a different mode delivers it again/)).toBeTruthy();
-  } finally {
-    view.unmount();
-  }
-  const control = render(card({ attempts: [attempt({ error: `${NO_LIVE_SESSION} s1` })] }));
-  try {
-    expect(
-      screen.queryByText(/sending in a different mode delivers it again/)
-    ).not.toBeInTheDocument();
-  } finally {
-    control.unmount();
-  }
-});
-
-test("a kept copy whose forward to the role's holder was not confirmed is warned what a mode change would do, beside Retry", () => {
-  const view = render(card({ attempts: [attempt({ error: KEPT_FORWARD_UNCONFIRMED_CAUSE })] }));
-  try {
-    expect(
-      screen.getByText(
-        `Failed: ${KEPT_FORWARD_UNCONFIRMED_CAUSE} ${safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)}`
-      )
-    ).toBeTruthy();
-    expect(screen.queryByText(/didn't answer within the send window/)).not.toBeInTheDocument();
-    expect(screen.getByText(/sending in a different mode delivers it again/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a failed attempt past the duplicate window makes no promise and offers no Retry", () => {
+test("a failed attempt older than the duplicate window offers the same Retry", () => {
   const stale = attempt({
     createdAt: new Date(Date.now() - DELIVERY_DUPLICATE_WINDOW_MS - 60_000).toISOString(),
     error: `${NO_LIVE_SESSION} s1`,
   });
   const view = render(card({ attempts: [stale] }));
   try {
-    expect(screen.getByText(`Failed: ${NO_LIVE_SESSION} s1`)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
+    expect(screen.getByText(`Failed: ${NO_LIVE_SESSION} s1. ${retryGuidance}`)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   } finally {
     view.unmount();
   }
 });
 
-test("an attempt the session answered with an error points at a mode change instead of Retry", () => {
+test("an attempt the session answered with an error says so and goes out again in its own mode", async () => {
+  const user = userEvent.setup();
+  const sent: string[] = [];
   const answered = attempt({
     answeredWithError: true,
     delivery: "btw",
     error: "side turn failed",
   });
-  const view = render(card({ attempts: [answered] }));
+  const view = render(card({ attempts: [answered], onRetry: (mode) => void sent.push(mode) }));
   try {
     expect(
-      screen.getByText(`Failed: side turn failed. ${answeredWithErrorGuidance("card")}`)
+      screen.getByText(
+        `Failed: side turn failed. The session answered with an error. ${retryGuidance}`
+      )
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(sent).toEqual(["btw"]);
     expect(screen.getByRole("button", { name: "Use Send instead" })).toBeTruthy();
   } finally {
     view.unmount();
@@ -267,7 +245,7 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
     expect(screen.getByText("Attempt 1:", { exact: false }).textContent).toBe(
       "Attempt 1: Failed: no live session s1"
     );
-    expect(screen.queryByText(/Retry won't deliver it twice/)).not.toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(retryGuidance))).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /instead/ })).not.toBeInTheDocument();
   } finally {
@@ -275,9 +253,7 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
   }
   const standing = render(card({ attempts: [failed] }));
   try {
-    expect(
-      screen.getByText(`Failed: no live session s1. ${safeRetryGuidance("card", failed.error)}`)
-    ).toBeTruthy();
+    expect(screen.getByText(`Failed: no live session s1. ${retryGuidance}`)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
   } finally {

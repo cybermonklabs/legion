@@ -30,23 +30,38 @@ export function ComposerDeliveryNotices({
   deafOutlineMessage,
   failedTone,
   hasOutlineAnswers,
+  mutedTone,
   outboundMode,
+  plainMode,
+  plainNotice,
   unsupported,
   unsupportedOptions,
-  words: { unsupported: unsupportedWords },
+  words: { plain: plainWords, unsupported: unsupportedWords },
 }: {
   readonly alternatives: readonly AlternativeMode[];
   readonly deaf: boolean;
   readonly deafOutlineMessage: string | undefined;
   readonly failedTone: string;
   readonly hasOutlineAnswers: boolean;
+  readonly mutedTone: string;
   readonly outboundMode: MessageDeliveryMode | undefined;
+  readonly plainMode: MessageDeliveryMode;
+  readonly plainNotice: readonly NamedSession[];
   readonly unsupported: boolean;
   readonly unsupportedOptions: readonly DeliverySession[];
-  readonly words: Pick<ComposerWords["delivery"], "unsupported">;
+  readonly words: Pick<ComposerWords["delivery"], "plain" | "unsupported">;
 }): ReactNode {
   return (
     <>
+      {plainNotice.length > 0 ? (
+        <p className={`text-sm ${mutedTone}`}>
+          {plainWords.before}
+          {MODE_LABELS[plainMode]}
+          {plainWords.between}
+          {titlesOf(plainNotice)}
+          {plainWords.after[oneOrMany(plainNotice)]}
+        </p>
+      ) : null}
       {deaf ? (
         <p className={`text-sm ${failedTone}`}>
           {titlesOf(unsupportedOptions)}

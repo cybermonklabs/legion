@@ -948,18 +948,11 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 		assertRequester(t, database, reply.ID, 1, bob)
 	})
 
-	t.Run("a new mode supersedes a stranded attempt; the same mode resumes it", func(t *testing.T) {
+	t.Run("a Retry over a stranded attempt records who asked for it, and leaves the first one's requester", func(t *testing.T) {
 		handler, database, root, _, _ := directConversationFrom(t, "alice")
 		strandMessageAttempt(t, database, root.ID)
-		if resumed := bearerRetryDelivery(t, handler, root.ID, "aside", "s1"); resumed.Code != http.StatusCreated || decodeBody[acceptedAttempt](t, resumed).Attempt != 1 {
-			t.Fatalf("same-mode retry of a stranded attempt: status=%d, want attempt 1 resumed", resumed.Code)
-		}
-		assertRequester(t, database, root.ID, 1, alice)
-
-		strandMessageAttempt(t, database, root.ID)
-		superseded := retryDelivery(t, handler, root.ID, "steer", "bob")
-		if superseded.Code != http.StatusCreated || decodeBody[acceptedAttempt](t, superseded).Attempt != 2 {
-			t.Fatalf("mode-change retry of a stranded attempt: status=%d, want attempt 2", superseded.Code)
+		if retried := retryDelivery(t, handler, root.ID, "aside", "bob"); retried.Code != http.StatusCreated || decodeBody[acceptedAttempt](t, retried).Attempt != 2 {
+			t.Fatalf("a same-mode Retry over a stranded attempt: status=%d, want attempt 2", retried.Code)
 		}
 		assertRequester(t, database, root.ID, 1, alice)
 		assertRequester(t, database, root.ID, 2, bob)

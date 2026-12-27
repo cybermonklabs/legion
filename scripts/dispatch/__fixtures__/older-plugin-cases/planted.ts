@@ -14,7 +14,6 @@ const MIGRATIONS = join(
 const BASELINE = "20261222175100_baseline.up.sql";
 const BEFORE_THE_RELEASE = ["20261222210717_delivery_intents.up.sql"];
 const OF_THE_RELEASE = [
-  "20261227165958_comments_send_key_form.up.sql",
   "20261227170000_comments_direct_posts.up.sql",
   "20261227170003_comment_deliveries_acts.up.sql",
   "20261227170016_comments_moved.up.sql",

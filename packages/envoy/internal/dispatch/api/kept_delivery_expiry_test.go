@@ -97,7 +97,7 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 	return keptAttempt{
 		post: listenerwire.DispatchPost{Kind: kind, ID: id},
 		settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, func(intent model.DeliveryIntent) relayedAttempt {
-			return &commentRelay{s: s, intent: intent, comment: comment, actor: actor, carried: true}
+			return &commentRelay{s: s, intent: intent, comment: comment, actor: actor}
 		}),
 		read: func() (string, *string, *string, string) {
 			var state string

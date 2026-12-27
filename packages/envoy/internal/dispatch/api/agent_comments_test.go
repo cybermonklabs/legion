@@ -116,8 +116,8 @@ func TestTheAgentListShowsNoRolePostThatAnotherSessionOwns(t *testing.T) {
 	ctx := context.Background()
 	const own = 55
 	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into comments (id, direct_session_id, author, body, created_at, send_key_form)
-		select gen_random_uuid(), $1, '{"kind":"user","id":"alice"}', 'T''s conversation ' || g, now() - make_interval(mins => g), 'message'
+		insert into comments (id, direct_session_id, author, body, created_at)
+		select gen_random_uuid(), $1, '{"kind":"user","id":"alice"}', 'T''s conversation ' || g, now() - make_interval(mins => g)
 		from generate_series(1, $2::int) g`, outsideSession, own); err != nil {
 		t.Fatalf("write T's conversations: %v", err)
 	}

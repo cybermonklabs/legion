@@ -31,6 +31,7 @@ import {
   createProject,
   disconnectLiveSockets,
   getAgentStates,
+  getComment,
   listAgentComments,
   putAgentState,
   queuedEnvelopesOf,
@@ -38,7 +39,7 @@ import {
 } from "./api";
 import { recordClipboard } from "./clipboard";
 import { holdFirstRequest } from "./editor";
-import { listTrigger } from "./filters";
+import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
@@ -347,13 +348,10 @@ test("a message to an agent no store knows any more is queued for it, and its ca
       input: { body, delivery: "steer" },
       key: expect.any(String),
     });
-    const message = (await response.json()) as {
-      deliveries: { delivery: string; state: string }[];
-      id: string;
-    };
-    expect(message.deliveries).toEqual([
-      expect.objectContaining({ delivery: "steer", state: "queued" }),
-    ]);
+    const message = (await response.json()) as { id: string };
+    await expect
+      .poll(async () => (await getComment(message.id)).comment.deliveries)
+      .toEqual([expect.objectContaining({ delivery: "steer", state: "queued" })]);
 
     const conversation = card.getByRole("list", { name: "Conversation with Planner" });
     await expect(conversation).toContainText(body);
@@ -366,7 +364,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     const queued = await queuedEnvelopesOf(message.id);
     expect(queued).toEqual([
       expect.objectContaining({
-        dedupe_key: `agent.${planner.session_id}.${message.id}:steer`,
+        dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
         source: "dispatch",
         subject: `notifications.agent.${planner.session_id}`,
       }),
@@ -698,7 +696,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
   browser,
 }) => {
   const session = (id: string, title: string, role: string): FakeSession => ({
-    capabilities: ["aside", "btw", "steer"],
+    capabilities: ["aside", "btw"],
     dir: `/workspaces/${id}`,
     machine_id: "build-host",
     roles: [role],
@@ -796,7 +794,7 @@ test("select-all ticks the rows in the order the page shows them, not the order 
   browser,
 }) => {
   const session = (id: string, title: string): FakeSession => ({
-    capabilities: ["aside", "btw", "steer"],
+    capabilities: ["aside", "btw"],
     dir: `/workspaces/${id}`,
     machine_id: "build-host",
     roles: ["planner"],
@@ -886,7 +884,7 @@ function planners(count: number, capable: number): FakeSession[] {
   return Array.from({ length: count }, (_, index) => {
     const number = String(index + 1).padStart(String(count).length, "0");
     return {
-      capabilities: index < capable ? ["aside", "btw", "steer"] : ["aside"],
+      capabilities: index < capable ? ["aside", "btw"] : ["aside"],
       dir: `/workspaces/planner-${number}`,
       machine_id: "build-host",
       roles: ["planner"],
@@ -896,11 +894,9 @@ function planners(count: number, capable: number): FakeSession[] {
   });
 }
 
-async function fillUntilStable(textarea: Locator, command = ""): Promise<void> {
+async function fillUntilStable(textarea: Locator): Promise<void> {
   const height = async (lines: number) => {
-    await textarea.fill(
-      `${command}${Array.from({ length: lines }, (_, line) => `Line ${line + 1}`).join("\n")}`
-    );
+    await textarea.fill(Array.from({ length: lines }, (_, line) => `Line ${line + 1}`).join("\n"));
     const box = await textarea.boundingBox();
     if (box === null) throw new Error("the message box is not on screen to measure");
     return box.height;
@@ -1036,7 +1032,7 @@ async function expectNoticeWithinBudget(
   for (const size of NOTICE_SIZES) {
     const at = `${size.width}x${size.height}`;
     await page.setViewportSize(size);
-    await fillUntilStable(message, BTW);
+    await fillUntilStable(message);
     expect
       .soft((await composer.boundingBox())?.height ?? Infinity, at)
       .toBeLessThanOrEqual(size.height * 0.45);
@@ -1057,7 +1053,6 @@ async function expectNoticeWithinBudget(
   }
 }
 
-const BTW = "/btw ";
 async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   const agents = page.getByRole("region", { name: "Agents" });
   const composer = page.getByRole("region", { name: "Broadcast" });
@@ -1066,8 +1061,7 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   await page.goto("/agents");
   await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
   await expect(composer).toBeVisible();
-  await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`${BTW}Report status.`);
-  await expect(listTrigger(composer, "Delivery mode")).toHaveCount(0);
+  await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
   return {
     agents,
     composer,
@@ -1231,14 +1225,17 @@ test("a typed broadcast survives clearing the selection and picking again, and a
     const header = agents.getByRole("checkbox", { name: "Select all matching agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
     const message = composer.getByRole("textbox", { name: "Broadcast message" });
+    const mode = listTrigger(composer, "Delivery mode");
     const sends = page.getByRole("region", { name: "Sends" });
 
     await header.click();
-    await message.fill("/aside Keep this draft.");
+    await message.fill("Keep this draft.");
+    await pickFromList(mode, "Aside");
     await header.click();
     await expect(composer).toHaveCount(0);
     await header.click();
-    await expect(message).toHaveValue("/aside Keep this draft.");
+    await expect(message).toHaveValue("Keep this draft.");
+    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
 
     const refusal = await refuseBroadcasts(page);
     await composer.getByRole("button", { name: "Send to 2" }).click();
@@ -1268,7 +1265,8 @@ test("a typed broadcast survives clearing the selection and picking again, and a
     await expect(composer).toHaveCount(0);
     await expect(restore).toBeEnabled();
     await restore.click();
-    await expect(message).toHaveValue("/aside Keep this draft.");
+    await expect(message).toHaveValue("Keep this draft.");
+    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 2 of 2 selected" })
     ).toBeVisible();
@@ -1377,7 +1375,8 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
     const row = (body: string) => sends.getByRole("listitem").filter({ hasText: body });
 
     await header.click();
-    await message.fill("/aside Refused first.");
+    await message.fill("Refused first.");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Aside");
     const refusal = await refuseBroadcasts(page);
     await composer.getByRole("button", { name: "Send to 2" }).click();
     const failed = row("Refused first.");
@@ -1536,16 +1535,18 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
     await page.goto("/agents");
     const agents = page.getByRole("region", { name: "Agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
+    const mode = listTrigger(composer, "Delivery mode");
     const message = composer.getByRole("textbox", { name: "Broadcast message" });
     await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
-    await message.fill(`${BTW}Report status.`);
+    await message.fill("Report status.");
+    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
 
     const dead = composer.getByRole("button", { name: "No recipient" });
     const why =
-      "Excluded: Builder A (does not advertise BTW), Builder B (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Without /btw in front it goes as Send, which would reach 2 of them.";
+      "Excluded: Builder A (does not advertise BTW), Builder B (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Sending as Send would reach 2 of them.";
     await expect(dead).toBeDisabled();
     await expect(dead).toHaveAccessibleDescription(
-      "Excluded: Running Builder A (does not advertise BTW), Running Builder B (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Without /btw in front it goes as Send, which would reach 2 of them."
+      "Excluded: Running Builder A (does not advertise BTW), Running Builder B (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Sending as Send would reach 2 of them."
     );
     await expect(dead).toHaveAttribute("title", why);
     await message.press("Tab");
@@ -1561,7 +1562,7 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
     expect(posts).toEqual([]);
     expect(await getSentMessages()).toEqual([]);
 
-    await message.fill("Report status.");
+    await pickFromList(mode, "Send");
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
     await expect(send).not.toHaveAttribute("title");
@@ -1586,7 +1587,7 @@ test("a selected agent gone from the registry stays in the send, with no reason 
     const agents = page.getByRole("region", { name: "Agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
     await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`${BTW}Report status.`);
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     await expect(composer.getByRole("button", { name: "Send to 2" })).toBeEnabled();
 
     await setSessionLive(bravo.session_id, false);
@@ -1635,10 +1636,11 @@ test("a session that registers under the filter after select-all is not swept in
     await page.clock.runFor(1);
     await expect(header).toHaveAccessibleDescription("2 of 3 matching selected");
     await expect(header).toBeChecked({ indeterminate: true });
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`${BTW}Only the two.`);
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 2 of 2 selected" })
     ).toBeVisible();
+
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Only the two.");
     await composer.getByRole("button", { name: "Send to 2" }).click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
     await expect

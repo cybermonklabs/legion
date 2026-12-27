@@ -1627,7 +1627,7 @@ const TEXT_BOXES = [
 const PICK_LIST_GROUPS = [
   ["Search", 2, false],
   ["Issues and Inbox", 8, false],
-  ["Agents", 1, false],
+  ["Agents", 2, false],
   ["Documents", 4, false],
   ["Issue properties and Settings", 6, true],
 ] as const;
@@ -1820,6 +1820,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     });
   };
   const laterAfter = (picks: number) => new RegExp(`^Snoozed \\(${2 * step + picks}\\)$`);
+  const mode = listTrigger(page.getByRole("region", { name: "Broadcast" }), "Delivery mode");
+  const [modeWord, modeOption] = step === 0 ? ["asi", "Aside"] : ["sen", "Send"];
   const rowsPerPage = listTrigger(control(main, CONTROL.pager), "Rows per page");
   const [sizeWord, sizeOption] = step === 0 ? ["250", "250 per page"] : ["100", "100 per page"];
   const prioritized = seed.priorities[step] ?? { ask: "", issue: "" };
@@ -1984,6 +1986,22 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^Issue: ${issueKey}$`),
       focusAfterPick: agent.getByRole("textbox", { name: "Comment" }),
       focusAfterEscape: agent,
+    },
+    {
+      group: "Agents",
+      name: "the Agents page's Delivery mode",
+      reach: async () => {
+        await navigateInApp(page, "/agents");
+        await main
+          .getByRole("checkbox", { name: /^Select .* for broadcast$/ })
+          .first()
+          .check();
+      },
+      trigger: mode,
+      value: shown(mode),
+      word: modeWord,
+      left: [modeOption],
+      picked: new RegExp(`^${modeOption}$`),
     },
     {
       group: "Documents",

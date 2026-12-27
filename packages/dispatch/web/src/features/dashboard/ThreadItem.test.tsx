@@ -196,7 +196,7 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
   const read: CommentRead = {
     comment: {
       ...comment("c-agent", "Run the checks.", BEFORE, { id: READER, kind: "user" }),
-      send_key_form: "message",
+      moved: true,
       mentions: [
         { delivery: "steer", session_id: PLANNER.id, target },
         {
@@ -225,6 +225,49 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
       KEY,
       { body: "Ship it.", delivery: "btw", mentions: [{ target }], reply_to: "c-agent" },
     ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("a plain reply into an agent thread goes in the mode of the newest delivery, a read write's too", async () => {
+  const user = userEvent.setup();
+  const target = `session:${PLANNER.id}`;
+  const delivered = (delivery: string, created_at: string) => [
+    { attempt: 1, created_at, delivery, session_id: PLANNER.id, state: "sent", target },
+  ];
+  const reader = { id: READER, kind: "user" } as const;
+  const read = {
+    comment: {
+      ...comment("c-agent", "Run the checks.", BEFORE, reader),
+      deliveries: delivered("steer", BEFORE),
+      mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
+    },
+    replies: [
+      {
+        ...comment("c-own", "The slow ones too.", MARK, reader),
+        deliveries: delivered("btw", MARK),
+      },
+      comment("c-agent-1", "They pass.", AFTER, PLANNER),
+    ],
+  } as unknown as CommentRead;
+  spies.push(spyOn(api, "getComment").mockResolvedValue(read));
+  const { listAgentStates, listAgents } = answerRegistry([]);
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  spies.push(listAgents, listAgentStates, createComment);
+  const view = draw(row("comment", "c-agent"));
+  try {
+    await user.click(await screen.findByRole("textbox", { name: "Reply" }));
+    await user.paste("Ship it.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      delivery: "btw",
+      mentions: [{ target }],
+      reply_to: "c-agent",
+    });
   } finally {
     view.unmount();
   }

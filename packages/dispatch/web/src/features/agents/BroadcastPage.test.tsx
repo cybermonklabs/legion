@@ -1,5 +1,4 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -22,6 +21,7 @@ import type {
   MessageDelivery,
   UserAgentStates,
 } from "../../api/types";
+import { retryGuidance } from "../conversation/delivery";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
@@ -265,7 +265,7 @@ test("a pending attempt nobody is carrying offers a same-mode retry and no mode 
       within(row).getByText(
         (_, element) =>
           element?.textContent ===
-          "Nobody is carrying this send. Retry uses Send again, which cannot deliver it twice unless the session restarted since it was sent."
+          `Nobody is carrying this send. Retry uses Send again. ${retryGuidance}`
       )
     ).toBeTruthy();
     const user = userEvent.setup();
@@ -305,22 +305,6 @@ test("a stranded recipient's Retry keeps the keyboard focus while its retry is o
   }
 });
 
-test("a stranded send older than the duplicate window is not promised a single delivery", async () => {
-  const aged = attempt({
-    created_at: new Date(Date.now() - DELIVERY_DUPLICATE_WINDOW_MS - 60_000).toISOString(),
-  });
-  const page = renderBroadcast(broadcast([aged]));
-  try {
-    const row = await screen.findByRole("article", { name: "Planner" });
-    expect(within(row).queryByText(/cannot deliver it twice/)).not.toBeInTheDocument();
-    expect(within(row).getByText(/may deliver it twice/)).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
 test("a failed attempt offers the same-mode retry and the mode changes", async () => {
   const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
   const page = renderBroadcast(broadcast([failed]));
@@ -329,7 +313,7 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
     const buttons = within(row)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(buttons).toEqual(["Retry", "Use BTW instead"]);
+    expect(buttons).toEqual(["Retry", "Use Aside instead", "Use BTW instead"]);
   } finally {
     page.view.unmount();
     page.restore();
@@ -338,6 +322,7 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
 
 test.each([
   ["Retry", "steer", "failed"],
+  ["Use Aside instead", "steer", "failed"],
   ["Use BTW instead", "steer", "failed"],
   ["Use Send instead", "btw", "failed"],
   ["Retry", "steer", "pending"],

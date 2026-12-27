@@ -2127,8 +2127,8 @@
         "attempt": 1,
         "delivery": "steer",
         "session_id": "s-message-retried",
-        "envelope_id": null,
-        "duplicate": true,
+        "envelope_id": "envelope-s-message-retried-1",
+        "duplicate": false,
         "state": "sent",
         "error": null,
         "reply_id": null,
@@ -2167,8 +2167,8 @@
         "attempt": 1,
         "delivery": "steer",
         "session_id": "s-message-retried",
-        "envelope_id": null,
-        "duplicate": true,
+        "envelope_id": "envelope-s-message-retried-1",
+        "duplicate": false,
         "state": "sent",
         "error": null,
         "reply_id": null,
@@ -2214,7 +2214,6 @@
           "target": "session:s-message-retried",
           "attempt": 1,
           "delivery": "steer",
-          "duplicate": true,
           "message_id": "00000000-0000-4000-8000-000000000001",
           "session_id": "s-message-retried"
         }
@@ -2483,7 +2482,6 @@
       "artifact_id": null,
       "direct_session_id": null,
       "broadcast_id": null,
-      "send_key_form": "comment",
       "author": {
         "kind": "user",
         "id": "alice",
@@ -2577,7 +2575,6 @@
       "resolved_by": null,
       "broadcast_id": null,
       "artifact_name": "",
-      "send_key_form": "comment",
       "thread_logins": [
         "alice"
       ],
@@ -2621,7 +2618,6 @@
       "resolved_by": null,
       "broadcast_id": null,
       "artifact_name": "",
-      "send_key_form": "comment",
       "thread_logins": [
         "alice"
       ],
@@ -2637,7 +2633,6 @@
       "artifact_id": null,
       "direct_session_id": null,
       "broadcast_id": null,
-      "send_key_form": "comment",
       "author": {
         "kind": "user",
         "id": "alice",

@@ -320,8 +320,9 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 					t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
 				}
 			} else {
-				want = readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil).rows
-				got = pageRowsAsMain(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
+				wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
+				gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
+				want, got = wantAnswer.rows, gotAnswer.uncapped
 				if !slices.Equal(got, want) {
 					t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
 				}
@@ -394,27 +395,6 @@ func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store
 			return err
 		}
 		read = append(read, fmt.Sprint(values...))
-		return nil
-	})
-	return read
-}
-
-func pageRowsAsMain(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) []string {
-	t.Helper()
-	read := []string{}
-	runSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
-		values, err := row.Values()
-		if err != nil {
-			return err
-		}
-		fields := row.FieldDescriptions()
-		kept := make([]any, 0, len(values))
-		for at := range len(values) - 1 {
-			if !slices.Contains(searchPageAddedColumns, fields[at].Name) {
-				kept = append(kept, values[at])
-			}
-		}
-		read = append(read, fmt.Sprint(kept...))
 		return nil
 	})
 	return read

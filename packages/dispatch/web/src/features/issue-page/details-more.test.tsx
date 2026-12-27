@@ -54,7 +54,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { keptForRoleWait, queuedWait, safeRetryGuidance } from "../conversation/delivery";
+import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -1699,7 +1699,7 @@ function attempt(target: string, over: Partial<CommentDelivery>): CommentDeliver
   };
 }
 
-test("a delivery that could not reach its agent reads Not delivered with Retry, and a queued one names its wait", async () => {
+test("a delivery that could not reach its agent reads Not delivered with Retry, however old, and a queued one names its wait", async () => {
   const mentioned = bobsComment("comment-2", {
     deliveries: [
       attempt("session:planner", { error: "no live session planner", state: "failed" }),
@@ -1746,7 +1746,7 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     expect(failed.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
     expect(retryOf(failed)).not.toBeNull();
     expect(old.textContent).toContain(DELIVERY_STATE_WORDS.failed);
-    expect(retryOf(old)).toBeNull();
+    expect(retryOf(old)).not.toBeNull();
     const reviewer = queued.querySelector('[data-agent-name="reviewer"]')?.textContent;
     expect(queued.textContent).toContain(`Queued: ${reviewer} ${queuedWait}`);
     expect(queued.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
@@ -1790,19 +1790,19 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   }
 });
 
-test("the facts of a comment word each mention's Retry and offer its other modes by the comment's key form, until its agent has the post", async () => {
+test("the facts of a comment say what each mention's Retry is and offer its other modes, until its agent has the post", async () => {
   const deliveries = [
     attempt("session:planner", { error: "no live session planner", state: "failed" }),
     attempt("session:planner", { attempt: 2, error: RECEIPT_TIMEOUT_CAUSE, state: "failed" }),
     attempt("role:reviewer", { delivery: "steer", state: "queued" }),
     attempt("session:tester", {}),
   ];
-  const formed = bobsComment("comment-2", { deliveries, send_key_form: "comment" });
+  const mentioning = bobsComment("comment-2", { deliveries });
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
     async (_id, target, delivery) => attempt(target ?? "", { attempt: 3, delivery })
   );
-  const listComments = spyOn(api, "listComments").mockResolvedValue([formed]);
-  const facts = drawCommentFacts(formed);
+  const listComments = spyOn(api, "listComments").mockResolvedValue([mentioning]);
+  const facts = drawCommentFacts(mentioning);
   const rows = () =>
     [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) => ({
       buttons: within(row)
@@ -1815,26 +1815,19 @@ test("the facts of a comment word each mention's Retry and offer its other modes
     await facts.landed();
     expect(buttons()).toEqual([
       [],
-      [CONTROL_LABELS.retry, "Use Send instead"],
-      ["Use BTW instead"],
-      ["Use Send instead"],
+      [CONTROL_LABELS.retry, "Use Aside instead", "Use Send instead"],
+      ["Use Aside instead", "Use BTW instead"],
+      ["Use Aside instead", "Use Send instead"],
     ]);
-    expect(rows()[1]?.text).toContain(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE));
+    expect(rows()[1]?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
 
     facts.read(
-      formed,
+      mentioning,
       bobsComment("comment-3", { author: { id: "tester", kind: "session" }, reply_to: "comment-2" })
     );
     expect(buttons().at(-1), "an answered mention offers a mode").toEqual([]);
 
-    const { send_key_form: _, ...earlierBuilds } = formed;
-    for (const unformed of [{ ...formed, send_key_form: null }, earlierBuilds as Comment]) {
-      facts.read(unformed);
-      expect(buttons()).toEqual([[CONTROL_LABELS.retry], [CONTROL_LABELS.retry], [], []]);
-      expect(rows()[1]?.text).toContain(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE));
-    }
-
-    facts.read(formed);
+    facts.read(mentioning);
     await userEvent.click(screen.getByRole("button", { name: "Use BTW instead" }));
     await waitFor(() =>
       expect(createCommentDelivery).toHaveBeenCalledWith(

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A Retry of a comment, a direct post or an old message, by a person or a session, always opens a new
+  attempt with a number and a send key of its own, also in the same mode and also while an earlier
+  attempt still waits. So the agent can see the same post again, with a higher attempt number. The
+  earlier attempt stays pending behind the new one, and is recorded `failed` without a send once the
+  new one was delivered. Before, a Retry in the same mode took a waiting attempt over or repeated its
+  key, and the listener dropped it where the first send had landed.
+
+  The web app offers Retry on every failed attempt and the other delivery modes, Aside among them, on
+  every post, and says beside them that a Retry is a new request.
+time: 2026-12-27T19:30:00Z
+custom:
+    Issue: INFRA-9373

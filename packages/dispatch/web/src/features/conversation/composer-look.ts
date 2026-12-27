@@ -69,7 +69,7 @@ export function composerPillsDraft(compact: boolean, outlined: boolean, body: st
   return compact || outlined ? "" : body;
 }
 
-type DeliveryWords = Pick<ComposerWords["delivery"], "unsupported">;
+type DeliveryWords = Pick<ComposerWords["delivery"], "plain" | "unsupported">;
 
 export function composerWords(
   answers:

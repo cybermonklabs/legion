@@ -124,8 +124,7 @@ func requireDirectPostFrame(t *testing.T, what, post, session string, reply bool
 }
 
 // TestADirectPostFrameCarriesOnlyItsKeys: a direct post's frame, a reply's in its conversation and
-// a broadcast copy's, at its first send, at a Retry and at a keyed repeat of that send (a second
-// Retry in the same mode, which goes under the key of the first), holds in its payload exactly the
+// a broadcast copy's, at its first send and at each of two Retries, holds in its payload exactly the
 // keys a direct post's frame holds, and keeps the header of the post's stored comment.created.
 // Production change that fails it: a relay that builds the frame with mentionFrameEvent, which
 // replays the stored event whole, anchor, turn and thread_logins among its keys.
@@ -157,7 +156,7 @@ func TestADirectPostFrameCarriesOnlyItsKeys(t *testing.T) {
 				frames := rig.framesOf(t, post.id)
 				return frames, len(frames) == 3
 			})
-			for index, what := range []string{"the first send", "a Retry", "a keyed repeat"} {
+			for index, what := range []string{"the first send", "a Retry", "a second Retry"} {
 				requireDirectPostFrame(t, what, post.id, "s-alpha", post.reply, index+1, frames[index])
 				requireStoredHeader(t, rig, what, post.id, frames[index])
 			}

@@ -129,7 +129,7 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 
 	relaySeededIntents(t, served, database, stranded.ID)
 
-	want := resumeSend{key: model.CommentMentionIdempotencyKey(stranded.ID, "session:s1", "steer"), target: "s1", urgency: "high"}
+	want := resumeSend{key: model.CommentMentionIdempotencyKey(stranded.ID, "session:s1", "steer", 1), target: "s1", urgency: "high"}
 	if sends := listener.answered(); len(sends) != 1 || sends[0] != want {
 		t.Fatalf("the relay sent %#v, want exactly %#v: the urgency the attempt recorded", sends, want)
 	}
@@ -138,12 +138,9 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	}
 }
 
-// A person's Retry in the same mode, once the claim on a stranded attempt has lapsed, resumes that
-// attempt under its own number and key - the send the delivery sweep would have made - so it must
-// carry the urgency the attempt recorded, as the sweep's does. A Retry that opens an attempt of
-// its own instead - in another mode, or beside a sender still holding the stranded one - is a new
-// send of the person's, which asked for no urgency.
-func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *testing.T) {
+// A person's Retry is a new send of the person's, which asked for no urgency, whatever urgency the
+// attempt before it recorded and whether or not that one still waits.
+func TestARetryOfAnUrgentAttemptCarriesNoUrgency(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, relay: true})
@@ -154,32 +151,10 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 			"body": body, "target": "session:s1", "delivery": "steer", "urgency": "high",
 		}, "alice")
 	}
-	for _, test := range []struct {
-		name, claimed, delivery string
-		wantAttempt             int
-		wantSend                func(model.Message) resumeSend
-	}{
-		{
-			name: "a same-mode Retry of a lapsed attempt resumes it", claimed: "'2 minutes'", delivery: "steer",
-			wantAttempt: 1,
-			wantSend: func(m model.Message) resumeSend {
-				return resumeSend{key: model.CommentMentionIdempotencyKey(m.ID, "session:s1", "steer"), target: "s1", urgency: "high"}
-			},
-		},
-		{
-			name: "a Retry in another mode opens a new attempt", claimed: "'2 minutes'", delivery: "btw",
-			wantAttempt: 2,
-			wantSend: func(m model.Message) resumeSend {
-				return resumeSend{key: model.CommentMentionIdempotencyKey(m.ID, "session:s1", "btw"), target: "s1"}
-			},
-		},
-		{
-			name: "a Retry beside a live claim opens a new attempt", claimed: "'0 seconds'", delivery: "steer",
-			wantAttempt: 2,
-			wantSend: func(m model.Message) resumeSend {
-				return resumeSend{key: model.CommentMentionIdempotencyKey(m.ID, "session:s1", "steer"), target: "s1"}
-			},
-		},
+	for _, test := range []struct{ name, claimed, delivery string }{
+		{name: "a Retry over an attempt whose claim lapsed", claimed: "'2 minutes'", delivery: "steer"},
+		{name: "a Retry in another mode", claimed: "'2 minutes'", delivery: "btw"},
+		{name: "a Retry beside a live claim", claimed: "'0 seconds'", delivery: "steer"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			message := urgent(test.name)
@@ -193,13 +168,13 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 				t.Fatalf("retry: status=%d body=%s", retry.Code, retry.Body.String())
 			}
 			wakeTheRelay(t, database)
-			if attempt := decodeBody[model.MessageDelivery](t, retry); attempt.Attempt != test.wantAttempt {
-				t.Fatalf("retry = attempt %d, want attempt %d", attempt.Attempt, test.wantAttempt)
+			if attempt := decodeBody[model.MessageDelivery](t, retry); attempt.Attempt != 2 {
+				t.Fatalf("retry = attempt %d, want attempt 2", attempt.Attempt)
 			}
-			if state := awaitAttemptSettled(t, database, message.ID, "", test.wantAttempt); state != "sent" {
-				t.Fatalf("retry = attempt %d %s, want attempt %d sent", test.wantAttempt, state, test.wantAttempt)
+			if state := awaitAttemptSettled(t, database, message.ID, "", 2); state != "sent" {
+				t.Fatalf("retry = attempt 2 %s, want it sent", state)
 			}
-			want := test.wantSend(message)
+			want := resumeSend{key: model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer", 2), target: "s1"}
 			if sends := listener.answered(); len(sends) != 1 || sends[0] != want {
 				t.Fatalf("retry sent %#v, want exactly %#v", sends, want)
 			}

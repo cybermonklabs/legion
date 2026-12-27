@@ -238,12 +238,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	const catalogOnlyColumn = "a catalog-only ADD COLUMN, nullable or with a constant default, that writes no row, " +
 		"under lock_timeout = '500ms', so it waits at most 500 ms behind a long read and the runner retries it"
 	acceptedHeldLocks := map[string]map[string]string{
-		"20261227165958_comments_send_key_form": {"comments": catalogOnlyColumn},
-		"20261227170000_comments_direct_posts":  {"comments": catalogOnlyColumn},
-		"20261227170016_comments_moved":         {"comments": catalogOnlyColumn},
-	}
-	wantAboveAccessRead["20261227165958_comments_send_key_form"] = map[string][]string{
-		"comments": {"AccessExclusiveLock"},
+		"20261227170000_comments_direct_posts": {"comments": catalogOnlyColumn},
+		"20261227170016_comments_moved":        {"comments": catalogOnlyColumn},
 	}
 	wantAboveAccessRead["20261227170000_comments_direct_posts"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},

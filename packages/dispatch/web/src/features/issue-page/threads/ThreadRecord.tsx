@@ -68,10 +68,11 @@ function threadMention(
   thread: readonly ThreadRecord[]
 ): ReplyTarget["thread"] {
   if (record.kind !== "comment") return undefined;
-  const root = [record, ...thread]
-    .flatMap((one) => (one.kind === "comment" ? [one.root, ...one.replies] : []))
-    .find((post) => post.id === record.thread);
-  return root === undefined ? undefined : agentThreadOf(root);
+  const posts = [record, ...thread].flatMap((one) =>
+    one.kind === "comment" ? [one.root, ...one.replies] : []
+  );
+  const root = posts.find((post) => post.id === record.thread);
+  return root === undefined ? undefined : agentThreadOf(root, posts);
 }
 
 type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };

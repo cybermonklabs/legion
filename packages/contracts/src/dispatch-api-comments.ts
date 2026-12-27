@@ -88,7 +88,6 @@ export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => (
   artifact_id: z.string().nullable().optional(),
   direct_session_id: z.string().nullish(),
   broadcast_id: z.string().nullish(),
-  send_key_form: z.enum(["message", "comment"]).nullish(),
   author: ActorSchema,
   body: z.string(),
   anchor: AnchorSchema.nullable(),
@@ -111,12 +110,14 @@ export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => (
 
 /**
  * A comment as a read gives it. `added_at` of a mention is the time of the edit that added it,
- * absent on one the comment was written with; no event and no frame carries it.
+ * absent on one the comment was written with. `moved` is true on a comment that was a message: a
+ * reply in its thread goes to the mentions it was written with. No event and no frame carries either.
  */
 export const CommentSchema = /* @__PURE__ */ lazySchema("CommentSchema", () =>
   z
     .strictObject({
       ...commentFields,
+      moved: z.boolean().optional(),
       mentions: z.array(
         z.strictObject({ ...commentMentionFields, added_at: z.string().optional() }).readonly()
       ),

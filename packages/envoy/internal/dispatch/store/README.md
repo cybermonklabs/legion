@@ -696,6 +696,7 @@ Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vecto
 **Every stored message is a comment with the same id, and a bridge carries what the build before release 1 writes to a message.**
 The build before release 1 writes messages, beside release 1 during a rollout and after a rollback.
 Release 1 reads and writes comments alone.
+The keys that a comment's sends go under come from its mention and the attempt's number alone (`model.CommentMentionIdempotencyKey`), whether the comment was a message or not.
 Migration `20261227170104_message_bridge` holds every function and trigger that knows both.
 `message_comments_make` makes the comment of a message, whole and with its thread, under the message's id, and marks it `comments.moved`.
 The copy calls it for the messages already stored, and each trigger calls it for a message that has no comment yet.
@@ -715,8 +716,6 @@ Where both builds open an attempt under one number at one moment, the unique key
 
 The bridge sets the transaction-local setting `dispatch.mirroring` to `on` while it makes a comment, so the comment's triggers owe nothing the message did not owe (`20261227170021`) and count no reply twice (`20261227170022`), and while it writes an attempt, so the other side's trigger writes nothing back.
 Each function names every table, function and type by its schema, since a data-only restore runs the triggers of the rows it writes with an empty `search_path`.
-`comments.send_key_form` says which keys the sends of a comment's attempts go under: `message` on a comment made from a message, on one a message route wrote and on one with no issue and no document, `comment` by default on every other comment written since the column stands, and null on one written before it.
-`comments_send_key_form_check` refuses the comment form on a comment with no issue and no document, and no write changes a form that is set.
 
 The copy of the moved posts (`store.CopyMovedPosts`, `moved_posts_copy.go`) is the release pass `moved-posts-copy`, the first that `envoy-dispatch migrate` or a step-off boot runs after every migration.
 It makes the comment of each message in id order, then has each shared record that names a message name its comment: the posts of a going request, the question of a rewrite and the answer of a word question.

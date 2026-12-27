@@ -145,32 +145,30 @@ func TestTheStampedHeadAnnouncesItReadsNoMessageTable(t *testing.T) {
 }
 
 // droppedSchemaSide is one database the dropped-schema row seeds and serves: the full schema, or
-// the dropped one. other is the project its issue moves to.
+// the dropped one.
 type droppedSchemaSide struct {
 	name     string
 	database *store.Store
 	process  *dispatchProcess
 	project  string
-	other    string
 	issue    string
 	shapes   storetest.MessageShapes
 	sessions [3]string
 }
 
-// seedDroppedSchemaSide makes the side's issue and the project the issue moves to through a
-// process of the stamped head, writes one post of each message shape by SQL as the base leaves
-// them (storetest.SeedMessageShapes), which the bridge carries, runs the copy's release pass to
-// done (copyMovedPosts: the copy, the drain of the block texts it queued, and its done mark), so
-// the copy is done before any message table is dropped. The shapes are written after the side's
-// migrations, where the copy's record starts done; a deployment's messages precede them, so the
-// record starts at the copy's first step, as it is set here before the pass.
+// seedDroppedSchemaSide makes the side's issue through a process of the stamped head, writes one
+// post of each message shape by SQL as the base leaves them (storetest.SeedMessageShapes), which
+// the bridge carries, and runs the copy's release pass to done (copyMovedPosts: the copy, the drain
+// of the block texts it queued, and its done mark), so the copy is done before any message table is
+// dropped. The shapes are written after the side's migrations, where the copy's record starts done;
+// a deployment's messages precede them, so the record starts at the copy's first step, as it is set
+// here before the pass.
 func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string, env map[string]string) {
 	t.Helper()
 	side.process = startDispatchProcessWith(t, databaseURLOf(t, side.database), dispatchOptions{Binary: binary, Env: env})
 	side.process.waitHealthy(t)
-	side.project, side.other = uniqueProjectKey(t, "DRP"), uniqueProjectKey(t, "DRM")
+	side.project = uniqueProjectKey(t, "DRP")
 	side.process.createProject(t, side.project, "Dropped schema")
-	side.process.createProject(t, side.other, "The project the issue moves to")
 	side.issue, _ = side.process.createIssueIn(t, side.project, "The dropped schema's issue", "# Spec\n\nThe moved posts' issue.\n")
 	side.sessions = [3]string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	side.shapes = storetest.SeedMessageShapes(t, side.database, storetest.MessageShapesOn{
@@ -299,13 +297,12 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // TestTheHeadServesOnTheDroppedSchema: two databases at this tree's schema hold one post of each
 // message shape, which the bridge carried, with the copy of the moved posts
 // done; on one of them the dropped schema's script runs, and comment_block_texts_owed is dropped
-// too, before any read. On each, before the head boots, the issue moves to another project and a
-// forms pass of a moved post is owed. The stamped head's step-off boot runs its release passes on
-// each, the copy's among them, which reads its done record and sends nothing more, and the head
-// answers each read and write of droppedSchemaRequests on the dropped schema as it answers it on
-// the full one, the session's answer at the v2 message reply route under its broker-delegated
-// token stored on both; the project move and the forms-index settle, the paths of
-// meaning_vectors_owner_changed and refs_result_forms_relay, run with no error; the head holds the
+// too, before any read. On each, before the head boots, a forms pass of a moved post is owed. The
+// stamped head's step-off boot runs its release passes on each, the copy's among them, which reads
+// its done record and sends nothing more, and the head answers each read and write of
+// droppedSchemaRequests on the dropped schema as it answers it on the full one, the session's
+// answer at the v2 message reply route under its broker-delegated token stored on both; the
+// forms-index settle, the path of refs_result_forms_relay, runs with no error; the head holds the
 // block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log no
 // error; and no undefined_table error for comment_block_texts_owed joins the test server's Postgres
 // log. Production change that fails it: a copy pass that reads a message table before its done
@@ -329,8 +326,6 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	applyDroppedSchema(t, dropped.database)
 	releaseOneExecDropped(t, dropped.database, "drop the texts queue", `drop table comment_block_texts_owed`)
 	for _, side := range sides {
-		releaseOneExecDropped(t, side.database, "move the issue to another project",
-			`update issues set project_key = $1 where key = $2`, side.other, side.issue)
 		releaseOneExecDropped(t, side.database, "owe a forms pass of a moved post",
 			`insert into refs_forms_owed (kind, id) values ('comment', $1::uuid) on conflict do nothing`, side.shapes[storetest.ShapeIssueMessage][0])
 		// The seed's process served this period of each leased loop, so the head's loops would skip

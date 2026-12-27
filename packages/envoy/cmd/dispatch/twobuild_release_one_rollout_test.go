@@ -361,6 +361,8 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 		requireReleaseOneDeliveredOnce(t, roll, posts[name], s, releaseOneOnTime, "the "+name+" message")
 	}
 	overtaken, waiting, raced := posts["overtaken"], posts["waiting"], posts["raced"]
+	// Each message was written in steer, the mode that release 1's key of its attempt 2 names.
+	retryKey := func(post string) string { return model.CommentMentionIdempotencyKey(post, target, "steer", 2) }
 
 	for _, post := range []string{overtaken, waiting} {
 		if number := releaseOneRetry(t, head, post, target, "aside"); number != 2 {
@@ -380,7 +382,7 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 			t.Errorf("while the base held the publisher release 1's attempt 2 of %s became %+v, want it pending", post, attempt)
 		}
 		for _, send := range roll.listener.sendsOf(post, "") {
-			if strings.HasPrefix(send.key, post+":aside") {
+			if send.key == retryKey(post) {
 				t.Errorf("while the base held the publisher release 1's attempt 2 of %s was sent: %+v", post, send)
 			}
 		}
@@ -405,8 +407,8 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 	stop(t, base)
 	awaitReleaseOnePublisher(t, head, "release 1")
 	sent := roll.listener.awaitSends(t, waiting, 2, releaseOneRelayWait, "release 1's attempt that waited")
-	if last := sent[len(sent)-1]; last.sender != releaseOneHeadSender || !strings.HasPrefix(last.key, waiting+":aside") {
-		t.Errorf("the attempt of %s that waited was sent by %s under %s, want release 1 in aside", waiting, last.sender, last.key)
+	if last := sent[len(sent)-1]; last.sender != releaseOneHeadSender || last.key != retryKey(waiting) {
+		t.Errorf("the attempt of %s that waited was sent by %s under %s, want release 1 under %s", waiting, last.sender, last.key, retryKey(waiting))
 	}
 	settled := awaitReleaseOneAttempt(t, roll.database, overtaken, 2, "release 1 to settle its overtaken attempt",
 		func(a releaseOneAttempt) bool { return a.State != model.DeliveryStatePending })
@@ -414,7 +416,7 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 		t.Errorf("release 1 settled the overtaken attempt of %s %+v, want failed", overtaken, settled)
 	}
 	for _, send := range roll.listener.sendsOf(overtaken, "") {
-		if strings.HasPrefix(send.key, overtaken+":aside") {
+		if send.key == retryKey(overtaken) {
 			t.Errorf("release 1 sent the overtaken attempt of %s: %+v", overtaken, send)
 		}
 	}

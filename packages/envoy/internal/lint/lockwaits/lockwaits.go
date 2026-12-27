@@ -264,8 +264,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
 		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
 	"internal/dispatch/api/comment_delivery.go": {
-		"answerCommentDelivery":       {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
-		"claimCommentDeliveryAttempt": {{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer}}},
+		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/direct_post_take.go": {
 		"takeCommentDeliveryLocked": {{"where comment_id = $1 and attempt = $2 and ($4::text is null or target = $4) order by target = 'session:' || $3::text desc, target limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going.go": {

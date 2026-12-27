@@ -38,7 +38,7 @@ import {
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
-import { compositionPlan, useBroadcastComposition } from "../agents/broadcast-composition";
+import { compositionDelivery, useBroadcastComposition } from "../agents/broadcast-composition";
 import { type BroadcastPlan, composedBroadcast } from "../agents/broadcast-plan";
 import { type BroadcastSend, broadcastWrite } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
@@ -119,13 +119,6 @@ function mentionLimitRefusal(count: number): string | null {
   return count > MAX_COMMENT_MENTIONS
     ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
     : null;
-}
-
-function recipientsCommentRefusal(body: string, mentions: readonly string[]): string | null {
-  const plan = deliveryPlan(body, "steer");
-  const refusal = commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
-  if (refusal !== undefined) return refusal;
-  return mentionLimitRefusal(new Set([...draftParties(plan.body).targets, ...mentions]).size);
 }
 
 function refusalWords(
@@ -376,11 +369,12 @@ export function ComposeDialogBody({ onClose }: { onClose: () => void }): ReactNo
   }, [sent]);
 
   const selected = composition.selected;
+  const delivery = compositionDelivery(composition, agents);
   const commentOwner = issueKey === "" ? undefined : { issueKey, kind: "issue" as const };
   const recipientMentions = recipients.map((sessionId) => `session:${sessionId}`);
   const commentRefusal =
     commentOwner !== undefined && recipients.length > 1
-      ? recipientsCommentRefusal(body, recipientMentions)
+      ? mentionLimitRefusal(new Set([...draftParties(body).targets, ...recipientMentions]).size)
       : undefined;
 
   const stateOf = (sessionId: string): RecipientState => {
@@ -440,7 +434,8 @@ export function ComposeDialogBody({ onClose }: { onClose: () => void }): ReactNo
       return;
     }
     const prior = refusedComment.current;
-    const request = requestFor(prior?.request, prior?.error, {
+    const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
+    const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
       draft: { body, replacement: "" },
@@ -448,7 +443,8 @@ export function ComposeDialogBody({ onClose }: { onClose: () => void }): ReactNo
       kind: "comment",
       mentions: recipientMentions,
       owner: commentOwner,
-      plainDelivery: "steer",
+      pickedDelivery: delivery,
+      plainDelivery: delivery,
       replyTo: null,
     });
     beginSend(request.sendKey);
@@ -555,6 +551,7 @@ export function ComposeDialogBody({ onClose }: { onClose: () => void }): ReactNo
         <BroadcastComposer
           agents={agents}
           body={body}
+          delivery={delivery}
           fieldRef={composition.field}
           held={out !== null}
           issuePicker={
@@ -570,9 +567,10 @@ export function ComposeDialogBody({ onClose }: { onClose: () => void }): ReactNo
             commentOwner === undefined || commentRefusal === undefined
               ? {
                   composed: composedBroadcast(
-                    { ...composition, ...compositionPlan(composition) },
+                    { ...composition, delivery },
                     { agents, current, refilling }
                   ),
+                  defaulted: composition.delivery === null,
                   kind: "broadcast",
                   onSend: sendBroadcast,
                 }
@@ -584,6 +582,7 @@ export function ComposeDialogBody({ onClose }: { onClose: () => void }): ReactNo
                 }
           }
           onBody={setBody}
+          onDelivery={composition.setDelivery}
           onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
         />

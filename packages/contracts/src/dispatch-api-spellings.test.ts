@@ -68,9 +68,22 @@ const SPELLED_TWICE = Object.entries(SCHEMAS)
   })
   .sort((left, right) => left.name.localeCompare(right.name));
 
+// Only a delete answers the contract's `Comment`. Every read answers `CommentWithTrees`, whose
+// members beyond it these are.
+const READ_OF_A_COMMENT = ["moved"];
+
+const BUS_ONLY: Record<string, readonly string[]> = {
+  Ask: ["issue", "document", "last_reply"],
+  Comment: READ_OF_A_COMMENT,
+};
+
+test("a comment's read declares each field that a delete's answer leaves out", () => {
+  expect(declaredFields("CommentWithTrees")).toEqual(expect.arrayContaining(READ_OF_A_COMMENT));
+});
+
 describe("a shape spelled twice knows the same fields in both spellings", () => {
   for (const { name, declaredName, schema } of SPELLED_TWICE) {
-    const busOnly = name === "Ask" ? ["issue", "document", "last_reply"] : [];
+    const busOnly = BUS_ONLY[name] ?? [];
     const documentOnly = name === "Ask" ? ["waiting_on_person"] : [];
     // If this test fails because it is brittle, delete it.
     test(name, () => {

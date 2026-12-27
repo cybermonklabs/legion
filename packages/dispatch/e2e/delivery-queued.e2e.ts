@@ -16,6 +16,7 @@ import {
   setSessionStopped,
 } from "./agents";
 import { createIssue, createMessage, createProject, queuedEnvelopesOf } from "./api";
+import { listTrigger, pickFromList } from "./filters";
 import { pickReference } from "./ref-picker";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -140,6 +141,7 @@ test("a broadcast keeps a session that stopped after it was ticked, and queues f
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
 
     await setSessionStopped(observer.session_id, true);
@@ -189,6 +191,7 @@ test("the broadcast strip counts a queued copy rather than calling the broadcast
       for (const title of ["Planner", "Observer"]) {
         await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
       }
+      await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     };
 
     const refusal = await refuseBroadcasts(page);
@@ -248,7 +251,7 @@ test("a message to a session Envoy does not know is queued by Dispatch itself, w
     const queued = await queuedEnvelopesOf(message.id);
     expect(queued).toEqual([
       expect.objectContaining({
-        dedupe_key: `agent.${planner.session_id}.${message.id}:steer`,
+        dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
         source: "dispatch",
         subject: `notifications.agent.${planner.session_id}`,
       }),
