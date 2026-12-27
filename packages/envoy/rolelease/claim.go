@@ -44,7 +44,7 @@ func (r RoleRecord) write(kind WriteKind, next Lease) (*Batch, error) {
 }
 
 func (r RoleRecord) with(active *Active) Lease {
-	return Lease{Generation: r.Lease.Generation, Role: r.Lease.Role, Active: active}
+	return Lease{Generation: r.Lease.Generation, Role: r.Lease.Role, Active: active, Undecided: r.Lease.Undecided}
 }
 
 func (a *Active) clone() *Active {
@@ -188,7 +188,8 @@ const (
 	ClaimHard ClaimMode = "hard"
 )
 
-// ClaimRequest is one claim of a role by a process of a session from one of its contexts.
+// ClaimRequest is one claim of a role by a process of a session from one of its contexts. Scope is what
+// the context's authenticated claim showed, which its id covers and the lease records.
 // Projects are the verified effective projects of the claimant's context scope: they must hold
 // the role's project, and they bound the projects that the answer names. Predecessor is the
 // session that a soft claim names as its predecessor. Coordinator reports that the claimant's
@@ -200,6 +201,7 @@ type ClaimRequest struct {
 	Session            string
 	ClientInstanceID   string
 	Context            string
+	Scope              HolderScope
 	Projects           []string
 	Mode               ClaimMode
 	Predecessor        string
@@ -220,7 +222,14 @@ func (req ClaimRequest) check() error {
 	case req.Mode != ClaimSoft && req.Mode != ClaimHard:
 		return fmt.Errorf("%w: %q is no claim mode", ErrInvalidRequest, req.Mode)
 	}
+	if err := req.Scope.check(req.Session, req.Context); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
 	return nil
+}
+
+func (req ClaimRequest) holder(now time.Time) *Holder {
+	return &Holder{Session: req.Session, ClientInstanceID: req.ClientInstanceID, LivePushContext: req.Context, Context: &req.Scope, ClaimedAt: RecordTime(now)}
 }
 
 func (req ClaimRequest) conditionHolds(a *Active) bool {
@@ -349,7 +358,7 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 	}
 	h := a.Holder
 	take := func() (ClaimDecision, error) {
-		next, err := r.changedHolder(&Holder{Session: req.Session, ClientInstanceID: req.ClientInstanceID, LivePushContext: req.Context, ClaimedAt: RecordTime(now)}, req.Coordinator)
+		next, err := r.changedHolder(req.holder(now), req.Coordinator)
 		if err != nil {
 			return ClaimDecision{}, err
 		}
@@ -373,7 +382,7 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 			}
 		}
 		moved := r.Lease.Active.clone()
-		moved.Holder = &Holder{Session: h.Session, ClientInstanceID: h.ClientInstanceID, LivePushContext: req.Context, ClaimedAt: RecordTime(now)}
+		moved.Holder = req.holder(now)
 		if !req.Coordinator {
 			moved.LegacyConservative = true
 		}

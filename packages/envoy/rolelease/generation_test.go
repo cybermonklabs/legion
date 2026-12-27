@@ -554,12 +554,11 @@ func atGeneration(a *rolelease.Active, generation uint64) *rolelease.Active {
 
 func fullActive(generation uint64) *rolelease.Active {
 	pair := leasetest.Pair(generation, 41)
+	holder := clHolder(recSession, "proc-1", 1, time.Time(leaseTime(1)))
+	holder.HandBack = &rolelease.HandBack{AgeBase: leaseTime(2)}
 	return &rolelease.Active{
-		Holder: &rolelease.Holder{
-			Session: recSession, ClientInstanceID: "proc-1", LivePushContext: keyHash64,
-			ClaimedAt: leaseTime(1), HandBack: &rolelease.HandBack{AgeBase: leaseTime(2)},
-		},
-		Pair: pair, Side: rolelease.SideRoleService, SideSeq: 3,
+		Holder: &holder,
+		Pair:   pair, Side: rolelease.SideRoleService, SideSeq: 3,
 		AdapterCut:         &rolelease.AdapterCut{Barrier: rolelease.StreamPosition{StreamID: leaseStream, Sequence: 900}},
 		LegacyConservative: true,
 		PendingBoundary:    &rolelease.PendingBoundary{ID: keyHash32, Phase: rolelease.BoundaryCaptured, Captured: &rolelease.StreamPosition{StreamID: leaseStream, Sequence: 880}},
@@ -614,6 +613,26 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 			return plan, err
 		}
 	})
+	editsLeases := func(edit func(lease *rolelease.Lease) (keep bool)) moveSteps {
+		return realMove.with(func(s *moveSteps) {
+			s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
+				plan, err := rcMoveCopy(copy, movingAck, listing, at)
+				plan.Batches = slices.DeleteFunc(plan.Batches, func(batch rolelease.Batch) bool {
+					lease, err := rolelease.DecodeLease(batch.Ops[0].Key, batch.Ops[0].Value)
+					if err != nil {
+						return false
+					}
+					if !edit(&lease) {
+						return true
+					}
+					batch.Ops[0].Value, err = rolelease.EncodeLease(lease)
+					return err != nil
+				})
+				return plan, err
+			}
+		})
+	}
+	mark := rolelease.Undecided{StreamID: s3MailboxStream, Sequence: 88}
 	type world struct {
 		b   *leasetest.Bucket
 		obj *leasetest.GenerationObject
@@ -622,12 +641,16 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 	setup := func(s moveSteps) (world, error) {
 		b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 		putComplete(t, b, from, 2)
+		closing, err := rolelease.EncodeRebuiltClosed(rolelease.RebuiltClosed{Generation: to})
+		putValue(t, b, rolelease.RebuiltClosedKey, closing, err)
+		putLease(t, b, rolelease.Lease{Generation: from, Role: "INFRA.planner", Undecided: &mark})
+		putLease(t, b, rolelease.Lease{Generation: from, Role: "INFRA.writer", Active: heldActive(from, 7, 10), Undecided: &mark})
 		putStamp(t, b, rolelease.ServingStamp(from, "11", leaseNonce, testStreams))
 		held := fullActive(from)
 		putLease(t, b, rolelease.Lease{Generation: from, Role: recRole, Active: held})
 		pending := vacantActive(from)
 		pending.Holder = actHolder()
-		pending.Holder.LivePushContext, pending.Holder.ClaimedAt = rolelease.UnknownContext, leaseTime(1)
+		pending.Holder.LivePushContext, pending.Holder.Context, pending.Holder.ClaimedAt = rolelease.UnknownContext, nil, leaseTime(1)
 		pending.PendingImport = &rolelease.ImportDescriptor{ActivationID: recActivation, Boundary: rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, LegacyBase: rolelease.LegacyBase{Revision: 812}, ScanID: recWakeID}
 		putLease(t, b, rolelease.Lease{Generation: from, Role: "INFRA.author", Active: pending})
 		putLease(t, b, rolelease.Lease{Generation: from, Role: "INFRA.tester", Activating: prepared(recOtherMove, rolelease.MoverFirstUse, recAt(time.Minute))})
@@ -639,7 +662,7 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 		obj := leasetest.NewGenerationObject()
 		advanced(obj, to)
 		h := newHelper(b, obj, s)
-		err := h.run(context.Background(), actID(1))
+		err = h.run(context.Background(), actID(1))
 		return world{b, obj, h}, err
 	}
 
@@ -691,6 +714,36 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 			}
 			return nil
 		}},
+		{"undecided-is-carried-with-the-possible-loss", func(s moveSteps) error {
+			w, err := setup(s)
+			if err != nil {
+				return err
+			}
+			carried := mark
+			carried.PossibleLoss = true
+			bare, ok := leaseAt(t, w.b, to, "INFRA.planner")
+			if want := (rolelease.Lease{Generation: to, Role: "INFRA.planner", Undecided: &carried}); !ok || !reflect.DeepEqual(bare, want) {
+				return fmt.Errorf("the lossy recovery's move carries the bare mark %t as %+v, want %+v alone", ok, bare, *want.Undecided)
+			}
+			beside, ok := leaseAt(t, w.b, to, "INFRA.writer")
+			if !ok || beside.Undecided == nil || *beside.Undecided != carried {
+				return fmt.Errorf("the lossy recovery's move carries the mark on an Active lease %t as %+v, want %+v", ok, beside.Undecided, carried)
+			}
+			if want := atGeneration(heldActive(from, 7, 10), to); !reflect.DeepEqual(beside.Active, want) {
+				return fmt.Errorf("the move carries the lease under the mark as %+v, want %+v", beside.Active, want)
+			}
+			return nil
+		}},
+		{"the-closing-key-stops-no-move", func(s moveSteps) error {
+			w, err := setup(s)
+			if err != nil {
+				return fmt.Errorf("with the closing key in every listing the move fails: %w", err)
+			}
+			if entry, ok := w.b.Peek(rolelease.RebuiltClosedKey); !ok || entry.Deleted {
+				return errors.New("the move took the closing key away")
+			}
+			return nil
+		}},
 		{"committed-is-not-aborted", func(s moveSteps) error {
 			w, err := setup(s)
 			if err != nil {
@@ -715,8 +768,92 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 	faults := []recFault[moveSteps]{
 		{"abort-an-active-lease", "committed-is-not-aborted", abortsActive},
 		{"drop-a-holder-with-no-known-context", "active-carries-evidence", dropsUnknownHolder},
+		{"leave-a-bare-mark-behind", "undecided-is-carried-with-the-possible-loss", editsLeases(func(lease *rolelease.Lease) bool { return lease.Active != nil })},
+		{"clear-the-mark-on-an-active-lease", "undecided-is-carried-with-the-possible-loss", editsLeases(func(lease *rolelease.Lease) bool {
+			if lease.Active != nil {
+				lease.Undecided = nil
+			}
+			return true
+		})},
+		{"let-the-mark-keep-nothing-of-the-loss", "undecided-is-carried-with-the-possible-loss", editsLeases(func(lease *rolelease.Lease) bool {
+			if lease.Undecided != nil {
+				lease.Undecided.PossibleLoss = false
+			}
+			return true
+		})},
+		{"take-the-closing-key-for-a-key-of-no-form", "the-closing-key-stops-no-move", realMove.with(func(s *moveSteps) {
+			s.raise = func(ctx context.Context, object rolelease.Object, read rolelease.GenerationCopy, putAck uint64, listing rolelease.Listing) (rolelease.GenerationCopy, error) {
+				for i, entry := range listing.Entries {
+					if entry.Key == rolelease.RebuiltClosedKey {
+						listing.Entries[i].Key = "dropped.closed"
+					}
+				}
+				return rolelease.MoveRaise(ctx, object, read, putAck, listing)
+			}
+		})},
 	}
 	recRunRows(t, realMove, rows, faults)
+}
+
+type markedMove func(copy rolelease.GenerationCopy, listing rolelease.Listing, basis rolelease.RecoveryBasis) (rolelease.CopyPlan, error)
+
+func TestThePossibleLossOfAMarkOutlivesEachLaterMove(t *testing.T) {
+	real := markedMove(func(copy rolelease.GenerationCopy, listing rolelease.Listing, basis rolelease.RecoveryBasis) (rolelease.CopyPlan, error) {
+		return rolelease.MoveCopy(copy, listing.LastSequence, listing, basis)
+	})
+	from := uint64(3)
+	moving := rolelease.GenerationCopy{Body: rolelease.GenerationBody{Generation: 4, RecoveryID: "advance-4", State: rolelease.GenerationMoving, From: &from}, Token: "token-4"}
+	carries := func(before, lossy, want bool) func(markedMove) error {
+		return func(move markedMove) error {
+			for _, active := range []*rolelease.Active{nil, vacantActive(from)} {
+				b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+				putLease(t, b, rolelease.Lease{Generation: from, Role: recRole, Active: active, Undecided: &rolelease.Undecided{StreamID: recStream, Sequence: 88, PossibleLoss: before}})
+				listing, err := b.List(context.Background())
+				if err != nil {
+					return err
+				}
+				plan, err := move(moving, listing, rolelease.RecoveryBasis{Generation: 4, Lossy: lossy, Start: recNow})
+				if err != nil || len(plan.Batches) != 1 || len(plan.Batches[0].Ops) != 1 {
+					return fmt.Errorf("the move of a mark plans %+v, %w", plan, err)
+				}
+				lease, err := rolelease.DecodeLease(plan.Batches[0].Ops[0].Key, plan.Batches[0].Ops[0].Value)
+				if err != nil || lease.Undecided == nil || lease.Undecided.PossibleLoss != want {
+					return fmt.Errorf("a mark with possible loss %t, moved by a recovery that can lose %t, reads %+v, %v; want %t", before, lossy, lease.Undecided, err, want)
+				}
+			}
+			return nil
+		}
+	}
+	rows := []recRow[markedMove]{
+		{"a-lossless-recovery-of-a-lossless-mark", carries(false, false, false)},
+		{"a-lossy-recovery-of-a-lossless-mark", carries(false, true, true)},
+		{"a-lossless-recovery-of-a-lossy-mark", carries(true, false, true)},
+	}
+	take := func(loss func(before, basis bool) bool) markedMove {
+		return func(copy rolelease.GenerationCopy, listing rolelease.Listing, basis rolelease.RecoveryBasis) (rolelease.CopyPlan, error) {
+			source, err := rolelease.DecodeLease(listing.Entries[0].Key, listing.Entries[0].Value)
+			if err != nil {
+				return rolelease.CopyPlan{}, err
+			}
+			plan, err := real(copy, listing, basis)
+			if err != nil {
+				return plan, err
+			}
+			op := &plan.Batches[0].Ops[0]
+			lease, err := rolelease.DecodeLease(op.Key, op.Value)
+			if err != nil {
+				return plan, err
+			}
+			lease.Undecided.PossibleLoss = loss(source.Undecided.PossibleLoss, basis.Lossy)
+			op.Value, err = rolelease.EncodeLease(lease)
+			return plan, err
+		}
+	}
+	recRunRows(t, real, rows, []recFault[markedMove]{
+		{"take-the-present-recoverys-result-alone", "a-lossless-recovery-of-a-lossy-mark", take(func(_, basis bool) bool { return basis })},
+		{"keep-the-marks-own-value-alone", "a-lossy-recovery-of-a-lossless-mark", take(func(before, _ bool) bool { return before })},
+		{"take-each-mark-for-a-loss", "a-lossless-recovery-of-a-lossless-mark", take(func(_, _ bool) bool { return true })},
+	})
 }
 
 type startWorld struct {

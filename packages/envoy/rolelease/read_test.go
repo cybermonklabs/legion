@@ -150,6 +150,35 @@ func TestActivationAwareRoleRecordReadPreservesPublicCompatibility(t *testing.T)
 			}
 			return nil
 		}},
+		{"undecided", func(read recordRead) error {
+			mark := &rolelease.Undecided{StreamID: recStream, Sequence: 88}
+			for _, active := range []*rolelease.Active{nil, vacantActive(generation)} {
+				b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+				b.Skip(40)
+				revision := putLease(t, b, rolelease.Lease{Generation: generation, Role: recRole, Active: active, Undecided: mark})
+				want := rolelease.RecordUndecided
+				if active != nil {
+					want = rolelease.RecordActive
+				}
+				record, err := wantState(read, b, want, revision)
+				if err != nil {
+					return err
+				}
+				if answer, public := record.Public(); answer != rolelease.PublicUnavailable || public != nil {
+					return fmt.Errorf("a marked %s record answers %q with lease %v; want unavailable with none", record.State, answer, public)
+				}
+				if gate := record.Mutation(); gate != rolelease.MutationUnavailable {
+					return fmt.Errorf("a marked %s record gates a new mutation as %q, want unavailable", record.State, gate)
+				}
+				if authority := record.Authority(); (authority != nil) != (active != nil) {
+					return fmt.Errorf("a marked %s record grants the authority %+v", record.State, authority)
+				}
+				if record.Commits(recActivation) {
+					return errors.New("a mark commits an activation")
+				}
+			}
+			return nil
+		}},
 		{"decode-failure", func(read recordRead) error {
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			b.Put(key, []byte(`{"generation":3,"role":"INFRA.reviewer","activating":{"activation_id":"`+recActivation+`"}}`))
@@ -173,6 +202,27 @@ func TestActivationAwareRoleRecordReadPreservesPublicCompatibility(t *testing.T)
 	}
 	faults := []recFault[recordRead]{
 		{"substitute-the-public-answer-for-the-record", "activating", publicAnswerRead},
+		{"take-a-marked-lease-for-an-open-one", "undecided", func(ctx context.Context, b rolelease.Bucket, generation uint64, role string) (rolelease.RoleRecord, error) {
+			record, err := rolelease.ReadRoleRecord(ctx, b, generation, role)
+			if record.Lease.Active != nil {
+				record.Lease.Undecided = nil
+			}
+			return record, err
+		}},
+		{"take-a-bare-mark-for-no-lease", "undecided", func(ctx context.Context, b rolelease.Bucket, generation uint64, role string) (rolelease.RoleRecord, error) {
+			record, err := rolelease.ReadRoleRecord(ctx, b, generation, role)
+			if record.State == rolelease.RecordUndecided {
+				record.State, record.Lease = rolelease.RecordAbsent, rolelease.Lease{}
+			}
+			return record, err
+		}},
+		{"count-a-bare-mark-as-a-lease", "undecided", func(ctx context.Context, b rolelease.Bucket, generation uint64, role string) (rolelease.RoleRecord, error) {
+			record, err := rolelease.ReadRoleRecord(ctx, b, generation, role)
+			if record.State == rolelease.RecordUndecided {
+				record.State, record.Lease.Active = rolelease.RecordActive, vacantActive(generation)
+			}
+			return record, err
+		}},
 	}
 	recRunRows(t, recordRead(rolelease.ReadRoleRecord), rows, faults)
 }

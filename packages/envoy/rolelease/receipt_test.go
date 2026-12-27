@@ -220,7 +220,8 @@ func s2Lease(held bool) rolelease.Lease {
 		Projects: map[string]rolelease.ProjectState{recProject: {StreamID: s3MailboxStream}, s2Bravo: {StreamID: s3MailboxStream}},
 	}
 	if held {
-		a.Holder = &rolelease.Holder{Session: s2Holder, ClientInstanceID: s2Proc, LivePushContext: clContext(1), ClaimedAt: rolelease.RecordTime(time.Now())}
+		h := clHolder(s2Holder, s2Proc, 1, time.Now())
+		a.Holder = &h
 	}
 	return rolelease.Lease{Generation: s3Gen, Role: recRole, Active: a}
 }
@@ -1078,10 +1079,10 @@ func (w *s2World) refuse(ctx context.Context, req rolelease.ReceiptRequest, comp
 
 func (w *s2World) takeOver(ctx context.Context, session, proc string, context int) error {
 	for range 3 {
-		d, err := w.impl.claim(w, w.read(), rolelease.ClaimRequest{
-			Session: session, ClientInstanceID: proc, Context: clContext(context), Projects: []string{recProject, s2Bravo},
+		d, err := w.impl.claim(w, w.read(), claimIn(rolelease.ClaimRequest{
+			Session: session, ClientInstanceID: proc, Projects: []string{recProject, s2Bravo},
 			Mode: rolelease.ClaimHard, Coordinator: true,
-		})
+		}, context))
 		if err != nil {
 			return err
 		}
@@ -1280,7 +1281,7 @@ func TestRoleReceiptNeverMovesSessionPosition(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				session, err := w.mailbox.Publish(ctx, rolelease.Publish{Subject: s2SessionInbox + "." + clContext(1), MsgID: "session-copy", Headers: succOrigin(s3Origin, recProject), Body: []byte("session mail")})
+				session, err := w.mailbox.Publish(ctx, rolelease.Publish{Subject: s2SessionInbox + "." + clContext(s2Holder, 1), MsgID: "session-copy", Headers: succOrigin(s3Origin, recProject), Body: []byte("session mail")})
 				if err != nil {
 					return err
 				}

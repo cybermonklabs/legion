@@ -46,6 +46,8 @@ var valueDecoders = map[Kind]func(key string, value []byte) (any, error){
 	KindIndex:                decodeAs(DecodeIndexEntry),
 	KindForward:              decodeAs(DecodeForwardRecord),
 	KindRebuilt:              decodeAs(DecodeRebuiltRecord),
+	KindRebuiltClosed:        decodeAs(DecodeRebuiltClosed),
+	KindCopyRecord:           decodeAs(DecodeCopyRecord),
 	KindImportGroup:          decodeAs(DecodeImportGroup),
 	KindImportCoverage:       decodeAs(DecodeImportCoverage),
 	KindMoveDecision:         decodeAs(DecodeMoveDecision),
@@ -55,6 +57,7 @@ var valueDecoders = map[Kind]func(key string, value []byte) (any, error){
 	KindMarkerCheckpoint:     decodeAs(DecodeMarkerCollectionCheckpoint),
 	KindSuccessionLink:       decodeAs(DecodeSuccessionLink),
 	KindSuccessionCheckpoint: decodeAs(DecodeSuccessionCheckpoint),
+	KindSuspended:            decodeAs(DecodeSuspendRecord),
 }
 
 func decodeAs[T any](decode func(key string, value []byte) (T, error)) func(string, []byte) (any, error) {

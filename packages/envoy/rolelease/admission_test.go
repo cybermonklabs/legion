@@ -897,6 +897,9 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			{"turn", rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-a/executor", Duration: 1500 * time.Millisecond}},
 			{"release", rolelease.RoleTurn{Kind: rolelease.TurnRelease, Writer: "listener-a/executor", Releases: 41}},
 			{"fence", rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: recActivation}},
+			{"commit", rolelease.RoleTurn{Kind: rolelease.TurnCommit, ActivationID: recActivation}},
+			{"commit-of-a-recovery", rolelease.RoleTurn{Kind: rolelease.TurnCommit, Generation: 5}},
+			{"unknown", rolelease.RoleTurn{Kind: rolelease.TurnUnknown, Generation: rolelease.MaxGeneration}},
 		} {
 			data, err := rolelease.EncodeRoleTurn(named.turn)
 			turns.valid(named.name, "", data, err)
@@ -908,6 +911,17 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		turns.malformed("turn-naming-a-release", "", string(recSet(t, turn, "releases", 3)))
 		turns.malformed("release-without-turn", "", string(recSet(t, []byte(turns.Valid[1].Value), "releases", recDelete)))
 		turns.malformed("fence-with-writer", "", string(recSet(t, []byte(turns.Valid[2].Value), "writer", "x")))
+		turns.malformed("fence-of-a-generation", "", string(recSet(t, recSet(t, []byte(turns.Valid[2].Value), "activation_id", recDelete), "generation", 5)))
+		turns.malformed("turn-of-a-generation", "", string(recSet(t, turn, "generation", 5)))
+		turns.malformed("release-of-a-generation", "", string(recSet(t, []byte(turns.Valid[1].Value), "generation", 5)))
+		turns.malformed("commit-of-nothing", "", `{"kind":"commit"}`)
+		turns.malformed("commit-of-an-activation-and-a-recovery", "", string(recSet(t, []byte(turns.Valid[3].Value), "generation", 5)))
+		turns.malformed("unknown-with-no-generation", "", `{"kind":"unknown"}`)
+		turns.malformed("unknown-of-an-activation", "", string(recSet(t, []byte(turns.Valid[5].Value), "activation_id", recActivation)))
+		turns.malformed("unknown-with-writer", "", string(recSet(t, []byte(turns.Valid[5].Value), "writer", "x")))
+		turns.malformed("unknown-of-generation-0", "", `{"kind":"unknown","generation":0}`)
+		turns.malformed("unknown-above-the-generation-bound", "", `{"kind":"unknown","generation":67108864}`)
+		turns.malformed("unknown-member", "", string(recSet(t, []byte(turns.Valid[5].Value), "role", recRole)))
 		turns.malformed("unknown-kind", "", string(recSet(t, turn, "kind", "lease")))
 		turns.malformed("empty", "", "")
 		recCheckVectors(t, turns, func(_ string, value []byte) ([]byte, error) {
